@@ -183,7 +183,7 @@ Machine setup: CodeRabbit CLI 0.9.9 in `~/.local/bin` (`coderabbit update` needs
 
 ### 9.1 Labels
 
-Every pull request carries a component label and a type label. They are applied automatically by `.github/workflows/labeler.yml` from `.github/labeler.yml`. Dependabot pull requests are labelled by Dependabot itself (`.github/dependabot.yml`), and a pull request from a fork is labelled by running the workflow by hand: `gh workflow run labeler.yml -f pr=<number>`.
+Every pull request carries a component label and a type label. They are applied automatically by `.github/workflows/labeler.yml` from `.github/labeler.yml`. Dependabot pull requests are labelled by Dependabot itself (`.github/dependabot.yml`), and a pull request from a fork is labelled by running the workflow by hand, again after each push that changes which paths it touches: `gh workflow run labeler.yml -f pr=<number>`. A manual run adds path-based labels only; it removes nothing, and a fork's `feature`, `fix` or `chore` label is added by hand.
 
 | Kind | Label | Applied when |
 |---|---|---|
@@ -196,7 +196,7 @@ Every pull request carries a component label and a type label. They are applied 
 | Type | `fix` | Branch name starts with `fix/` |
 | Type | `chore` | Branch name starts with `chore/` |
 
-Labels are kept in step with the pull request: when a later push makes a rule stop matching, its label is removed. Labels not named in `.github/labeler.yml` are never touched. Code changes use a `feat/` or `fix/` branch, so every pull request gets a type label from either its branch name or its paths. A new component adds its own component label and a block in `.github/labeler.yml`. Issue labels `bug` and `adr` come from the issue forms.
+For pull requests from this repository's own branches, labels are kept in step automatically: when a later push makes a rule stop matching, its label is removed. Labels not named in `.github/labeler.yml` are never touched. Code changes use a `feat/` or `fix/` branch, so every pull request gets a type label from either its branch name or its paths. A new component adds its own component label and a block in `.github/labeler.yml`. Issue labels `bug` and `adr` come from the issue forms.
 
 ### 9.2 Releases
 

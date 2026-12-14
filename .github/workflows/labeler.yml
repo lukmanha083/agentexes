@@ -9,8 +9,12 @@ name: Label pull requests
 on:
   pull_request:
     types: [opened, synchronize, reopened]
-  # Manual run for one pull request, to re-label it or to test a change to
-  # this workflow from a branch: gh workflow run labeler.yml -f pr=<number>
+  # Manual run for one pull request.
+  #   Re-label it:  gh workflow run labeler.yml -f pr=<number>
+  #   Test a change to this workflow from a branch:
+  #                 gh workflow run labeler.yml --ref <branch> -f pr=<number>
+  # A manual run applies path-based labels only and never removes a label:
+  # the action cannot see the pull request's branch name in a manual run.
   workflow_dispatch:
     inputs:
       pr:
@@ -34,7 +38,8 @@ jobs:
     steps:
       - uses: actions/labeler@v7
         with:
-          # Remove a label from this config when its rule stops matching,
-          # for example after a pushed commit drops the docs change.
-          sync-labels: true
+          # On pull_request: remove a label from this config when its rule
+          # stops matching, for example after a push drops the docs change.
+          # On a manual run: add only, so branch-based labels are not removed.
+          sync-labels: ${{ github.event_name == 'pull_request' }}
           pr-number: ${{ inputs.pr || github.event.pull_request.number }}
