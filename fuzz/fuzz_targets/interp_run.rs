@@ -7,6 +7,11 @@
 //! and in slices, with small integers as arguments. A run must not panic,
 //! must never report a fault of the runtime, must stay inside its memory
 //! limit, and must give the same result both ways.
+//!
+//! "The same result" is the same kind of outcome and, for a term, the same
+//! bounded digest: its first few thousand parts, and the first 64 bytes of
+//! each binary. Two runs are not compared when either needs more than the
+//! reductions allowed.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
@@ -66,6 +71,8 @@ fn digest(arena: &Arena, term: Word) -> Vec<u64> {
             }
             View::Closure(closure) => {
                 parts.extend([9, u64::from(closure.function)]);
+                parts.push(closure.captured.len() as u64);
+                parts.extend(closure.module().iter().map(|byte| u64::from(*byte)));
                 later(closure.captured);
             }
             View::Reference(_) => parts.push(10),

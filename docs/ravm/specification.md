@@ -270,7 +270,7 @@ Everything in v0.1 §5.8, plus:
 - Every `HOST_CALL` id is covered by a declared capability.
 - No instruction sequence can produce a PID, reference or capability from an integer or binary.
 
-A module that passes validation cannot corrupt the runtime or read another actor's data. That claim is tested by fuzzing from M1 onwards: the decoders, the validator and the assembler are fuzzed every night (`../engineering_setup.md` §6.2), and since M2 so is the interpreter: every function of every accepted module is run, and must not make the runtime fault, exceed its memory limit, or give a different result when its run is cut and collected.
+A module that passes validation cannot corrupt the runtime or read another actor's data. That claim is tested by fuzzing from M1 onwards: the decoders, the validator and the assembler are fuzzed every night (`../engineering_setup.md` §6.2), and since M2 so is the interpreter: every function of every accepted module is run, and must not make the runtime fault, exceed its memory limit, or end differently when its run is cut and collected (within the bounds given in `../engineering_setup.md` §6.2). Exact equality of results under every cut is what the semantic suite checks.
 
 ### 5.8 Authoring before a language exists
 

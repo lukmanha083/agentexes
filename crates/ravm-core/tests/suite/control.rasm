@@ -1,8 +1,8 @@
 module control abi 1
 const {my, reason}
 
-func jump/0 export locals 0 stack 1                 ; = yes
-    ATOM true
+func jump/0 export locals 0 stack 1                 ; = no
+    ATOM false
     JUMP_IF_TRUE @taken
     ATOM no
     JUMP @end

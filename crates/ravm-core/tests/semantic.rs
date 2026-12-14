@@ -74,7 +74,8 @@ fn cases() -> Vec<Case> {
     let mut cases = Vec::new();
     for (module, source) in SOURCES {
         for line in source.lines() {
-            let Some(rest) = line.strip_prefix("func ") else {
+            // The assembler allows blanks before the keyword.
+            let Some(rest) = line.trim_start().strip_prefix("func ") else {
                 continue;
             };
             let (head, comment) = match rest.split_once(';') {

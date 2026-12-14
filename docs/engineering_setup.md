@@ -119,7 +119,7 @@ The **wasm** job is the important one. It runs the same test suite in WebAssembl
 | `module_decode` | A module file | An accepted module is rebuilt byte for byte from its tables, and from its disassembly |
 | `code_validate` | One function body and its handler table, inside a fixed module | An accepted body survives disassembly; the validator copes with unchecked handler bounds |
 | `rasm_assemble` | RASM text | An assembled module decodes again and survives disassembly |
-| `interp_run` | Three bytes that choose a slice size, a memory limit and whether to collect, then a module file | Every function of an accepted module runs without a runtime fault and inside its memory limit, and gives the same result in one piece as in slices with collections |
+| `interp_run` | Three bytes that choose a slice size, a memory limit and whether to collect, then a module file | Every function of an accepted module, given small integers as arguments, runs without a runtime fault and inside its memory limit. Run in one piece and in slices with collections it ends the same way; a result term is compared by a bounded digest (its first 4,096 parts, 64 bytes of each binary), and runs that need more than 20,000 reductions are not compared |
 
 Run one locally, from `fuzz/`:
 
