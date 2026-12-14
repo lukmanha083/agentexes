@@ -422,7 +422,7 @@ An actor's **view** of the registry is the committed registry with its own curre
 
 | Instruction | At the instruction, against the caller's view | At commit |
 |---|---|---|
-| `REGISTER(name, pid)` | Raises `badarg` if `name` is not an Atom or is `undefined`, if `pid` is not the Pid of a live actor in this shard (a child spawned earlier in this turn counts as live), if `name` is taken, or if `pid` already has a name | Re-checked against the committed registry with the turn's earlier effects applied (§2.4). It can fail for two reasons only: another actor's commit, since the instruction ran, took the name, named `pid`, or ended `pid`; or an earlier effect of the same turn ended `pid` (an `EXIT_SIGNAL` to it, for example). Then the turn is aborted and the caller exits with `name_conflict` |
+| `REGISTER(name, pid)` | Raises `badarg` if `name` is not an Atom or is `undefined`, if `pid` is not the Pid of a live actor in this shard (a child spawned earlier in this turn counts as live), if `name` is taken, or if `pid` already has a name | Re-checked against the committed registry with the turn's earlier effects applied (§2.4). It fails if, in that state, `name` is taken, `pid` already has a name, or `pid` is not a live actor of this shard — whatever changed since the instruction ran (another actor's commit or exit, or an earlier effect of this turn). Then the turn is aborted and the caller exits with `name_conflict` |
 | `UNREGISTER(name)` | Raises `badarg` if `name` is not a registered Atom | The name is removed if it is still registered; otherwise nothing |
 | `WHEREIS(name)` | Returns the Pid, or the atom `undefined`. Raises `badarg` if `name` is not an Atom | — |
 
