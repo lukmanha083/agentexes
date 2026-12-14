@@ -1,0 +1,22 @@
+# RAVM contracts (milestone M0)
+
+These documents fix the exact behaviour that code in M1 and later must implement. `../ravm_specification.md` says what RAVM is and why; the contracts say precisely what each part does. Where a contract is more detailed than the specification, the contract wins; where they disagree, that is a defect to fix in the same pull request.
+
+| # | Document | Fixes | Status |
+|---|---|---|---|
+| 01 | [Terms](01-terms.md) | Term types, equality, total order, limits, in-memory layout | In review |
+| 02 | RTF — canonical term format | Byte encoding of terms for messages, storage and constants; size limits (no depth limit) | Not started |
+| 03 | Module format | Sections, tables, module identity hash, validation rules | Not started |
+| 04 | Instructions | Opcode numbers, operand encodings, stack effects, errors, reduction class | Not started |
+| 05 | Execution | Error classes and handlers, turns and effects, exit signals, links and monitors | Not started |
+
+They are written in this order because each depends on the ones before it.
+
+**M0 is done when** all five are merged and no instruction, encoding or comparison has behaviour that a reader must guess.
+
+## Conventions
+
+- **Must**, **must not** and **may** are requirements on an implementation.
+- "Raises `X`" means an error of class `error` with reason `X` in the running actor (defined in document 05).
+- Sizes are in bytes unless stated. Integers in layouts are little-endian.
+- A limit marked *v1* can be raised in a later format version, never lowered.

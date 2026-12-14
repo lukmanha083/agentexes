@@ -9,6 +9,7 @@ Licensed under the [MIT licence](LICENSE).
 | Document | Content |
 |---|---|
 | [docs/ravm_specification.md](docs/ravm_specification.md) | Design, BEAM research, milestones |
+| [docs/contracts/](docs/contracts/README.md) | Exact behaviour contracts (milestone M0, in progress) |
 | [docs/engineering_setup.md](docs/engineering_setup.md) | Tooling, dependencies, CI/CD |
 
 ## Local commands
