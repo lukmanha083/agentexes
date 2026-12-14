@@ -229,6 +229,25 @@ impl Arena {
         u64::try_from(start).map_err(|_| BuildError::HeapLimit)
     }
 
+    /// Checks that each of `operands` is a term that already exists in this
+    /// arena. This is what keeps terms finite trees (contract 01 §4): a new
+    /// object can only refer to memory below itself, so nothing can refer
+    /// to itself, even when the caller passes a word from another arena.
+    fn check(&self, operands: &[Word]) -> Result<(), BuildError> {
+        let used = u64::try_from(self.words.len()).unwrap_or(u64::MAX);
+        let exists = |word: &Word| match word.decode() {
+            Decoded::SmallInt(_) | Decoded::Atom(_) | Decoded::Nil | Decoded::LocalPid(_) => true,
+            Decoded::Boxed(index) => index < used,
+            Decoded::List(index) => index.checked_add(2).is_some_and(|end| end <= used),
+            Decoded::Invalid | Decoded::Header(..) | Decoded::Forward(_) => false,
+        };
+        if operands.iter().all(exists) {
+            Ok(())
+        } else {
+            Err(BuildError::BadArg)
+        }
+    }
+
     /// Adds an object: a header and the words after it.
     fn boxed(
         &mut self,
@@ -267,11 +286,13 @@ impl Arena {
         })
     }
 
-    /// A tuple of `elements`. `SystemLimit` above 65,535 elements.
+    /// A tuple of `elements`. `SystemLimit` above 65,535 elements; `BadArg`
+    /// if an element is not a term of this arena.
     pub fn tuple(&mut self, elements: &[Word]) -> Result<Word, BuildError> {
         if elements.len() > MAX_TUPLE_SIZE {
             return Err(BuildError::SystemLimit);
         }
+        self.check(elements)?;
         let length = u64::try_from(elements.len()).map_err(|_| BuildError::SystemLimit)?;
         self.boxed(Kind::Tuple, length, |words| {
             words.extend_from_slice(elements)
@@ -279,11 +300,13 @@ impl Arena {
     }
 
     /// The list whose first element is `head` and whose rest is `tail`.
-    /// `BadArg` unless `tail` is a list or Nil.
+    /// `BadArg` unless `tail` is a list or Nil and both are terms of this
+    /// arena.
     pub fn cons(&mut self, head: Word, tail: Word) -> Result<Word, BuildError> {
         if !matches!(tail.decode(), Decoded::List(_) | Decoded::Nil) {
             return Err(BuildError::BadArg);
         }
+        self.check(&[head, tail])?;
         let index = self.reserve(2)?;
         let term = Word::list(index).ok_or(BuildError::HeapLimit)?;
         self.words.extend_from_slice(&[head, tail]);
@@ -314,6 +337,8 @@ impl Arena {
         values: &[Word],
     ) -> Result<Word, BuildError> {
         debug_assert_eq!(keys.len(), values.len());
+        self.check(keys)?;
+        self.check(values)?;
         let length = u64::try_from(keys.len()).map_err(|_| BuildError::SystemLimit)?;
         if length > MAX_LENGTH {
             return Err(BuildError::SystemLimit);
@@ -335,6 +360,7 @@ impl Arena {
         if captured.len() > MAX_CAPTURED {
             return Err(BuildError::SystemLimit);
         }
+        self.check(captured)?;
         let length = u64::try_from(captured.len()).map_err(|_| BuildError::SystemLimit)?;
         self.boxed(Kind::Closure, length, |words| {
             words.extend(
@@ -812,6 +838,49 @@ mod tests {
         // A term of another arena is not understood by this one.
         let other = Arena::new(3, 16);
         assert!(matches!(other.view(tuple), View::Invalid));
+    }
+
+    #[test]
+    fn a_term_cannot_be_built_from_words_that_do_not_exist_yet() {
+        // In another arena, index 0 holds a list cell and index 2 a tuple.
+        let mut other = arena();
+        let foreign_list = other.cons(Word::NIL, Word::NIL).expect("room");
+        let foreign_tuple = other.tuple(&[]).expect("room");
+
+        // Here nothing exists yet, so those words would point at the very
+        // object being built: a list that is its own tail, a tuple that
+        // contains itself.
+        let mut arena = arena();
+        assert_eq!(arena.cons(Word::NIL, foreign_list), Err(BuildError::BadArg));
+        assert_eq!(arena.cons(foreign_list, Word::NIL), Err(BuildError::BadArg));
+        assert_eq!(arena.tuple(&[foreign_tuple]), Err(BuildError::BadArg));
+        assert_eq!(
+            arena.closure(&[0; HASH_BYTES], 0, &[foreign_list]),
+            Err(BuildError::BadArg)
+        );
+        assert_eq!(
+            arena.map_from_sorted(&[foreign_tuple], &[Word::NIL]),
+            Err(BuildError::BadArg)
+        );
+        assert_eq!(
+            arena.map_from_sorted(&[Word::NIL], &[foreign_list]),
+            Err(BuildError::BadArg)
+        );
+        // Words that are not terms at all.
+        assert_eq!(arena.tuple(&[Word::ZERO]), Err(BuildError::BadArg));
+        assert_eq!(
+            arena.tuple(&[Word::forward(0).expect("fits")]),
+            Err(BuildError::BadArg)
+        );
+        assert_eq!(arena.used(), 0);
+
+        // A list cell needs both of its words to exist.
+        let one_word = arena.tuple(&[]).expect("room");
+        assert_eq!(
+            arena.cons(Word::NIL, Word::list(0).expect("fits")),
+            Err(BuildError::BadArg)
+        );
+        assert!(arena.tuple(&[one_word]).is_ok());
     }
 
     #[test]
