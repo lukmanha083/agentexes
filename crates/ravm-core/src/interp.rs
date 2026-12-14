@@ -1,0 +1,1053 @@
+//! The interpreter (contract 04, contract 05 §1).
+//!
+//! A [`Process`] is one actor's sequential state: its arena, its frames and
+//! their operand stacks. [`Process::run`] executes instructions until the
+//! starting function returns, an exception is not caught, memory runs out,
+//! or the budget of reductions is spent. In the last case calling `run`
+//! again continues exactly where it stopped: a run can be cut anywhere,
+//! even inside an instruction that walks a large term, and gives the same
+//! result.
+//!
+//! The code is trusted to be validated (contract 04 §3). Operand types and
+//! values are checked as each instruction runs and produce the errors the
+//! contract names.
+//!
+//! Not yet run by this module: the instructions that walk maps, binaries
+//! and lists, and the actor instructions of contract 04 §2.8. Reaching one
+//! gives [`Outcome::Unsupported`].
+
+use alloc::vec::Vec;
+use core::cmp::Ordering;
+
+use ravm_format::instr::Opcode;
+use ravm_format::term::Float;
+
+use crate::arena::{Arena, BuildError, View};
+use crate::atoms::{AtomTable, known};
+use crate::budget::{Budget, Step};
+use crate::code::{Function, LoadedModule, Op, Operands, Release};
+use crate::ops::{Compare, Copy};
+use crate::word::Word;
+
+/// Words a frame is counted as, besides its slots and operand stack.
+const FRAME_WORDS: usize = 4;
+/// Words allocated for one reduction, beyond an instruction's own.
+const WORDS_PER_REDUCTION: usize = 16;
+
+/// The class of an exception (contract 05 §1.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Class {
+    /// Something went wrong.
+    Error,
+    /// The actor is ending itself.
+    Exit,
+    /// A value thrown to a handler further out.
+    Throw,
+}
+
+impl Class {
+    /// The atom that names the class.
+    #[must_use]
+    pub fn atom(self) -> u32 {
+        match self {
+            Self::Error => known::ERROR,
+            Self::Exit => known::EXIT,
+            Self::Throw => known::THROW,
+        }
+    }
+
+    fn from_atom(atom: u32) -> Option<Self> {
+        match atom {
+            known::ERROR => Some(Self::Error),
+            known::EXIT => Some(Self::Exit),
+            known::THROW => Some(Self::Throw),
+            _ => None,
+        }
+    }
+}
+
+/// Why [`Process::run`] returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The budget is spent. Run again to continue.
+    Paused,
+    /// The starting function returned this term.
+    Returned(Word),
+    /// An exception was not caught.
+    Raised {
+        /// Its class.
+        class: Class,
+        /// Its reason, a term of the process's arena.
+        reason: Word,
+    },
+    /// The memory limit was reached. Not an exception: no handler runs
+    /// (contract 05 §1.4).
+    HeapLimit,
+    /// The next instruction is one this interpreter does not run yet. The
+    /// process stays in front of it.
+    Unsupported(Opcode),
+    /// The process is not in a state that validated code can produce. A
+    /// defect in the runtime or in how it was used, never in bytecode.
+    Fault(&'static str),
+}
+
+/// Why a process could not be started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum StartError {
+    /// The process has already been started.
+    #[error("already started")]
+    Started,
+    /// The release has no such module or the module no such function.
+    #[error("undef")]
+    Undefined,
+    /// The number of arguments is not the function's arity, or an argument
+    /// is not a term of the process's arena.
+    #[error("badarg")]
+    BadArg,
+    /// The first frame does not fit the memory limit.
+    #[error("heap_limit")]
+    HeapLimit,
+}
+
+/// Why an instruction did not complete.
+enum Stop {
+    Raise(Class, Word),
+    HeapLimit,
+    Unsupported(Opcode),
+    Fault(&'static str),
+    /// The budget ran out inside the instruction; its progress is kept.
+    Paused,
+}
+
+/// Where to go after an instruction.
+enum Next {
+    Advance,
+    Goto(u32),
+    /// The instruction has set the position itself.
+    Stay,
+}
+
+fn error(reason: u32) -> Stop {
+    Stop::Raise(Class::Error, Word::atom(reason))
+}
+
+fn built(error: BuildError) -> Stop {
+    match error {
+        BuildError::HeapLimit => Stop::HeapLimit,
+        BuildError::SystemLimit => self::error(known::SYSTEM_LIMIT),
+        BuildError::BadArg => self::error(known::BADARG),
+        BuildError::AtomLimit => Stop::Fault("an instruction added an atom"),
+    }
+}
+
+const OPERANDS: Stop = Stop::Fault("an instruction has the wrong operands");
+const UNDERFLOW: Stop = Stop::Fault("the operand stack is too short");
+
+fn boolean(value: bool) -> Word {
+    Word::atom(if value { known::TRUE } else { known::FALSE })
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Frame {
+    module: usize,
+    function: u32,
+    /// Position of the instruction being run or, in a frame that has made
+    /// a call, of that call.
+    pc: usize,
+    /// Where this frame's slots begin in the stack. Its operand stack
+    /// follows its slots.
+    base: usize,
+    /// Words reserved for this frame and all frames under it: for each its
+    /// slots and its `max_stack`. A frame that has made a call keeps its
+    /// whole reservation, because it will use it again after the return.
+    extent: usize,
+}
+
+/// An instruction that walks a term and has not finished.
+#[derive(Debug, Clone)]
+enum Walk {
+    Compare(Compare),
+    Copy(Copy),
+}
+
+/// One actor's sequential state.
+///
+/// Not `Clone`: a frame's stack space is reserved when the frame is
+/// entered, and a copy would not have it.
+#[derive(Debug)]
+pub struct Process {
+    arena: Arena,
+    /// Words the arena and the frames may hold together.
+    limit: usize,
+    /// Slots and operand stacks of all frames, oldest first.
+    stack: Vec<Word>,
+    frames: Vec<Frame>,
+    /// An exception looking for its handler.
+    raising: Option<(Class, Word)>,
+    walk: Option<Walk>,
+    scratch: Vec<Word>,
+    finished: Option<Outcome>,
+}
+
+impl Process {
+    /// A process of shard `shard` whose terms and frames may hold `limit`
+    /// words together.
+    #[must_use]
+    pub fn new(shard: u32, limit: usize) -> Self {
+        Self {
+            arena: Arena::new(shard, limit),
+            limit,
+            stack: Vec::new(),
+            frames: Vec::new(),
+            raising: None,
+            walk: None,
+            scratch: Vec::new(),
+            finished: None,
+        }
+    }
+
+    /// The process's terms.
+    #[must_use]
+    pub fn arena(&self) -> &Arena {
+        &self.arena
+    }
+
+    /// The process's terms, for building the arguments before
+    /// [`Process::start`]. Nothing may be built here while the process is
+    /// running.
+    pub fn arena_mut(&mut self) -> &mut Arena {
+        &mut self.arena
+    }
+
+    /// How many frames there are.
+    #[must_use]
+    pub fn depth(&self) -> usize {
+        self.frames.len()
+    }
+
+    /// Words held by the slots and operand stacks of all frames.
+    #[must_use]
+    pub fn stack_words(&self) -> usize {
+        self.stack.len()
+    }
+
+    /// Makes the process ready to run function `function` of module
+    /// `module` of `release` with `arguments`, which are terms of this
+    /// process's arena.
+    pub fn start(
+        &mut self,
+        release: &Release,
+        module: usize,
+        function: u32,
+        arguments: &[Word],
+    ) -> Result<(), StartError> {
+        if !self.frames.is_empty() || self.finished.is_some() {
+            return Err(StartError::Started);
+        }
+        let code = release
+            .module(module)
+            .and_then(|m| m.code(function))
+            .ok_or(StartError::Undefined)?;
+        let valid = |word: &Word| !matches!(self.arena.view(*word), View::Invalid);
+        if code.arity != arguments.len() || !arguments.iter().all(valid) {
+            return Err(StartError::BadArg);
+        }
+        self.stack
+            .try_reserve(arguments.len())
+            .map_err(|_| StartError::HeapLimit)?;
+        self.stack.extend_from_slice(arguments);
+        match self.enter(release, module, function, arguments.len(), false) {
+            Ok(_) => Ok(()),
+            Err(_) => {
+                self.stack.clear();
+                Err(StartError::HeapLimit)
+            }
+        }
+    }
+
+    /// Runs until the process finishes or `budget` is spent. `release` and
+    /// `atoms` must be the same on every call.
+    pub fn run(&mut self, release: &Release, atoms: &AtomTable, budget: &mut Budget) -> Outcome {
+        loop {
+            if let Some(outcome) = self.finished {
+                return outcome;
+            }
+            if budget.is_spent() {
+                return Outcome::Paused;
+            }
+            // An instruction that was cut while walking a term has paid for
+            // itself already; what is left to pay is the walk, which charges
+            // as it goes. Charging again here would leave a walk nothing in
+            // a budget of one reduction, and it would never end.
+            if self.walk.is_none() {
+                budget.charge(1);
+            }
+            if let Some((class, reason)) = self.raising {
+                self.unwind(release, class, reason);
+                continue;
+            }
+            let Some(frame) = self.frames.last().copied() else {
+                return Outcome::Fault("the process was not started");
+            };
+            let fetched = release.module(frame.module).and_then(|module| {
+                let op = module.code(frame.function)?.ops.get(frame.pc)?;
+                Some((module, op))
+            });
+            let Some((module, op)) = fetched else {
+                return self.finish(Outcome::Fault("no instruction at the current position"));
+            };
+            let next = self.exec(release, atoms, budget, module, op);
+            // A call is class A: it also pays for the frame it made.
+            if next.is_ok()
+                && matches!(
+                    op.opcode,
+                    Opcode::Call | Opcode::CallExt | Opcode::CallClosure
+                )
+            {
+                let words = self
+                    .frames
+                    .last()
+                    .map_or(0, |frame| frame.extent - self.under(true));
+                budget.charge(u64::try_from(words / WORDS_PER_REDUCTION).unwrap_or(u64::MAX));
+            }
+            match next {
+                Ok(Next::Advance) => {
+                    if let Some(frame) = self.frames.last_mut() {
+                        frame.pc += 1;
+                    }
+                }
+                Ok(Next::Goto(target)) => {
+                    if let Some(frame) = self.frames.last_mut() {
+                        frame.pc = usize::try_from(target).unwrap_or(usize::MAX);
+                    }
+                }
+                Ok(Next::Stay) => {}
+                Err(Stop::Paused) => return Outcome::Paused,
+                Err(Stop::Raise(class, reason)) => {
+                    self.walk = None;
+                    self.raising = Some((class, reason));
+                }
+                Err(Stop::Unsupported(opcode)) => return Outcome::Unsupported(opcode),
+                Err(Stop::HeapLimit) => return self.finish(Outcome::HeapLimit),
+                Err(Stop::Fault(what)) => return self.finish(Outcome::Fault(what)),
+            }
+        }
+    }
+
+    fn finish(&mut self, outcome: Outcome) -> Outcome {
+        self.walk = None;
+        self.finished = Some(outcome);
+        outcome
+    }
+
+    /// One step of looking for a handler (contract 05 §1.2): the current
+    /// frame either has one, or is removed.
+    fn unwind(&mut self, release: &Release, class: Class, reason: Word) {
+        let Some(frame) = self.frames.last_mut() else {
+            self.raising = None;
+            self.finished = Some(Outcome::Raised { class, reason });
+            return;
+        };
+        let Some(code) = release
+            .module(frame.module)
+            .and_then(|m| m.code(frame.function))
+        else {
+            self.finish(Outcome::Fault("a frame has no function"));
+            return;
+        };
+        // In table order the first handler that covers the position is the
+        // innermost.
+        let handler = code
+            .handlers
+            .iter()
+            .find(|handler| (handler.start..handler.end).contains(&frame.pc));
+        match handler {
+            Some(handler) => {
+                frame.pc = handler.target;
+                // The operand stack is emptied; the slots keep their values.
+                self.stack.truncate(frame.base + code.arity + code.locals);
+                self.stack
+                    .extend_from_slice(&[Word::atom(class.atom()), reason]);
+                self.raising = None;
+            }
+            None => {
+                let base = frame.base;
+                self.frames.pop();
+                self.stack.truncate(base);
+                self.fit();
+                if self.frames.is_empty() {
+                    self.raising = None;
+                    self.finished = Some(Outcome::Raised { class, reason });
+                }
+            }
+        }
+    }
+
+    /// Words reserved by the frames under a frame about to be entered: under
+    /// the current frame for a tail call, which replaces it, and including
+    /// the current frame otherwise.
+    fn under(&self, tail: bool) -> usize {
+        let under = self.frames.len().checked_sub(usize::from(tail));
+        under
+            .and_then(|count| count.checked_sub(1))
+            .map_or(0, |index| self.frames[index].extent)
+    }
+
+    /// Gives the arena what the frames leave of the limit.
+    fn fit(&mut self) {
+        let reserved = self.frames.last().map_or(0, |frame| {
+            frame
+                .extent
+                .saturating_add(self.frames.len().saturating_mul(FRAME_WORDS))
+        });
+        self.arena.set_limit(self.limit.saturating_sub(reserved));
+    }
+
+    /// The reservation through a frame for `code` entered above `under`
+    /// words, if it fits the limit with `frames` frames in all.
+    fn room(&self, under: usize, code: &Function, frames: usize) -> Result<usize, Stop> {
+        let extent = under
+            .checked_add(code.arity)
+            .and_then(|extent| extent.checked_add(code.locals))
+            .and_then(|extent| extent.checked_add(code.max_stack));
+        let total = extent
+            .and_then(|extent| extent.checked_add(frames.checked_mul(FRAME_WORDS)?))
+            .and_then(|total| total.checked_add(self.arena.used()));
+        match (extent, total) {
+            (Some(extent), Some(total)) if total <= self.limit => Ok(extent),
+            _ => Err(Stop::HeapLimit),
+        }
+    }
+
+    /// Begins running a function whose `arguments` arguments are on top of
+    /// the stack: in a new frame, or for a tail call in place of the
+    /// current one.
+    fn enter(
+        &mut self,
+        release: &Release,
+        module: usize,
+        function: u32,
+        arguments: usize,
+        tail: bool,
+    ) -> Result<Next, Stop> {
+        let code = release
+            .module(module)
+            .and_then(|m| m.code(function))
+            .ok_or(Stop::Fault("a call names no function"))?;
+        if code.arity != arguments {
+            return Err(Stop::Fault("a call has the wrong number of arguments"));
+        }
+        let top = self.stack.len().checked_sub(arguments).ok_or(UNDERFLOW)?;
+        let replaced = if tail {
+            self.frames.last().copied()
+        } else {
+            None
+        };
+        let base = replaced.map_or(top, |frame| frame.base);
+        let frames = self.frames.len() + usize::from(replaced.is_none());
+        let extent = self.room(self.under(replaced.is_some()), code, frames)?;
+        self.stack
+            .try_reserve(code.locals + code.max_stack)
+            .map_err(|_| Stop::HeapLimit)?;
+        self.frames.try_reserve(1).map_err(|_| Stop::HeapLimit)?;
+        if replaced.is_some() {
+            // The arguments move down over the frame they replace, so a
+            // loop written as a tail call does not grow the stack.
+            self.stack.copy_within(top.., base);
+            self.stack.truncate(base + arguments);
+            self.frames.pop();
+        }
+        self.stack.resize(base + arguments + code.locals, Word::NIL);
+        self.frames.push(Frame {
+            module,
+            function,
+            pc: 0,
+            base,
+            extent,
+        });
+        self.fit();
+        Ok(Next::Stay)
+    }
+
+    /// The `count` topmost terms of the operand stack, the top one last.
+    fn top(&self, count: usize) -> Result<&[Word], Stop> {
+        self.stack
+            .len()
+            .checked_sub(count)
+            .and_then(|start| self.stack.get(start..))
+            .ok_or(UNDERFLOW)
+    }
+
+    fn one(&self) -> Result<Word, Stop> {
+        self.stack.last().copied().ok_or(UNDERFLOW)
+    }
+
+    fn two(&self) -> Result<(Word, Word), Stop> {
+        match self.top(2)? {
+            [a, b] => Ok((*a, *b)),
+            _ => Err(UNDERFLOW),
+        }
+    }
+
+    /// Replaces the `count` topmost terms with `word`. Operands stay on the
+    /// stack until the result exists, so that an instruction can be run
+    /// again from the beginning.
+    fn replace(&mut self, count: usize, word: Word) -> Result<Next, Stop> {
+        let start = self.stack.len().checked_sub(count).ok_or(UNDERFLOW)?;
+        self.stack.truncate(start);
+        self.stack.push(word);
+        Ok(Next::Advance)
+    }
+
+    fn push(&mut self, word: Word) -> Result<Next, Stop> {
+        self.stack.push(word);
+        Ok(Next::Advance)
+    }
+
+    fn pop(&mut self) -> Result<Word, Stop> {
+        self.stack.pop().ok_or(UNDERFLOW)
+    }
+
+    fn integer(&self, word: Word) -> Option<i64> {
+        match self.arena.view(word) {
+            View::Integer(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// A float result: NaN and infinity raise, −0.0 becomes +0.0
+    /// (contract 01 §1.1).
+    fn float(&mut self, value: f64) -> Result<Word, Stop> {
+        let value = if value == 0.0 { 0.0 } else { value };
+        let float = Float::new(value).ok_or(error(known::BADARITH))?;
+        self.arena.float(float).map_err(built)
+    }
+
+    /// The slot `slot` of the current frame, as a position in the stack.
+    fn slot(&self, slot: u32) -> Result<usize, Stop> {
+        let frame = self.frames.last().ok_or(Stop::Fault("no frame"))?;
+        usize::try_from(slot)
+            .ok()
+            .and_then(|slot| frame.base.checked_add(slot))
+            .filter(|index| *index < self.stack.len())
+            .ok_or(Stop::Fault("a slot outside the frame"))
+    }
+
+    fn exec(
+        &mut self,
+        release: &Release,
+        atoms: &AtomTable,
+        budget: &mut Budget,
+        module: &LoadedModule,
+        op: &Op,
+    ) -> Result<Next, Stop> {
+        use Opcode as O;
+        let opcode = op.opcode;
+        let one = || match op.operands {
+            Operands::One(value) => Ok(value),
+            _ => Err(OPERANDS),
+        };
+        let two = || match op.operands {
+            Operands::Two(first, second) => Ok((first, second)),
+            _ => Err(OPERANDS),
+        };
+        let count = |value: u32| usize::try_from(value).map_err(|_| OPERANDS);
+        let allocated = |budget: &mut Budget, words: usize| {
+            budget.charge(u64::try_from(words / WORDS_PER_REDUCTION).unwrap_or(u64::MAX));
+        };
+        match opcode {
+            // Stack and locals.
+            O::Nil => self.push(Word::NIL),
+            O::Int => {
+                let Operands::Int(value) = op.operands else {
+                    return Err(OPERANDS);
+                };
+                let word = self.arena.integer(value).map_err(built)?;
+                self.push(word)
+            }
+            O::Atom => self.push(Word::atom(one()?)),
+            O::Const => {
+                let (constants, term) = module.constant(one()?).ok_or(OPERANDS)?;
+                let mut copy = match self.walk.take() {
+                    Some(Walk::Copy(copy)) => copy,
+                    _ => Copy::new(term),
+                };
+                match copy
+                    .run(constants, &mut self.arena, atoms, budget)
+                    .map_err(built)?
+                {
+                    Step::Done(word) => self.push(word),
+                    Step::Paused => {
+                        self.walk = Some(Walk::Copy(copy));
+                        Err(Stop::Paused)
+                    }
+                }
+            }
+            O::Dup => self.push(self.one()?),
+            O::Pop => self.pop().map(|_| Next::Advance),
+            O::Swap => {
+                let length = self.stack.len();
+                if length < 2 {
+                    return Err(UNDERFLOW);
+                }
+                self.stack.swap(length - 1, length - 2);
+                Ok(Next::Advance)
+            }
+            O::LoadLocal => {
+                let index = self.slot(one()?)?;
+                self.push(self.stack[index])
+            }
+            O::StoreLocal => {
+                let index = self.slot(one()?)?;
+                self.stack[index] = self.pop()?;
+                Ok(Next::Advance)
+            }
+
+            // Arithmetic.
+            O::Add | O::Sub | O::Mul | O::Div => {
+                let (a, b) = self.two()?;
+                let result = match (self.arena.view(a), self.arena.view(b)) {
+                    (View::Integer(x), View::Integer(y)) => {
+                        let value = match opcode {
+                            O::Add => x.checked_add(y),
+                            O::Sub => x.checked_sub(y),
+                            O::Mul => x.checked_mul(y),
+                            // None for a zero divisor and for −2⁶³ ÷ −1.
+                            _ => x.checked_div(y),
+                        };
+                        let value = value.ok_or(error(known::BADARITH))?;
+                        self.arena.integer(value).map_err(built)?
+                    }
+                    (View::Float(x), View::Float(y)) => {
+                        let (x, y) = (x.get(), y.get());
+                        let value = match opcode {
+                            O::Add => x + y,
+                            O::Sub => x - y,
+                            O::Mul => x * y,
+                            _ if y == 0.0 => return Err(error(known::BADARITH)),
+                            _ => x / y,
+                        };
+                        self.float(value)?
+                    }
+                    // Including an Integer with a Float: no conversion.
+                    _ => return Err(error(known::BADARITH)),
+                };
+                self.replace(2, result)
+            }
+            O::Rem | O::Band | O::Bor | O::Bxor | O::Bsl | O::Bsr => {
+                let (a, b) = self.two()?;
+                let (Some(x), Some(y)) = (self.integer(a), self.integer(b)) else {
+                    return Err(error(known::BADARITH));
+                };
+                let shift = u32::try_from(y).ok().filter(|shift| *shift < 64);
+                let value = match opcode {
+                    // The sign of the dividend; −2⁶³ rem −1 is 0.
+                    O::Rem if y == 0 => None,
+                    O::Rem => Some(x.wrapping_rem(y)),
+                    O::Band => Some(x & y),
+                    O::Bor => Some(x | y),
+                    O::Bxor => Some(x ^ y),
+                    O::Bsl => shift.and_then(|shift| i64::try_from(i128::from(x) << shift).ok()),
+                    _ => shift.map(|shift| x >> shift),
+                };
+                let value = value.ok_or(error(known::BADARITH))?;
+                let word = self.arena.integer(value).map_err(built)?;
+                self.replace(2, word)
+            }
+            O::Neg => {
+                let result = match self.arena.view(self.one()?) {
+                    View::Integer(x) => {
+                        let value = x.checked_neg().ok_or(error(known::BADARITH))?;
+                        self.arena.integer(value).map_err(built)?
+                    }
+                    View::Float(x) => self.float(-x.get())?,
+                    _ => return Err(error(known::BADARITH)),
+                };
+                self.replace(1, result)
+            }
+            O::Bnot => {
+                let x = self.integer(self.one()?).ok_or(error(known::BADARITH))?;
+                let word = self.arena.integer(!x).map_err(built)?;
+                self.replace(1, word)
+            }
+            O::IntToFloat => {
+                let x = self.integer(self.one()?).ok_or(error(known::BADARITH))?;
+                // Rounds to the nearest float, ties to even.
+                let word = self.float(x as f64)?;
+                self.replace(1, word)
+            }
+            O::FloatToInt => {
+                const TWO_POW_63: f64 = 9_223_372_036_854_775_808.0;
+                let View::Float(x) = self.arena.view(self.one()?) else {
+                    return Err(error(known::BADARITH));
+                };
+                // Near ±2⁶³ floats are whole numbers, so testing the value
+                // itself tests its truncation.
+                let x = x.get();
+                if !(-TWO_POW_63..TWO_POW_63).contains(&x) {
+                    return Err(error(known::BADARITH));
+                }
+                // In range, so the conversion rounds toward zero exactly.
+                let word = self.arena.integer(x as i64).map_err(built)?;
+                self.replace(1, word)
+            }
+
+            // Comparison.
+            O::Eq | O::Ne | O::Lt | O::Le | O::Gt | O::Ge => {
+                let (a, b) = self.two()?;
+                let mut compare = match self.walk.take() {
+                    Some(Walk::Compare(compare)) => compare,
+                    _ => Compare::new(a, b),
+                };
+                let step = compare
+                    .run(&self.arena, &self.arena, atoms, budget)
+                    .map_err(|_| Stop::Fault("an operand is not a term"))?;
+                let Step::Done(order) = step else {
+                    self.walk = Some(Walk::Compare(compare));
+                    return Err(Stop::Paused);
+                };
+                let holds = match opcode {
+                    O::Eq => order == Ordering::Equal,
+                    O::Ne => order != Ordering::Equal,
+                    O::Lt => order == Ordering::Less,
+                    O::Le => order != Ordering::Greater,
+                    O::Gt => order == Ordering::Greater,
+                    _ => order != Ordering::Less,
+                };
+                self.replace(2, boolean(holds))
+            }
+            O::Not => match self.arena.view(self.one()?) {
+                View::Atom(known::TRUE) => self.replace(1, boolean(false)),
+                View::Atom(known::FALSE) => self.replace(1, boolean(true)),
+                _ => Err(error(known::BADARG)),
+            },
+
+            // Construction.
+            O::MakeTuple => {
+                let size = count(one()?)?;
+                let start = self.stack.len().checked_sub(size).ok_or(UNDERFLOW)?;
+                let tuple = self.arena.tuple(&self.stack[start..]).map_err(built)?;
+                allocated(budget, size);
+                self.replace(size, tuple)
+            }
+            O::Cons => {
+                let (head, tail) = self.two()?;
+                let list = self.arena.cons(head, tail).map_err(built)?;
+                self.replace(2, list)
+            }
+            O::SetElement => {
+                let index = count(one()?)?;
+                let (tuple, value) = self.two()?;
+                let View::Tuple(elements) = self.arena.view(tuple) else {
+                    return Err(error(known::BADARG));
+                };
+                if index >= elements.len() {
+                    return Err(error(known::BADARG));
+                }
+                self.scratch.clear();
+                self.scratch
+                    .try_reserve(elements.len())
+                    .map_err(|_| Stop::HeapLimit)?;
+                self.scratch.extend_from_slice(elements);
+                self.scratch[index] = value;
+                let tuple = self.arena.tuple(&self.scratch).map_err(built)?;
+                allocated(budget, self.scratch.len());
+                self.replace(2, tuple)
+            }
+            O::MakeClosure => {
+                let (function, captured) = two()?;
+                let captured = count(captured)?;
+                let start = self.stack.len().checked_sub(captured).ok_or(UNDERFLOW)?;
+                let closure = self
+                    .arena
+                    .closure(module.hash(), function, &self.stack[start..])
+                    .map_err(built)?;
+                allocated(budget, captured);
+                self.replace(captured, closure)
+            }
+            O::AtomToBinary => {
+                let View::Atom(atom) = self.arena.view(self.one()?) else {
+                    return Err(error(known::BADARG));
+                };
+                let name = atoms.name(atom).ok_or(Stop::Fault("an atom has no name"))?;
+                let binary = self.arena.binary(name.as_bytes()).map_err(built)?;
+                allocated(budget, name.len() / 8);
+                self.replace(1, binary)
+            }
+
+            // Access.
+            O::Size => {
+                let size = match self.arena.view(self.one()?) {
+                    View::Tuple(elements) => elements.len(),
+                    View::Map(map) => map.keys.len(),
+                    View::Binary(binary) => binary.len(),
+                    _ => return Err(error(known::BADARG)),
+                };
+                let size = i64::try_from(size).map_err(|_| Stop::Fault("a size beyond i64"))?;
+                let word = self.arena.integer(size).map_err(built)?;
+                self.replace(1, word)
+            }
+            O::GetElement => {
+                let index = count(one()?)?;
+                let View::Tuple(elements) = self.arena.view(self.one()?) else {
+                    return Err(error(known::BADARG));
+                };
+                let element = *elements.get(index).ok_or(error(known::BADARG))?;
+                self.replace(1, element)
+            }
+            O::Element => {
+                let (tuple, index) = self.two()?;
+                let View::Tuple(elements) = self.arena.view(tuple) else {
+                    return Err(error(known::BADARG));
+                };
+                let element = self
+                    .integer(index)
+                    .and_then(|index| elements.get(usize::try_from(index).ok()?))
+                    .ok_or(error(known::BADARG))?;
+                self.replace(2, *element)
+            }
+            O::Head | O::Tail => {
+                // Nil is not a List.
+                let View::List { head, tail } = self.arena.view(self.one()?) else {
+                    return Err(error(known::BADARG));
+                };
+                self.replace(1, if opcode == O::Head { head } else { tail })
+            }
+            O::BinaryAt => {
+                let (binary, index) = self.two()?;
+                let View::Binary(bytes) = self.arena.view(binary) else {
+                    return Err(error(known::BADARG));
+                };
+                let byte = self
+                    .integer(index)
+                    .and_then(|index| bytes.get(usize::try_from(index).ok()?))
+                    .ok_or(error(known::BADARG))?;
+                let word = self.arena.integer(i64::from(byte)).map_err(built)?;
+                self.replace(2, word)
+            }
+
+            // Type tests: pop one term; continue if the test holds, go to
+            // the label if not.
+            O::IsInt
+            | O::IsFloat
+            | O::IsAtom
+            | O::IsNil
+            | O::IsList
+            | O::IsTuple
+            | O::IsMap
+            | O::IsBinary
+            | O::IsPid
+            | O::IsRef
+            | O::IsClosure
+            | O::IsCap => {
+                let label = one()?;
+                let term = self.pop()?;
+                let view = self.arena.view(term);
+                let holds = match opcode {
+                    O::IsInt => matches!(view, View::Integer(_)),
+                    O::IsFloat => matches!(view, View::Float(_)),
+                    O::IsAtom => matches!(view, View::Atom(_)),
+                    O::IsNil => matches!(view, View::Nil),
+                    O::IsList => matches!(view, View::List { .. }),
+                    O::IsTuple => matches!(view, View::Tuple(_)),
+                    O::IsMap => matches!(view, View::Map(_)),
+                    O::IsBinary => matches!(view, View::Binary(_)),
+                    O::IsPid => matches!(view, View::Pid(_)),
+                    O::IsRef => matches!(view, View::Reference(_)),
+                    O::IsClosure => matches!(view, View::Closure(_)),
+                    _ => matches!(view, View::Capability(_)),
+                };
+                Ok(if holds {
+                    Next::Advance
+                } else {
+                    Next::Goto(label)
+                })
+            }
+            O::TestArity => {
+                let (size, label) = two()?;
+                let size = count(size)?;
+                let term = self.pop()?;
+                let holds = matches!(self.arena.view(term), View::Tuple(e) if e.len() == size);
+                Ok(if holds {
+                    Next::Advance
+                } else {
+                    Next::Goto(label)
+                })
+            }
+            O::SwitchAtom => {
+                let Operands::SwitchAtom(entries, default) = &op.operands else {
+                    return Err(OPERANDS);
+                };
+                let term = self.pop()?;
+                let target = match self.arena.view(term) {
+                    View::Atom(atom) => entries
+                        .binary_search_by_key(&atom, |entry| entry.0)
+                        .map_or(*default, |found| entries[found].1),
+                    _ => *default,
+                };
+                Ok(Next::Goto(target))
+            }
+            O::SwitchInt => {
+                let Operands::SwitchInt(entries, default) = &op.operands else {
+                    return Err(OPERANDS);
+                };
+                let term = self.pop()?;
+                let target = match self.arena.view(term) {
+                    View::Integer(value) => entries
+                        .binary_search_by_key(&value, |entry| entry.0)
+                        .map_or(*default, |found| entries[found].1),
+                    _ => *default,
+                };
+                Ok(Next::Goto(target))
+            }
+
+            // Control flow.
+            O::Jump => Ok(Next::Goto(one()?)),
+            O::JumpIfTrue | O::JumpIfFalse => {
+                let label = one()?;
+                let term = self.pop()?;
+                let value = match self.arena.view(term) {
+                    View::Atom(known::TRUE) => true,
+                    View::Atom(known::FALSE) => false,
+                    _ => return Err(error(known::BADARG)),
+                };
+                Ok(if value == (opcode == O::JumpIfTrue) {
+                    Next::Goto(label)
+                } else {
+                    Next::Advance
+                })
+            }
+            O::Call | O::TailCall => {
+                let function = one()?;
+                let frame = self.frames.last().ok_or(Stop::Fault("no frame"))?;
+                let arity = module.code(function).ok_or(OPERANDS)?.arity;
+                self.enter(
+                    release,
+                    frame.module,
+                    function,
+                    arity,
+                    opcode == O::TailCall,
+                )
+            }
+            O::CallExt | O::TailCallExt => {
+                let import = module.import(one()?).ok_or(OPERANDS)?;
+                // Resolved through the release each time it runs
+                // (contract 05 §10).
+                let target = release.by_name(import.module).and_then(|index| {
+                    let function = release
+                        .module(index)?
+                        .exported(import.function, import.arity)?;
+                    Some((index, function))
+                });
+                let (target, function) = target.ok_or(error(known::UNDEF))?;
+                let tail = opcode == O::TailCallExt;
+                self.enter(release, target, function, usize::from(import.arity), tail)
+            }
+            O::CallClosure | O::TailCallClosure => {
+                let arguments = count(one()?)?;
+                let View::Closure(closure) = self.arena.view(self.one()?) else {
+                    return Err(error(known::BADFUN));
+                };
+                let target = release
+                    .by_hash(&closure.module())
+                    .ok_or(error(known::UNDEF))?;
+                let code = release
+                    .module(target)
+                    .and_then(|m| m.code(closure.function))
+                    .filter(|code| closure.captured.len() <= code.arity)
+                    .ok_or(error(known::BADFUN))?;
+                let function = closure.function;
+                let captured = closure.captured.len();
+                if arguments + captured != code.arity {
+                    return Err(error(known::BADARITY));
+                }
+                // Refuse before the stack is rearranged, so that the
+                // instruction can still be run again.
+                let tail = opcode == O::TailCallClosure;
+                let first = self
+                    .stack
+                    .len()
+                    .checked_sub(arguments + 1)
+                    .ok_or(UNDERFLOW)?;
+                let replaces = tail && !self.frames.is_empty();
+                let frames = self.frames.len() + usize::from(!replaces);
+                self.room(self.under(replaces), code, frames)?;
+                self.scratch
+                    .try_reserve(captured)
+                    .map_err(|_| Stop::HeapLimit)?;
+                self.stack
+                    .try_reserve(captured)
+                    .map_err(|_| Stop::HeapLimit)?;
+                // The callee receives the captured terms first, then the
+                // arguments.
+                self.scratch.clear();
+                self.scratch.extend_from_slice(closure.captured);
+                self.stack.pop();
+                self.stack
+                    .splice(first..first, self.scratch.iter().copied());
+                self.enter(release, target, function, arguments + captured, tail)
+            }
+            O::Return => {
+                let result = self.one()?;
+                let frame = self.frames.pop().ok_or(Stop::Fault("no frame"))?;
+                self.stack.truncate(frame.base);
+                self.fit();
+                match self.frames.last_mut() {
+                    Some(caller) => {
+                        caller.pc += 1;
+                        self.stack.push(result);
+                    }
+                    None => self.finished = Some(Outcome::Returned(result)),
+                }
+                Ok(Next::Stay)
+            }
+            O::Raise => {
+                let class = match one()? {
+                    0 => Class::Error,
+                    1 => Class::Exit,
+                    2 => Class::Throw,
+                    _ => return Err(OPERANDS),
+                };
+                Err(Stop::Raise(class, self.one()?))
+            }
+            O::Reraise => {
+                let (class, reason) = self.two()?;
+                let class = match self.arena.view(class) {
+                    View::Atom(atom) => Class::from_atom(atom),
+                    _ => None,
+                };
+                Err(Stop::Raise(class.ok_or(error(known::BADARG))?, reason))
+            }
+
+            // Walking instructions and actor instructions: later.
+            O::MakeMap
+            | O::MapPut
+            | O::MapRemove
+            | O::BinaryConcat
+            | O::BinaryFromList
+            | O::Length
+            | O::MapGet
+            | O::MapToList
+            | O::BinarySlice
+            | O::SelfPid
+            | O::MakeRef
+            | O::Spawn
+            | O::SpawnLink
+            | O::SpawnMonitor
+            | O::Send
+            | O::Receive
+            | O::ReceiveRef
+            | O::Link
+            | O::Unlink
+            | O::Monitor
+            | O::Demonitor
+            | O::SetTrapExit
+            | O::ExitSignal
+            | O::Register
+            | O::Unregister
+            | O::Whereis
+            | O::Yield
+            | O::HostCall => Err(Stop::Unsupported(opcode)),
+        }
+    }
+}

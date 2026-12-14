@@ -8,6 +8,8 @@
 //! - [`budget`]: reductions, the unit work is counted in.
 //! - [`ops`]: equality, order and copying of terms, each able to stop and
 //!   continue.
+//! - [`code`]: modules made ready to run, and the set an actor runs against.
+//! - [`interp`]: the interpreter.
 //!
 //! See `docs/ravm/specification.md`, sections 5 to 9, and the contracts in
 //! `docs/ravm/contracts/`.
@@ -19,5 +21,7 @@ extern crate alloc;
 pub mod arena;
 pub mod atoms;
 pub mod budget;
+pub mod code;
+pub mod interp;
 pub mod ops;
 pub mod word;

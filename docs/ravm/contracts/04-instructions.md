@@ -46,7 +46,7 @@ Reduction numbers are calibrated in M2 (specification §9.3). The contract fixes
 | **A** — allocating | Fixed, plus an amount proportional to the words allocated | No |
 | **W** — walking | Proportional to the work actually done, which depends on the size of the operands | **Yes** (specification §9.4) |
 
-A class W instruction that runs out of budget stops, leaves its operands on the stack, records its progress in the frame, and continues in a later slice. No other actor can observe the difference.
+A class W instruction that runs out of budget stops, leaves its operands on the stack, records its progress in the frame, and continues in a later slice. No other actor can observe the difference. When it continues it is charged only for the work still to do, not a second time for the instruction, so an instruction completes under any positive budget per slice, however small.
 
 ---
 
@@ -221,7 +221,7 @@ A switch pops one term and jumps to the label paired with the entry equal to it,
 - `RAISE` pops a reason and raises it with the class given. `RERAISE` pops a reason, then a class, exactly as a handler received them (contract 05), and raises them again; it raises `badarg` instead if the class term is not one of the atoms `error`, `exit`, `throw`.
 - An actor ends itself with `RAISE` of class `exit`; there is no separate exit instruction.
 
-A call allocates the callee's frame in the actor's memory. Running out is not a catchable error: the actor exits with `heap_limit` (contract 05).
+A call allocates the callee's frame in the actor's memory. Running out is not a catchable error: the actor exits with `heap_limit` (contract 05). A frame counts as its slots, its `max_stack` and a fixed overhead (4 words in the current implementation; provisional like the layout of contract 01 §6), and frames and terms share the one limit. The check is made before the call changes anything.
 
 ### 2.8 Actors
 
