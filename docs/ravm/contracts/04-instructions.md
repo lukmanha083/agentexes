@@ -132,7 +132,7 @@ Rules:
 
 - `MAKE_TUPLE`: n is 0–65,535. Element 0 is the value pushed first.
 - `CONS` raises `badarg` unless `tail` is a List or Nil (contract 01 §1.5).
-- `MAKE_MAP`: n pairs, n at most 32,767. If two keys are equal, the pair pushed later wins. The pairs may be in any order; sorting them is part of the instruction's charge (in the order of n·log n key comparisons). While it runs the instruction uses eight bytes per pair outside the actor's memory, at most 256 KiB.
+- `MAKE_MAP`: n pairs, n at most 32,767. If two keys are equal, the pair pushed later wins. The pairs may be in any order; sorting them is part of the instruction's charge (in the order of n·log n key comparisons). While it runs, the sort uses eight bytes per pair outside the actor's memory, at most 256 KiB; a comparison of nested keys additionally uses scratch in proportion to their depth, as every comparison does.
 - `MAP_PUT` adds or replaces one entry. `MAP_REMOVE` removes the entry if present and otherwise returns an equal map. Both raise `badarg` if the first operand is not a Map.
 - `SET_ELEMENT` returns a tuple equal to the operand except at index `i`. Raises `badarg` if the operand is not a Tuple or `i` is not less than its size.
 - `BINARY_CONCAT` raises `badarg` unless both operands are Binaries.

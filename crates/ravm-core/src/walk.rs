@@ -27,6 +27,8 @@ use crate::word::{Kind, Word};
 const CELLS_PER_REDUCTION: usize = 16;
 /// Words put into an object for one reduction.
 const BLOCK_WORDS: usize = 16;
+/// Pairs numbered for one reduction when a sort begins.
+const NUMBERS_PER_REDUCTION: usize = 256;
 /// Entries of a map turned into list elements for one reduction.
 const ENTRIES_PER_REDUCTION: usize = 3;
 
@@ -305,6 +307,8 @@ impl MapEdit {
 
 #[derive(Debug, Clone)]
 enum Stage {
+    /// Numbering the pairs: `next` are numbered.
+    Number { next: usize },
     /// Merging runs of `width` pairs: the runs beginning at `left` and at
     /// `left + width`, read at `first` and `second`, written at `out`.
     Merge {
@@ -331,9 +335,10 @@ enum Stage {
 /// keys in the order given, so that "the pair pushed later wins" is "the
 /// last of each run of equal keys".
 ///
-/// Besides the result this needs eight bytes for each pair while it runs,
-/// outside the arena: at most 256 KiB, since an instruction gives at most
-/// 32,767 pairs.
+/// Besides the result, the sort needs eight bytes for each pair while it
+/// runs, outside the arena: at most 256 KiB, since an instruction gives at
+/// most 32,767 pairs. A comparison of nested keys has its own work stack,
+/// as deep as the keys are (see [`Compare`]).
 #[derive(Debug, Clone)]
 pub(crate) struct MakeMap {
     stage: Option<Stage>,
@@ -392,26 +397,40 @@ impl MakeMap {
         let mut stage = match self.stage.take() {
             Some(stage) => stage,
             None => {
-                let last = u32::try_from(count).map_err(|_| WalkError::SystemLimit)?;
+                u32::try_from(count).map_err(|_| WalkError::SystemLimit)?;
                 self.order
                     .try_reserve_exact(count)
                     .map_err(|_| WalkError::HeapLimit)?;
                 self.spare
                     .try_reserve_exact(count)
                     .map_err(|_| WalkError::HeapLimit)?;
-                self.order.extend(0..last);
-                self.spare.resize(count, 0);
-                Stage::Merge {
-                    width: 1,
-                    left: 0,
-                    first: 0,
-                    second: 1.min(count),
-                    out: 0,
-                }
+                Stage::Number { next: 0 }
             }
         };
         let result = loop {
             match &mut stage {
+                Stage::Number { next } => {
+                    if *next >= count {
+                        stage = Stage::Merge {
+                            width: 1,
+                            left: 0,
+                            first: 0,
+                            second: 1.min(count),
+                            out: 0,
+                        };
+                        continue;
+                    }
+                    if budget.is_spent() {
+                        break Step::Paused;
+                    }
+                    budget.charge(1);
+                    let end = (*next + NUMBERS_PER_REDUCTION).min(count);
+                    // `count` fits 32 bits, checked above.
+                    self.order
+                        .extend((*next..end).filter_map(|pair| u32::try_from(pair).ok()));
+                    self.spare.resize(end, 0);
+                    *next = end;
+                }
                 Stage::Merge {
                     width,
                     left,
