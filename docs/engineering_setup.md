@@ -44,6 +44,8 @@ Until then, the Wasm job runs only in CI.
 | `ravm-std` | No | `ravm-format` | M4 |
 | `ravm-cf` | No | `ravm-core`, `ravm-host` | M6 |
 
+`ravm-format` holds the formats and the toolchain: its term type is an owned tree and its RTF decoder runs in one call. `ravm-core` has its own decoder that writes into an actor's arena, charges reductions and can resume; the two must accept and reject exactly the same inputs, which the shared conformance tests check from M2.
+
 `ravm-format` and `ravm-core` are `no_std` (with `alloc`). That is a design guard, not a size trick: without `std` the core cannot read a clock, touch a file, spawn a thread or use a randomly seeded hash map. The determinism promised in the specification (§9.7) is enforced by the compiler.
 
 ## 4. Dependency policy
@@ -64,7 +66,7 @@ Until then, the Wasm job runs only in CI.
 |---|---|---|---|---|
 | `thiserror` | 2.0 | all | M1 | Error type derivation; works without `std` |
 | `sha2` | 0.11 | `ravm-format` | M1 | Module identity hash (SHA-256); pure Rust, `no_std`. A host may use the platform's own SHA-256 instead |
-| `proptest` | 1.12 | dev, all | M1 | Property tests (encodings, collector, preemption) |
+| `proptest` | 1.12 | dev, all | M1 | Property tests (encodings, collector, preemption). Used with only its `std` feature: the `fork` and `timeout` features need processes, which the Wasm test run does not have |
 | `libfuzzer-sys` | 0.4 | `fuzz/` only | M1 | Fuzzing the decoder, validator and RTF |
 | `criterion` | 0.8 | dev, benches | M2 | Benchmarks kept as regressions |
 | `rusqlite` | to pin at M5 | `ravm-host` | M5 | Native SQLite storage adapter |
