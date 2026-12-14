@@ -187,7 +187,9 @@ dependencies = [
 name = "ravm-core"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "ravm-format",
+ "thiserror",
 ]
 
 [[package]]
