@@ -1,0 +1,511 @@
+# Contract 05 — Execution
+
+**Status:** In review
+**Milestone:** RAVM M0
+**Refines:** `specification.md` §6, §7.4, §8.3–8.4, §10.4
+**Depends on:** contracts 01 (terms), 02 (RTF), 03 (module format), 04 (instructions)
+
+Contract 04 says what each instruction does to the operand stack. This document says what happens around the instructions: how errors travel, what a turn is and when its effects become real, how messages, exit signals, links, monitors and names behave, and how an actor ends. Operands are referred to by name; their stack order is contract 04's business.
+
+The aim is that **every turn has exactly one defined outcome**, and that what every other actor observes of it is defined.
+
+---
+
+## 0. Choices made here
+
+The specification left these open. Each is the simplest rule that gives one outcome. They need confirmation.
+
+| # | Choice | Section |
+|---|---|---|
+| C1 | **A turn ends at every receive instruction**, whether or not a message is waiting. So a turn consumes at most one message | §2.1 |
+| C2 | A final turn **commits** when the actor returns from its starting function or ends with an uncaught `exit`; it **aborts** on an uncaught `error` or `throw` and on every non-catchable termination | §2.5 |
+| C3 | A full mailbox is detected **at the sender's commit**, not at `SEND`. The sender's turn is aborted and the sender exits with `mailbox_full`. No instruction raises for it | §3.5 |
+| C4 | A message from **another shard** that arrives at a full mailbox is **dropped**; the sender is not told | §3.5 |
+| C5 | System messages (`'EXIT'`, `'DOWN'`, host replies) are never refused by a mailbox limit | §3.5 |
+| C6 | `SEND` to an unregistered name raises `badarg` at the instruction. `SEND` to a Pid that names nothing is silently dropped | §3.6 |
+| C7 | `SPAWN` resolves the module and function **in the spawner** and raises `undef` there. A child that cannot start is never created | §5.2 |
+| C8 | `SPAWN` always creates the child in the spawner's shard. `durable` defaults to `false` | §5.1 |
+| C9 | An actor sees its **own** buffered name changes in `WHEREIS`, `SEND` and `REGISTER`; nobody else does until commit | §6 |
+| C10 | A name conflict that appears only at commit aborts the later turn; that actor exits with `name_conflict` | §6 |
+| C11 | `DEMONITOR` does not remove a `'DOWN'` message already in the mailbox | §4.5 |
+| C12 | An asynchronous host call does **not** end the turn. It returns a Reference; the request starts after the turn commits; the reply is the message `{host_reply, Ref, Result}` | §9 |
+| C13 | Stored state that cannot be decoded makes that actor exit with `state_corrupt`; the shard keeps running | §8.3 |
+| C14 | `EXIT_SIGNAL` with reason `normal` sent to oneself is treated like any other target (Erlang has a special case) | §4.3 |
+
+---
+
+## 1. Exceptions
+
+### 1.1 What an exception is
+
+An exception is a pair **(class, reason)**. The class is one of the atoms `error`, `exit`, `throw`. The reason is any term.
+
+| Raised by | Class | Reason |
+|---|---|---|
+| An instruction that "raises `X`" (contracts 01–04) | `error` | The atom `X` |
+| `RAISE class` | The operand: `error`, `exit` or `throw` | The term taken from the stack |
+| `RERAISE` | The class term taken from the stack | The reason term taken from the stack |
+
+The reasons the VM itself raises are `badarg`, `badarith`, `badfun`, `badarity`, `undef` and `system_limit`. Other conventional reasons (`badmatch`, `function_clause`, …) come only from `RAISE` in compiled code.
+
+There is no stack-trace term in v1.
+
+### 1.2 Finding a handler
+
+When an exception is raised by the instruction at byte offset `p` of the function running in the current frame:
+
+1. Search that function's handler table in table order for the first handler with `start ≤ p < end`. By contract 03 §2.7 it is the innermost.
+2. **Found:** the frame's operand stack is emptied; the class is pushed, then the reason (reason on top); execution continues at the handler's `target`. The frame's local slots keep the values they had when the exception was raised.
+3. **Not found:** the frame is removed. If a frame remains below it, that frame's function is now current and `p` becomes the offset of the call instruction that created the removed frame; go to step 1.
+4. **No frame remains:** the exception is **uncaught** (§1.3).
+
+A frame replaced by a tail call no longer exists, so its handlers cannot catch anything; the validator forbids tail calls inside a handler range (contract 04), so no frame with a covering handler is ever replaced.
+
+Unwinding is charged one reduction per frame removed and can be resumed.
+
+### 1.3 Uncaught exceptions
+
+An uncaught exception ends the actor. Its exit reason is:
+
+| Class | Exit reason | Final turn (§2.5) |
+|---|---|---|
+| `error`, reason `R` | `R` | Aborted |
+| `exit`, reason `R` | `R` | Committed |
+| `throw`, value `V` | `{nocatch, V}` | Aborted |
+
+Erlang wraps an error as `{R, Stacktrace}`. RAVM has no stack traces in v1, so the reason is `R` alone. `RAISE exit` is how an actor ends itself deliberately; it is catchable, like Erlang's `exit/1`.
+
+An actor whose starting function returns exits with reason `normal`. The returned value is discarded.
+
+### 1.4 Terminations that handlers cannot catch
+
+These do not raise an exception. No handler runs; the actor's current turn is aborted and the actor exits with the reason shown.
+
+| Cause | Exit reason |
+|---|---|
+| The actor's arena limit is reached (terms or frames) | `heap_limit` |
+| The turn exceeds `max_turn_reductions` | `turn_limit` |
+| A durable actor's continuation exceeds `max_state_bytes` at commit | `system_limit` |
+| A commit-time check fails (§2.4) | `mailbox_full`, `outbox_full` or `name_conflict` |
+| An exit signal that terminates the actor (§4.2, §4.3) | The signal's reason, or `killed` |
+| The actor's stored state cannot be decoded (§8.3) | `state_corrupt` |
+| The actor was volatile and its shard restarted (§4.7) | `shard_restart` |
+
+Note that `system_limit` appears in two ways: raised by an instruction (catchable, class `error`), and as a commit-time exit (not catchable).
+
+---
+
+## 2. Turns
+
+### 2.1 Definition
+
+A **turn** is one uninterrupted piece of an actor's logical execution. It begins with exactly one of:
+
+| Start | The turn begins with |
+|---|---|
+| The actor's first scheduling after its spawn committed | The starting function called with the spawn arguments |
+| A receive taking a message | The message pushed, execution continuing after the receive instruction |
+| A receive timing out | Nothing pushed, execution continuing at the receive's timeout target |
+
+and ends with exactly one of:
+
+| End | Outcome |
+|---|---|
+| The actor reaches a `RECEIVE` or `RECEIVE_REF` instruction | Commit (§2.3), unless a commit-time check fails |
+| The actor exits | Commit or abort, by §2.5 |
+
+**A turn ends at every receive instruction, even if a matching message is already waiting.** In that case the next turn begins at once by taking it. A turn therefore consumes at most one message, and an actor with a never-empty mailbox still commits after each message.
+
+`YIELD`, running out of the slice budget, and waiting for a module to load (§10) do **not** end a turn. A turn may span many scheduler slices.
+
+Each actor has a **turn number**: 0 for its first turn, increasing by 1 at each commit. It is part of the committed state.
+
+### 2.2 Effects
+
+During a turn, instructions that act on anything outside the actor's own frames and arena do not act. They append an **effect** to the turn's buffer.
+
+| Effect | Buffered by |
+|---|---|
+| Deliver a message | `SEND` |
+| Create an actor (with optional link or monitor) | `SPAWN`, `SPAWN_LINK`, `SPAWN_MONITOR` |
+| Add or remove a link | `LINK`, `UNLINK` |
+| Add or remove a monitor | `MONITOR`, `DEMONITOR` |
+| Send an exit signal | `EXIT_SIGNAL` |
+| Add or remove a name | `REGISTER`, `UNREGISTER` |
+| Start an asynchronous host call | `HOST_CALL` on an asynchronous host function |
+
+Not effects, because they concern only the actor itself: `SET_TRAP_EXIT` (takes effect immediately), `SELF`, `MAKE_REF`, `WHEREIS`, an immediate host call, and all computation.
+
+Values these instructions return (a child's Pid, a monitor Reference, a host-call Reference) are available immediately, although what they name exists only if the turn commits.
+
+In v1 the only timers are receive timeouts (§3.4). There is no separate timer effect.
+
+### 2.3 Commit
+
+At commit, as one atomic step with respect to everything else in the shard:
+
+1. The commit-time checks of §2.4 are made. If one fails, the turn is aborted instead (§2.6) and the actor exits.
+2. The message the turn consumed, if any, is removed from the mailbox.
+3. The actor's continuation and turn number are recorded; for a durable actor, durably.
+4. The effects are applied **in the order they were buffered**.
+5. Only after a durable actor's commit is durable are its cross-shard messages transmitted and its host calls started (specification §8.3).
+
+A volatile actor's turn commits in exactly the same way, in memory only.
+
+Several turns may share one storage transaction. The result must be the same as if they had committed one after another in the order the shard completed them.
+
+If the storage write itself fails, no part of the commit happened; the shard treats it as it treats an eviction (§4.7). That procedure belongs to M5.
+
+### 2.4 Commit-time checks
+
+Checked in this order; the first failure decides the exit reason.
+
+| # | Check | Exit reason |
+|---|---|---|
+| 1 | Durable actor: the continuation's encoded size is at most `max_state_bytes` | `system_limit` |
+| 2 | For each effect, in buffered order: a message to a local actor fits that actor's mailbox limits (§3.5) | `mailbox_full` |
+| | a message or signal to another shard fits that shard's outbox limit | `outbox_full` |
+| | a `REGISTER` still satisfies the rules of §6 | `name_conflict` |
+
+Every other effect always succeeds at commit (a link to a dead Pid, for example, succeeds and produces a `noproc` signal; §4.4).
+
+### 2.5 The final turn
+
+When an actor exits, its last turn either commits or aborts:
+
+| The actor ends by | Final turn | Exit reason |
+|---|---|---|
+| Returning from its starting function | Commits | `normal` |
+| An uncaught `exit` exception | Commits | The reason |
+| An uncaught `error` or `throw` | Aborts | §1.3 |
+| Anything in §1.4 | Aborts | §1.4 |
+
+Rule of thumb: an actor that **chose** to stop keeps what it did in its last turn; an actor that **failed** leaves nothing behind but its exit.
+
+If the commit-time checks fail on a final turn that would have committed, it aborts and the exit reason is the check's reason.
+
+### 2.6 Abort
+
+Aborting a turn discards its effect buffer and everything it allocated. Nothing it did is observable, with two exceptions that are harmless by construction: serial numbers it used are not issued again (§7), and reductions it consumed are spent.
+
+An aborted turn is always the actor's last: the actor then exits (§4.1). A turn is never aborted and retried within one shard lifetime. After an eviction, a durable actor resumes from its last commit, so the turn that was in progress simply never happened and its message is still in the mailbox (§4.7).
+
+### 2.7 The turn ceiling
+
+`max_turn_reductions` is a per-namespace parameter (default **Proposed**: 20,000,000; calibrated in M2). A turn that would exceed it ends with `turn_limit` (§1.4). This is what turns an actor that loops forever without receiving into a crash.
+
+---
+
+## 3. Messages
+
+### 3.1 Mailbox
+
+Each actor has one mailbox: a queue of terms in arrival order. A message **arrives** when the effect that delivers it is applied, at the sender's commit (for a remote sender, when the receiving shard applies the channel batch). Before that the message does not exist for the receiver.
+
+### 3.2 Order
+
+For any two actors A and B, the messages and exit signals A addresses to B arrive in the order A's instructions buffered them: in instruction order within a turn, and in commit order across turns. Nothing is promised about the interleaving of arrivals from different senders.
+
+A message an actor sends to itself arrives at that turn's commit and can be received in a later turn.
+
+### 3.3 `RECEIVE` and `RECEIVE_REF`
+
+| Instruction | Takes |
+|---|---|
+| `RECEIVE(timeout)` | The oldest message in the mailbox |
+| `RECEIVE_REF(ref, timeout)` | The oldest message that is a Tuple of size at least 2 whose element at index 1 equals `ref`. Other messages stay in place and in order |
+
+Reaching either instruction ends the turn (§2.1). After the commit:
+
+1. If a message the instruction can take is in the mailbox, the next turn starts by taking it.
+2. Otherwise, if `timeout` is `0`, the next turn starts at the timeout target.
+3. Otherwise the actor waits. It becomes runnable when a message it can take arrives, or when its timeout expires, whichever the shard processes first.
+
+Taking a message copies it into the actor's arena. If that exceeds the arena limit, the actor exits with `heap_limit`.
+
+`RECEIVE_REF` semantics are "the oldest matching message". An implementation should avoid rescanning: a message containing a Reference cannot have arrived before that Reference was created, so messages that were already in the mailbox when the actor obtained the reference from `MAKE_REF`, `MONITOR`, `SPAWN_MONITOR` or `HOST_CALL` need not be examined; and while an actor waits, only new arrivals need to be examined. Whatever is examined is charged in reductions.
+
+### 3.4 Timeouts
+
+`timeout` is an Integer from 0 to 2³²−1, in milliseconds, or the atom `infinity`; anything else raises `badarg` at the instruction.
+
+A finite, non-zero timeout is measured from the commit that ended the turn, on the shard's clock. It is part of the actor's committed state, so a durable actor's timeout survives eviction. It is cancelled when the actor takes a message or exits. A timeout never fires early; how late it may fire depends on the platform (specification §9.6).
+
+### 3.5 Mailbox limits
+
+Per-namespace parameters, defaults **Proposed** until M6:
+
+| Parameter | Default |
+|---|---|
+| `max_mailbox_messages` | 10,000 |
+| `max_mailbox_bytes` (sum of encoded sizes) | 8 MiB |
+| `max_outbox_messages`, per destination shard | 10,000 |
+
+What happens at a limit (decision D10, made precise):
+
+| Situation | Outcome |
+|---|---|
+| A turn's `SEND` to an actor **in the same shard** would exceed that actor's limits when the turn commits | The sending turn is aborted; the sender exits with `mailbox_full` (§2.4). Nothing is raised at `SEND` |
+| A turn's messages to **another shard** would exceed that shard's outbox limit at commit | The sending turn is aborted; the sender exits with `outbox_full` |
+| A message from another shard arrives and the receiver's mailbox is full | The message is dropped and counted. The sender, whose turn committed long ago, is not told |
+| An `'EXIT'` or `'DOWN'` message or a host reply arrives at a full mailbox | Delivered regardless. These are never refused |
+
+The check counts the messages the same turn sent earlier to the same receiver. An actor that sends to itself is subject to the same rule.
+
+### 3.6 Destinations that do not exist
+
+| `SEND(dest, …)` | Outcome |
+|---|---|
+| `dest` is an Atom registered in the sender's shard (as the sender sees it; §6) | The name is resolved to a Pid at the instruction; the message is addressed to that Pid |
+| `dest` is an Atom that is not registered | Raises `badarg` |
+| `dest` is a Pid that names no live actor when the message would arrive | Dropped silently |
+| `dest` is neither a Pid nor an Atom | Raises `badarg` |
+
+Names are per shard: an Atom never addresses an actor in another shard.
+
+---
+
+## 4. Exit, signals, links and monitors
+
+### 4.1 What happens when an actor exits
+
+An actor exits exactly once, with one reason term. At that moment, atomically:
+
+1. Its final turn commits or aborts (§2.5).
+2. The actor ceases to exist. Its mailbox is discarded, its receive timeout is cancelled, and its registered name, if any, is removed.
+3. Every actor linked to it is sent an **exit signal** carrying the reason (§4.2). The links are removed.
+4. Every monitor on it delivers one message `{'DOWN', Ref, Pid, Reason}` to the monitoring actor. The monitors are removed.
+5. Monitors it held on other actors are removed.
+
+Replies to its outstanding host calls are dropped when they arrive.
+
+Signals to actors in other shards travel over the shard channel and take effect when the other shard applies them. They are never lost, only delayed (specification §10.4).
+
+### 4.2 Receiving an exit signal over a link
+
+The signal comes from the exited actor `From` with reason `R`.
+
+| `R` | Receiver does not trap exits | Receiver traps exits |
+|---|---|---|
+| `normal` | Nothing happens | Receives `{'EXIT', From, normal}` |
+| Anything else, including `kill` | Exits with reason `R` | Receives `{'EXIT', From, R}` |
+
+Over a link, `kill` is an ordinary reason. Only `EXIT_SIGNAL` makes it untrappable (§4.3).
+
+### 4.3 `EXIT_SIGNAL(pid, reason)`
+
+Sends an exit signal from the calling actor `From` without `From` exiting. It is an effect: the signal is sent when the turn commits.
+
+| `reason` | Target does not trap exits | Target traps exits |
+|---|---|---|
+| `normal` | Nothing happens | Receives `{'EXIT', From, normal}` |
+| `kill` | Exits with reason `killed` | Exits with reason `killed` |
+| Anything else, `R` | Exits with reason `R` | Receives `{'EXIT', From, R}` |
+
+A target that does not exist: nothing happens. `pid` not a Pid: raises `badarg` at the instruction.
+
+The target may be the caller itself; the same table applies, with no special case.
+
+Because the target of `kill` exits with `killed`, not `kill`, actors linked to it see `killed` and the kill does not cascade as an untrappable signal.
+
+### 4.4 Links
+
+A link joins two actors symmetrically. There is at most one link between any pair.
+
+| Instruction | At commit |
+|---|---|
+| `LINK(pid)`, target alive | The link exists. If it already existed, nothing changes |
+| `LINK(pid)`, target does not exist | The caller is sent an exit signal from `pid` with reason `noproc`, handled by the table of §4.2 |
+| `LINK(pid)`, `pid` is the caller | Nothing |
+| `UNLINK(pid)` | The link is removed if it exists; otherwise nothing |
+
+`pid` not a Pid raises `badarg` at the instruction.
+
+### 4.5 Monitors
+
+A monitor is one-directional and identified by its Reference. An actor may hold several monitors on the same target.
+
+| Instruction | Result |
+|---|---|
+| `MONITOR(pid)` | Returns a new Reference at once. At commit: if the target is alive, the monitor exists; if not, the caller receives `{'DOWN', Ref, pid, noproc}` |
+| `DEMONITOR(ref)` | At commit: the monitor is removed if `ref` is a monitor held by the caller; otherwise nothing. A `'DOWN'` message already in the mailbox stays there |
+
+A monitor delivers exactly one `'DOWN'` message in its lifetime, or none if it is removed first.
+
+### 4.6 `trap_exit`
+
+Each actor has a boolean flag, `false` when it is created. `SET_TRAP_EXIT(bool)` changes it immediately; it is part of the continuation. The value used to handle a signal is the flag's value when the signal is applied.
+
+### 4.7 Signals and running or absent actors
+
+| The target is | A signal that terminates it | A signal that becomes a message |
+|---|---|---|
+| Waiting in a receive | It exits | Appended to the mailbox; it becomes runnable if the receive can take it |
+| In the middle of a turn | That turn is aborted; it exits | Appended to the mailbox |
+| Passive (durable, not in memory) | It exits, without running | Appended to its stored mailbox |
+
+**Shard restart.** When a shard's memory is lost:
+
+- A **durable** actor resumes from its last commit. A turn that was in progress never happened.
+- A **volatile** actor is lost. It is treated as having exited with reason `shard_restart`: every surviving actor linked to it (durable actors of the same shard, and actors in other shards) is sent that exit signal, and every surviving monitor on it delivers `{'DOWN', Ref, Pid, shard_restart}`.
+
+---
+
+## 5. Spawn
+
+### 5.1 Operands
+
+`SPAWN(module, function, args, opts)`, `SPAWN_LINK(…)` and `SPAWN_MONITOR(…)`:
+
+| Operand | Must be | Otherwise |
+|---|---|---|
+| `module`, `function` | Atoms | `badarg` |
+| `args` | A list of 0–255 terms | `badarg` |
+| `opts` | A Map containing only the keys below, with valid values | `badarg` |
+
+| `opts` key | Values | Default |
+|---|---|---|
+| `durable` | `true`, `false` | `false` |
+| `priority` | `normal`, `high` | `normal` |
+
+Granting capabilities to the child is defined with host calls in M8.
+
+The child is always created in the spawner's shard and bound to the spawner's release.
+
+### 5.2 At the instruction
+
+1. The operands are checked (§5.1).
+2. `module` is resolved through the spawner's release, and the function `function` with arity `length(args)` is looked up (§10). If the module is not in the release, cannot be loaded, or does not export that function, the instruction raises **`undef` in the spawner**.
+3. If the shard cannot admit another actor (specification §7.6), the instruction raises `system_limit`.
+4. A new Pid is allocated (§7); for `SPAWN_MONITOR` also a new Reference.
+5. The spawn effect is buffered. The instruction returns the Pid, or `{Pid, Ref}` for `SPAWN_MONITOR`.
+
+Resolving in the spawner means a child that could not start is never created, and the spawner can handle the failure with an ordinary handler.
+
+### 5.3 At commit
+
+The child is created with an empty mailbox, `trap_exit` false, turn number 0, and — for `SPAWN_LINK` — a link to the spawner, or — for `SPAWN_MONITOR` — the spawner's monitor on it. Creation and the link or monitor are one step: there is no moment at which the child exists unlinked.
+
+Effects the same turn buffered after the spawn (a `SEND` to the child, for example) are applied after it, so they find the child.
+
+If the turn aborts, the child never exists and its Pid names nothing, forever.
+
+### 5.4 The child's first turn
+
+The child's first turn (§2.1) runs the starting function with `args` as its arguments. Messages that arrived at or after its creation are in its mailbox.
+
+---
+
+## 6. Names
+
+Each shard has one registry mapping Atoms to Pids. A name maps to at most one actor, and an actor has at most one name. The atom `undefined` cannot be registered.
+
+An actor's **view** of the registry is the committed registry with its own current turn's buffered `REGISTER` and `UNREGISTER` effects applied. Other actors see only the committed registry.
+
+| Instruction | At the instruction, against the caller's view | At commit |
+|---|---|---|
+| `REGISTER(name, pid)` | Raises `badarg` if `name` is not an Atom or is `undefined`, if `pid` is not the Pid of a live actor in this shard (a child spawned earlier in this turn counts as live), if `name` is taken, or if `pid` already has a name | Re-checked against the committed registry. If it now fails, the turn is aborted and the caller exits with `name_conflict` |
+| `UNREGISTER(name)` | Raises `badarg` if `name` is not a registered Atom | The name is removed if it is still registered; otherwise nothing |
+| `WHEREIS(name)` | Returns the Pid, or the atom `undefined`. Raises `badarg` if `name` is not an Atom | — |
+
+Any actor may register or unregister any local actor. A name is removed when its actor exits (§4.1).
+
+---
+
+## 7. Serial numbers
+
+Contract 01 §1.3 requires that Reference, Pid and Capability serials never repeat within a shard, across restarts and evictions. This is how.
+
+- Each shard has three counters, one per type, starting at 1.
+- For each counter the shard stores a durable **reserved bound** `H`: every serial below `H` may have been issued.
+- Serials are issued only from a **block** `[H₀, H₀ + B)` whose bound `H = H₀ + B` is already durable. `B` is an implementation constant (suggested 4,096).
+- When a block runs low, the shard reserves the next one by writing the new bound. An actor that needs a serial when no reserved serial is left is suspended, without ending its turn, until the reservation is durable.
+- On activation after any loss of memory, each counter restarts at the stored `H`. The unissued remainder of the previous block is skipped.
+- A serial used in a turn that aborts is not issued again.
+
+At most `B` serials per counter are wasted per restart; the 64-bit space makes that irrelevant. Serial 0 is never issued.
+
+The reservation must be durable *before* issue, not merely before the using turn commits, because a volatile actor's messages can leave the shard without any durable write of their own.
+
+---
+
+## 8. Rejected input
+
+Contract 02 §6.3 leaves to the caller what to do when a decoder rejects something.
+
+### 8.1 A message from another shard
+
+If the receiving shard's decoder rejects a channel message, with any error of contract 02 §8 (including `atom_limit`), that message is dropped, counted and logged. The channel's sequence number still advances, so one bad message cannot block the channel. The sender is not told.
+
+### 8.2 A request from outside
+
+The gateway answers the caller with an error. No actor observes anything.
+
+### 8.3 Stored state
+
+If a durable actor's continuation, or a message in its stored mailbox, cannot be decoded when the actor is loaded, the actor does not run. It exits with reason `state_corrupt`; links and monitors are notified as for any exit (§4.1). Its stored rows are kept for diagnosis. The shard and its other actors are unaffected.
+
+If the continuation decodes but its module cannot be loaded, the actor exits with reason `undef`.
+
+Corruption of the shard's own metadata is a shard-level failure, outside this contract (M5).
+
+---
+
+## 9. Host calls
+
+The host ABI — which functions exist, their arguments, and how capabilities authorise them — is defined in M8. This section fixes only how host calls fit into turns.
+
+| Kind | `HOST_CALL` returns | When the host acts |
+|---|---|---|
+| **Immediate** | The result, in the same turn | During the instruction. It must not act on anything outside the shard |
+| **Asynchronous** | A new Reference | After the turn commits |
+
+An asynchronous call does **not** end the turn (this refines specification §6.4). The request is an effect. It is identified by the **idempotency key** (the actor's Pid, the turn number, the call's index among the turn's asynchronous calls, counted from 0), which the host passes to the outside service so that a request re-issued after a restart is recognised.
+
+For every committed asynchronous request, exactly one message arrives in the caller's mailbox, if the caller still exists:
+
+```
+{host_reply, Ref, Result}
+```
+
+where `Result` is `{ok, Value}` or `{error, Reason}`. The Reference is at index 1, so the reply is taken with `RECEIVE_REF`. A result that cannot be delivered as a term within `max_message_bytes` is replaced by `{error, too_large}`.
+
+The outside action may be attempted more than once (after an eviction); the reply is delivered once.
+
+An immediate call's result is not recorded. A turn that is lost before commit runs again and may see a different value (a later clock reading, for example); this is unobservable because nothing from the lost turn escaped.
+
+---
+
+## 10. Resolving modules
+
+Three instructions may need a module that the shard has not loaded: `CALL_EXT` / `TAIL_CALL_EXT` (by name, through the actor's release), `SPAWN*` (likewise), and `CALL_CLOSURE` / `TAIL_CALL_CLOSURE` (by the hash stored in the closure).
+
+| Situation | Outcome |
+|---|---|
+| The module is loaded | The instruction proceeds |
+| The module is known but not loaded | The actor is suspended **without ending its turn** while the shard loads and validates it (contract 03 §5), then the instruction proceeds or raises as below |
+| The name is not in the actor's release; or the module cannot be fetched, fails validation or fails a load check | Raises `undef` |
+| The module is loaded but has no exported function of that name and arity (`CALL_EXT`, `SPAWN*`) | Raises `undef` |
+| A closure's function index is not less than its module's function count, or it has more captured terms than the function has parameters | Raises `badfun` |
+| A closure is called with a number of arguments that, added to its captured terms, differs from the function's arity | Raises `badarity` |
+
+External calls made by a closure's code are resolved through the release of the actor that is running it.
+
+---
+
+## 11. Differences from Erlang
+
+| Erlang | RAVM |
+|---|---|
+| A send is delivered immediately | Delivered when the sender's turn commits |
+| A process can receive many messages without any commit point | Every receive ends a turn and commits |
+| A crash leaves the messages already sent | An uncaught `error` or `throw` discards the turn's effects; only the exit is seen |
+| Error exit reason is `{Reason, Stacktrace}` | `Reason` alone; no stack traces in v1 |
+| Unbounded mailbox | Bounded; overflow fails the local sender's turn, or drops a remote message |
+| Selective receive on any pattern | `RECEIVE_REF` only |
+| `spawn` of a missing function: the child dies with `undef` | The spawner gets `undef`; no child is created |
+| `demonitor(Ref, [flush])` | No flush option |
+| `exit(self(), normal)` has a special case | No special case |
+| `nodedown`, `noconnection` | Do not exist; a lost volatile actor exits with `shard_restart` |
+| Names and processes can be registered across nodes (`global`) | Names are per shard |
+| Port and NIF calls act immediately | Asynchronous host calls act after commit and reply by message |
