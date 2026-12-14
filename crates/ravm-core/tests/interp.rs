@@ -794,56 +794,91 @@ fn memory_is_limited_for_frames_and_for_terms() {
 
 #[test]
 fn a_caller_keeps_its_stack_space_while_a_callee_runs() {
-    // The caller has room for ten operands; the callee returns a term that
-    // takes two words of the arena. Those two words must not come out of
-    // what the caller still needs.
-    let vm = vm(&["module m abi 1
+    // The caller has room for ten operands and uses it after the call; the
+    // callee returns a term that takes two words of the arena. Those two
+    // words must not come out of what the caller still needs.
+    let dups = "    DUP\n".repeat(9);
+    let pops = "    POP\n".repeat(9);
+    let source = format!(
+        "module m abi 1
 func caller/0 export locals 0 stack 10
     CALL boxed/0
-    DUP
-    DUP
-    DUP
-    DUP
-    DUP
-    DUP
-    DUP
-    DUP
-    DUP
-    MAKE_TUPLE 10
-    SIZE
-    RETURN
+{dups}{pops}    RETURN
 end
 func boxed/0 locals 0 stack 1
     INT 9223372036854775807
     RETURN
-end"]);
+end"
+    );
+    let vm = vm(&[&source]);
     let module = vm
         .release
         .by_name(vm.atoms.lookup("m").expect("atom"))
         .expect("module m");
-    let mut fitted = None;
-    for limit in 0..60 {
+    let caller = vm
+        .release
+        .module(module)
+        .and_then(|m| m.function(vm.atoms.lookup("caller")?, 0))
+        .expect("caller/0");
+    let run = |limit: usize| {
         let mut process = Process::new(SHARD, limit);
-        if process.start(&vm.release, module, 0, &[]).is_err() {
-            continue;
+        if process.start(&vm.release, module, caller, &[]).is_err() {
+            return Outcome::HeapLimit;
         }
-        let outcome = loop {
+        loop {
             let outcome = process.run(&vm.release, &vm.atoms, &mut Budget::new(1));
             let held = process.arena().used() + process.stack_words() + 4 * process.depth();
             assert!(held <= limit, "{held} words held under a limit of {limit}");
             if outcome != Outcome::Paused {
-                break outcome;
+                return outcome;
             }
-        };
-        match outcome {
-            Outcome::HeapLimit => {
-                assert_eq!(fitted, None, "limit {limit} is above one that fitted")
-            }
-            Outcome::Returned(_) => fitted = fitted.or(Some(limit)),
-            other => panic!("{other:?}"),
         }
+    };
+    // Caller: 10 words and a frame of 4. Callee: 1 word and a frame of 4.
+    // The result: 2 words. 21 in all, and not one less.
+    for limit in 0..21 {
+        assert_eq!(run(limit), Outcome::HeapLimit, "limit {limit}");
     }
-    assert!(fitted.is_some());
+    for limit in 21..30 {
+        assert!(matches!(run(limit), Outcome::Returned(_)), "limit {limit}");
+    }
+}
+
+#[test]
+fn a_call_pays_for_the_frame_it_makes() {
+    let vm = vm(&["module m abi 1
+func small/0 export locals 0 stack 1
+    CALL none/0
+    RETURN
+end
+func large/0 export locals 0 stack 1
+    CALL many/0
+    RETURN
+end
+func large_tail/0 export locals 0 stack 1
+    TAIL_CALL many/0
+end
+func none/0 locals 0 stack 1
+    NIL
+    RETURN
+end
+func many/0 locals 3200 stack 1
+    NIL
+    RETURN
+end"]);
+    let spent = |function: &str| {
+        let (mut process, atoms) = vm.start("m", function, &[], ROOM);
+        let mut budget = Budget::new(1_000_000);
+        let outcome = process.run(&vm.release, &atoms, &mut budget);
+        assert_eq!(outcome, Outcome::Returned(Word::NIL));
+        1_000_000 - budget.left()
+    };
+    // CALL, NIL, RETURN, RETURN; and one reduction for every 16 words of
+    // the frame of 3201.
+    assert_eq!(spent("small"), 4);
+    assert_eq!(spent("large"), 4 + 200);
+    // A tail call is class S: a fixed charge.
+    assert_eq!(spent("large_tail"), 3);
 }
 
 #[test]

@@ -297,6 +297,19 @@ impl Process {
                 return self.finish(Outcome::Fault("no instruction at the current position"));
             };
             let next = self.exec(release, atoms, budget, module, op);
+            // A call is class A: it also pays for the frame it made.
+            if next.is_ok()
+                && matches!(
+                    op.opcode,
+                    Opcode::Call | Opcode::CallExt | Opcode::CallClosure
+                )
+            {
+                let words = self
+                    .frames
+                    .last()
+                    .map_or(0, |frame| frame.extent - self.under(true));
+                budget.charge(u64::try_from(words / WORDS_PER_REDUCTION).unwrap_or(u64::MAX));
+            }
             match next {
                 Ok(Next::Advance) => {
                     if let Some(frame) = self.frames.last_mut() {
