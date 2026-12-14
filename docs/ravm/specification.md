@@ -327,7 +327,7 @@ Why the second form is required: a synchronous call is "send a request tagged wi
 
 ### 6.4 Turns
 
-**A turn is the execution of one actor from the moment it takes a message until it next reaches a receive instruction (or exits).** Every receive ends the turn, even when a message is already waiting, so a turn consumes at most one message. A turn may span several scheduler slices. The exact rules, and the outcome of every turn, are fixed in `contracts/05-execution.md`.
+**A turn is the execution of one actor from one of three starts — its first scheduling after it was spawned, a receive taking a message, or a receive timing out — until it next reaches a receive instruction (or exits).** Every receive ends the turn, even when a message is already waiting, so a turn consumes at most one message. A turn may span several scheduler slices. The exact rules, and the outcome of every turn, are fixed in `contracts/05-execution.md`.
 
 During a turn, effects are **buffered, not performed**:
 
@@ -549,7 +549,7 @@ A Durable Object runs only when an event arrives. The shard needs something to k
 
 ### 9.6 Timers
 
-Receive timeouts and timer effects are entries in an in-memory wheel, mirrored in the `timers` table for durable actors. The single alarm always points at the earliest durable entry. Timer resolution is whatever alarms deliver — **Verify**; expect milliseconds, not microseconds. Volatile timers die with the shard.
+Receive timeouts (the only timers in v1; there is no separate timer effect) are entries in an in-memory wheel, mirrored in the `timers` table for durable actors. The single alarm always points at the earliest durable entry. Timer resolution is whatever alarms deliver — **Verify**; expect milliseconds, not microseconds. Volatile timers die with the shard.
 
 ### 9.7 Determinism
 

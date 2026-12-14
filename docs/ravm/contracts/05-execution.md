@@ -89,7 +89,7 @@ These do not raise an exception. No handler runs; the actor's current turn is ab
 | A commit-time check fails (§2.4) | `mailbox_full`, `outbox_full` or `name_conflict` |
 | An exit signal that terminates the actor (§4.2, §4.3) | The signal's reason, or `killed` |
 | The actor's stored state cannot be decoded (§8.3) | `state_corrupt` |
-| The actor was volatile and its shard restarted (§4.7) | `shard_restart` |
+| The actor was volatile and its shard restarted (§4.9) | `shard_restart` |
 
 Note that `system_limit` appears in two ways: raised by an instruction (catchable, class `error`), and as a commit-time exit (not catchable).
 
@@ -144,8 +144,8 @@ In v1 the only timers are receive timeouts (§3.4). There is no separate timer e
 
 At commit, as one atomic step with respect to everything else in the shard:
 
-1. The commit-time checks of §2.4 are made. If one fails, the turn is aborted instead (§2.6) and the actor exits.
-2. The message the turn consumed, if any, is removed from the mailbox.
+1. The message the turn consumed, if any, is removed from the mailbox.
+2. The commit-time checks of §2.4 are made. If one fails, the turn is aborted instead (§2.6), step 1 is undone with it, and the actor exits.
 3. The actor's continuation and turn number are recorded; for a durable actor, durably.
 4. The effects are applied **in the order they were buffered**.
 5. Only after a durable actor's commit is durable are its cross-shard messages transmitted and its host calls started (specification §8.3).
@@ -154,11 +154,11 @@ A volatile actor's turn commits in exactly the same way, in memory only.
 
 Several turns may share one storage transaction. The result must be the same as if they had committed one after another in the order the shard completed them.
 
-If the storage write itself fails, no part of the commit happened; the shard treats it as it treats an eviction (§4.7). That procedure belongs to M5.
+If the storage write itself fails, no part of the commit happened; the shard treats it as it treats an eviction (§4.9). That procedure belongs to M5.
 
 ### 2.4 Commit-time checks
 
-Checked in this order; the first failure decides the exit reason.
+Checked in this order; the first failure decides the exit reason. Each effect is checked against the shard's state **as it will be when that effect is applied**: the committed state, with the consumed message removed (§2.3 step 1) and with the earlier effects of the same turn applied. So a turn that consumed a message from its own full mailbox may send itself one, and a turn may unregister a name and register it again.
 
 | # | Check | Exit reason |
 |---|---|---|
@@ -188,7 +188,7 @@ If the commit-time checks fail on a final turn that would have committed, it abo
 
 Aborting a turn discards its effect buffer and everything it allocated. Nothing it did is observable, with two exceptions that are harmless by construction: serial numbers it used are not issued again (§7), and reductions it consumed are spent.
 
-An aborted turn is always the actor's last: the actor then exits (§4.1). A turn is never aborted and retried within one shard lifetime. After an eviction, a durable actor resumes from its last commit, so the turn that was in progress simply never happened and its message is still in the mailbox (§4.7).
+An aborted turn is always the actor's last: the actor then exits (§4.1). A turn is never aborted and retried within one shard lifetime. After an eviction, a durable actor resumes from its last commit, so the turn that was in progress simply never happened and its message is still in the mailbox (§4.9).
 
 ### 2.7 The turn ceiling
 
@@ -245,7 +245,7 @@ What happens at a limit (decision D10, made precise):
 
 | Situation | Outcome |
 |---|---|
-| A turn's `SEND` to an actor **in the same shard** would exceed that actor's limits when the turn commits | The sending turn is aborted; the sender exits with `mailbox_full` (§2.4). Nothing is raised at `SEND` |
+| A turn's `SEND` to an actor **in the same shard** would exceed that actor's limits when the effect is applied (§2.4) | The sending turn is aborted; the sender exits with `mailbox_full` (§2.4). Nothing is raised at `SEND` |
 | A turn's messages to **another shard** would exceed that shard's outbox limit at commit | The sending turn is aborted; the sender exits with `outbox_full` |
 | A message from another shard arrives and the receiver's mailbox is full | The message is dropped and counted. The sender, whose turn committed long ago, is not told |
 | An `'EXIT'` or `'DOWN'` message or a host reply arrives at a full mailbox | Delivered regardless. These are never refused |
@@ -281,6 +281,16 @@ Replies to its outstanding host calls are dropped when they arrive.
 
 Signals to actors in other shards travel over the shard channel and take effect when the other shard applies them. They are never lost, only delayed (specification §10.4).
 
+**The reason as observers see it.** An exit reason is any term, but what a link or monitor carries must be deliverable. Each observer gets the reason itself, unless:
+
+| Case | The observer gets |
+|---|---|
+| The reason's encoded size exceeds `max_message_bytes` | The atom `too_large` |
+| The observer is in another shard and the reason cannot be sent there (it contains a Capability; contract 02 §5.1) | The atom `invalid_reason` |
+| The observer is in another shard and its decoder rejects the reason (§8.1) | The atom `invalid_reason` |
+
+The substitution applies to the reason only. The signal or `'DOWN'` message itself is always delivered, and whether it terminates the receiver is decided on the substituted reason.
+
 ### 4.2 Receiving an exit signal over a link
 
 The signal comes from the exited actor `From` with reason `R`.
@@ -304,7 +314,7 @@ Sends an exit signal from the calling actor `From` without `From` exiting. It is
 
 A target that does not exist: nothing happens. `pid` not a Pid: raises `badarg` at the instruction.
 
-The target may be the caller itself; the same table applies, with no special case.
+The target may be the caller itself; the same table applies, with no special case. When it takes effect is fixed in §4.8.
 
 Because the target of `kill` exits with `killed`, not `kill`, actors linked to it see `killed` and the kill does not cascade as an untrappable signal.
 
@@ -344,7 +354,15 @@ Each actor has a boolean flag, `false` when it is created. `SET_TRAP_EXIT(bool)`
 | In the middle of a turn | That turn is aborted; it exits | Appended to the mailbox |
 | Passive (durable, not in memory) | It exits, without running | Appended to its stored mailbox |
 
-**Shard restart.** When a shard's memory is lost:
+### 4.8 Signals an actor's own commit sends to itself
+
+A commit can produce a signal for the committing actor: `EXIT_SIGNAL` aimed at itself, or `LINK` to a Pid that names nothing (§4.4). Such a signal is handled **after the commit is complete**, as if the actor were waiting in its receive (first row of §4.7). The turn that sent it has committed and all its effects stand; if the signal terminates the actor, the actor then exits with an empty final turn. A turn is never aborted by its own effects.
+
+If the committing turn was the actor's final turn, the actor no longer exists when the signal is handled, and nothing happens.
+
+### 4.9 Shard restart
+
+When a shard's memory is lost:
 
 - A **durable** actor resumes from its last commit. A turn that was in progress never happened.
 - A **volatile** actor is lost. It is treated as having exited with reason `shard_restart`: every surviving actor linked to it (durable actors of the same shard, and actors in other shards) is sent that exit signal, and every surviving monitor on it delivers `{'DOWN', Ref, Pid, shard_restart}`.
@@ -404,7 +422,7 @@ An actor's **view** of the registry is the committed registry with its own curre
 
 | Instruction | At the instruction, against the caller's view | At commit |
 |---|---|---|
-| `REGISTER(name, pid)` | Raises `badarg` if `name` is not an Atom or is `undefined`, if `pid` is not the Pid of a live actor in this shard (a child spawned earlier in this turn counts as live), if `name` is taken, or if `pid` already has a name | Re-checked against the committed registry. If it now fails, the turn is aborted and the caller exits with `name_conflict` |
+| `REGISTER(name, pid)` | Raises `badarg` if `name` is not an Atom or is `undefined`, if `pid` is not the Pid of a live actor in this shard (a child spawned earlier in this turn counts as live), if `name` is taken, or if `pid` already has a name | Re-checked against the committed registry with the turn's earlier effects applied (§2.4). It can fail only because another actor's commit, since the instruction ran, took the name, named `pid`, or ended `pid`. Then the turn is aborted and the caller exits with `name_conflict` |
 | `UNREGISTER(name)` | Raises `badarg` if `name` is not a registered Atom | The name is removed if it is still registered; otherwise nothing |
 | `WHEREIS(name)` | Returns the Pid, or the atom `undefined`. Raises `badarg` if `name` is not an Atom | — |
 
@@ -435,7 +453,9 @@ Contract 02 §6.3 leaves to the caller what to do when a decoder rejects somethi
 
 ### 8.1 A message from another shard
 
-If the receiving shard's decoder rejects a channel message, with any error of contract 02 §8 (including `atom_limit`), that message is dropped, counted and logged. The channel's sequence number still advances, so one bad message cannot block the channel. The sender is not told.
+If the receiving shard's decoder rejects an **ordinary message** from the channel, with any error of contract 02 §8 (including `atom_limit`), that message is dropped, counted and logged. The channel's sequence number still advances, so one bad message cannot block the channel. The sender is not told.
+
+**Exit signals and `'DOWN'` notifications are not dropped.** The channel carries them as records of their own, whose fixed fields (kind, source Pid, target Pid, monitor Reference) are separate from the reason term (the channel format is M7; this is a requirement on it). If the reason is rejected by the decoder, the signal is delivered with the reason replaced by `invalid_reason` (§4.1). A record whose fixed fields are malformed is a channel-level fault, handled as corruption of the channel, not as a bad message.
 
 ### 8.2 A request from outside
 
@@ -503,7 +523,7 @@ Contract 01 §1.2 pre-registers some atoms in every shard and refers here for th
 | Classes | `error`, `exit`, `throw` |
 | Raised reasons | `badarg`, `badarith`, `badfun`, `badarity`, `badmatch`, `undef`, `system_limit` |
 | Exit reasons | `normal`, `kill`, `killed`, `noproc`, `nocatch`, `heap_limit`, `turn_limit`, `mailbox_full`, `outbox_full`, `name_conflict`, `state_corrupt`, `shard_restart` |
-| Message tags | `EXIT`, `DOWN`, `host_reply`, `too_large` |
+| Message tags | `EXIT`, `DOWN`, `host_reply`, `too_large`, `invalid_reason` |
 | Spawn options | `durable`, `priority`, `high` |
 
 They count against `max_atoms` like any other atom. The host ABI (M8) adds the names of its functions.
