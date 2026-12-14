@@ -216,7 +216,7 @@ One versioned encoding used for cross-shard messages, persisted state and module
 - Atoms are encoded as strings. PIDs are encoded in full (§10.1).
 - Closures are encoded as module hash, function index and captured terms. A closure whose module is not loadable at the destination is rejected.
 - Capabilities are encoded only for destinations that are allowed to hold them (§13).
-- Decoding is a security boundary: size limits, depth limits, and resumable so that a large decode is charged in reductions.
+- Decoding is a security boundary: size limits, an explicit work stack instead of native recursion, and resumable so that a large decode is charged in reductions. There is no separate nesting-depth limit: any term that can exist in memory can be encoded and decoded (`contracts/01-terms.md` §5).
 
 ### 5.5 Instruction groups
 
