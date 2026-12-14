@@ -12,7 +12,7 @@ agentexes is one repository holding several components. Each component has its o
 
 | Component | Folder | Documents | Status |
 |---|---|---|---|
-| RAVM — the actor virtual machine | [ravm/](ravm/) | [specification.md](ravm/specification.md), [contracts/](ravm/contracts/README.md) | Milestone RAVM M0 in progress |
+| RAVM — the actor virtual machine | [ravm/](ravm/) | [specification.md](ravm/specification.md), [contracts/](ravm/contracts/README.md), [rasm.md](ravm/rasm.md) | Milestone RAVM M1 in progress |
 | Durable workflow engine | — | — | Planned; starts after RAVM M8 |
 | Agent harness | — | — | Planned; follows the workflow engine |
 

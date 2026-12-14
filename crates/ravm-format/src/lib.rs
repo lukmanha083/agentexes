@@ -9,6 +9,7 @@
 //! - [`instr`]: the instruction table and the encoding of one instruction
 //!   (contract 04 §1–§2).
 //! - [`validate`]: code validation (contract 04 §3).
+//! - [`rasm`]: the assembler and disassembler for the text form of a module.
 //! - [`wire`]: the byte-level primitives both formats share.
 //!
 //! The contracts are in `docs/ravm/contracts/`.
@@ -19,6 +20,7 @@ extern crate alloc;
 
 pub mod instr;
 pub mod module;
+pub mod rasm;
 pub mod rtf;
 pub mod term;
 pub mod validate;

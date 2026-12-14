@@ -9,10 +9,12 @@ use ravm_format::term::{Atom, Term};
 const LIMIT: usize = 1 << 20;
 
 fn atom_names() -> impl Strategy<Value = Vec<Atom>> {
-    proptest::collection::btree_set("[a-d]{1,3}", 1..6).prop_map(|names| {
-        // A BTreeSet of strings iterates in byte order, as the table needs.
-        names.iter().filter_map(|name| Atom::new(name)).collect()
-    })
+    proptest::collection::btree_set("[a-d][a-dA.@_]{0,2}|[A '\\\\\n\u{7}é]{1,2}", 1..6).prop_map(
+        |names| {
+            // A BTreeSet of strings iterates in byte order, as the table needs.
+            names.iter().filter_map(|name| Atom::new(name)).collect()
+        },
+    )
 }
 
 fn constant() -> impl Strategy<Value = Term> {
@@ -154,6 +156,16 @@ proptest! {
             let again = Module::from_parts(module.parts(), LIMIT).expect("accepted parts");
             prop_assert_eq!(again.as_bytes(), &bytes[..]);
         }
+    }
+
+    /// The text form loses nothing: assembling a module's disassembly
+    /// gives the same bytes.
+    #[test]
+    fn disassembly_round_trips(parts in parts()) {
+        let module = Module::from_parts(&parts, LIMIT).expect("generated parts are valid");
+        let text = ravm_format::rasm::disassemble(&module);
+        let again = ravm_format::rasm::assemble(&text, LIMIT);
+        prop_assert_eq!(again.as_ref().map(Module::as_bytes), Ok(module.as_bytes()), "{}", text);
     }
 
     #[test]
