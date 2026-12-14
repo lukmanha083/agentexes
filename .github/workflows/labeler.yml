@@ -1,11 +1,13 @@
 name: Label pull requests
 
-# pull_request_target is required so the token can add labels to pull
-# requests from Dependabot and from forks. This is safe here because the
-# job never checks out or runs code from the pull request: the labeler
-# reads only the list of changed paths and the config on the base branch.
+# Runs on pull_request, not pull_request_target: on this repository a
+# pull_request_target run of this workflow fails at startup, and
+# pull_request needs no elevated trigger. The cost is that pull requests
+# from Dependabot and from forks get a read-only token, so the job skips
+# them. Dependabot labels its own pull requests (.github/dependabot.yml);
+# a fork's pull request is labelled with the manual run below.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened]
   # Manual run for one pull request, to re-label it or to test a change to
   # this workflow from a branch: gh workflow run labeler.yml -f pr=<number>
@@ -21,6 +23,10 @@ permissions: {}
 jobs:
   label:
     name: Apply labels
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]')
     runs-on: ubuntu-latest
     permissions:
       contents: read

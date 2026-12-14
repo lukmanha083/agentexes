@@ -183,7 +183,7 @@ Machine setup: CodeRabbit CLI 0.9.9 in `~/.local/bin` (`coderabbit update` needs
 
 ### 9.1 Labels
 
-Every pull request carries a component label and a type label. They are applied automatically by `.github/workflows/labeler.yml` from `.github/labeler.yml`.
+Every pull request carries a component label and a type label. They are applied automatically by `.github/workflows/labeler.yml` from `.github/labeler.yml`. Dependabot pull requests are labelled by Dependabot itself (`.github/dependabot.yml`), and a pull request from a fork is labelled by running the workflow by hand: `gh workflow run labeler.yml -f pr=<number>`.
 
 | Kind | Label | Applied when |
 |---|---|---|
