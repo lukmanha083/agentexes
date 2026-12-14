@@ -7,6 +7,14 @@ name: Label pull requests
 on:
   pull_request_target:
     types: [opened, synchronize, reopened]
+  # Manual run for one pull request, to re-label it or to test a change to
+  # this workflow from a branch: gh workflow run labeler.yml -f pr=<number>
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number to label
+        required: true
+        type: number
 
 permissions: {}
 
@@ -23,3 +31,4 @@ jobs:
           # Remove a label from this config when its rule stops matching,
           # for example after a pushed commit drops the docs change.
           sync-labels: true
+          pr-number: ${{ inputs.pr || github.event.pull_request.number }}
