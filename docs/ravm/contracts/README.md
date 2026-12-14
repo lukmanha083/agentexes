@@ -4,8 +4,8 @@ These documents fix the exact behaviour that code in M1 and later must implement
 
 | # | Document | Fixes | Status |
 |---|---|---|---|
-| 01 | [Terms](01-terms.md) | Term types, equality, total order, limits, in-memory layout | In review |
-| 02 | RTF — canonical term format | Byte encoding of terms for messages, storage and constants; size limits (no depth limit) | Not started |
+| 01 | [Terms](01-terms.md) | Term types, equality, total order, limits, in-memory layout | Merged |
+| 02 | [RTF — canonical term format](02-rtf.md) | Byte encoding of terms, uniqueness rules, decoder requirements, input contexts, size limits | In review |
 | 03 | Module format | Sections, tables, module identity hash, validation rules | Not started |
 | 04 | Instructions | Opcode numbers, operand encodings, stack effects, errors, reduction class | Not started |
 | 05 | Execution | Error classes and handlers, turns and effects, exit signals, links and monitors | Not started |

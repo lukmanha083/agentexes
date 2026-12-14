@@ -1,6 +1,6 @@
 # Contract 01 — Terms
 
-**Status:** In review
+**Status:** Merged
 **Milestone:** M0
 **Refines:** `specification.md` §5.2, §5.3, §10.1
 
@@ -64,7 +64,7 @@ Therefore: a Reference is unique for all time within its namespace; a Pid is nev
 
 This refines specification §10.1: a Pid carries **no incarnation number**. Because serials never repeat, a Pid from before a shard restart either still names the same durable actor or names nothing.
 
-These terms are **unforgeable**: no instruction or built-in constructs one from integers or bytes. A Reference comes from `MAKE_REF`; a Pid from `SELF`, a spawn, or a received term; a Capability from a grant. Decoding one from a message is allowed only on the shard-to-shard channel and from the shard's own storage, never from an external request (contract 02).
+These terms are **unforgeable**: no instruction or built-in constructs one from integers or bytes. A Reference comes from `MAKE_REF`; a Pid from `SELF`, a spawn, or a received term; a Capability from a grant. Decoding one is allowed only from the shard's own storage and, for References and Pids, from the shard-to-shard channel; never from an external request (contract 02 §5).
 
 Whether a Pid or Capability *currently names something* is not part of the term. Two Pids with the same shard and serial are equal whether or not the actor is alive.
 

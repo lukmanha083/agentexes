@@ -210,12 +210,12 @@ Rule 2 is the property that §7 and §8 depend on.
 
 ### 5.4 RTF — canonical term format
 
-One versioned encoding used for cross-shard messages, persisted state and module constants.
+One versioned encoding used for cross-shard messages, persisted state, external requests and module constants. The bytes, the decoder rules and the size limits are fixed in `contracts/02-rtf.md`. In summary:
 
 - Canonical: one term has exactly one encoding (map keys in term order, shortest integer form). This allows content hashing and deterministic tests.
 - Atoms are encoded as strings. PIDs are encoded in full (§10.1).
-- Closures are encoded as module hash, function index and captured terms. A closure whose module is not loadable at the destination is rejected.
-- Capabilities are encoded only for destinations that are allowed to hold them (§13).
+- Closures are encoded as module hash, function index and captured terms. The module is resolved when the closure is called, not when it is decoded.
+- Each input has a context (storage, shard channel, external, module constant) that fixes which term types it may contain. Nothing from outside the cluster can contain a PID, reference, capability or closure. Capabilities do not cross shards in v1; delegation is decided with host calls in M8.
 - Decoding is a security boundary: size limits, an explicit work stack instead of native recursion, and resumable so that a large decode is charged in reductions. There is no separate nesting-depth limit.
 - Shared subterms are not preserved: the encoding is a tree, so a term can be far larger encoded than in memory. A term whose encoding would exceed the applicable size limit is not encodable; the send raises `system_limit`, or the durable actor's turn is aborted and it exits (`contracts/01-terms.md` §5).
 
@@ -658,7 +658,7 @@ All three run the same conformance suite.
 | Hostile message | RTF decode limits; decode is charged |
 | Escaping to the platform | Host calls only, each capability-checked |
 | Cross-tenant access | One tenant per shard namespace; tenants never share a shard (D11) |
-| Atom table exhaustion | No atom creation from decoded data; unknown atoms in incoming messages are limited per shard |
+| Atom table exhaustion | Bytecode cannot create atoms from data; external input may only use atoms the shard already knows; the table has a fixed capacity (`contracts/02-rtf.md` §5, §6) |
 
 Running mutually untrusted tenants in one isolate is not a v0.x goal. Wasm and the validator protect the host; they are one layer, and a multi-tenant product needs the namespace separation as well.
 
