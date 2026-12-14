@@ -18,6 +18,7 @@ agentexes is a monorepo; `docs/README.md` maps its components. The only active c
 | `cargo lint` | Clippy, warnings are errors |
 | `cargo test --workspace` | Native tests |
 | `cargo wasm-check` / `cargo wasm-test` | Core crates on Wasm (needs `wasmtime`) |
+| `cargo +nightly fuzz run <target>` (in `fuzz/`) | One fuzz target (needs `cargo-fuzz`); see `docs/engineering_setup.md` §6.2 |
 
 ## Workflow
 

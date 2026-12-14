@@ -8,6 +8,14 @@ updates:
     groups:
       rust:
         patterns: ["*"]
+  - package-ecosystem: cargo
+    directory: /fuzz
+    schedule:
+      interval: weekly
+    labels: [deps, repo]
+    groups:
+      fuzz:
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
