@@ -362,3 +362,21 @@ fn results_that_do_not_fit_end_with_heap_limit() {
         Res::HeapLimit
     );
 }
+
+#[test]
+fn make_map_of_more_pairs_than_one_numbering_step() {
+    // 600 pairs pushed by the code itself, keys descending, every key
+    // three times: more than the 256 pairs numbered for one reduction.
+    let mut source = String::from("module m abi 1\nfunc make/0 export locals 0 stack 1200\n");
+    let mut expected = BTreeMap::new();
+    for n in (0..600).rev() {
+        source.push_str(&format!("    INT {}\n    INT {n}\n", n / 3));
+        expected.insert(int(n / 3), int(n));
+    }
+    source.push_str("    MAKE_MAP 600\n    RETURN\nend\n");
+    let vm = common::vm::vm(&[&source]);
+    // The pair pushed last for each key has the smallest value.
+    assert_eq!(expected.get(&int(5)), Some(&int(15)));
+    assert_eq!(expected.len(), 200);
+    assert_eq!(vm.call("m", "make", &[]), value(map(&expected)));
+}
