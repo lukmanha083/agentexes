@@ -5,6 +5,9 @@
 //! - [`word`]: the 64-bit word a term is held in (contract 01 §6.1).
 //! - [`atoms`]: a shard's atom table and the pre-registered atoms.
 //! - [`arena`]: an actor's memory, and building and reading terms in it.
+//! - [`budget`]: reductions, the unit work is counted in.
+//! - [`ops`]: equality, order and copying of terms, each able to stop and
+//!   continue.
 //!
 //! See `docs/ravm/specification.md`, sections 5 to 9, and the contracts in
 //! `docs/ravm/contracts/`.
@@ -15,4 +18,6 @@ extern crate alloc;
 
 pub mod arena;
 pub mod atoms;
+pub mod budget;
+pub mod ops;
 pub mod word;

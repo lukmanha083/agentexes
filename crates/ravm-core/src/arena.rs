@@ -76,6 +76,12 @@ impl<'a> BinaryView<'a> {
         Some(word.bits().to_le_bytes()[index % 8])
     }
 
+    /// The bytes as whole words, eight to a word with the first byte
+    /// lowest. Bytes of the last word past the length are zero.
+    pub(crate) fn words(self) -> &'a [Word] {
+        self.words
+    }
+
     /// The bytes in order.
     pub fn iter(self) -> impl Iterator<Item = u8> + 'a {
         self.words
@@ -388,6 +394,17 @@ impl Arena {
                 padded[..chunk.len()].copy_from_slice(chunk);
                 Word::raw(u64::from_le_bytes(padded))
             }));
+        })
+    }
+
+    /// A binary with the bytes of `source`, which may be in another arena.
+    pub(crate) fn binary_copy(&mut self, source: BinaryView<'_>) -> Result<Word, BuildError> {
+        let length = u64::try_from(source.len).map_err(|_| BuildError::SystemLimit)?;
+        if length > MAX_LENGTH {
+            return Err(BuildError::SystemLimit);
+        }
+        self.boxed(Kind::Binary, length, |words| {
+            words.extend_from_slice(source.words)
         })
     }
 
