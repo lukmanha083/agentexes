@@ -216,7 +216,8 @@ One versioned encoding used for cross-shard messages, persisted state, external 
 - Atoms are encoded as strings. PIDs are encoded in full (§10.1).
 - Closures are encoded as module hash, function index and captured terms. The module is resolved when the closure is called, not when it is decoded.
 - Each input has a context (storage, shard channel, external, module constant) that fixes which term types it may contain. Nothing from outside the cluster can contain a PID, reference, capability or closure. Capabilities do not cross shards in v1; delegation is decided with host calls in M8.
-- Decoding is a security boundary: size limits, an explicit work stack instead of native recursion, and resumable so that a large decode is charged in reductions. There is no separate nesting-depth limit.
+- Decoding is a security boundary: size limits and an explicit work stack instead of native recursion. There is no separate nesting-depth limit.
+- There are two decoders. The toolchain decoder in `ravm-format` runs in one call and produces an owned term. The arena decoder in `ravm-core` (M2) is the one actors use: it is resumable, so that a large decode is charged in reductions. Both must accept and reject exactly the same inputs.
 - Shared subterms are not preserved: the encoding is a tree, so a term can be far larger encoded than in memory. A term whose encoding would exceed the applicable size limit is not encodable; the send raises `system_limit`, or the durable actor's turn is aborted and it exits (`contracts/01-terms.md` §5).
 
 ### 5.5 Instruction groups
