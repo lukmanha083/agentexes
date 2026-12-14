@@ -1,0 +1,787 @@
+# RAVM — Rust Actor Virtual Machine
+
+## Detailed Specification and Implementation Plan
+
+**Document version:** 0.3
+**Date:** 14 December 2026
+**Status:** Design baseline, recommendations accepted on 14 December 2026. Repository foundation in place; no VM code exists yet.
+**Companion:** `engineering_setup.md` (tooling, dependencies, CI/CD).
+**Supersedes:** the VM-related sections (4–8, 11.4, 17) of `rustactor_detailed_project_specification_v0.1.md`. The Cloudflare responsibility split (Workers / DO / D1 / R2) from v0.1 still stands.
+
+---
+
+## 0. How to read this document
+
+- Sections 1–3 fix the decisions and the constraints.
+- Section 4 is the BEAM research: every notable BEAM feature, with a verdict for RAVM.
+- Sections 5–14 are the specification.
+- Sections 15–18 are the plan, the risks, the open decisions and the facts still to verify.
+
+Three labels are used throughout:
+
+| Label | Meaning |
+|---|---|
+| **Decided** | Agreed in discussion, treated as fixed |
+| **Proposed** | A starting value or mechanism, to be confirmed by measurement in the milestone named |
+| **Verify** | A platform fact not yet confirmed; tested on Cloudflare in step M6a (§18) |
+
+---
+
+## 1. Decisions carried in
+
+| # | Decision | Status |
+|---|---|---|
+| D1 | RAVM (a bytecode interpreter) is built first, before native Rust actors | Decided |
+| D2 | Values are immutable. There are no heap-mutation instructions | Decided |
+| D3 | Scheduling is reduction-counted, BEAM-style, with preemption at any instruction | Decided |
+| D4 | The runtime core has no Cloudflare dependency; it runs natively, under Wasmtime and in a Durable Object | Decided |
+| D5 | One runtime per shard (one Durable Object), many logical actors inside it | Decided |
+| D6 | No Erlang syntax, no OTP compatibility, no BEAM bytecode compatibility | Decided |
+| D7 | Atomic turns: effects are buffered and committed together at the end of a turn | Decided |
+| D8 | Two durability tiers only: volatile and durable | Decided |
+| D9 | Receive is FIFO plus receive-by-reference; no general selective receive | Decided |
+| D10 | A send to a full mailbox fails the sender's turn | Decided |
+| D11 | One tenant per shard namespace | Decided |
+| D12 | Integers are checked `i64`; no bignums | Decided |
+| D13 | The module format is a stack machine | Decided |
+| D14 | Per-actor arena with a copying collector | Decided |
+| D15 | The unconfirmed platform facts (§18) are tested on Cloudflare at M6a, not earlier | Decided |
+| D16 | Whether to build a source language is decided after M3 | Decided |
+
+## 2. What changes from v0.1
+
+| Topic | v0.1 | v0.2 | Why |
+|---|---|---|---|
+| Actor state | "Actor-owned mutable state" | Immutable terms only; state changes by rebinding | D2 |
+| Unit of durability | Checkpoint at safe points, with a freeze | **Turn**: everything between two blocking receives commits atomically | Immutability makes this nearly free (§8) |
+| Memory | Mark-and-sweep per actor | **Per-actor bump arena with copying collection** | Same model as BEAM; rollback and actor death become O(1) (§7) |
+| Receive | FIFO only | FIFO plus **receive-by-reference** | Without it, call/reply cannot be written (§6.3) |
+| Tail calls | Not mentioned | Mandatory | An immutable actor loop is a tail call |
+| Pattern matching | Not mentioned | First-class instructions | It is how immutable data is consumed |
+| Idle actors | Always in memory | **Passivation**: idle durable actors leave memory | 128 MB ceiling (§8.5) |
+| Scheduler budget | "Near the CPU limit" | Counted only; the clock cannot be read | Workers freeze the clock during execution (§3) |
+| Containers | Absent | The equivalent of ports and dirty schedulers | §12 |
+
+One correction to my earlier advice: I suggested reference counting as the collector. After working through rollback, actor death and persistence, a per-actor arena is the better fit, and §7 explains why. Reference counting stays only for large off-heap binaries.
+
+---
+
+## 3. Platform constraints (dated 14 December 2026)
+
+These shape the design. Limits change; re-check before each milestone that depends on them.
+
+| Constraint | Value | Consequence for RAVM |
+|---|---|---|
+| Isolate memory | 128 MB, covering JS heap and Wasm memory, shared by every DO of the same class in that isolate | Hard per-shard memory budget; passivation is required, not optional |
+| Wasm linear memory | Grows, never shrinks | A spike is permanent until the isolate is recycled (§7.6) |
+| Threads | None in Workers Wasm | One scheduler per shard; parallelism only across shards |
+| Clock | `Date.now()` advances only after I/O, not during synchronous execution | The scheduler cannot measure time; budgets are counted in reductions |
+| CPU per DO invocation | 30 s default, up to 5 min on the paid plan; I/O wait excluded | Generous, but a running slice blocks all incoming events |
+| Runtime code generation | Not available for arbitrary bytes | No JIT. Hot code loading must go through the interpreter |
+| DO alarms | One per object; `setAlarm` replaces the previous one | Timer table in SQLite, alarm armed to the earliest entry |
+| DO lifetime | Evicted when idle or on deploy; memory is lost | All recoverable state lives in SQLite |
+| DO SQLite size | 10 GB per object (paid) | Shard capacity ceiling; writes fail with `SQLITE_FULL` |
+| SQLite row/blob size | Docs conflict: 2 MB or 8 MB — **Verify** | Design for chunks of at most 1 MB |
+| Worker bundle size | 3 MB free / 10 MB paid, compressed — **Verify** (docs conflict) | The runtime Wasm binary must stay small; target under 1 MB compressed |
+| Worker startup | 1 s | Module loading and recovery must be lazy, not done at startup |
+| Subrequests | 10,000 per invocation by default on paid | Bounds cross-shard fan-out per event |
+| Containers | lite (1/16 vCPU, 256 MiB) to standard-4 (4 vCPU, 12 GiB); ephemeral disk; started from a DO | Heavy work only; never the home of durable state |
+| Dynamic Workers | Open beta; loads JS, Python and Wasm at runtime | A possible later path for native-speed tenant code; not used in v0.x |
+
+---
+
+## 4. BEAM feature research and verdicts
+
+Verdicts: **Adopt** (same semantics), **Adapt** (same purpose, different mechanism), **Defer** (later version), **Reject**.
+
+### 4.1 Execution engine
+
+| BEAM feature | How BEAM does it | Verdict | RAVM |
+|---|---|---|---|
+| Register machine | X registers for arguments, Y slots on the stack | Adapt | Stack machine in the module format; simpler to validate. A register form may be used internally after loading |
+| Loader rewriting | Generic instructions become specific, specialised ones at load time | Adopt | Loader pre-decodes to a fixed-width internal form; superinstructions later |
+| Threaded dispatch | Computed goto | Adapt | A `match` loop (compiles to a Wasm branch table). Wasm tail-call dispatch is a later optimisation |
+| JIT (BeamAsm) | Native code generation | Reject | Impossible on Workers |
+| Tail calls | `call_only`, `call_last` | Adopt | `TAIL_CALL`; mandatory, verified by the validator |
+| Pattern matching | `select_val`, `test_arity`, `is_tuple` and friends | Adopt | Test-and-branch instructions and jump tables (§5.5) |
+| Closures (funs) | Function reference plus captured environment | Adopt | `MAKE_CLOSURE`, `CALL_CLOSURE` |
+| Exceptions | Classes `error`, `exit`, `throw`; `try/catch`; stack traces | Adopt | Per-function handler tables; three classes kept |
+| BIFs and trapping | Long built-ins yield and resume | Adopt | Every built-in that is O(n) must be resumable (§9.4) |
+| NIFs | Native code inside the VM | Reject | Unsafe by design; replaced by host calls and Containers |
+| Ports | External OS processes | Adapt | Capability-checked host calls; Containers for heavy work |
+
+### 4.2 Data model
+
+| BEAM feature | How BEAM does it | Verdict | RAVM |
+|---|---|---|---|
+| Immutable terms | All data | Adopt | D2 |
+| Tagged words | Immediates and boxed pointers | Adopt | 64-bit tagged words (§5.2) |
+| Bignums | Arbitrary precision | Reject for v0.x | Checked `i64`; overflow is an actor error |
+| Floats | NaN and infinity raise `badarith` | Adopt | Also removes Wasm's only source of float non-determinism (NaN bit patterns) |
+| Atoms | Global table, never collected, about one million limit | Adapt | Shard-level table backed by SQLite; atoms cross shards as strings; no atom creation from untrusted data |
+| Tuples, cons lists | Boxed | Adopt | |
+| Maps | Flat sorted array up to 32 keys, hash trie above | Adopt in stages | Flat sorted maps first, hash trie later |
+| Binaries | Under 64 bytes on the heap; larger ones reference-counted off-heap; sub-binaries | Adopt in stages | Heap binaries first; shared off-heap binaries later; very large payloads as R2 references |
+| Bit syntax | Bit-level matching | Defer | Byte-level binary matching first |
+| Term ordering | A total order across all types | Adopt | Required for canonical map encoding and deterministic comparison |
+| References | `make_ref`, unique per node | Adopt | Needed for call/reply and monitors |
+| External term format | Versioned serialisation | Adapt | RTF, a canonical encoding (§5.4) |
+| Process dictionary | Mutable per-process key/value store | Reject | Violates D2 |
+| ETS | Shared mutable tables | Reject as a VM feature | Use a table-owner actor, or host storage calls |
+| `persistent_term` | Global read-mostly constants | Defer | Module constant pool covers the main use |
+
+### 4.3 Processes and signals
+
+| BEAM feature | Verdict | RAVM |
+|---|---|---|
+| Lightweight processes (about 2.6 KB each) | Adopt | Target at most 2 KB for an idle in-memory actor — to be measured |
+| Per-process heap, copy on send | Adopt | §7 |
+| Asynchronous signals, ordered per sender–receiver pair | Adopt | Same guarantee within a shard and across shards (§10) |
+| Selective receive | Adapt | Only receive-by-reference in v0.x (§6.3) |
+| `receive ... after` | Adopt | Timeout on every receive form |
+| Links, `trap_exit`, exit signals | Adopt | |
+| Monitors and `DOWN` messages | Adopt | Cross-shard form in §10.4 |
+| `spawn_link`, `spawn_monitor` (atomic) | Adopt | Separate spawn-then-link has a race; the atomic forms are instructions |
+| Local registered names | Adopt | Per-shard registry |
+| Global registry (`global`, `pg`) | Adapt | A named actor hashes to a shard, so the name is the route; no registry service needed |
+| `hibernate` | Adapt | Becomes passivation to SQLite (§8.5) |
+| Priorities (max, high, normal, low) | Adopt in stages | `normal` and `high` for user actors; `max` for system actors |
+| `process_info`, tracing | Adopt in stages | Introspection host API; trace hooks behind a flag |
+| Unforgeable identity | BEAM has none (`list_to_pid`) | PIDs and capabilities cannot be constructed from data (§13) |
+
+### 4.4 Scheduler
+
+| BEAM feature | Verdict | RAVM |
+|---|---|---|
+| Reductions, about 4,000 per slice | Adopt | §9 |
+| One scheduler per core, work stealing | Adapt | One scheduler per shard; balancing is shard placement, deferred |
+| Dirty schedulers | Adapt | Asynchronous host calls; Containers |
+| Garbage collection charged in reductions | Adopt | |
+| Timer wheel | Adapt | In-memory wheel, SQLite table, single DO alarm |
+| Scheduler sleep | Adapt | The DO goes idle and may be evicted |
+
+### 4.5 Distribution and code
+
+| BEAM feature | Verdict | RAVM |
+|---|---|---|
+| Transparent remote send | Adopt | Same `SEND` instruction; routing by PID |
+| Full mesh, heartbeats, `nodedown` | Reject | A shard is never "down", only asleep. Heartbeats would keep every DO awake and billed |
+| Atom cache per connection | Defer | Strings first |
+| Two code versions, purge kills old processes | Adapt | Content-addressed immutable modules; upgrade at turn boundaries (§11) |
+| OTP behaviours (`gen_server`, `supervisor`) | Adapt | A small standard library written in RAVM bytecode, not built into the VM |
+
+---
+
+## 5. Bytecode and data model
+
+### 5.1 Machine model
+
+- Stack machine with typed validation, as in v0.1.
+- Each function declares parameter count, local count and maximum operand depth.
+- Locals are frame slots. Re-assigning a slot is allowed; it does not mutate any heap object.
+- Call frames live in a per-actor frame stack that the VM owns. Nothing about an actor is ever on the native or Wasm stack between instructions. This is what makes preemption, persistence and migration possible.
+
+### 5.2 Terms
+
+A term is one 64-bit word.
+
+| Kind | Representation |
+|---|---|
+| Small integer | Immediate (61 bits); integers outside that range are boxed as full `i64`, invisibly to bytecode |
+| Atom, nil, true, false | Immediate |
+| Local PID, reference | Immediate where they fit, boxed otherwise |
+| Float | Boxed `f64` |
+| Tuple, cons cell, map, binary, closure | Boxed, in the actor's arena |
+| Remote PID, capability | Boxed, opaque |
+
+The exact tag layout is an ADR, to be settled by benchmark. Bytecode never sees a raw address: boxed terms are offsets into the owning actor's arena.
+
+### 5.3 Rules that immutability imposes
+
+1. No instruction writes into an existing heap object.
+2. A new object can only refer to objects that already exist. Therefore the heap has **no cycles**, and **old objects never point to newer ones**.
+3. "Updating" a tuple or map allocates a new one. The built-in may reuse the old storage only when the VM can prove nothing else refers to it (a later optimisation, invisible to programs).
+
+Rule 2 is the property that §7 and §8 depend on.
+
+### 5.4 RTF — canonical term format
+
+One versioned encoding used for cross-shard messages, persisted state and module constants.
+
+- Canonical: one term has exactly one encoding (map keys in term order, shortest integer form). This allows content hashing and deterministic tests.
+- Atoms are encoded as strings. PIDs are encoded in full (§10.1).
+- Closures are encoded as module hash, function index and captured terms. A closure whose module is not loadable at the destination is rejected.
+- Capabilities are encoded only for destinations that are allowed to hold them (§13).
+- Decoding is a security boundary: size limits, depth limits, and resumable so that a large decode is charged in reductions.
+
+### 5.5 Instruction groups
+
+Opcode numbering and operand encoding are fixed in milestone M0. The groups:
+
+| Group | Instructions |
+|---|---|
+| Stack and locals | `CONST`, `NIL`, `TRUE`, `FALSE`, `DUP`, `POP`, `SWAP`, `LOAD_LOCAL`, `STORE_LOCAL` |
+| Integers and floats | Checked `i64` arithmetic; `f64` arithmetic that raises on NaN or infinity; comparisons |
+| Term comparison | `EQ`, `LT`, `GT` under the total term order; `NOT` |
+| Construction | `MAKE_TUPLE n`, `CONS`, `MAKE_MAP n`, `MAP_PUT`, `MAKE_BINARY`, `BINARY_CONCAT`, `MAKE_CLOSURE` |
+| Access | `GET_ELEMENT i`, `HEAD`, `TAIL`, `MAP_GET`, `BINARY_SLICE`, `SIZE` |
+| Pattern tests | `IS_TUPLE n`, `IS_CONS`, `IS_NIL`, `IS_ATOM a`, `IS_INT`, `IS_BINARY`, `IS_MAP`, `IS_PID`; each branches on failure. `SWITCH_ATOM` and `SWITCH_INT` jump tables |
+| Control | `JUMP`, `JUMP_IF`, `CALL`, `TAIL_CALL`, `CALL_EXT`, `TAIL_CALL_EXT`, `CALL_CLOSURE`, `RETURN` |
+| Errors | `RAISE class`, handler tables per function, `RERAISE` |
+| Actors | `SELF`, `SPAWN`, `SPAWN_LINK`, `SPAWN_MONITOR`, `SEND`, `EXIT`, `MAKE_REF` |
+| Receive | `RECEIVE timeout`, `RECEIVE_REF timeout` |
+| Supervision | `LINK`, `UNLINK`, `MONITOR`, `DEMONITOR`, `SET_TRAP_EXIT` |
+| Names | `REGISTER`, `UNREGISTER`, `WHEREIS` |
+| Scheduling | `YIELD` |
+| Host | `HOST_CALL id` |
+
+`CALL` targets a function in the same module version. `CALL_EXT` targets a module by name and resolves to the version the actor is bound to (§11).
+
+There is no `CHECK_BUDGET`; the interpreter counts on its own. There is no `SLEEP`; it is `RECEIVE_REF` on a fresh reference with a timeout.
+
+### 5.6 Module format
+
+As v0.1 §5.4, with these additions:
+
+- An **import table** (external modules and functions used) and an **export table**.
+- An **atom table** local to the module, mapped to shard atoms at load.
+- **Handler tables** per function for exceptions.
+- **Capability declarations**: the host calls the module may make.
+- Module identity is the hash of its canonical bytes.
+
+### 5.7 Validation
+
+Everything in v0.1 §5.8, plus:
+
+- Stack and local types are checked across all control-flow joins.
+- `TAIL_CALL` is checked to be in tail position.
+- Handler table ranges are well-formed and nested.
+- Every `HOST_CALL` id is covered by a declared capability.
+- No instruction sequence can produce a PID, reference or capability from an integer or binary.
+
+A module that passes validation cannot corrupt the runtime or read another actor's data. That claim is tested by fuzzing from M1 onwards.
+
+### 5.8 Authoring before a language exists
+
+v0.x has no source language. Two tools make the VM usable and testable:
+
+1. **RASM**, a text assembly with labels and named locals, compiled to the module format. Needed for tests regardless.
+2. A **Rust builder API** that emits modules programmatically.
+
+A small functional language that compiles to RAVM is a separate project, after M5. The immutable data model was chosen so that such a compiler is simple.
+
+---
+
+## 6. Actor model
+
+### 6.1 What an actor is
+
+| Part | Content |
+|---|---|
+| Identity | PID |
+| Code binding | Module hash and current function |
+| Frame stack | Call frames with locals and operand values |
+| Arena | Its private heap (§7) |
+| Mailbox | Ordered queue of received messages |
+| Flags | Priority, `trap_exit`, durability tier |
+| Relations | Links, monitors (both directions), registered name |
+| Accounting | Reductions left in this slice, heap bytes, mailbox bytes |
+
+### 6.2 Lifecycle
+
+```
+            spawn
+              │
+              ▼
+          RUNNABLE ◄──────── message / timeout / host result
+              │                        ▲
+        scheduled                      │
+              ▼                        │
+          RUNNING ── receive, empty ──► WAITING ── idle long enough ──► PASSIVE
+              │                                                            │
+              ├── budget spent ──► RUNNABLE                    message ────┘
+              │                                             (reload, then RUNNABLE)
+              └── return / EXIT / uncaught error ──► EXITED (reason)
+```
+
+`PASSIVE` exists only for durable actors: state in SQLite, nothing in memory.
+
+### 6.3 Receive
+
+- `RECEIVE timeout` takes the oldest message. If the mailbox is empty the actor waits.
+- `RECEIVE_REF timeout` takes a reference from the stack and takes the oldest message that is a tuple containing that reference in a fixed position; other messages stay queued in order.
+
+Why the second form is required: a synchronous call is "send a request tagged with a fresh reference, then wait for the reply carrying that reference". With FIFO-only receive, any unrelated message arriving in between breaks the caller. BEAM optimises exactly this case; RAVM supports only this case. General selective receive (arbitrary patterns over the mailbox) stays out: it makes mailbox cost unbounded.
+
+Because a reference is created after all messages already in the mailbox, `RECEIVE_REF` only needs to scan messages that arrived after `MAKE_REF`. The VM records that position, so the scan is short. This is BEAM's receive-marker optimisation.
+
+### 6.4 Turns
+
+**A turn is the execution of one actor from the moment it takes a message until it next blocks in a receive (or exits).** A turn may span several scheduler slices.
+
+During a turn, effects are **buffered, not performed**:
+
+- Messages sent.
+- Actors spawned.
+- Links, monitors and name registrations changed.
+- Timers set or cancelled.
+- Asynchronous host calls requested.
+
+At the end of the turn, the shard commits in one step: the actor's new continuation, the consumed message's removal, and all buffered effects. If the turn fails (uncaught error, limit exceeded, kill), the buffer is discarded and the actor's exit is the only effect.
+
+Consequences:
+
+- An actor is never observed half-way through handling a message.
+- Sends inside a turn become visible together, at commit. (BEAM delivers immediately. This is a deliberate difference.)
+- An asynchronous host call ends the turn: the request is committed as an effect, and the result arrives later as a message. So external side effects are requested exactly once per committed turn and executed at least once; each carries an idempotency key derived from actor, turn number and call index.
+- A turn that never blocks (an infinite loop) never commits. A per-turn reduction ceiling turns that into a crash.
+
+**Proposed** escape hatch: `YIELD` does not end a turn. A later `COMMIT` instruction could, for long computations that want intermediate durability. Not in v0.x.
+
+### 6.5 Exit, links and monitors
+
+Semantics follow BEAM:
+
+- An actor exits with a reason term. `normal` is not an error.
+- An abnormal exit propagates along links and kills linked actors unless they trap exits, in which case they receive an `EXIT` message.
+- A monitor delivers one `DOWN` message with the reason, and is one-directional.
+- `kill` cannot be trapped.
+- Exit signals are effects: they are emitted at the commit of the exiting turn.
+
+### 6.6 Supervision
+
+Supervisors are ordinary actors from the standard library (§14), built on `SPAWN_LINK`, `trap_exit` and monitors. The VM contains no supervisor logic. Strategies (one-for-one, one-for-all, rest-for-one), restart types and restart intensity are library code.
+
+The VM guarantees the one thing a library cannot: when a shard is reloaded, every durable actor and its relations come back, and every volatile actor that was lost produces the exit signals and `DOWN` messages its watchers are owed (§8.4).
+
+---
+
+## 7. Memory
+
+### 7.1 Model
+
+Every actor has a private **arena**: a chain of fixed-size chunks from a shard-wide chunk pool, filled by bump allocation. This is BEAM's per-process heap.
+
+| Property | Result |
+|---|---|
+| Allocation | Increment a pointer |
+| Actor exit | Return its chunks to the pool: O(chunks), no traversal |
+| Accounting | Exact per actor, enforced on every chunk request |
+| Isolation | A boxed term is an offset into its own arena; it cannot name another actor's memory |
+
+### 7.2 Why not reference counting
+
+| Concern | Reference counting | Arena |
+|---|---|---|
+| Freeing a large structure | Cascade of frees; needs an incremental free queue | Chunks returned in one step |
+| Turn rollback | Must undo counts | Reset the bump pointer |
+| Count updates | On every copy of a pointer, in the hot loop | None |
+| Compaction | None; fragmentation in a memory that cannot shrink | Copying collection compacts |
+| Cross-actor sharing | Easy, but breaks accounting | Not needed (copy on send) |
+
+### 7.3 Collection
+
+A copying collector per actor: copy what is reachable from the roots (frame stack, mailbox) into fresh chunks, release the old chunks.
+
+Rule 2 of §5.3 gives two free optimisations:
+
+- **Generational without a write barrier.** Old objects cannot point to young ones, so a minor collection only needs to scan roots and the young region.
+- **Turn-end collection.** At the end of a turn the live data is usually just the state term. Copying it out and dropping the rest is cheap.
+
+Collection happens only between instructions, is charged in reductions, and is resumable for large heaps (it must not blow the shard slice).
+
+### 7.4 Turn rollback
+
+At the start of a turn the VM records the arena's bump position and a copy of the frame stack (at a blocking receive this is small). Everything allocated in the turn lies above the mark, and nothing below the mark can refer to it. Aborting a turn is: reset the bump pointer, restore the frames, discard the effect buffer.
+
+A minor collection during a turn must keep the pre-turn region intact. That constraint is part of the collector's specification.
+
+### 7.5 Messages and large binaries
+
+- Sending copies the term into the effect buffer, in RTF or a direct heap-to-heap copy for local targets; at commit it is copied into the receiver's arena. Copy cost is charged to the sender in reductions.
+- **Later:** binaries above a threshold live off-heap in a shard-level store with reference counts, and are shared rather than copied. BEAM's known problem with this (a long-lived actor holding a small slice of a huge binary) is avoided by copying small slices.
+- Payloads above a configured size do not travel in messages; they go to R2 and the message carries a reference.
+
+### 7.6 Shard memory budget
+
+**Proposed** starting budget inside the 128 MB isolate (to be replaced by measurements in M6):
+
+| Use | Budget |
+|---|---|
+| JS glue, DO runtime, headroom | 28 MB |
+| Runtime code, loaded modules, atom table | 10 MB |
+| Actor arenas and frame stacks | 60 MB |
+| Mailboxes and effect buffers | 15 MB |
+| Collection copy reserve | 15 MB |
+
+Admission control uses these budgets: spawning, sending and loading are refused (with a defined error to the caller) before the isolate is at risk.
+
+Because Wasm memory never shrinks, the shard tracks the gap between memory size and live data. **Proposed:** when the gap stays large, the shard commits everything and deliberately restarts its isolate. **Verify** that a DO can do this cleanly (for example via `ctx.abort()`).
+
+---
+
+## 8. Persistence
+
+### 8.1 Tiers
+
+| Tier | What is stored | Lost on eviction | Cost |
+|---|---|---|---|
+| **Volatile** | Only identity, links and monitors that cross shards | State, mailbox | No write per turn |
+| **Durable** | Continuation, mailbox, relations, timers, pending effects | Nothing committed | One transaction per turn |
+
+v0.1 had a third "checkpointed" tier. With turn commits it adds complexity without a clear use, so it is dropped (D8).
+
+### 8.2 What a continuation is
+
+For a waiting actor: module hash, frame stack, and every term reachable from the frames, encoded in RTF. Because the heap is acyclic and immutable, this is a plain tree walk — the same walk the collector does. For a durable actor, **turn-end persistence and turn-end collection are one pass**.
+
+For the common case — a standard-library server loop waiting in its receive — the continuation is one frame and one state term.
+
+### 8.3 Commit protocol
+
+One SQLite transaction per event batch (several turns may share it):
+
+1. Delete consumed mailbox rows.
+2. Write the new continuation of each actor that completed a turn.
+3. Insert local deliveries into receivers' mailbox rows (durable receivers).
+4. Insert cross-shard messages into the outbox.
+5. Insert or delete timers; insert pending host-call requests.
+6. Apply spawns, exits, link, monitor and name changes.
+
+Only after the transaction is durable are outbox messages transmitted and host calls started. Durable Objects hold outgoing network messages until pending writes are confirmed (output gates), which supports this ordering — **Verify** that it covers DO-to-DO RPC as well as responses.
+
+A continuation larger than the row limit is split into chunks of at most 1 MB. Very large state goes to R2 under a content-hash key, written before the transaction that refers to it. **Later:** write only the changed subtrees, which immutability makes possible through content addressing.
+
+### 8.4 Recovery
+
+On activation the shard does the minimum, lazily (startup has a 1 s limit):
+
+1. Read shard metadata and bump the shard **incarnation** number.
+2. Arm the alarm for the earliest timer.
+3. Re-send the outbox; re-issue pending host calls (same idempotency keys).
+4. For every volatile actor recorded as having cross-shard watchers, emit `DOWN` / exit with reason `shard_restart`.
+5. Load actors on demand: when a message arrives or a timer fires.
+
+Local volatile actors linked to durable ones: the durable actor's row records the link, and on reload it receives the exit signal.
+
+### 8.5 Passivation
+
+A durable actor that has waited longer than a threshold with an empty mailbox is dropped from memory; its row is already current. The next message loads it. This is the virtual-actor pattern, and it is what lets a shard own far more actors than fit in 128 MB.
+
+Volatile actors cannot be passivated. They are the right tier for short-lived workers, not for millions of idle entities.
+
+### 8.6 SQLite schema (outline)
+
+| Table | Key | Content |
+|---|---|---|
+| `shard_meta` | — | Incarnation, format versions, counters |
+| `actors` | local id | Module hash, tier, flags, continuation (or chunk count), turn number |
+| `actor_chunks` | actor, index | Continuation chunks |
+| `mailbox` | actor, sequence | RTF message |
+| `relations` | actor, kind, peer | Links, monitors, remote watchers |
+| `names` | name | Actor |
+| `timers` | due time, id | Actor, payload |
+| `outbox` | destination shard, sequence | RTF envelope |
+| `inbox_marks` | source shard | Highest sequence applied |
+| `host_calls` | actor, turn, index | Request, status |
+| `modules` | hash | Cached bytes or R2 key |
+| `atoms` | id | Text |
+
+Column-level design is an M5 deliverable.
+
+---
+
+## 9. Scheduler
+
+### 9.1 Three levels
+
+| Level | Unit | Budget | On exhaustion |
+|---|---|---|---|
+| Actor slice | One actor | **Proposed** 2,000 reductions | Actor back to its run queue |
+| Shard slice | One pass of the scheduler | **Proposed** a count calibrated to about 5 ms of CPU | Commit, yield to the event loop |
+| Turn ceiling | One turn of one actor | **Proposed** configurable, default in the tens of millions | Actor crashes with `turn_limit` |
+
+All three are counts. The reduction-to-CPU ratio is measured natively and in Wasm (M2) and stored as a calibration constant.
+
+### 9.2 Run queues
+
+- `max` — system actors only; always first.
+- `high`, `normal` — user actors. `high` is preferred, with a fixed interleave so `normal` is never starved (BEAM's rule).
+- `low` — **Defer.**
+
+Round-robin within a queue.
+
+### 9.3 Reduction costs
+
+| Operation | Cost |
+|---|---|
+| Simple instruction | 1 |
+| Call, return | 1 |
+| Allocation | 1 + words / 16 |
+| Send | Base + size of the copied term |
+| Spawn | Fixed, higher |
+| Built-in over n elements | Proportional to n |
+| Collection | Proportional to words copied |
+| RTF encode/decode | Proportional to bytes |
+
+Initial numbers are placeholders; M2 calibrates them.
+
+### 9.4 Resumable built-ins
+
+Any built-in whose cost depends on input size (binary concat, map operations on large maps, term comparison of deep terms, RTF, collection) must be able to stop when the budget runs out and continue in the next slice. The built-in stores its progress in the actor's frame. This is BEAM's trapping, and it is a rule from the first built-in written: retrofitting it is expensive.
+
+### 9.5 The pump
+
+A Durable Object runs only when an event arrives. The shard needs something to keep it running while actors are runnable:
+
+- **Within an event:** after a shard slice, commit, then yield to the JS event loop and continue. Incoming events are admitted during the yield. **Verify** the cheapest yield that admits events.
+- **Across events and evictions:** if runnable durable work remains, an alarm is armed for "now". Alarms are retried by the platform, so durable work cannot be stranded.
+- **Idle:** no runnable actors — the alarm is armed for the earliest timer, or cleared. The DO can then be evicted, and billing stops.
+
+### 9.6 Timers
+
+Receive timeouts and timer effects are entries in an in-memory wheel, mirrored in the `timers` table for durable actors. The single alarm always points at the earliest durable entry. Timer resolution is whatever alarms deliver — **Verify**; expect milliseconds, not microseconds. Volatile timers die with the shard.
+
+### 9.7 Determinism
+
+Within one shard, execution is a function of: the stored state, the ordered sequence of incoming events, and the results of host calls. There is no clock, no thread interleaving and no float non-determinism. Therefore:
+
+- The same event log produces the same commits natively and in Wasm. This is the main test oracle (§15, M3).
+- A production incident can be reproduced by replaying a recorded event log locally.
+
+Time and randomness are host calls whose results are part of that input.
+
+---
+
+## 10. Distribution
+
+### 10.1 PIDs
+
+A PID holds: shard id, local actor id, and — for volatile actors — the shard incarnation in which it was created. A message to a volatile PID from an older incarnation is dropped, and monitors on it answer `noproc`. Durable PIDs carry no incarnation; they survive restarts.
+
+### 10.2 Shard channels
+
+Between each ordered pair of shards there is a logical channel with a sequence number.
+
+| Step | Sender shard | Receiver shard |
+|---|---|---|
+| 1 | Commit turn, including outbox rows | |
+| 2 | Send batch over DO RPC | |
+| 3 | | In one transaction: apply messages above the stored mark, advance the mark |
+| 4 | | Acknowledge |
+| 5 | Delete acknowledged outbox rows | |
+
+Result: at-least-once transmission, exactly-once application, and per-pair ordering — the same guarantee BEAM gives between two processes. No dedup table that grows; one number per peer shard.
+
+Volatile senders use the same channel but their outbox rows live only in memory.
+
+### 10.3 Routing
+
+- Shard id is derived from the PID, and the DO is addressed by name. No directory lookup on the message path.
+- A named actor's shard is a hash of the name (**Proposed**; static shard count per namespace in v0.x).
+- D1 holds only administrative data: namespaces, shard counts, module registry, deployments.
+
+### 10.4 Remote links and monitors
+
+A remote monitor writes a row in the target shard's `relations` table (a durable fact, even for a volatile target). When the target exits, or is lost in a shard restart, `DOWN` travels over the shard channel. There is no `nodedown` and no heartbeat. A watcher that needs a deadline uses a receive timeout.
+
+This is stronger than BEAM in one respect: a `DOWN` is never lost to a network partition, only delayed.
+
+### 10.5 Backpressure
+
+- Mailboxes have a byte and count limit. A send to a full local mailbox fails the sender's turn commit with a defined error (D10). Suspending the sender, as BEAM does for busy ports, may be added later.
+- Outbox depth per peer shard is limited; beyond it, sends to that shard fail.
+- The gateway Worker refuses external requests when the shard reports overload.
+
+---
+
+## 11. Code loading
+
+- A module is immutable and identified by the hash of its bytes. Stored in R2, cached in the shard's SQLite and memory.
+- A **release** maps module names to hashes. Releases are registered in D1.
+- An actor is bound to one release. `CALL_EXT` resolves names through that release.
+- **Upgrade** happens only at a turn boundary: the actor's binding is switched and, if the module exports a `code_change` function, it is run on the state term as the first thing in the next turn. A failed `code_change` leaves the actor on the old release.
+- An actor waiting deep inside nested calls (not in a standard server loop) stays on its old release until it returns to a boundary. Old modules are kept while any actor refers to them.
+
+This gives BEAM's hot code loading without its hardest edge: there is never a forced kill of processes running old code.
+
+Runtime upgrades (a new RAVM build) are different: continuations must be readable by the new runtime. The continuation format is versioned, and each runtime release states which versions it reads. **Verify** how DO deploys roll across objects.
+
+---
+
+## 12. Host interface
+
+### 12.1 Two kinds of host call
+
+| Kind | Examples | Behaviour |
+|---|---|---|
+| **Immediate** | Read time, random bytes, log, introspection | Returns in the same turn. Result is recorded as turn input for replay |
+| **Asynchronous** | HTTP fetch, R2 get/put, D1 query, Container request, AI model call | Ends the turn. Request committed as an effect. Result arrives as a message tagged with a reference |
+
+No host call blocks the scheduler.
+
+### 12.2 Capabilities
+
+A module declares the host calls it uses. An actor additionally needs a capability term for each resource (a specific bucket, a specific URL prefix, a specific Container class). Capabilities are granted at spawn by the spawner, or by the deployment for root actors.
+
+### 12.3 Containers
+
+A Container is addressed through a capability and used through asynchronous host calls. The shard starts the Container on demand through its DO, forwards the request, and delivers the reply as a message. Typical uses: CPU-heavy work, native libraries, tools for AI agents. Container disk is ephemeral; nothing durable lives there.
+
+A second later use: running a whole shard's runtime natively in a Container when it outgrows the isolate. The host abstraction (D4) is what makes that possible. Not in v0.x.
+
+### 12.4 Host adapters
+
+| Host | Purpose |
+|---|---|
+| Native (in-memory and SQLite file) | Development, tests, benchmarks, deterministic simulation |
+| Wasmtime | Confirms the Wasm build behaves identically |
+| Durable Object | Production |
+
+All three run the same conformance suite.
+
+---
+
+## 13. Security
+
+| Threat | Defence |
+|---|---|
+| Malformed or hostile module | Validation (§5.7); runtime checks stay on; fuzzing |
+| Reading another actor's memory | Arena offsets; no cross-arena terms |
+| Forging identity | PIDs, references and capabilities are not constructible from data |
+| Resource exhaustion | Reductions, turn ceiling, arena limit, mailbox limit, spawn limit, per-tenant quotas |
+| Hostile message | RTF decode limits; decode is charged |
+| Escaping to the platform | Host calls only, each capability-checked |
+| Cross-tenant access | One tenant per shard namespace; tenants never share a shard (D11) |
+| Atom table exhaustion | No atom creation from decoded data; unknown atoms in incoming messages are limited per shard |
+
+Running mutually untrusted tenants in one isolate is not a v0.x goal. Wasm and the validator protect the host; they are one layer, and a multi-tenant product needs the namespace separation as well.
+
+---
+
+## 14. Standard library
+
+Written in RAVM bytecode (via RASM at first), shipped as modules:
+
+| Module | BEAM counterpart | Milestone |
+|---|---|---|
+| `server` | `gen_server`: call, cast, state loop, `code_change` | M4 |
+| `supervisor` | `supervisor`: three strategies, restart intensity | M4 |
+| `lists`, `maps`, `binary` | Basic collection functions | M2–M4 |
+| `timer` | Send-after, intervals | M4 |
+| `task` | Spawn, await by reference | M4 |
+| `statem` | `gen_statem` | Later |
+
+---
+
+## 15. Implementation plan
+
+Native first. Nothing touches Cloudflare until M6. Each milestone ends with tests that stay in CI permanently.
+
+**Current position:** S0 is complete. M0 is next.
+
+| # | Milestone | Deliverables | Exit criteria |
+|---|---|---|---|
+| **S0** | Repository foundation | Cargo workspace, pinned toolchain, lint policy, dependency policy, CI workflow (see `engineering_setup.md`) | Empty workspace builds, lints and tests clean — **done** |
+| **M0** | Contracts | Opcode table with encodings; module format; RTF; term order; tag layout ADR; turn semantics; error classes | Documents reviewed; no instruction with undefined behaviour |
+| **M1** | Bytecode toolchain | Module encoder/decoder; validator; RASM assembler and disassembler; builder API | Round-trip tests; malformed-module corpus rejected; fuzzer runs clean for a fixed period |
+| **M2** | Sequential VM | Terms; arena; interpreter for data, control, pattern tests, closures, errors, tail calls; reduction counting; resumable built-ins; copying collector | Semantic test suite passes; unbounded tail recursion runs in constant memory; any program can be stopped and resumed at any instruction with identical results; reduction calibration report |
+| **M3** | Actors and scheduler | Actors, mailboxes, both receive forms, timeouts, turns and effect buffers, rollback, links, monitors, names, priorities, timer wheel | Ping-pong and fan-out examples; a busy actor cannot starve others; killed turn leaves no trace; **same event log gives the same commit sequence on every run** |
+| **M4** | Standard library | `server`, `supervisor`, `timer`, `task`, collections | Supervision fault-injection suite: every strategy and restart type |
+| **M5** | Persistence | Storage trait; continuation encode/decode; commit protocol; recovery; passivation; native SQLite adapter | Kill the process at every commit step: recovery always yields a state reachable without the crash; passivate/reload is invisible to actors |
+| **M6a** | Platform validation | An experiments Worker that tests each of the 11 facts in §18; results written back into this document | Every `Verify` label resolved; any design change they force is agreed before M6 starts |
+| **M6** | Wasm and Durable Object | `wasm32` build; Wasmtime host; DO adapter; pump; alarm timers; gateway Worker; module loading from R2 | Conformance suite identical on native, Wasmtime and DO; forced eviction recovery; **measured** bytes per actor, actors per shard, messages per second, cost per million turns |
+| **M7** | Distribution | Shard channels; remote send, link, monitor; routing; backpressure; D1 registry | Two-shard and many-shard tests with injected RPC failures and duplicates; ordering and exactly-once application hold |
+| **M8** | Code loading and host calls | Releases; upgrade with `code_change`; asynchronous host calls (fetch, R2, D1, Containers); capabilities | Upgrade under load without losing a message; a Container-backed call survives shard eviction |
+| **M9** | Hardening | Quotas; overload behaviour; introspection and tracing; isolate recycling; security review; runtime upgrade procedure | Documented limits; chaos suite repeatable; upgrade and rollback rehearsed |
+
+The first demonstrable product (a durable workflow engine) can start on top of M8.
+
+### 15.1 Crate layout
+
+Five crates, split further only when a boundary proves real. They exist as empty crates since S0.
+
+| Crate | Content |
+|---|---|
+| `ravm-format` | Opcodes, module format, RTF, validator, RASM |
+| `ravm-core` | Terms, arena, collector, interpreter, actors, scheduler, effects — no I/O, no platform types |
+| `ravm-host` | Host and storage traits; native host; simulation harness |
+| `ravm-std` | Standard-library modules and their build |
+| `ravm-cf` | Wasm entry point, DO adapter, gateway Worker |
+
+### 15.2 Testing strategy
+
+| Method | Applied to |
+|---|---|
+| Conformance suite (RASM programs with expected results) | Every host |
+| Property tests | Encodings, term order, collector (collect-anywhere equals never-collect), preempt-anywhere equals run-to-completion |
+| Fuzzing | Decoder, validator, RTF, interpreter on validated modules |
+| Deterministic simulation | Scheduler, turns, crash at every commit step, message duplication and reordering between shards |
+| Benchmarks kept as regressions | Dispatch, calls, allocation, collection, send, spawn, commit, recovery |
+
+---
+
+## 16. Risks
+
+| Risk | Effect | Mitigation |
+|---|---|---|
+| Interpreter too slow in Wasm | Low throughput per shard | Measure in M2 before building on it; pre-decoded internal form; superinstructions |
+| Actors per shard far below hopes | Product economics | Passivation; measure in M6 and publish real numbers |
+| One SQLite transaction per turn too costly | Durable tier expensive | Batch turns per shard slice into one transaction; volatile tier for chatter |
+| Turn semantics surprise BEAM users | Sends not visible until commit | Document clearly; it is the price of atomicity |
+| No source language | Nobody can write actors comfortably | RASM and builder first; plan the language as its own project |
+| Wasm memory cannot shrink | Shard degrades after a spike | Per-actor limits; isolate recycling |
+| Continuation format locks in runtime internals | Painful runtime upgrades | Version it from M5; keep frames simple; prefer server-loop actors |
+| Scope | Never finishing | Milestone exit criteria; `Defer` list is binding |
+| Cloudflare behaviour differs from assumptions | A design change at M6, after M5 is built | Accepted (D15). Limited by design: the core is platform-neutral, storage chunks assume the smaller 1 MB bound, and the affected parts (pump, alarms, commit ordering, isolate recycling) all sit in the adapter, not the core |
+
+---
+
+## 17. Decisions
+
+All eight questions raised in v0.2 were settled on 14 December 2026 with the recommended answers. They are recorded as D7–D16 in §1.
+
+Still open, each with a milestone:
+
+| Question | Decided in |
+|---|---|
+| Tag layout of the 64-bit term word | M0, by benchmark in M2 |
+| Module hash: BLAKE3 or SHA-256 | M0 |
+| Reduction budgets and cost table | M2 calibration |
+| Shard memory budget | M6 measurement |
+| Source language | After M3 |
+
+---
+
+## 18. Platform facts to test on Cloudflare (step M6a)
+
+These are deferred by decision D15. Until then the design uses the conservative assumption for each.
+
+1. SQLite row and blob size limit in Durable Objects (2 MB or 8 MB).
+2. Worker bundle size limit and the compressed size of the runtime.
+3. The cheapest in-event yield that lets a DO admit new events, and how CPU limits count across it.
+4. Alarm resolution, minimum delay, and behaviour when armed for "now" repeatedly.
+5. Whether output gates hold DO-to-DO RPC until writes are durable.
+6. Ordering of concurrent RPC calls between two DOs.
+7. Maximum RPC payload size.
+8. Whether a DO can cleanly restart its own isolate, and what that costs.
+9. Wasm memory behaviour near 128 MB: what the failure looks like.
+10. How a deploy rolls across live DOs, and whether two runtime versions coexist.
+11. Storage billing per commit (rows written) for the schema in §8.6.
+
+---
+
+## 19. Sources
+
+- Durable Objects limits — https://developers.cloudflare.com/durable-objects/platform/limits/
+- Workers limits — https://developers.cloudflare.com/workers/platform/limits/
+- Worker startup time raised to 1 s — https://developers.cloudflare.com/changelog/post/2025-10-10-increased-startup-time/
+- Subrequest limit change — https://developers.cloudflare.com/changelog/post/2026-02-11-subrequests-limit/
+- Durable Objects architecture examples (alarms and timers) — https://developers.cloudflare.com/durable-objects/best-practices/architecture-examples/
+- D1 limits — https://developers.cloudflare.com/d1/platform/limits/
+- Containers limits and instance types — https://developers.cloudflare.com/containers/platform/limits/
+- Containers scheduling policies — https://developers.cloudflare.com/containers/configuration/scheduling-policy/
+- Dynamic Workers open beta — https://developers.cloudflare.com/changelog/post/2026-03-24-dynamic-workers-open-beta/
+- Dynamic Workers getting started — https://developers.cloudflare.com/dynamic-workers/getting-started/
+
+BEAM behaviour described in §4 is from my own knowledge of the Erlang runtime (the BEAM Book, ERTS documentation), not from a fresh search; check any detail you intend to rely on.

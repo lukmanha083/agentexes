@@ -1,0 +1,143 @@
+# RAVM — Engineering Setup, Dependencies and CI/CD
+
+**Date:** 14 December 2026
+**Status:** In place for step S0 (repository foundation). Companion to `ravm_specification.md`.
+
+---
+
+## 1. What exists now
+
+| Item | File | State |
+|---|---|---|
+| Cargo workspace, five empty crates | `Cargo.toml`, `crates/*` | Builds, lints and tests clean natively |
+| Pinned toolchain | `rust-toolchain.toml` | Rust 1.99.1, with `rustfmt`, `clippy` and both Wasm targets |
+| Lint policy | `[workspace.lints]` in `Cargo.toml` | `unsafe` forbidden everywhere |
+| Command aliases, Wasm test runner | `.cargo/config.toml` | |
+| Dependency audit policy | `deny.toml` | |
+| CI | `.github/workflows/ci.yml` | Written; not yet run (no remote exists) |
+| Dependency updates | `.github/dependabot.yml` | Weekly |
+| Git repository | — | `github.com/lukmanha083/agentexes`, private |
+| Licence | `LICENSE` | MIT |
+
+Not created yet, on purpose: fuzz targets (M1), benchmarks (M2), the Cloudflare project and deploy workflow (M6).
+
+## 2. Local machine
+
+This machine has Rust 1.99.1 from the Arch package, without `rustup` and without the Wasm targets. Native work is unaffected. To run the Wasm checks locally you need:
+
+| Need | How |
+|---|---|
+| `wasm32-unknown-unknown` and `wasm32-wasip1` standard libraries | Install `rustup` (it then reads `rust-toolchain.toml` and installs everything), replacing the Arch `rust` package |
+| `wasmtime` | Arch package `wasmtime`, or the upstream installer |
+| `cargo-deny` (optional locally) | `cargo install cargo-deny` |
+
+Until then, the Wasm job runs only in CI.
+
+## 3. Crates
+
+| Crate | `no_std` | Depends on | First used |
+|---|---|---|---|
+| `ravm-format` | Yes | — | M1 |
+| `ravm-core` | Yes | `ravm-format` | M2 |
+| `ravm-host` | No | `ravm-core`, `ravm-format` | M3 |
+| `ravm-std` | No | `ravm-format` | M4 |
+| `ravm-cf` | No | `ravm-core`, `ravm-host` | M6 |
+
+`ravm-format` and `ravm-core` are `no_std` (with `alloc`). That is a design guard, not a size trick: without `std` the core cannot read a clock, touch a file, spawn a thread or use a randomly seeded hash map. The determinism promised in the specification (§9.7) is enforced by the compiler.
+
+## 4. Dependency policy
+
+### 4.1 Rules
+
+1. **The core stays nearly dependency-free.** Every dependency of `ravm-format` or `ravm-core` ships in the Wasm binary, counts against the bundle limit and is part of the attack surface.
+2. **Each dependency needs a reason written in this file** before it is added.
+3. **Core dependencies must be `no_std`** and must build for `wasm32-unknown-unknown`.
+4. **No iteration over hash maps in the core.** Use `BTreeMap` or an explicit ordered structure. If a hash map is ever needed for speed, it uses a fixed hasher and is never iterated.
+5. **Versions are declared once**, in `[workspace.dependencies]`. Crates opt in with `name.workspace = true`.
+6. `Cargo.lock` is committed. CI uses `--locked`.
+7. Licences, advisories, yanked crates and sources are checked by `cargo-deny` on every pull request.
+
+### 4.2 Catalogue
+
+| Dependency | Version | Used by | From | Reason |
+|---|---|---|---|---|
+| `thiserror` | 2.0 | all | M1 | Error type derivation; works without `std` |
+| `blake3` | 1.8 | `ravm-format` | M1 | Module identity hash; pure Rust, `no_std` |
+| `proptest` | 1.12 | dev, all | M1 | Property tests (encodings, collector, preemption) |
+| `libfuzzer-sys` | 0.4 | `fuzz/` only | M1 | Fuzzing the decoder, validator and RTF |
+| `criterion` | 0.8 | dev, benches | M2 | Benchmarks kept as regressions |
+| `rusqlite` | to pin at M5 | `ravm-host` | M5 | Native SQLite storage adapter |
+| `wasmtime` | to pin at M6 | `ravm-host` (optional feature) | M6 | Wasmtime host for the conformance suite |
+| `worker` | 0.9 | `ravm-cf` | M6 | Cloudflare Workers and Durable Objects bindings |
+
+Written by hand rather than imported: LEB128, the term encoding, the arena and collector, the interpreter loop. These are the product.
+
+The first four entries are already declared in `Cargo.toml`. No crate uses them yet, so the lock file contains only the workspace.
+
+### 4.3 Open choice
+
+`blake3` versus SHA-256 for module hashes. BLAKE3 is faster and needs no platform API. SHA-256 is what R2 checksums and Web Crypto speak natively. Decide in M0; the catalogue entry changes with it.
+
+## 5. Code rules enforced by tooling
+
+| Rule | Enforced by |
+|---|---|
+| No `unsafe` | `unsafe_code = "forbid"` |
+| No warnings | `RUSTFLAGS=-D warnings` in CI |
+| Formatting | `cargo fmt --check` |
+| No `unwrap`, `todo!`, `dbg!` left in | Clippy lints |
+| Public items documented | `missing_docs`, and `cargo doc` with warnings as errors |
+| Core has no platform access | `no_std`, plus the `wasm32-unknown-unknown` build |
+
+If the arena later needs `unsafe` for performance, that is a recorded decision for one module, with the lint relaxed only there.
+
+## 6. Continuous integration
+
+### 6.1 On every push to `main` and every pull request
+
+| Job | Steps | Catches |
+|---|---|---|
+| **lint** | `cargo fmt --check`; `cargo lint`; `cargo doc` | Style, Clippy findings, broken or missing docs |
+| **test** | `cargo test --workspace --locked` | Native behaviour |
+| **wasm** | `cargo wasm-check`; `cargo wasm-test` (under Wasmtime) | Platform dependencies in the core; native/Wasm differences |
+| **deny** | `cargo deny check` | Vulnerable, yanked, wrongly licensed or off-registry dependencies |
+
+The **wasm** job is the important one. It runs the same test suite in WebAssembly from the first line of VM code, long before anything is deployed, so "native and Wasm behave identically" is checked continuously instead of discovered at M6.
+
+### 6.2 Added with later milestones
+
+| Workflow | Trigger | Content | From |
+|---|---|---|---|
+| `fuzz.yml` | Nightly | Each fuzz target for a fixed time; corpus cached; crash uploads an artefact | M1 |
+| `bench.yml` | Nightly, and on demand for a pull request | Criterion run compared with `main`; fails on a regression above a threshold | M2 |
+| Simulation job in `ci.yml` | Every pull request (short), nightly (long, many seeds) | Deterministic simulation with crash and message-fault injection | M3 |
+| Wasm size job in `ci.yml` | Every pull request | Compressed size of the runtime artefact against a budget | M6 |
+| Coverage | Every pull request | `cargo-llvm-cov`, reported, not gating | M2 |
+
+### 6.3 Repository settings to apply on GitHub
+
+- Protect `main`: pull request required, all four CI jobs required.
+- Pin third-party actions to commit hashes once the repository exists (Dependabot keeps them current).
+
+## 7. Continuous deployment (designed now, built at M6)
+
+Nothing is deployed before M6, so there is no deploy workflow yet. The design:
+
+| Environment | Trigger | Target | Gate |
+|---|---|---|---|
+| **Preview** | Pull request touching `crates/ravm-cf` or `cloudflare/` | A per-PR Worker and DO namespace | CI green |
+| **Staging** | Merge to `main` | Staging Worker, staging D1 and R2 | CI green; then the conformance suite runs against the deployed shard |
+| **Production** | A version tag | Production Worker | Manual approval; staging conformance green for the same commit |
+
+Pipeline steps: build the runtime with the `wasm-release` profile → check compressed size → apply D1 migrations → `wrangler deploy` → run the remote conformance and smoke suite → on failure, roll back to the previous Worker version.
+
+Secrets, stored as GitHub environment secrets and never in the repository: `CLOUDFLARE_API_TOKEN` (scoped to Workers, D1 and R2 for this account), `CLOUDFLARE_ACCOUNT_ID`.
+
+Two rules specific to RAVM:
+
+1. **A runtime release states which continuation format versions it can read.** The deploy fails if staging holds actors in a format the new build cannot read.
+2. **Bytecode modules are not deployed by this pipeline.** They are uploaded to R2 and registered as releases through the admin API. Deploying the runtime and releasing actor code are separate operations.
+
+### 7.1 Platform validation (step M6a)
+
+The 11 unconfirmed platform facts (specification §18) are tested on Cloudflare at the start of M6, with a small experiments Worker deployed through the Preview path. Their results are written into the specification before the DO adapter is built.

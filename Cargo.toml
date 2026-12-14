@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+license = "MIT"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+
+# Dependency catalogue. A crate must opt in with `name.workspace = true`.
+# Nothing here is used until the milestone named in docs/engineering_setup.md.
+[workspace.dependencies]
+ravm-format = { path = "crates/ravm-format" }
+ravm-core = { path = "crates/ravm-core" }
+ravm-host = { path = "crates/ravm-host" }
+ravm-std = { path = "crates/ravm-std" }
+
+thiserror = { version = "2.0.21", default-features = false }
+blake3 = { version = "1.8.9", default-features = false }
+proptest = "1.12.0"
+criterion = "0.8.2"
+
+# Used for the Wasm artefact deployed to Cloudflare (M6).
+[profile.wasm-release]
+inherits = "release"
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

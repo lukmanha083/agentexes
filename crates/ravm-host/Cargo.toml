@@ -1,0 +1,15 @@
+[package]
+name = "ravm-host"
+description = "Host and storage traits, the native host and the deterministic simulation harness."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ravm-core.workspace = true
+ravm-format.workspace = true

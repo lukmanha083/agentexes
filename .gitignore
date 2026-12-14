@@ -1,0 +1,8 @@
+/target
+/fuzz/target
+/fuzz/corpus
+/fuzz/artifacts
+.wrangler/
+node_modules/
+.dev.vars
+.env
