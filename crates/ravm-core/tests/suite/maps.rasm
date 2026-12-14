@@ -1,0 +1,115 @@
+module maps abi 1
+const #{a => 1}
+const #{a => 1, b => 2}
+const 1.0
+const [1]
+
+func make_map_sorts_and_the_later_pair_wins/0 export locals 0 stack 6   ; = #{a => 2, b => 3}
+    ATOM b
+    INT 1
+    ATOM a
+    INT 2
+    ATOM b
+    INT 3
+    MAKE_MAP 3
+    RETURN
+end
+func make_map_empty/0 export locals 0 stack 1       ; = #{}
+    MAKE_MAP 0
+    RETURN
+end
+func an_integer_and_a_float_are_two_keys/0 export locals 0 stack 4  ; = #{1 => i, 1.0 => f}
+    CONST 2
+    ATOM f
+    INT 1
+    ATOM i
+    MAKE_MAP 2
+    RETURN
+end
+func map_put_adds/0 export locals 0 stack 3         ; = #{a => 1, b => 2}
+    CONST 0
+    ATOM b
+    INT 2
+    MAP_PUT
+    RETURN
+end
+func map_put_replaces/0 export locals 0 stack 3     ; = #{a => 9}
+    CONST 0
+    ATOM a
+    INT 9
+    MAP_PUT
+    RETURN
+end
+func map_put_leaves_the_map_as_it_was/0 export locals 1 stack 4     ; = {#{a => 1}, #{a => 9}}
+    CONST 0
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    LOAD_LOCAL 0
+    ATOM a
+    INT 9
+    MAP_PUT
+    MAKE_TUPLE 2
+    RETURN
+end
+func map_put_into_a_list/0 export locals 0 stack 3  ; ! error badarg
+    CONST 3
+    ATOM a
+    INT 1
+    MAP_PUT
+    RETURN
+end
+func map_remove/0 export locals 0 stack 2           ; = #{b => 2}
+    CONST 1
+    ATOM a
+    MAP_REMOVE
+    RETURN
+end
+func map_remove_of_an_absent_key/0 export locals 0 stack 2  ; = #{a => 1}
+    CONST 0
+    ATOM z
+    MAP_REMOVE
+    RETURN
+end
+func map_remove_from_an_integer/0 export locals 0 stack 2   ; ! error badarg
+    INT 1
+    ATOM a
+    MAP_REMOVE
+    RETURN
+end
+func map_get_found/0 export locals 0 stack 2        ; = 2
+    CONST 1
+    ATOM b
+    MAP_GET @absent
+    RETURN
+absent:
+    ATOM absent
+    RETURN
+end
+func map_get_absent/0 export locals 0 stack 2       ; = absent
+    CONST 1
+    ATOM z
+    MAP_GET @absent
+    RETURN
+absent:
+    ATOM absent
+    RETURN
+end
+func map_get_from_nil/0 export locals 0 stack 2     ; ! error badarg
+    NIL
+    ATOM a
+    MAP_GET @absent
+    RETURN
+absent:
+    ATOM absent
+    RETURN
+end
+func map_to_list/0 export locals 0 stack 1          ; = [{a, 1}, {b, 2}]
+    CONST 1
+    MAP_TO_LIST
+    RETURN
+end
+func map_to_list_of_a_list/0 export locals 0 stack 1    ; ! error badarg
+    CONST 3
+    MAP_TO_LIST
+    RETURN
+end

@@ -1,0 +1,76 @@
+module compare abi 1
+const 1.0
+const {a, [1, 2.5], <<1,2,3>>, #{k => v}}
+const {a, [1, 2.5], <<1,2,3>>, #{k => v}}
+const [1, 2]
+const [1]
+
+func eq/0 export locals 0 stack 2                   ; = true
+    INT 1
+    INT 1
+    EQ
+    RETURN
+end
+func an_integer_never_equals_a_float/0 export locals 0 stack 2  ; = false
+    INT 1
+    CONST 0
+    EQ
+    RETURN
+end
+func eq_of_nested_terms/0 export locals 0 stack 2   ; = true
+    CONST 1
+    CONST 2
+    EQ
+    RETURN
+end
+func ne/0 export locals 0 stack 2                   ; = true
+    INT 1
+    CONST 0
+    NE
+    RETURN
+end
+func lt_orders_types/0 export locals 0 stack 2      ; = true
+    INT 5
+    ATOM a
+    LT
+    RETURN
+end
+func the_integer_is_smaller_on_a_tie/0 export locals 0 stack 2  ; = true
+    INT 1
+    CONST 0
+    LT
+    RETURN
+end
+func le_of_equals/0 export locals 0 stack 2         ; = true
+    ATOM a
+    ATOM a
+    LE
+    RETURN
+end
+func gt_of_lists/0 export locals 0 stack 2          ; = true
+    CONST 3
+    CONST 4
+    GT
+    RETURN
+end
+func ge/0 export locals 0 stack 2                   ; = false
+    INT 1
+    INT 2
+    GE
+    RETURN
+end
+func not_true/0 export locals 0 stack 1             ; = false
+    ATOM true
+    NOT
+    RETURN
+end
+func not_false/0 export locals 0 stack 1            ; = true
+    ATOM false
+    NOT
+    RETURN
+end
+func not_of_an_integer/0 export locals 0 stack 1    ; ! error badarg
+    INT 0
+    NOT
+    RETURN
+end

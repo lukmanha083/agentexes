@@ -1,0 +1,12 @@
+module helper abi 1
+; Called from other files of the suite.
+func double/1 export locals 0 stack 2
+    LOAD_LOCAL 0
+    INT 2
+    MUL
+    RETURN
+end
+func hidden/0 locals 0 stack 1
+    NIL
+    RETURN
+end

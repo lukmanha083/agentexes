@@ -111,7 +111,7 @@ The **wasm** job is the important one. It runs the same test suite in WebAssembl
 
 ### 6.2 Fuzzing
 
-`fuzz/` holds the fuzz targets, built with `cargo-fuzz` and libFuzzer. Each target feeds arbitrary input to one entry point of `ravm-format` and fails on a panic, on a hang, or when a stated property does not hold:
+`fuzz/` holds the fuzz targets, built with `cargo-fuzz` and libFuzzer. Each target feeds arbitrary input to one entry point of `ravm-format` or `ravm-core` and fails on a panic, on a hang, or when a stated property does not hold:
 
 | Target | Input is read as | Property, beyond "returns without panicking" |
 |---|---|---|
@@ -119,6 +119,7 @@ The **wasm** job is the important one. It runs the same test suite in WebAssembl
 | `module_decode` | A module file | An accepted module is rebuilt byte for byte from its tables, and from its disassembly |
 | `code_validate` | One function body and its handler table, inside a fixed module | An accepted body survives disassembly; the validator copes with unchecked handler bounds |
 | `rasm_assemble` | RASM text | An assembled module decodes again and survives disassembly |
+| `interp_run` | Three bytes that choose a slice size, a memory limit and whether to collect, then a module file | Every function of an accepted module runs without a runtime fault and inside its memory limit, and gives the same result in one piece as in slices with collections |
 
 Run one locally, from `fuzz/`:
 
@@ -129,7 +130,7 @@ cargo +nightly fuzz run rtf_decode corpus/rtf_decode seeds/rtf_decode -- -max_to
 
 Without `-max_total_time` a run continues until it finds a failure or is interrupted.
 
-`fuzz/seeds/` is committed: a few valid inputs per target to start from. `fuzz/corpus/` (what the fuzzer has learned) and `fuzz/artifacts/` (failing inputs) are not.
+`fuzz/seeds/` is committed: a few valid inputs per target to start from. The seeds of `interp_run` are the modules of the semantic suite (`crates/ravm-core/tests/suite/`); after changing the suite, write them again with `RAVM_WRITE_SEEDS=$PWD/fuzz/seeds/interp_run cargo test -p ravm-core --test semantic -- --ignored`. `fuzz/corpus/` (what the fuzzer has learned) and `fuzz/artifacts/` (failing inputs) are not.
 
 `fuzz.yml` runs every target for **300 seconds each night**, starting from the corpus the previous night saved. A failure uploads the failing input as an artefact; the fix goes in with that input turned into a unit test. The workflow also runs for 30 seconds per target on a pull request that changes `fuzz/` or the workflow itself, to show that the targets still build. It is not a required check.
 
