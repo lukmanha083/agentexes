@@ -533,7 +533,7 @@ Round-robin within a queue.
 
 ### 9.3 Reduction costs
 
-Measured in M2 (`calibration.md`): with these charges a reduction costs between 16 and 33 ns in Wasm whatever kind of work it pays for, a factor of about two.
+Measured in M2 (`calibration.md`): with these charges a reduction cost between 16 and 33 ns in Wasm on each of the eight workloads measured, a factor of about two. Work that no workload covers is listed in `calibration.md` §3.
 
 | Operation | Cost in reductions |
 |---|---|
@@ -546,7 +546,7 @@ Measured in M2 (`calibration.md`): with these charges a reduction costs between 
 | Copy of a constant (`CONST`) | 1 for each term, and 1 per 16 words of a large object |
 | Walking a list (`LENGTH`, the first pass of `BINARY_FROM_LIST`) | 1 per 16 cells |
 | Writing a new map or binary (`MAP_PUT`, `MAP_REMOVE`, `MAKE_MAP`, `BINARY_CONCAT`, `BINARY_SLICE`, `BINARY_FROM_LIST`) | 1 per 4 words |
-| `MAKE_MAP`, besides | The comparisons of a merge sort of its pairs |
+| `MAKE_MAP`, besides | 1 per 256 pairs to number them, then a merge sort: its comparisons, and 1 per 16 pairs moved when one run of a merge is used up |
 | `MAP_TO_LIST` | 1 per 3 entries |
 | `SWITCH_ATOM`, `SWITCH_INT` | + log₂(entries) ÷ 4 |
 | Collection | 1 per 16 roots or words scanned, per 64 words of one object copied, per 256 words put back |

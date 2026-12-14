@@ -67,7 +67,7 @@ The first measurement, with the charges as first written, showed two kinds of wo
 | `MAP_PUT` and `MAP_REMOVE` checked every copied word of the old map as if it were new | Only the new key and value are checked |
 | Every instruction paid for the size of the largest instruction's state: the interpreter's main function had a frame wide enough for all of them, and comparison built a work stack even for two small integers | The class W instructions are a function of their own; two small integers are compared directly, for the same charge |
 
-The last row made simple instructions about 1.6 times faster in Wasm (27 ns to 17 ns per reduction). After the changes every kind of work is within a factor of about two of every other, natively and in Wasm, which is what a budget counted in reductions needs: a slice of 2,000 reductions is between 31 and 65 µs in Wasm whatever the actor does.
+The last row made simple instructions about 1.6 times faster in Wasm (27 ns to 17 ns per reduction). After the changes every kind of work is within a factor of about two of every other, natively and in Wasm, which is what a budget counted in reductions needs: a slice of 2,000 reductions was between 31 and 65 µs in Wasm on every workload measured. That is not a bound for every actor: a slice made only of work that has no workload here (below) could fall outside it.
 
 Charges that were measured and left as they were: one reduction per simple instruction, per call and per return; one per pair of terms compared; one per 16 list cells walked; and the collector's (one per 16 roots or scanned words, per 64 words of one object copied, per 256 words put back). A reduction spent collecting costs about the same as any other natively and about 1.3 times a simple instruction in Wasm.
 
