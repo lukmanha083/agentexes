@@ -176,7 +176,7 @@ Verdicts: **Adopt** (same semantics), **Adapt** (same purpose, different mechani
 
 ### 5.1 Machine model
 
-- Stack machine. Terms are dynamically typed; the validator checks structure, stack height and local-slot use, and each instruction checks the types of its operands when it runs.
+- Stack machine. Terms are dynamically typed; the validator checks structure and stack height, and each instruction checks the types of its operands when it runs.
 - Each function declares parameter count, local count and maximum operand depth.
 - Locals are frame slots. Re-assigning a slot is allowed; it does not mutate any heap object.
 - Call frames live in a per-actor frame stack that the VM owns. Nothing about an actor is ever on the native or Wasm stack between instructions. This is what makes preemption, persistence and migration possible.
@@ -221,28 +221,30 @@ One versioned encoding used for cross-shard messages, persisted state, external 
 
 ### 5.5 Instruction groups
 
-Opcode numbering and operand encoding are fixed in milestone M0. The groups:
+Every instruction's opcode, operands, stack effect, errors and cost class are fixed in `contracts/04-instructions.md`. In summary, format version 1 has 96 instructions:
 
 | Group | Instructions |
 |---|---|
-| Stack and locals | `CONST`, `NIL`, `TRUE`, `FALSE`, `DUP`, `POP`, `SWAP`, `LOAD_LOCAL`, `STORE_LOCAL` |
-| Integers and floats | Checked `i64` arithmetic; `f64` arithmetic that raises on NaN or infinity; comparisons |
-| Term comparison | `EQ`, `LT`, `GT` under the total term order; `NOT` |
-| Construction | `MAKE_TUPLE n`, `CONS`, `MAKE_MAP n`, `MAP_PUT`, `MAKE_BINARY`, `BINARY_CONCAT`, `MAKE_CLOSURE` |
-| Access | `GET_ELEMENT i`, `HEAD`, `TAIL`, `MAP_GET`, `BINARY_SLICE`, `SIZE` |
-| Pattern tests | `IS_TUPLE n`, `IS_CONS`, `IS_NIL`, `IS_ATOM a`, `IS_INT`, `IS_BINARY`, `IS_MAP`, `IS_PID`; each branches on failure. `SWITCH_ATOM` and `SWITCH_INT` jump tables |
-| Control | `JUMP`, `JUMP_IF`, `CALL`, `TAIL_CALL`, `CALL_EXT`, `TAIL_CALL_EXT`, `CALL_CLOSURE`, `RETURN` |
-| Errors | `RAISE class`, handler tables per function, `RERAISE` |
-| Actors | `SELF`, `SPAWN`, `SPAWN_LINK`, `SPAWN_MONITOR`, `SEND`, `EXIT`, `MAKE_REF` |
-| Receive | `RECEIVE timeout`, `RECEIVE_REF timeout` |
+| Stack and locals | `NIL`, `INT`, `ATOM`, `CONST`, `DUP`, `POP`, `SWAP`, `LOAD_LOCAL`, `STORE_LOCAL` |
+| Arithmetic | `ADD`, `SUB`, `MUL`, `DIV`, `REM`, `NEG`, conversions, bitwise; checked, with no implicit Integer/Float conversion |
+| Comparison | `EQ`, `NE`, `LT`, `LE`, `GT`, `GE` under the term equality and order; `NOT` |
+| Construction | `MAKE_TUPLE`, `CONS`, `MAKE_MAP`, `MAP_PUT`, `MAP_REMOVE`, `SET_ELEMENT`, `BINARY_CONCAT`, `BINARY_FROM_LIST`, `MAKE_CLOSURE`, `ATOM_TO_BINARY` |
+| Access | `SIZE`, `LENGTH`, `GET_ELEMENT`, `ELEMENT`, `HEAD`, `TAIL`, `MAP_GET`, `MAP_TO_LIST`, `BINARY_SLICE`, `BINARY_AT` |
+| Type tests | `IS_INT`, `IS_FLOAT`, `IS_ATOM`, `IS_NIL`, `IS_LIST`, `IS_TUPLE`, `TEST_ARITY`, `IS_MAP`, `IS_BINARY`, `IS_PID`, `IS_REF`, `IS_CLOSURE`, `IS_CAP`; each pops its operand and branches on failure. `SWITCH_ATOM` and `SWITCH_INT` jump tables |
+| Control | `JUMP`, `JUMP_IF_TRUE`, `JUMP_IF_FALSE`, `CALL`, `TAIL_CALL`, `CALL_EXT`, `TAIL_CALL_EXT`, `CALL_CLOSURE`, `TAIL_CALL_CLOSURE`, `RETURN` |
+| Errors | `RAISE class`, `RERAISE`, and handler tables per function |
+| Actors | `SELF`, `MAKE_REF`, `SPAWN`, `SPAWN_LINK`, `SPAWN_MONITOR`, `SEND`, `EXIT_SIGNAL` |
+| Receive | `RECEIVE`, `RECEIVE_REF`, each with a timeout branch |
 | Supervision | `LINK`, `UNLINK`, `MONITOR`, `DEMONITOR`, `SET_TRAP_EXIT` |
 | Names | `REGISTER`, `UNREGISTER`, `WHEREIS` |
 | Scheduling | `YIELD` |
-| Host | `HOST_CALL id` |
+| Host | `HOST_CALL` |
 
-`CALL` targets a function in the same module version. `CALL_EXT` targets a module by name and resolves to the version the actor is bound to (§11).
+`CALL` targets a function in the same module. `CALL_EXT` targets an import, resolved through the release the actor is bound to (§11).
 
-There is no `CHECK_BUDGET`; the interpreter counts on its own. There is no `SLEEP`; it is `RECEIVE_REF` on a fresh reference with a timeout.
+Booleans are atoms, so there are no `TRUE` or `FALSE` instructions. An actor ends itself with `RAISE` of class `exit`; there is no separate exit instruction. There is no `CHECK_BUDGET`; the interpreter counts on its own. There is no `SLEEP`; it is `RECEIVE_REF` on a fresh reference with a timeout.
+
+Local slots that are not parameters start as Nil, so the validator tracks only the operand-stack height (§5.7).
 
 ### 5.6 Module format
 
@@ -261,8 +263,8 @@ The byte layout, limits and structural validation are fixed in `contracts/03-mod
 
 Everything in v0.1 §5.8, plus:
 
-- Stack height and local-slot assignment are checked across all control-flow joins.
-- `TAIL_CALL` is checked to be in tail position.
+- Stack height is checked across all control-flow joins; unreachable code and falling off the end of a function are rejected.
+- A tail call must leave nothing else on the stack and must not lie inside a handler's range.
 - Handler table ranges are well-formed and nested.
 - Every `HOST_CALL` id is covered by a declared capability.
 - No instruction sequence can produce a PID, reference or capability from an integer or binary.
@@ -309,7 +311,7 @@ A small functional language that compiles to RAVM is a separate project, after M
               │                                                            │
               ├── budget spent ──► RUNNABLE                    message ────┘
               │                                             (reload, then RUNNABLE)
-              └── return / EXIT / uncaught error ──► EXITED (reason)
+              └── return / exit / uncaught error ──► EXITED (reason)
 ```
 
 `PASSIVE` exists only for durable actors: state in SQLite, nothing in memory.

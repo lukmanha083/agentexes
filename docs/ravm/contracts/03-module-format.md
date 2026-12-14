@@ -1,6 +1,6 @@
 # Contract 03 — Module format
 
-**Status:** In review
+**Status:** Merged
 **Milestone:** RAVM M0
 **Refines:** `specification.md` §5.6, §5.7, §11
 **Depends on:** contracts 01 (terms) and 02 (RTF)
@@ -126,7 +126,7 @@ count  ( name:atom_index  arity:u8  flags:u8  locals:uleb  max_stack:uleb )*
 | `max_stack` | The greatest operand-stack height the body can reach |
 
 - Entries are in strictly ascending order of (`name`, `arity`), comparing index numbers. So (`name`, `arity`) is unique within a module.
-- A function's frame has `arity + locals` slots, at most 65,535. Slots `0 … arity−1` hold the arguments on entry; the rest are unassigned (contract 04 says what the validator requires before one is read).
+- A function's frame has `arity + locals` slots, at most 65,535. Slots `0 … arity−1` hold the arguments on entry; every other slot holds Nil (contract 04 §1).
 - `max_stack` is at most 65,535. It is a claim that the validator checks, not a hint.
 - An **exported** function can be called from other modules through an import, and can be the starting function of a spawned actor. A function that is not exported can be named only inside its own module, by `CALL`, `TAIL_CALL` and `MAKE_CLOSURE`.
 - A closure may be made over any function of its module, exported or not, and `CALL_CLOSURE` can invoke it from any module and any actor that holds it. Export controls who can *name* a function, not who can call a closure they were given.
