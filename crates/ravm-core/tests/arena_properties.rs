@@ -93,7 +93,11 @@ proptest! {
         let mut arena = Arena::new(1, limit);
         match arena.import(&term, &mut atoms) {
             Ok(word) => prop_assert_eq!(arena.export(word, &atoms), Some(term)),
-            Err(error) => prop_assert_eq!(error, BuildError::HeapLimit),
+            Err(error) => {
+                prop_assert_eq!(error, BuildError::HeapLimit);
+                // A failed build leaves nothing behind.
+                prop_assert_eq!(arena.used(), 0);
+            }
         }
         prop_assert!(arena.used() <= limit);
     }

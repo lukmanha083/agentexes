@@ -180,6 +180,11 @@ impl View<'_> {
 #[derive(Debug, Clone)]
 pub struct Arena {
     words: Vec<Word>,
+    /// One bit per word, set where an object begins: a header, or the head
+    /// of a list cell. A pointer is followed only if its bit is set, so an
+    /// index into the middle of an object is recognised however it was
+    /// obtained. Not counted against `limit`.
+    starts: Vec<u64>,
     limit: usize,
     shard: u32,
 }
@@ -191,6 +196,7 @@ impl Arena {
     pub fn new(shard: u32, limit: usize) -> Self {
         Self {
             words: Vec::new(),
+            starts: Vec::new(),
             limit,
             shard,
         }
@@ -214,8 +220,9 @@ impl Arena {
         self.shard
     }
 
-    /// Makes room for `count` more words and returns the index the first of
-    /// them will have. Nothing is added yet.
+    /// Makes room for an object of `count` words (at least one), marks
+    /// where it begins and returns that index. The caller then adds exactly
+    /// `count` words.
     fn reserve(&mut self, count: usize) -> Result<u64, BuildError> {
         let start = self.words.len();
         let end = start.checked_add(count).ok_or(BuildError::HeapLimit)?;
@@ -226,19 +233,73 @@ impl Arena {
         self.words
             .try_reserve(count)
             .map_err(|_| BuildError::HeapLimit)?;
+        let slot = start / 64;
+        if slot >= self.starts.len() {
+            // A large object leaves whole slots without a mark.
+            let missing = slot + 1 - self.starts.len();
+            self.starts
+                .try_reserve(missing)
+                .map_err(|_| BuildError::HeapLimit)?;
+            self.starts.resize(slot + 1, 0);
+        }
+        self.starts[slot] |= 1 << (start % 64);
         u64::try_from(start).map_err(|_| BuildError::HeapLimit)
     }
 
+    /// Whether an object begins at `index`.
+    fn is_start(&self, index: u64) -> bool {
+        usize::try_from(index)
+            .ok()
+            .and_then(|index| Some((self.starts.get(index / 64)? >> (index % 64)) & 1 == 1))
+            .unwrap_or(false)
+    }
+
+    /// The two words of the list cell at `index`, if one begins there.
+    fn cell(&self, index: u64) -> Option<&[Word]> {
+        let cell = self.slice(index, 2)?;
+        // A header also begins an object, but a boxed one.
+        (self.is_start(index) && !matches!(cell[0].decode(), Decoded::Header(..))).then_some(cell)
+    }
+
+    /// The kind, length field and payload of the boxed object at `index`,
+    /// if one begins there.
+    fn object(&self, index: u64) -> Option<(Kind, u64, &[Word])> {
+        if !self.is_start(index) {
+            return None;
+        }
+        let Decoded::Header(kind, length) = self.slice(index, 1)?[0].decode() else {
+            return None;
+        };
+        let payload = self.slice(index.checked_add(1)?, kind.payload_words(length)?)?;
+        Some((kind, length, payload))
+    }
+
+    /// Forgets everything built after the arena held `used` words. Words
+    /// handed out since then must not be used again.
+    pub(crate) fn truncate(&mut self, used: usize) {
+        if used >= self.words.len() {
+            return;
+        }
+        self.words.truncate(used);
+        self.starts.truncate(used.div_ceil(64));
+        if !used.is_multiple_of(64)
+            && let Some(last) = self.starts.last_mut()
+        {
+            *last &= (1 << (used % 64)) - 1;
+        }
+    }
+
     /// Checks that each of `operands` is a term that already exists in this
-    /// arena. This is what keeps terms finite trees (contract 01 §4): a new
-    /// object can only refer to memory below itself, so nothing can refer
-    /// to itself, even when the caller passes a word from another arena.
+    /// arena: an immediate value, or a pointer to the beginning of an object
+    /// of the right shape. This is what keeps terms finite trees (contract
+    /// 01 §4): a new object can only refer to whole objects below itself, so
+    /// nothing can refer to itself, even when the caller passes a word from
+    /// another arena.
     fn check(&self, operands: &[Word]) -> Result<(), BuildError> {
-        let used = u64::try_from(self.words.len()).unwrap_or(u64::MAX);
         let exists = |word: &Word| match word.decode() {
             Decoded::SmallInt(_) | Decoded::Atom(_) | Decoded::Nil | Decoded::LocalPid(_) => true,
-            Decoded::Boxed(index) => index < used,
-            Decoded::List(index) => index.checked_add(2).is_some_and(|end| end <= used),
+            Decoded::Boxed(index) => self.object(index).is_some(),
+            Decoded::List(index) => self.cell(index).is_some(),
             Decoded::Invalid | Decoded::Header(..) | Decoded::Forward(_) => false,
         };
         if operands.iter().all(exists) {
@@ -420,17 +481,14 @@ impl Arena {
             Decoded::Nil => View::Nil,
             Decoded::LocalPid(serial) => View::Pid(Id::new(self.shard, serial)?),
             Decoded::List(index) => {
-                let cell = self.slice(index, 2)?;
+                let cell = self.cell(index)?;
                 View::List {
                     head: cell[0],
                     tail: cell[1],
                 }
             }
             Decoded::Boxed(index) => {
-                let Decoded::Header(kind, length) = self.slice(index, 1)?[0].decode() else {
-                    return None;
-                };
-                let payload = self.slice(index.checked_add(1)?, kind.payload_words(length)?)?;
+                let (kind, length, payload) = self.object(index)?;
                 let count = usize::try_from(length).ok()?;
                 let identity = || {
                     let shard = u32::try_from(payload[0].bits()).ok()?;
@@ -471,7 +529,19 @@ impl Arena {
     /// For tools, tests and loading: it runs to the end in one call and is
     /// not charged. Code that runs on behalf of an actor uses the resumable
     /// operations instead.
+    ///
+    /// On an error the arena is as it was before the call. Atoms that were
+    /// added stay in the table, which only grows.
     pub fn import(&mut self, term: &Term, atoms: &mut AtomTable) -> Result<Word, BuildError> {
+        let used = self.used();
+        let result = self.import_parts(term, atoms);
+        if result.is_err() {
+            self.truncate(used);
+        }
+        result
+    }
+
+    fn import_parts(&mut self, term: &Term, atoms: &mut AtomTable) -> Result<Word, BuildError> {
         enum Task<'a> {
             Visit(&'a Term),
             Tuple(usize),
@@ -847,6 +917,37 @@ mod tests {
         let foreign_list = other.cons(Word::NIL, Word::NIL).expect("room");
         let foreign_tuple = other.tuple(&[]).expect("room");
 
+        // A list pointer into a binary whose bytes spell a list pointer to
+        // that same place would be a list that never ends.
+        let mut crafted = arena();
+        let trap = Word::list(1).expect("fits");
+        let mut bytes = alloc::vec![0u8; 16];
+        bytes[8..].copy_from_slice(&trap.bits().to_le_bytes());
+        crafted.binary(&bytes).expect("room");
+        assert!(matches!(crafted.view(trap), View::Invalid));
+        assert_eq!(crafted.cons(Word::NIL, trap), Err(BuildError::BadArg));
+        assert_eq!(crafted.export(trap, &AtomTable::default()), None);
+        // Nor is a boxed pointer into a payload, or a pointer of the wrong
+        // shape at a real object, accepted.
+        let pair = crafted.cons(Word::NIL, Word::NIL).expect("room");
+        assert!(matches!(crafted.view(pair), View::List { .. }));
+        assert!(matches!(
+            crafted.view(Word::boxed(1).expect("fits")),
+            View::Invalid
+        ));
+        assert!(matches!(
+            crafted.view(Word::list(0).expect("fits")),
+            View::Invalid
+        ));
+        assert!(matches!(
+            crafted.view(Word::boxed(3).expect("fits")),
+            View::Invalid
+        ));
+        assert!(matches!(
+            crafted.view(Word::list(4).expect("fits")),
+            View::Invalid
+        ));
+
         // Here nothing exists yet, so those words would point at the very
         // object being built: a list that is its own tail, a tuple that
         // contains itself.
@@ -881,6 +982,40 @@ mod tests {
             Err(BuildError::BadArg)
         );
         assert!(arena.tuple(&[one_word]).is_ok());
+    }
+
+    #[test]
+    fn truncating_forgets_objects_and_their_start_marks() {
+        let mut arena = arena();
+        let kept = arena.tuple(&[Word::NIL; 3]).expect("room");
+        let used = arena.used();
+        // 70 list cells cross a 64-word boundary of the start marks.
+        let mut list = Word::NIL;
+        for _ in 0..70 {
+            list = arena.cons(Word::NIL, list).expect("room");
+        }
+        arena.truncate(used);
+        assert_eq!(arena.used(), used);
+        assert!(matches!(arena.view(list), View::Invalid));
+        assert!(matches!(arena.view(kept), View::Tuple(e) if e.len() == 3));
+        // A large object now covers where the cells began. None of those
+        // places is taken for the beginning of an object.
+        let binary = arena.binary(&[0xFF; 1200]).expect("room");
+        assert!(matches!(arena.view(binary), View::Binary(b) if b.len() == 1200));
+        for index in used + 1..arena.used() {
+            let index = u64::try_from(index).expect("fits");
+            assert!(matches!(
+                arena.view(Word::list(index).expect("fits")),
+                View::Invalid
+            ));
+            assert!(matches!(
+                arena.view(Word::boxed(index).expect("fits")),
+                View::Invalid
+            ));
+        }
+        // Truncating to a size the arena does not have changes nothing.
+        arena.truncate(usize::MAX);
+        assert!(matches!(arena.view(binary), View::Binary(_)));
     }
 
     #[test]
@@ -930,6 +1065,10 @@ mod tests {
         let mut small = Arena::new(0, 2);
         let list = Term::list(alloc::vec![Term::Integer(1), Term::Integer(2)]);
         assert_eq!(small.import(&list, &mut atoms), Err(BuildError::HeapLimit));
+        // The cell that did fit is gone again, and its room can be used.
+        assert_eq!(small.used(), 0);
+        let cell = small.cons(Word::NIL, Word::NIL).expect("two words fit");
+        assert!(matches!(small.view(cell), View::List { .. }));
         let new_atom = Term::atom("not registered").expect("atom");
         assert_eq!(
             arena().import(&new_atom, &mut atoms),

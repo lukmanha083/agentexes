@@ -261,6 +261,10 @@ A small map is the flat sorted layout above; lookup is a binary search. A hash-t
 - An arena is divided into regions by age (at least: before the current turn, and the current turn). No word in an older region points into a newer region. This is §4 rule 2, expressed in the layout. Within the region it is copying, the collector may place objects in any order.
 - The pre-turn region of an arena is never written during a turn (specification §7.4).
 
+### 6.3.1 Pointers are checked
+
+Beside the words, an arena keeps one bit per word that is set where an object begins (a header, or the head of a list cell). A pointer is followed only if its bit is set and the word there has the right shape. So a word that did not come from this arena, or an index into the middle of an object such as the bytes of a binary, is recognised as invalid instead of being read as a term. The cost is 1/64 of the arena's size; whether it stays is decided with the other measurements in M2.
+
 ### 6.4 Alternatives to measure in M2
 
 | Alternative | Possible gain | Cost |
