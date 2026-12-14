@@ -44,12 +44,13 @@ fn copy_in_slices(
     source: &Arena,
     term: Word,
     destination: &mut Arena,
+    atoms: &AtomTable,
     slice: u64,
 ) -> Result<Word, BuildError> {
     let mut state = Copy::new(term);
     loop {
         let mut budget = Budget::new(slice);
-        if let Step::Done(copy) = state.run(source, destination, &mut budget)? {
+        if let Step::Done(copy) = state.run(source, destination, atoms, &mut budget)? {
             return Ok(copy);
         }
     }
@@ -110,7 +111,15 @@ proptest! {
         let mut atoms = AtomTable::default();
         let mut arena = Arena::new(SHARD, ROOM);
         let word = arena.import(&a, &mut atoms).expect("room");
-        prop_assert_eq!(compare_in_slices((&arena, word), (&arena, word), &atoms, 1), (Ordering::Equal, 1));
+        // Exactly one reduction is charged: neither none nor two.
+        let mut budget = Budget::new(1);
+        let run = Compare::new(word, word).run(&arena, &arena, &atoms, &mut budget);
+        prop_assert_eq!(run, Ok(Step::Done(Ordering::Equal)));
+        prop_assert_eq!(budget.left(), 0);
+        let mut ample = Budget::new(100);
+        let run = Compare::new(word, word).run(&arena, &arena, &atoms, &mut ample);
+        prop_assert_eq!(run, Ok(Step::Done(Ordering::Equal)));
+        prop_assert_eq!(ample.left(), 99);
     }
 
     /// A copy is equal to its source, however the work is cut into slices,
@@ -125,7 +134,7 @@ proptest! {
             let mut destination = Arena::new(SHARD, ROOM);
             // Something already there, so that indices differ from the source's.
             destination.tuple(&[Word::NIL; 3]).expect("room");
-            let copy = copy_in_slices(&source, word, &mut destination, slice).expect("room");
+            let copy = copy_in_slices(&source, word, &mut destination, &atoms, slice).expect("room");
             let exported = destination.export(copy, &atoms);
             prop_assert_eq!(exported.as_ref(), Some(&a));
             let order = compare_in_slices((&source, word), (&destination, copy), &atoms, slice).0;
@@ -143,9 +152,19 @@ proptest! {
         let mut source = Arena::new(SHARD, ROOM);
         let word = source.import(&a, &mut atoms).expect("room");
         let mut destination = Arena::new(SHARD, limit);
-        match copy_in_slices(&source, word, &mut destination, 3) {
-            Ok(copy) => prop_assert_eq!(destination.export(copy, &atoms), Some(a)),
-            Err(error) => prop_assert_eq!(error, BuildError::HeapLimit),
+        // The source holds only this term, built as a tree, which is what a
+        // copy builds too: the copy fits exactly when that many words fit.
+        let needed = source.used();
+        match copy_in_slices(&source, word, &mut destination, &atoms, 3) {
+            Ok(copy) => {
+                prop_assert!(limit >= needed, "fitted {} words into {}", needed, limit);
+                prop_assert_eq!(destination.used(), needed);
+                prop_assert_eq!(destination.export(copy, &atoms), Some(a));
+            }
+            Err(error) => {
+                prop_assert_eq!(error, BuildError::HeapLimit);
+                prop_assert!(limit < needed, "{} words did not fit into {}", needed, limit);
+            }
         }
         prop_assert!(destination.used() <= limit);
     }

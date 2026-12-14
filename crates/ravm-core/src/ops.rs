@@ -14,10 +14,10 @@ use core::cmp::Ordering;
 
 use ravm_format::term::integer_against_float;
 
-use crate::arena::{Arena, BuildError, View};
+use crate::arena::{Arena, BuildError, Partial, View};
 use crate::atoms::AtomTable;
 use crate::budget::{Budget, Step};
-use crate::word::Word;
+use crate::word::{Kind, Word};
 
 /// A word that should be a term is not one. This is a defect in the caller
 /// or in the runtime, never something bytecode can cause.
@@ -25,14 +25,32 @@ use crate::word::Word;
 #[error("not a term")]
 pub struct Corrupt;
 
-/// Words of a binary handled for one reduction.
+/// Words of a binary compared for one reduction.
 const BINARY_WORDS_PER_REDUCTION: usize = 16;
-/// Words moved in one block for one reduction.
-const BLOCK_WORDS_PER_REDUCTION: u64 = 16;
+/// Words moved into an object for one reduction.
+const BLOCK_WORDS_PER_REDUCTION: usize = 16;
 
-/// What a block of `words` words costs to move.
-fn block_cost(words: usize) -> u64 {
-    1 + u64::try_from(words).unwrap_or(u64::MAX) / BLOCK_WORDS_PER_REDUCTION
+/// How many words a step may move with what is left of `budget`, and never
+/// fewer than one block: the step itself has already been charged.
+fn block_allowance(budget: Budget) -> usize {
+    let blocks = usize::try_from(budget.left())
+        .unwrap_or(usize::MAX)
+        .saturating_add(1);
+    blocks.saturating_mul(BLOCK_WORDS_PER_REDUCTION)
+}
+
+/// Charges for `words` words moved, beyond the block the step paid for.
+fn charge_block(budget: &mut Budget, words: usize) {
+    budget.charge(u64::try_from(words / BLOCK_WORDS_PER_REDUCTION).unwrap_or(u64::MAX));
+}
+
+/// `Corrupt` if `view` is not a term, or is an atom the shard does not have.
+fn checked<'a>(view: View<'a>, atoms: &AtomTable) -> Result<View<'a>, Corrupt> {
+    match view {
+        View::Invalid => Err(Corrupt),
+        View::Atom(index) if atoms.name(index).is_none() => Err(Corrupt),
+        view => Ok(view),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -110,9 +128,7 @@ impl Compare {
             if let Some((x, y)) = self.pending.take() {
                 if same_arena && x == y {
                     // Equal without looking inside, but it must be a term.
-                    if matches!(left.view(x), View::Invalid) {
-                        return Err(Corrupt);
-                    }
+                    checked(left.view(x), atoms)?;
                     continue;
                 }
                 let order = self.heads(left, right, atoms, x, y)?;
@@ -133,17 +149,19 @@ impl Compare {
                 } => {
                     let xs = sequence(left, *x, *part)?;
                     let ys = sequence(right, *y, *part)?;
-                    match (xs.get(*next), ys.get(*next)) {
-                        (Some(a), Some(b)) => {
-                            *next += 1;
-                            self.pending = Some((*a, *b));
-                        }
-                        // After the keys of two maps come their values.
-                        _ if *part == Part::Keys => {
+                    let (Some(a), Some(b)) = (xs.get(*next), ys.get(*next)) else {
+                        return Err(Corrupt);
+                    };
+                    self.pending = Some((*a, *b));
+                    *next += 1;
+                    // A frame is dropped with its last pair, so that an
+                    // equal result is known without another step.
+                    if *next == xs.len() {
+                        if *part == Part::Keys {
+                            // After the keys of two maps come their values.
                             *part = Part::Values;
                             *next = 0;
-                        }
-                        _ => {
+                        } else {
                             self.stack.pop();
                         }
                     }
@@ -161,9 +179,13 @@ impl Compare {
                         (View::Nil, View::List { .. }) => return Ok(Step::Done(Ordering::Less)),
                         (View::List { .. }, View::Nil) => return Ok(Step::Done(Ordering::Greater)),
                         (View::List { head: a, tail: xt }, View::List { head: b, tail: yt }) => {
-                            *x = xt;
-                            *y = yt;
                             self.pending = Some((a, b));
+                            if xt.is_nil() && yt.is_nil() {
+                                self.stack.pop();
+                            } else {
+                                *x = xt;
+                                *y = yt;
+                            }
                         }
                         _ => return Err(Corrupt),
                     }
@@ -215,7 +237,8 @@ impl Compare {
         x: Word,
         y: Word,
     ) -> Result<Ordering, Corrupt> {
-        let (vx, vy) = (left.view(x), right.view(y));
+        let vx = checked(left.view(x), atoms)?;
+        let vy = checked(right.view(y), atoms)?;
         let rank = |view: &View<'_>| view.term_type().map(|ty| ty.rank()).ok_or(Corrupt);
         let ranks = rank(&vx)?.cmp(&rank(&vy)?);
         if ranks != Ordering::Equal {
@@ -258,21 +281,21 @@ impl Compare {
                     .cmp(&b.module())
                     .then(a.function.cmp(&b.function))
                     .then(a.captured.len().cmp(&b.captured.len()));
-                if head == Ordering::Equal {
+                if head == Ordering::Equal && !a.captured.is_empty() {
                     push(Part::Captured);
                 }
                 head
             }
             (View::Tuple(a), View::Tuple(b)) => {
                 let head = a.len().cmp(&b.len());
-                if head == Ordering::Equal {
+                if head == Ordering::Equal && !a.is_empty() {
                     push(Part::Elements);
                 }
                 head
             }
             (View::Map(a), View::Map(b)) => {
                 let head = a.keys.len().cmp(&b.keys.len());
-                if head == Ordering::Equal {
+                if head == Ordering::Equal && !a.keys.is_empty() {
                     push(Part::Keys);
                 }
                 head
@@ -308,9 +331,23 @@ enum Task {
     Visit(Word),
     /// Visit the sub-terms of this term of the source, from `next` on.
     Parts { source: Word, next: usize },
-    /// Build the copy of this term of the source from the copies of its
-    /// sub-terms, which are on top of the pushed copies.
+    /// Begin the copy of this term of the source. The copies of its
+    /// sub-terms are on top of the pushed copies.
     Build(Word),
+    /// Move the copies from `start` on into the object begun, `next` of
+    /// them being there already.
+    Fill {
+        object: Partial,
+        start: usize,
+        next: usize,
+    },
+    /// Move the words of this binary of the source into the object begun,
+    /// `next` of them being there already.
+    Bytes {
+        source: Word,
+        object: Partial,
+        next: usize,
+    },
     /// Walk a list of the source: `count` heads have been visited.
     List { rest: Word, count: usize },
     /// Link the `remaining` topmost pushed copies in front of `list`.
@@ -324,8 +361,9 @@ enum Task {
 /// places is copied once for each place (contract 01 §5), so the copy can be
 /// much larger than the source. It is limited by the destination's limit.
 ///
-/// While a copy is unfinished its state holds words of the destination, so
-/// the destination must not be collected. If the copy fails, what it had
+/// While a copy is unfinished its state holds words of the destination and
+/// may have an object half built there, so nothing else may be built in the
+/// destination and it must not be collected. If the copy fails, what it had
 /// built stays in the destination as garbage.
 #[derive(Debug, Clone)]
 pub struct Copy {
@@ -352,6 +390,7 @@ impl Copy {
         &mut self,
         source: &Arena,
         destination: &mut Arena,
+        atoms: &AtomTable,
         budget: &mut Budget,
     ) -> Result<Step<Word>, BuildError> {
         loop {
@@ -364,8 +403,8 @@ impl Copy {
             budget.charge(1);
             match *task {
                 Task::Visit(word) => {
-                    self.tasks.pop();
-                    let copy = match source.view(word) {
+                    let view = checked(source.view(word), atoms).map_err(|_| BuildError::BadArg)?;
+                    let copy = match view {
                         View::Integer(value) => destination.integer(value)?,
                         View::Float(value) => destination.float(value)?,
                         View::Atom(_) | View::Nil => word,
@@ -373,11 +412,18 @@ impl Copy {
                         View::Pid(id) => destination.pid(id)?,
                         View::Capability(id) => destination.capability(id)?,
                         View::Binary(binary) => {
-                            budget.charge(block_cost(binary.words().len()));
-                            destination.binary_copy(binary)?
+                            let length =
+                                u64::try_from(binary.len()).map_err(|_| BuildError::SystemLimit)?;
+                            let object = destination.begin(Kind::Binary, length)?;
+                            *task = Task::Bytes {
+                                source: word,
+                                object,
+                                next: 0,
+                            };
+                            continue;
                         }
                         View::Tuple(_) | View::Map(_) | View::Closure(_) => {
-                            self.tasks.push(Task::Build(word));
+                            *task = Task::Build(word);
                             self.tasks.push(Task::Parts {
                                 source: word,
                                 next: 0,
@@ -385,14 +431,15 @@ impl Copy {
                             continue;
                         }
                         View::List { .. } => {
-                            self.tasks.push(Task::List {
+                            *task = Task::List {
                                 rest: word,
                                 count: 0,
-                            });
+                            };
                             continue;
                         }
                         View::Invalid => return Err(BuildError::BadArg),
                     };
+                    self.tasks.pop();
                     self.copies.push(copy);
                 }
                 Task::Parts { source: word, next } => {
@@ -420,35 +467,79 @@ impl Copy {
                     }
                 }
                 Task::Build(word) => {
-                    self.tasks.pop();
-                    let view = source.view(word);
-                    let count = match view {
-                        View::Tuple(elements) => elements.len(),
-                        View::Closure(closure) => closure.captured.len(),
-                        View::Map(map) => map.keys.len() * 2,
+                    // The order of a map's keys does not depend on the
+                    // arena, so the copies of the keys are still ascending.
+                    let (kind, length, count) = match source.view(word) {
+                        View::Tuple(elements) => (Kind::Tuple, elements.len(), elements.len()),
+                        View::Closure(closure) => (
+                            Kind::Closure,
+                            closure.captured.len(),
+                            closure.captured.len(),
+                        ),
+                        View::Map(map) => (Kind::Map, map.keys.len(), map.keys.len() * 2),
                         _ => return Err(BuildError::BadArg),
                     };
-                    budget.charge(block_cost(count));
                     let start = self
                         .copies
                         .len()
                         .checked_sub(count)
                         .ok_or(BuildError::BadArg)?;
-                    let parts = &self.copies[start..];
-                    let copy = match view {
-                        View::Tuple(_) => destination.tuple(parts)?,
-                        View::Closure(closure) => {
-                            destination.closure(&closure.module(), closure.function, parts)?
-                        }
-                        // The order of the keys does not depend on the
-                        // arena, so they are still ascending.
-                        _ => {
-                            let (keys, values) = parts.split_at(count / 2);
-                            destination.map_from_sorted(keys, values)?
-                        }
+                    let length = u64::try_from(length).map_err(|_| BuildError::SystemLimit)?;
+                    let mut object = destination.begin(kind, length)?;
+                    if let View::Closure(closure) = source.view(word) {
+                        destination.extend_raw(&mut object, closure.fixed_words())?;
+                    }
+                    *task = Task::Fill {
+                        object,
+                        start,
+                        next: 0,
                     };
-                    self.copies.truncate(start);
-                    self.copies.push(copy);
+                }
+                Task::Fill {
+                    mut object,
+                    start,
+                    next,
+                } => {
+                    let parts = self.copies.get(start + next..).ok_or(BuildError::BadArg)?;
+                    let block = &parts[..parts.len().min(block_allowance(*budget))];
+                    destination.extend_terms(&mut object, block)?;
+                    charge_block(budget, block.len());
+                    if object.missing() == 0 {
+                        let copy = destination.finish(object)?;
+                        self.tasks.pop();
+                        self.copies.truncate(start);
+                        self.copies.push(copy);
+                    } else {
+                        *task = Task::Fill {
+                            object,
+                            start,
+                            next: next + block.len(),
+                        };
+                    }
+                }
+                Task::Bytes {
+                    source: word,
+                    mut object,
+                    next,
+                } => {
+                    let View::Binary(binary) = source.view(word) else {
+                        return Err(BuildError::BadArg);
+                    };
+                    let words = binary.words().get(next..).ok_or(BuildError::BadArg)?;
+                    let block = &words[..words.len().min(block_allowance(*budget))];
+                    destination.extend_raw(&mut object, block)?;
+                    charge_block(budget, block.len());
+                    if object.missing() == 0 {
+                        let copy = destination.finish(object)?;
+                        self.tasks.pop();
+                        self.copies.push(copy);
+                    } else {
+                        *task = Task::Bytes {
+                            source: word,
+                            object,
+                            next: next + block.len(),
+                        };
+                    }
                 }
                 Task::List { rest, count } => match source.view(rest) {
                     View::List { head, tail } => {
@@ -681,7 +772,7 @@ mod tests {
         for term in [t1, l1] {
             let mut state = Copy::new(term);
             let copy = loop {
-                match state.run(&arena, &mut copies, &mut Budget::new(1000)) {
+                match state.run(&arena, &mut copies, &atoms, &mut Budget::new(1000)) {
                     Ok(Step::Done(copy)) => break copy,
                     Ok(Step::Paused) => {}
                     Err(error) => panic!("{error}"),
@@ -720,7 +811,7 @@ mod tests {
         }
         // Copying it runs into the destination's limit instead of memory.
         let mut small = Arena::new(1, 10_000);
-        let result = Copy::new(a).run(&arena, &mut small, &mut Budget::unlimited());
+        let result = Copy::new(a).run(&arena, &mut small, &atoms, &mut Budget::unlimited());
         assert_eq!(result, Err(BuildError::HeapLimit));
         assert!(small.used() <= 10_000);
     }
@@ -738,8 +829,115 @@ mod tests {
         assert_eq!(run(bad, bad), Err(Corrupt));
         assert_eq!(run(tuple, tuple), Ok(Step::Done(Ordering::Equal)));
         let mut destination = Arena::new(1, 100);
-        let copy = Copy::new(bad).run(&arena, &mut destination, &mut Budget::unlimited());
+        let copy = Copy::new(bad).run(&arena, &mut destination, &atoms, &mut Budget::unlimited());
         assert_eq!(copy, Err(BuildError::BadArg));
+    }
+
+    #[test]
+    fn an_equal_result_is_known_without_a_further_step() {
+        let mut arena = arena();
+        let atoms = AtomTable::default();
+        let one = arena.integer(1).expect("room");
+        let mut pairs = Vec::new();
+        // Empty collections have nothing to walk: one reduction each.
+        pairs.push((
+            arena.tuple(&[]).expect("room"),
+            arena.tuple(&[]).expect("room"),
+            1,
+        ));
+        let (m1, m2) = (
+            arena.map_from_sorted(&[], &[]).expect("room"),
+            arena.map_from_sorted(&[], &[]).expect("room"),
+        );
+        pairs.push((m1, m2, 1));
+        let (c1, c2) = (
+            arena.closure(&[1; 32], 0, &[]).expect("room"),
+            arena.closure(&[1; 32], 0, &[]).expect("room"),
+        );
+        pairs.push((c1, c2, 1));
+        // {1, 1}: one step for the tuples, then for each element one step
+        // to take the pair and one to compare it.
+        let (t1, t2) = (
+            arena.tuple(&[one, one]).expect("room"),
+            arena.tuple(&[one, one]).expect("room"),
+        );
+        pairs.push((t1, t2, 5));
+        let (l1, l2) = (
+            arena.cons(one, Word::NIL).expect("room"),
+            arena.cons(one, Word::NIL).expect("room"),
+        );
+        pairs.push((l1, l2, 3));
+        for (a, b, reductions) in pairs {
+            // Exactly that many reductions finish it, with nothing left...
+            let mut budget = Budget::new(reductions);
+            let run = Compare::new(a, b).run(&arena, &arena, &atoms, &mut budget);
+            assert_eq!(
+                run,
+                Ok(Step::Done(Ordering::Equal)),
+                "{reductions} reductions"
+            );
+            assert_eq!(budget.left(), 0);
+            // ...and one fewer does not.
+            let run =
+                Compare::new(a, b).run(&arena, &arena, &atoms, &mut Budget::new(reductions - 1));
+            assert_eq!(run, Ok(Step::Paused));
+        }
+    }
+
+    #[test]
+    fn a_large_object_is_copied_a_block_at_a_time() {
+        let mut arena = arena();
+        let atoms = AtomTable::default();
+        let binary = arena.binary(&alloc::vec![9u8; 80_000]).expect("room");
+        let elements = alloc::vec![Word::NIL; 60_000];
+        let tuple = arena.tuple(&elements).expect("room");
+        for (term, least_slices) in [(binary, 60), (tuple, 300)] {
+            let mut destination = Arena::new(1, 1 << 20);
+            let mut state = Copy::new(term);
+            let mut slices = 0;
+            let copy = loop {
+                slices += 1;
+                let before = destination.used();
+                let mut budget = Budget::new(10);
+                let step = state.run(&arena, &mut destination, &atoms, &mut budget);
+                // Ten reductions never move more than eleven blocks.
+                assert!(
+                    destination.used() - before <= 11 * 16 + 1,
+                    "one slice moved too much"
+                );
+                match step {
+                    Ok(Step::Done(copy)) => break copy,
+                    Ok(Step::Paused) => assert!(budget.is_spent()),
+                    Err(error) => panic!("{error}"),
+                }
+            };
+            assert!(slices >= least_slices, "{slices} slices");
+            let run = Compare::new(term, copy).run(
+                &arena,
+                &destination,
+                &atoms,
+                &mut Budget::unlimited(),
+            );
+            assert_eq!(run, Ok(Step::Done(Ordering::Equal)));
+        }
+    }
+
+    #[test]
+    fn an_atom_the_shard_does_not_have_is_refused() {
+        let mut arena = arena();
+        let atoms = AtomTable::default();
+        let unknown = Word::atom(u32::MAX);
+        let holder = arena.tuple(&[unknown]).expect("room");
+        let run = |a, b| Compare::new(a, b).run(&arena, &arena, &atoms, &mut Budget::unlimited());
+        assert_eq!(run(unknown, unknown), Err(Corrupt));
+        assert_eq!(run(unknown, Word::NIL), Err(Corrupt));
+        assert_eq!(run(Word::NIL, unknown), Err(Corrupt));
+        let mut destination = Arena::new(1, 100);
+        for term in [unknown, holder] {
+            let copy =
+                Copy::new(term).run(&arena, &mut destination, &atoms, &mut Budget::unlimited());
+            assert_eq!(copy, Err(BuildError::BadArg));
+        }
     }
 
     #[test]
@@ -753,7 +951,7 @@ mod tests {
         let mut destination = Arena::new(1, 100);
         let mut copy = Copy::new(tuple);
         assert_eq!(
-            copy.run(&arena, &mut destination, &mut Budget::new(0)),
+            copy.run(&arena, &mut destination, &atoms, &mut Budget::new(0)),
             Ok(Step::Paused)
         );
         assert_eq!(destination.used(), 0);
@@ -761,7 +959,7 @@ mod tests {
         let done = compare.run(&arena, &arena, &atoms, &mut Budget::unlimited());
         assert_eq!(done, Ok(Step::Done(Ordering::Less)));
         assert!(matches!(
-            copy.run(&arena, &mut destination, &mut Budget::unlimited()),
+            copy.run(&arena, &mut destination, &atoms, &mut Budget::unlimited()),
             Ok(Step::Done(_))
         ));
     }
