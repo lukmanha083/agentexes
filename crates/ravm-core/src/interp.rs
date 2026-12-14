@@ -12,9 +12,8 @@
 //! values are checked as each instruction runs and produce the errors the
 //! contract names.
 //!
-//! Not yet run by this module: the instructions that walk maps, binaries
-//! and lists, and the actor instructions of contract 04 §2.8. Reaching one
-//! gives [`Outcome::Unsupported`].
+//! Not yet run by this module: the actor instructions of contract 04 §2.8.
+//! Reaching one gives [`Outcome::Unsupported`].
 
 use alloc::vec::Vec;
 use core::cmp::Ordering;
@@ -27,6 +26,7 @@ use crate::atoms::{AtomTable, known};
 use crate::budget::{Budget, Step};
 use crate::code::{Function, LoadedModule, Op, Operands, Release};
 use crate::ops::{Compare, Copy};
+use crate::walk::{Bytes, FromList, Length, MakeMap, MapEdit, MapToList, Search, WalkError};
 use crate::word::Word;
 
 /// Words a frame is counted as, besides its slots and operand stack.
@@ -140,6 +140,15 @@ fn built(error: BuildError) -> Stop {
     }
 }
 
+fn walked(error: WalkError) -> Stop {
+    match error {
+        WalkError::BadArg => self::error(known::BADARG),
+        WalkError::SystemLimit => self::error(known::SYSTEM_LIMIT),
+        WalkError::HeapLimit => Stop::HeapLimit,
+        WalkError::Corrupt => Stop::Fault("an operand is not a term"),
+    }
+}
+
 const OPERANDS: Stop = Stop::Fault("an instruction has the wrong operands");
 const UNDERFLOW: Stop = Stop::Fault("the operand stack is too short");
 
@@ -168,6 +177,37 @@ struct Frame {
 enum Walk {
     Compare(Compare),
     Copy(Copy),
+    Length(Length),
+    Search(Search),
+    MapEdit(MapEdit),
+    MakeMap(MakeMap),
+    MapToList(MapToList),
+    Bytes(Bytes),
+    FromList(FromList),
+}
+
+/// The operation an instruction was cut in, or a new one.
+macro_rules! resume {
+    ($self:ident, $variant:ident, $new:expr) => {
+        match $self.walk.take() {
+            Some(Walk::$variant(walk)) => walk,
+            _ => $new,
+        }
+    };
+}
+
+/// The result of an operation, or out of the instruction with the
+/// operation kept for the next slice.
+macro_rules! done {
+    ($self:ident, $variant:ident, $walk:ident, $step:expr) => {
+        match $step.map_err(walked)? {
+            Step::Done(result) => result,
+            Step::Paused => {
+                $self.walk = Some(Walk::$variant($walk));
+                return Err(Stop::Paused);
+            }
+        }
+    };
 }
 
 /// One actor's sequential state.
@@ -485,6 +525,13 @@ impl Process {
     fn two(&self) -> Result<(Word, Word), Stop> {
         match self.top(2)? {
             [a, b] => Ok((*a, *b)),
+            _ => Err(UNDERFLOW),
+        }
+    }
+
+    fn three(&self) -> Result<(Word, Word, Word), Stop> {
+        match self.top(3)? {
+            [a, b, c] => Ok((*a, *b, *c)),
             _ => Err(UNDERFLOW),
         }
     }
@@ -878,6 +925,8 @@ impl Process {
                 let Operands::SwitchAtom(entries, default) = &op.operands else {
                     return Err(OPERANDS);
                 };
+                // The search is charged by its depth: at most 16 probes.
+                budget.charge(u64::from(entries.len().max(1).ilog2()) / 4);
                 let term = self.pop()?;
                 let target = match self.arena.view(term) {
                     View::Atom(atom) => entries
@@ -891,6 +940,8 @@ impl Process {
                 let Operands::SwitchInt(entries, default) = &op.operands else {
                     return Err(OPERANDS);
                 };
+                // The search is charged by its depth: at most 16 probes.
+                budget.charge(u64::from(entries.len().max(1).ilog2()) / 4);
                 let term = self.pop()?;
                 let target = match self.arena.view(term) {
                     View::Integer(value) => entries
@@ -1019,17 +1070,97 @@ impl Process {
                 Err(Stop::Raise(class.ok_or(error(known::BADARG))?, reason))
             }
 
-            // Walking instructions and actor instructions: later.
-            O::MakeMap
-            | O::MapPut
-            | O::MapRemove
-            | O::BinaryConcat
-            | O::BinaryFromList
-            | O::Length
-            | O::MapGet
-            | O::MapToList
-            | O::BinarySlice
-            | O::SelfPid
+            // Walking instructions (class W). Operands stay on the stack
+            // until the result exists; progress is kept in `self.walk`.
+            O::Length => {
+                let mut walk = resume!(self, Length, Length::new(self.one()?));
+                let length = done!(self, Length, walk, walk.run(&self.arena, budget));
+                let length =
+                    i64::try_from(length).map_err(|_| Stop::Fault("a length beyond i64"))?;
+                let word = self.arena.integer(length).map_err(built)?;
+                self.replace(1, word)
+            }
+            O::MapGet => {
+                let label = one()?;
+                let (map, key) = self.two()?;
+                let mut walk = resume!(self, Search, Search::new(map, key));
+                let found = done!(self, Search, walk, walk.run(&self.arena, atoms, budget));
+                let value = match (found, self.arena.view(map)) {
+                    (Ok(at), View::Map(map)) => map.values.get(at).copied(),
+                    _ => None,
+                };
+                match value {
+                    Some(value) => self.replace(2, value),
+                    None => {
+                        self.pop()?;
+                        self.pop()?;
+                        Ok(Next::Goto(label))
+                    }
+                }
+            }
+            O::MapPut => {
+                let (map, key, value) = self.three()?;
+                let mut walk = resume!(self, MapEdit, MapEdit::put(map, key, value));
+                let map = done!(
+                    self,
+                    MapEdit,
+                    walk,
+                    walk.run(&mut self.arena, atoms, budget)
+                );
+                self.replace(3, map)
+            }
+            O::MapRemove => {
+                let (map, key) = self.two()?;
+                let mut walk = resume!(self, MapEdit, MapEdit::remove(map, key));
+                let map = done!(
+                    self,
+                    MapEdit,
+                    walk,
+                    walk.run(&mut self.arena, atoms, budget)
+                );
+                self.replace(2, map)
+            }
+            O::MakeMap => {
+                let words = count(one()?)?.checked_mul(2).ok_or(OPERANDS)?;
+                let start = self.stack.len().checked_sub(words).ok_or(UNDERFLOW)?;
+                let mut walk = resume!(self, MakeMap, MakeMap::new());
+                let step = walk.run(&self.stack[start..], &mut self.arena, atoms, budget);
+                let map = done!(self, MakeMap, walk, step);
+                self.replace(words, map)
+            }
+            O::MapToList => {
+                let mut walk = resume!(self, MapToList, MapToList::new(self.one()?));
+                let list = done!(self, MapToList, walk, walk.run(&mut self.arena, budget));
+                self.replace(1, list)
+            }
+            O::BinaryConcat => {
+                let (first, second) = self.two()?;
+                let mut walk = resume!(
+                    self,
+                    Bytes,
+                    Bytes::concat(&self.arena, first, second).map_err(walked)?
+                );
+                let binary = done!(self, Bytes, walk, walk.run(&mut self.arena, budget));
+                self.replace(2, binary)
+            }
+            O::BinarySlice => {
+                let (binary, start, len) = self.three()?;
+                let mut walk = resume!(
+                    self,
+                    Bytes,
+                    Bytes::slice(&self.arena, binary, start, len).map_err(walked)?
+                );
+                let binary = done!(self, Bytes, walk, walk.run(&mut self.arena, budget));
+                self.replace(3, binary)
+            }
+            O::BinaryFromList => {
+                let mut walk = resume!(self, FromList, FromList::new(self.one()?));
+                let binary = done!(self, FromList, walk, walk.run(&mut self.arena, budget));
+                self.replace(1, binary)
+            }
+
+            // Actor instructions: with the shard, in M3.
+            O::SelfPid
             | O::MakeRef
             | O::Spawn
             | O::SpawnLink
