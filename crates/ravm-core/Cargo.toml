@@ -16,3 +16,12 @@ thiserror.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+
+# Benchmarks run natively only; the Wasm numbers come from
+# `examples/calibrate.rs`, which needs nothing but a clock.
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "vm"
+harness = false

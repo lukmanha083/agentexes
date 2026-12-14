@@ -142,6 +142,15 @@ impl Word {
         Self((u64::from(index) << TAG_BITS) | TAG_ATOM)
     }
 
+    /// The integer, if this word holds one itself.
+    #[must_use]
+    pub fn small(self) -> Option<i64> {
+        match self.decode() {
+            Decoded::SmallInt(value) => Some(value),
+            _ => None,
+        }
+    }
+
     /// Whether this is the empty list.
     #[must_use]
     pub fn is_nil(self) -> bool {

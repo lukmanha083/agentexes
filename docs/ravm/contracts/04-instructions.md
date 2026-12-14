@@ -38,7 +38,7 @@ Stack effects are written `before → after`, top of stack on the right. `a b �
 
 ### 1.3 Cost classes
 
-Reduction numbers are calibrated in M2 (specification §9.3). The contract fixes each instruction's class.
+The reduction numbers are in specification §9.3, as calibrated in M2. The contract fixes each instruction's class.
 
 | Class | Charge | Must be resumable |
 |---|---|---|
