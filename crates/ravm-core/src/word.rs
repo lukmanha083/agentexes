@@ -94,8 +94,9 @@ const CLOSURE_FIXED_WORDS: u64 = 5;
 
 /// One 64-bit word of an arena.
 ///
-/// A word that came from one arena means nothing in another: an index is
-/// relative to the arena that issued it.
+/// A word that came from one arena must not be used with another: an index
+/// is relative to the arena that issued it, and nothing in the word says
+/// which arena that was.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Word(u64);
 

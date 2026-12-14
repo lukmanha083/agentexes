@@ -149,8 +149,9 @@ pub enum View<'a> {
     Pid(Id),
     /// A capability.
     Capability(Id),
-    /// Not a term of this arena: a word from elsewhere, or memory that was
-    /// damaged. Never produced by words this arena returned.
+    /// Not a term: the word does not lead to the beginning of a well-formed
+    /// object of this arena. Never the case for a word this arena returned
+    /// (and that was not since truncated away).
     Invalid,
 }
 
@@ -294,7 +295,8 @@ impl Arena {
     /// of the right shape. This is what keeps terms finite trees (contract
     /// 01 §4): a new object can only refer to whole objects below itself, so
     /// nothing can refer to itself, even when the caller passes a word from
-    /// another arena.
+    /// another arena. Such a word is not always refused: an index carries no
+    /// arena, so it may happen to name a whole object here.
     fn check(&self, operands: &[Word]) -> Result<(), BuildError> {
         let exists = |word: &Word| match word.decode() {
             Decoded::SmallInt(_) | Decoded::Atom(_) | Decoded::Nil | Decoded::LocalPid(_) => true,
