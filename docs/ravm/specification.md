@@ -355,7 +355,8 @@ Semantics follow BEAM:
 - An abnormal exit propagates along links and kills linked actors unless they trap exits, in which case they receive an `EXIT` message.
 - A monitor delivers one `DOWN` message with the reason, and is one-directional.
 - `kill` cannot be trapped.
-- Exit signals are effects: they are emitted at the commit of the exiting turn.
+- An actor's exit always notifies its links and monitors, whether its final turn committed or aborted: the exit is the one thing an aborted turn leaves behind. Signals sent with `EXIT_SIGNAL` are effects of the sending turn and are emitted at its commit.
+- A change to `trap_exit` takes effect at commit; signals are handled with the committed value.
 
 ### 6.6 Supervision
 

@@ -13,7 +13,7 @@ The aim is that **every turn has exactly one defined outcome**, and that what ev
 
 ## 0. Choices made here
 
-The specification left these open. Each is the simplest rule that gives one outcome. They need confirmation.
+The specification left these open. Each is the simplest rule that gives one outcome. **They are part of this contract and binding like the rest of it**; they are listed so that a reader can see where the contract decided rather than refined. Changing one later is a change to this contract, made with the code that depends on it. Values marked **Proposed** elsewhere in this document are the only provisional parts.
 
 | # | Choice | Section |
 |---|---|---|
@@ -134,7 +134,9 @@ During a turn, instructions that act on anything outside the actor's own frames 
 | Add or remove a name | `REGISTER`, `UNREGISTER` |
 | Start an asynchronous host call | `HOST_CALL` on an asynchronous host function |
 
-Not effects, because they concern only the actor itself: `SET_TRAP_EXIT` (takes effect immediately), `SELF`, `MAKE_REF`, `WHEREIS`, an immediate host call, and all computation.
+`SET_TRAP_EXIT` is not an effect on anything outside the actor, but its new value also becomes real only when the turn commits (§4.6).
+
+Not effects, because they concern only the actor itself: `SELF`, `MAKE_REF`, `WHEREIS`, an immediate host call, and all computation.
 
 Values these instructions return (a child's Pid, a monitor Reference, a host-call Reference) are available immediately, although what they name exists only if the turn commits.
 
@@ -344,7 +346,11 @@ A monitor delivers exactly one `'DOWN'` message in its lifetime, or none if it i
 
 ### 4.6 `trap_exit`
 
-Each actor has a boolean flag, `false` when it is created. `SET_TRAP_EXIT(bool)` changes it immediately; it is part of the continuation. The value used to handle a signal is the flag's value when the signal is applied.
+Each actor has a boolean flag, `false` when it is created. It is part of the committed state.
+
+`SET_TRAP_EXIT(bool)` records a new value in the current turn. **The new value takes effect when the turn commits**, and is discarded if the turn aborts. A signal is always handled with the **committed** value: a signal applied while the actor is in the middle of a turn uses the value from the actor's last commit, not one the unfinished turn has set. Otherwise a turn that later aborts could decide what the signal's sender observes, against §2.6.
+
+A signal the actor's own commit sends to itself (§4.8) is handled after that commit, so it sees the value that turn set.
 
 ### 4.7 Signals and running or absent actors
 
