@@ -4,7 +4,7 @@
 
 **Document version:** 0.3
 **Date:** 14 December 2026
-**Status:** Design baseline, recommendations accepted on 14 December 2026. The contracts (M0) are merged and the bytecode toolchain (M1) is released as `ravm-v0.1.0`. M2, the sequential VM, is in progress (§15).
+**Status:** Design baseline, recommendations accepted on 14 December 2026. The contracts (M0) are merged, the bytecode toolchain (M1) is released as `ravm-v0.1.0` and the sequential VM (M2) as `ravm-v0.2.0`. M3, actors and the scheduler, is next (§15).
 **Companion:** `../engineering_setup.md` (tooling, dependencies, CI/CD).
 **Supersedes:** the VM-related sections (4–8, 11.4, 17) of `rustactor_detailed_project_specification_v0.1.md`. The Cloudflare responsibility split (Workers / DO / D1 / R2) from v0.1 still stands.
 
@@ -217,7 +217,7 @@ One versioned encoding used for cross-shard messages, persisted state, external 
 - Closures are encoded as module hash, function index and captured terms. The module is resolved when the closure is called, not when it is decoded.
 - Each input has a context (storage, shard channel, external, module constant) that fixes which term types it may contain. Nothing from outside the cluster can contain a PID, reference, capability or closure. Capabilities do not cross shards in v1; delegation is decided with host calls in M8.
 - Decoding is a security boundary: size limits and an explicit work stack instead of native recursion. There is no separate nesting-depth limit.
-- There are two decoders. The toolchain decoder in `ravm-format` runs in one call and produces an owned term. The arena decoder in `ravm-core` (M2) is the one actors use: it is resumable, so that a large decode is charged in reductions. Both must accept and reject exactly the same inputs.
+- There are two decoders. The toolchain decoder in `ravm-format` runs in one call and produces an owned term. The arena decoder in `ravm-core` is the one actors use, and is built with the first thing that needs it, messages (M3; it was not part of M2): it is resumable, so that a large decode is charged in reductions. Both must accept and reject exactly the same inputs.
 - Shared subterms are not preserved: the encoding is a tree, so a term can be far larger encoded than in memory. A term whose encoding would exceed the applicable size limit is not encodable; the send raises `system_limit`, or the durable actor's turn is aborted and it exits (`contracts/01-terms.md` §5).
 
 ### 5.5 Instruction groups
@@ -707,7 +707,7 @@ Written in RAVM bytecode (via RASM at first), shipped as modules:
 
 Native first. Nothing touches Cloudflare until M6. Each milestone ends with tests that stay in CI permanently.
 
-**Current position:** S0, M0 and M1 are complete. M0's documents are in `contracts/` (tag `ravm-m0`); M1 is released as `ravm-v0.1.0`. M2 is in progress.
+**Current position:** S0, M0, M1 and M2 are complete. M0's documents are in `contracts/` (tag `ravm-m0`); M1 is released as `ravm-v0.1.0` and M2 as `ravm-v0.2.0`. M3 is next.
 
 | # | Milestone | Deliverables | Exit criteria |
 |---|---|---|---|
@@ -728,7 +728,7 @@ The first demonstrable product (a durable workflow engine) can start on top of M
 
 ### 15.1 Crate layout
 
-Five crates, split further only when a boundary proves real. `ravm-format` is implemented (M1) and `ravm-core` is being built (M2); the other three are empty until the milestone that first needs them.
+Five crates, split further only when a boundary proves real. `ravm-format` is implemented (M1) and `ravm-core` holds the sequential VM (M2), to which M3 adds actors and the scheduler; the other three are empty until the milestone that first needs them.
 
 | Crate | Content |
 |---|---|

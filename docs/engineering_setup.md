@@ -9,7 +9,7 @@
 
 | Item | File | State |
 |---|---|---|
-| Cargo workspace, five crates | `Cargo.toml`, `crates/*` | `ravm-format` holds terms, RTF, the module format, the instruction table, the code validator and the RASM assembler (M1, released as `ravm-v0.1.0`); `ravm-core` is being built (M2); the other three are empty |
+| Cargo workspace, five crates | `Cargo.toml`, `crates/*` | `ravm-format` holds terms, RTF, the module format, the instruction table, the code validator and the RASM assembler (M1, released as `ravm-v0.1.0`); `ravm-core` holds the arena, the interpreter and the collector (M2, released as `ravm-v0.2.0`); the other three are empty |
 | Pinned toolchain | `rust-toolchain.toml` | Rust 1.99.1, with `rustfmt`, `clippy` and both Wasm targets |
 | Lint policy | `[workspace.lints]` in `Cargo.toml` | `unsafe` forbidden everywhere |
 | Command aliases, Wasm test runner | `.cargo/config.toml` | |
@@ -47,7 +47,7 @@ Everything CI runs can be run locally. What a development machine needs:
 | `ravm-std` | No | `ravm-format` | M4 |
 | `ravm-cf` | No | `ravm-core`, `ravm-host` | M6 |
 
-`ravm-format` holds the formats and the toolchain: its term type is an owned tree and its RTF decoder runs in one call. From M2, `ravm-core` will have its own decoder that writes into an actor's arena, charges reductions and can resume. The two must accept and reject exactly the same inputs; shared conformance tests will check that when the second decoder exists.
+`ravm-format` holds the formats and the toolchain: its term type is an owned tree and its RTF decoder runs in one call. From M3, `ravm-core` will have its own decoder that writes into an actor's arena, charges reductions and can resume. The two must accept and reject exactly the same inputs; shared conformance tests will check that when the second decoder exists.
 
 `ravm-format` and `ravm-core` are `no_std` (with `alloc`). That is a design guard, not a size trick: without `std` the core cannot read a clock, touch a file, spawn a thread or use a randomly seeded hash map. The determinism promised in the specification (§9.7) is enforced by the compiler.
 
@@ -78,7 +78,7 @@ Everything CI runs can be run locally. What a development machine needs:
 
 Written by hand rather than imported: LEB128, the term encoding, the arena and collector, the interpreter loop. These are the product.
 
-State at `ravm-v0.1.0`: `ravm-format` uses `thiserror`, `sha2` and (for tests) `proptest`. Since M2 `ravm-core` uses `thiserror` and `proptest` as well. `criterion` is used by the benchmarks of `ravm-core` since M2, as a development dependency for native targets only. The entries from M5 on are not declared.
+State at `ravm-v0.2.0`: `ravm-format` uses `thiserror`, `sha2` and (for tests) `proptest`. Since M2 `ravm-core` uses `thiserror` and `proptest` as well. `criterion` is used by the benchmarks of `ravm-core` since M2, as a development dependency for native targets only. The entries from M5 on are not declared.
 
 ### 4.3 Settled choice
 
@@ -250,6 +250,7 @@ Releases so far:
 |---|---|---|---|
 | `ravm-m0` | 14 December 2026 | RAVM M0 | The five contracts; no code |
 | `ravm-v0.1.0` | 14 December 2026 | RAVM M1 | `ravm-format`: terms, RTF, module format, instruction table, code validator, RASM assembler and disassembler; fuzz targets |
+| `ravm-v0.2.0` | 15 December 2026 | RAVM M2 | `ravm-core`: arena, term operations, interpreter for one process, copying collector; semantic suite, interpreter fuzz target, benchmarks and the reduction calibration |
 
 To cut a release:
 
