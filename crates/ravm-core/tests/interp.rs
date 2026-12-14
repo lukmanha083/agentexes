@@ -793,6 +793,60 @@ fn memory_is_limited_for_frames_and_for_terms() {
 }
 
 #[test]
+fn a_caller_keeps_its_stack_space_while_a_callee_runs() {
+    // The caller has room for ten operands; the callee returns a term that
+    // takes two words of the arena. Those two words must not come out of
+    // what the caller still needs.
+    let vm = vm(&["module m abi 1
+func caller/0 export locals 0 stack 10
+    CALL boxed/0
+    DUP
+    DUP
+    DUP
+    DUP
+    DUP
+    DUP
+    DUP
+    DUP
+    DUP
+    MAKE_TUPLE 10
+    SIZE
+    RETURN
+end
+func boxed/0 locals 0 stack 1
+    INT 9223372036854775807
+    RETURN
+end"]);
+    let module = vm
+        .release
+        .by_name(vm.atoms.lookup("m").expect("atom"))
+        .expect("module m");
+    let mut fitted = None;
+    for limit in 0..60 {
+        let mut process = Process::new(SHARD, limit);
+        if process.start(&vm.release, module, 0, &[]).is_err() {
+            continue;
+        }
+        let outcome = loop {
+            let outcome = process.run(&vm.release, &vm.atoms, &mut Budget::new(1));
+            let held = process.arena().used() + process.stack_words() + 4 * process.depth();
+            assert!(held <= limit, "{held} words held under a limit of {limit}");
+            if outcome != Outcome::Paused {
+                break outcome;
+            }
+        };
+        match outcome {
+            Outcome::HeapLimit => {
+                assert_eq!(fitted, None, "limit {limit} is above one that fitted")
+            }
+            Outcome::Returned(_) => fitted = fitted.or(Some(limit)),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(fitted.is_some());
+}
+
+#[test]
 fn calls_between_modules() {
     let vm = vm(&[
         "module a abi 1

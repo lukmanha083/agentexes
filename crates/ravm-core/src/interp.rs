@@ -157,6 +157,10 @@ struct Frame {
     /// Where this frame's slots begin in the stack. Its operand stack
     /// follows its slots.
     base: usize,
+    /// Words reserved for this frame and all frames under it: for each its
+    /// slots and its `max_stack`. A frame that has made a call keeps its
+    /// whole reservation, because it will use it again after the return.
+    extent: usize,
 }
 
 /// An instruction that walks a term and has not finished.
@@ -167,7 +171,10 @@ enum Walk {
 }
 
 /// One actor's sequential state.
-#[derive(Debug, Clone)]
+///
+/// Not `Clone`: a frame's stack space is reserved when the frame is
+/// entered, and a copy would not have it.
+#[derive(Debug)]
 pub struct Process {
     arena: Arena,
     /// Words the arena and the frames may hold together.
@@ -354,7 +361,7 @@ impl Process {
                 let base = frame.base;
                 self.frames.pop();
                 self.stack.truncate(base);
-                self.fit(release);
+                self.fit();
                 if self.frames.is_empty() {
                     self.raising = None;
                     self.finished = Some(Outcome::Raised { class, reason });
@@ -363,34 +370,40 @@ impl Process {
         }
     }
 
-    /// Words the stack can reach while `code` runs in a frame at `base`,
-    /// with `frames` frames in all.
-    fn capacity(base: usize, code: &Function, frames: usize) -> Option<usize> {
-        base.checked_add(code.arity)?
-            .checked_add(code.locals)?
-            .checked_add(code.max_stack)?
-            .checked_add(frames.checked_mul(FRAME_WORDS)?)
+    /// Words reserved by the frames under a frame about to be entered: under
+    /// the current frame for a tail call, which replaces it, and including
+    /// the current frame otherwise.
+    fn under(&self, tail: bool) -> usize {
+        let under = self.frames.len().checked_sub(usize::from(tail));
+        under
+            .and_then(|count| count.checked_sub(1))
+            .map_or(0, |index| self.frames[index].extent)
     }
 
     /// Gives the arena what the frames leave of the limit.
-    fn fit(&mut self, release: &Release) {
-        let reserved = self.frames.last().and_then(|frame| {
-            let code = release.module(frame.module)?.code(frame.function)?;
-            Self::capacity(frame.base, code, self.frames.len())
+    fn fit(&mut self) {
+        let reserved = self.frames.last().map_or(0, |frame| {
+            frame
+                .extent
+                .saturating_add(self.frames.len().saturating_mul(FRAME_WORDS))
         });
-        self.arena
-            .set_limit(self.limit.saturating_sub(reserved.unwrap_or(0)));
+        self.arena.set_limit(self.limit.saturating_sub(reserved));
     }
 
-    /// Whether a frame for `code` at `base` fits the limit.
-    fn room(&self, base: usize, code: &Function, frames: usize) -> Result<usize, Stop> {
-        Self::capacity(base, code, frames)
-            .filter(|capacity| {
-                capacity
-                    .checked_add(self.arena.used())
-                    .is_some_and(|total| total <= self.limit)
-            })
-            .ok_or(Stop::HeapLimit)
+    /// The reservation through a frame for `code` entered above `under`
+    /// words, if it fits the limit with `frames` frames in all.
+    fn room(&self, under: usize, code: &Function, frames: usize) -> Result<usize, Stop> {
+        let extent = under
+            .checked_add(code.arity)
+            .and_then(|extent| extent.checked_add(code.locals))
+            .and_then(|extent| extent.checked_add(code.max_stack));
+        let total = extent
+            .and_then(|extent| extent.checked_add(frames.checked_mul(FRAME_WORDS)?))
+            .and_then(|total| total.checked_add(self.arena.used()));
+        match (extent, total) {
+            (Some(extent), Some(total)) if total <= self.limit => Ok(extent),
+            _ => Err(Stop::HeapLimit),
+        }
     }
 
     /// Begins running a function whose `arguments` arguments are on top of
@@ -419,7 +432,7 @@ impl Process {
         };
         let base = replaced.map_or(top, |frame| frame.base);
         let frames = self.frames.len() + usize::from(replaced.is_none());
-        let capacity = self.room(base, code, frames)?;
+        let extent = self.room(self.under(replaced.is_some()), code, frames)?;
         self.stack
             .try_reserve(code.locals + code.max_stack)
             .map_err(|_| Stop::HeapLimit)?;
@@ -437,8 +450,9 @@ impl Process {
             function,
             pc: 0,
             base,
+            extent,
         });
-        self.arena.set_limit(self.limit.saturating_sub(capacity));
+        self.fit();
         Ok(Next::Stay)
     }
 
@@ -718,6 +732,9 @@ impl Process {
                     return Err(error(known::BADARG));
                 }
                 self.scratch.clear();
+                self.scratch
+                    .try_reserve(elements.len())
+                    .map_err(|_| Stop::HeapLimit)?;
                 self.scratch.extend_from_slice(elements);
                 self.scratch[index] = value;
                 let tuple = self.arena.tuple(&self.scratch).map_err(built)?;
@@ -939,9 +956,12 @@ impl Process {
                     .len()
                     .checked_sub(arguments + 1)
                     .ok_or(UNDERFLOW)?;
-                let replaced = if tail { self.frames.last() } else { None };
-                let base = replaced.map_or(first, |frame| frame.base);
-                self.room(base, code, self.frames.len() + usize::from(!tail))?;
+                let replaces = tail && !self.frames.is_empty();
+                let frames = self.frames.len() + usize::from(!replaces);
+                self.room(self.under(replaces), code, frames)?;
+                self.scratch
+                    .try_reserve(captured)
+                    .map_err(|_| Stop::HeapLimit)?;
                 self.stack
                     .try_reserve(captured)
                     .map_err(|_| Stop::HeapLimit)?;
@@ -958,7 +978,7 @@ impl Process {
                 let result = self.one()?;
                 let frame = self.frames.pop().ok_or(Stop::Fault("no frame"))?;
                 self.stack.truncate(frame.base);
-                self.fit(release);
+                self.fit();
                 match self.frames.last_mut() {
                     Some(caller) => {
                         caller.pc += 1;
