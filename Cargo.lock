@@ -476,7 +476,7 @@ dependencies = [
 
 [[package]]
 name = "ravm-cf"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ravm-core",
  "ravm-host",
@@ -484,7 +484,7 @@ dependencies = [
 
 [[package]]
 name = "ravm-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "criterion",
  "proptest",
@@ -494,7 +494,7 @@ dependencies = [
 
 [[package]]
 name = "ravm-format"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proptest",
  "sha2",
@@ -503,7 +503,7 @@ dependencies = [
 
 [[package]]
 name = "ravm-host"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ravm-core",
  "ravm-format",
@@ -511,7 +511,7 @@ dependencies = [
 
 [[package]]
 name = "ravm-std"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ravm-format",
 ]
