@@ -18,7 +18,8 @@ agentexes is a monorepo; `docs/README.md` maps its components. The only active c
 | `cargo lint` | Clippy, warnings are errors |
 | `cargo test --workspace` | Native tests |
 | `cargo wasm-check` / `cargo wasm-test` | Core crates on Wasm (needs `wasmtime`) |
-| `cargo +nightly fuzz run <target>` (in `fuzz/`) | One fuzz target (needs `cargo-fuzz`); see `docs/engineering_setup.md` §6.2 |
+
+Fuzz targets live in `fuzz/`, a separate workspace that needs a nightly compiler; how to run one is in `docs/engineering_setup.md` §6.2. They run nightly in CI and are not part of the checks before a pull request, but a change to a decoder, the validator or the assembler is worth a short run.
 
 ## Workflow
 

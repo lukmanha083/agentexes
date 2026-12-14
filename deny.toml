@@ -8,6 +8,12 @@ yanked = "deny"
 allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib", "CC0-1.0"]
 confidence-threshold = 0.9
 
+# libFuzzer itself is LLVM code under the NCSA licence. Used for fuzzing
+# only; nothing built from it is shipped.
+[[licenses.exceptions]]
+allow = ["NCSA"]
+crate = "libfuzzer-sys"
+
 [licenses.private]
 ignore = true
 

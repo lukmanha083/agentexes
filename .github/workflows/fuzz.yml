@@ -62,6 +62,10 @@ jobs:
           case "$SECONDS_PER_TARGET" in
             ''|*[!0-9]*) echo "seconds must be a number" >&2; exit 2 ;;
           esac
+          # libFuzzer reads 0 as "no limit".
+          if [ "$SECONDS_PER_TARGET" -eq 0 ]; then
+            echo "seconds must be greater than 0" >&2; exit 2
+          fi
           mkdir -p "corpus/$TARGET"
           cargo +nightly fuzz run "$TARGET" "corpus/$TARGET" "seeds/$TARGET" -- \
             -max_total_time="$SECONDS_PER_TARGET"

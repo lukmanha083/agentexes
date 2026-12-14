@@ -106,7 +106,7 @@ If the arena later needs `unsafe` for performance, that is a recorded decision f
 | **lint** | `cargo fmt --check`; `cargo lint`; `cargo doc` | Style, Clippy findings, broken or missing docs |
 | **test** | `cargo test --workspace --locked` | Native behaviour |
 | **wasm** | `cargo wasm-check`; `cargo wasm-test` (under Wasmtime) | Platform dependencies in the core; native/Wasm differences |
-| **deny** | `cargo deny check` | Vulnerable, yanked, wrongly licensed or off-registry dependencies |
+| **deny** | `cargo deny check`, for the workspace and for `fuzz/` | Vulnerable, yanked, wrongly licensed or off-registry dependencies |
 
 The **wasm** job is the important one. It runs the same test suite in WebAssembly from the first line of VM code, long before anything is deployed, so "native and Wasm behave identically" is checked continuously instead of discovered at M6.
 
@@ -124,8 +124,11 @@ The **wasm** job is the important one. It runs the same test suite in WebAssembl
 Run one locally, from `fuzz/`:
 
 ```sh
+mkdir -p corpus/rtf_decode
 cargo +nightly fuzz run rtf_decode corpus/rtf_decode seeds/rtf_decode -- -max_total_time=60
 ```
+
+Without `-max_total_time` a run continues until it finds a failure or is interrupted.
 
 `fuzz/seeds/` is committed: a few valid inputs per target to start from. `fuzz/corpus/` (what the fuzzer has learned) and `fuzz/artifacts/` (failing inputs) are not.
 
