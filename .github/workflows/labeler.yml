@@ -20,4 +20,6 @@ jobs:
     steps:
       - uses: actions/labeler@v7
         with:
-          sync-labels: false
+          # Remove a label from this config when its rule stops matching,
+          # for example after a pushed commit drops the docs change.
+          sync-labels: true

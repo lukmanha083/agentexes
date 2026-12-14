@@ -191,12 +191,12 @@ Every pull request carries a component label and a type label. They are applied 
 | Component | `repo` | Changes to `.github/`, CodeRabbit config, root files (including `Cargo.lock`), top-level docs |
 | Type | `design` | Changes under `docs/` |
 | Type | `ci` | Changes to workflows, labeler, release or Dependabot config |
-| Type | `deps` | `Cargo.lock` changes; all Dependabot pull requests |
+| Type | `deps` | `Cargo.lock` changes; any Dependabot branch |
 | Type | `feature` | Branch name starts with `feat/` |
 | Type | `fix` | Branch name starts with `fix/` |
 | Type | `chore` | Branch name starts with `chore/` |
 
-Code changes use a `feat/` or `fix/` branch, so every pull request gets a type label from either its branch name or its paths. A new component adds its own component label and a block in `.github/labeler.yml`. Issue labels `bug` and `adr` come from the issue forms.
+Labels are kept in step with the pull request: when a later push makes a rule stop matching, its label is removed. Labels not named in `.github/labeler.yml` are never touched. Code changes use a `feat/` or `fix/` branch, so every pull request gets a type label from either its branch name or its paths. A new component adds its own component label and a block in `.github/labeler.yml`. Issue labels `bug` and `adr` come from the issue forms.
 
 ### 9.2 Releases
 

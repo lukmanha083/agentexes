@@ -15,9 +15,8 @@ repo:
           - ".coderabbit.yaml"
           - ".cargo/**"
           - "docs/*.md"
-          - "*.md"
-          - "*.toml"
-          - "Cargo.lock"
+          # Every file in the repository root (LICENSE, Cargo.lock, *.md, *.toml).
+          - "*"
 
 # Type labels, from changed paths.
 design:
@@ -37,6 +36,9 @@ deps:
   - changed-files:
       - any-glob-to-any-file:
           - "Cargo.lock"
+  # Dependabot pull requests, including action updates that do not touch
+  # Cargo.lock. Needed because sync-labels removes labels no rule matches.
+  - head-branch: ["^dependabot/"]
 
 # Type labels, from the branch name.
 feature:
