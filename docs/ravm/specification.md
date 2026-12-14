@@ -4,7 +4,7 @@
 
 **Document version:** 0.3
 **Date:** 14 December 2026
-**Status:** Design baseline, recommendations accepted on 14 December 2026. Repository foundation in place; no VM code exists yet.
+**Status:** Design baseline, recommendations accepted on 14 December 2026. The contracts (M0) are merged and the bytecode toolchain (M1) is released as `ravm-v0.1.0`. No interpreter exists yet: that is M2 (§15).
 **Companion:** `../engineering_setup.md` (tooling, dependencies, CI/CD).
 **Supersedes:** the VM-related sections (4–8, 11.4, 17) of `rustactor_detailed_project_specification_v0.1.md`. The Cloudflare responsibility split (Workers / DO / D1 / R2) from v0.1 still stands.
 
@@ -270,14 +270,14 @@ Everything in v0.1 §5.8, plus:
 - Every `HOST_CALL` id is covered by a declared capability.
 - No instruction sequence can produce a PID, reference or capability from an integer or binary.
 
-A module that passes validation cannot corrupt the runtime or read another actor's data. That claim is tested by fuzzing from M1 onwards.
+A module that passes validation cannot corrupt the runtime or read another actor's data. That claim is tested by fuzzing from M1 onwards: the decoders, the validator and the assembler are fuzzed every night (`../engineering_setup.md` §6.2), and the interpreter joins them in M2.
 
 ### 5.8 Authoring before a language exists
 
 v0.x has no source language. Two tools make the VM usable and testable:
 
-1. **RASM**, a text assembly with labels and named locals, compiled to the module format. Needed for tests regardless.
-2. A **Rust builder API** that emits modules programmatically.
+1. **RASM**, a text assembly in which atoms, functions, imports and host calls are written by name and code offsets as labels, compiled to the module format. Needed for tests regardless. Implemented in M1 with a disassembler (`ravm_format::rasm`); its syntax is in [`rasm.md`](rasm.md). Local slots are numbers, not names.
+2. A **Rust builder API** that emits modules programmatically. In M1 this is `ModuleParts`, a plain description of a module's tables, which `Module::from_parts` encodes and validates.
 
 A small functional language that compiles to RAVM is a separate project, after M5. The immutable data model was chosen so that such a compiler is simple.
 
@@ -711,11 +711,11 @@ The first demonstrable product (a durable workflow engine) can start on top of M
 
 ### 15.1 Crate layout
 
-Five crates, split further only when a boundary proves real. They exist as empty crates since S0.
+Five crates, split further only when a boundary proves real. `ravm-format` is implemented (M1); the other four are empty until the milestone that first needs them.
 
 | Crate | Content |
 |---|---|
-| `ravm-format` | Opcodes, module format, RTF, validator, RASM |
+| `ravm-format` | Terms as owned values, RTF, module format, opcodes, validator, RASM |
 | `ravm-core` | Terms, arena, collector, interpreter, actors, scheduler, effects — no I/O, no platform types |
 | `ravm-host` | Host and storage traits; native host; simulation harness |
 | `ravm-std` | Standard-library modules and their build |
@@ -727,7 +727,7 @@ Five crates, split further only when a boundary proves real. They exist as empty
 |---|---|
 | Conformance suite (RASM programs with expected results) | Every host |
 | Property tests | Encodings, term order, collector (collect-anywhere equals never-collect), preempt-anywhere equals run-to-completion |
-| Fuzzing | Decoder, validator, RTF, interpreter on validated modules |
+| Fuzzing | Module decoder, validator, RTF and assembler (nightly since M1); the interpreter on validated modules (from M2) |
 | Deterministic simulation | Scheduler, turns, crash at every commit step, message duplication and reordering between shards |
 | Benchmarks kept as regressions | Dispatch, calls, allocation, collection, send, spawn, commit, recovery |
 
@@ -757,7 +757,7 @@ Still open, each with a milestone:
 
 | Question | Decided in |
 |---|---|
-| Tag layout of the 64-bit term word | M0, by benchmark in M2 |
+| Tag layout of the 64-bit term word | Provisional layout written in contract 01 §6 (M0); confirmed or changed by benchmark in M2 |
 | Reduction budgets and cost table | M2 calibration |
 | Shard memory budget | M6 measurement |
 | Source language | After M3 |

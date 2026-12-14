@@ -2,6 +2,8 @@
 
 agentexes is a monorepo; `docs/README.md` maps its components. The only active component is RAVM, a BEAM-inspired actor VM in Rust, targeting Cloudflare Durable Objects through Wasm. Its design is in `docs/ravm/specification.md` and `docs/ravm/contracts/`; tooling and policies for the whole repository are in `docs/engineering_setup.md`. These are the source of truth: code follows them, or the same change updates them.
 
+State: milestones M0 (contracts) and M1 (bytecode toolchain, all of it in `ravm-format`) are done; the latest release is `ravm-v0.1.0`. `ravm-core`, `ravm-host`, `ravm-std` and `ravm-cf` are still empty. M2 (the sequential VM in `ravm-core`) is next.
+
 ## Rules
 
 - `ravm-format` and `ravm-core` are `no_std` + `alloc` and must build for `wasm32-unknown-unknown`. No clocks, threads, I/O, randomness or hash-map iteration in them.

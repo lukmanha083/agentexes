@@ -12,7 +12,9 @@ These documents fix the exact behaviour that code in M1 and later must implement
 
 They are written in this order because each depends on the ones before it.
 
-**M0 is done when** all five are merged and no instruction, encoding or comparison has behaviour that a reader must guess.
+**M0 is done when** all five are merged and no instruction, encoding or comparison has behaviour that a reader must guess. That point was reached on 14 December 2026 (tag `ravm-m0`).
+
+The contracts stay the source of truth after M0. Contracts 01 to 04 are implemented by `ravm-format` (release `ravm-v0.1.0`); contract 05 is implemented from M2 on. A change to a contract and the code that follows it go in the same pull request.
 
 ## Conventions
 
