@@ -327,23 +327,22 @@ Why the second form is required: a synchronous call is "send a request tagged wi
 
 ### 6.4 Turns
 
-**A turn is the execution of one actor from the moment it takes a message until it next blocks in a receive (or exits).** A turn may span several scheduler slices.
+**A turn is the execution of one actor from the moment it takes a message until it next reaches a receive instruction (or exits).** Every receive ends the turn, even when a message is already waiting, so a turn consumes at most one message. A turn may span several scheduler slices. The exact rules, and the outcome of every turn, are fixed in `contracts/05-execution.md`.
 
 During a turn, effects are **buffered, not performed**:
 
 - Messages sent.
 - Actors spawned.
 - Links, monitors and name registrations changed.
-- Timers set or cancelled.
 - Asynchronous host calls requested.
 
-At the end of the turn, the shard commits in one step: the actor's new continuation, the consumed message's removal, and all buffered effects. If the turn fails (uncaught error, limit exceeded, kill), the buffer is discarded and the actor's exit is the only effect.
+At the end of the turn, the shard commits in one step: the actor's new continuation, the consumed message's removal, and all buffered effects. If the turn fails (uncaught error or throw, limit exceeded, kill, or a check made at commit such as a full mailbox), the buffer is discarded and the actor's exit is the only effect. An actor that ends by returning or by an uncaught `exit` commits its last turn.
 
 Consequences:
 
 - An actor is never observed half-way through handling a message.
 - Sends inside a turn become visible together, at commit. (BEAM delivers immediately. This is a deliberate difference.)
-- An asynchronous host call ends the turn: the request is committed as an effect, and the result arrives later as a message. So external side effects are requested exactly once per committed turn and executed at least once; each carries an idempotency key derived from actor, turn number and call index.
+- An asynchronous host call does not end the turn: it returns a reference at once, the request is committed as an effect with the rest of the turn, and the result arrives later as the message `{host_reply, Ref, Result}`. So external side effects are requested exactly once per committed turn and executed at least once; each carries an idempotency key derived from actor, turn number and call index.
 - A turn that never blocks (an infinite loop) never commits. A per-turn reduction ceiling turns that into a crash.
 
 **Proposed** escape hatch: `YIELD` does not end a turn. A later `COMMIT` instruction could, for long computations that want intermediate durability. Not in v0.x.
@@ -599,8 +598,9 @@ This is stronger than BEAM in one respect: a `DOWN` is never lost to a network p
 
 ### 10.5 Backpressure
 
-- Mailboxes have a byte and count limit. A send to a full local mailbox fails the sender's turn commit with a defined error (D10). Suspending the sender, as BEAM does for busy ports, may be added later.
-- Outbox depth per peer shard is limited; beyond it, sends to that shard fail.
+- Mailboxes have a byte and count limit. A send to a full local mailbox fails the sender's turn at commit: the turn is aborted and the sender exits with `mailbox_full` (D10). Suspending the sender, as BEAM does for busy ports, may be added later.
+- Outbox depth per peer shard is limited; a turn whose sends would exceed it is aborted in the same way, with `outbox_full`.
+- A message from another shard that arrives at a full mailbox is dropped and counted; its sender's turn committed earlier and cannot be failed. Exit signals, monitor messages and host replies are never refused.
 - The gateway Worker refuses external requests when the shard reports overload.
 
 ---
@@ -625,8 +625,8 @@ Runtime upgrades (a new RAVM build) are different: continuations must be readabl
 
 | Kind | Examples | Behaviour |
 |---|---|---|
-| **Immediate** | Read time, random bytes, log, introspection | Returns in the same turn. Result is recorded as turn input for replay |
-| **Asynchronous** | HTTP fetch, R2 get/put, D1 query, Container request, AI model call | Ends the turn. Request committed as an effect. Result arrives as a message tagged with a reference |
+| **Immediate** | Read time, random bytes, log, introspection | Returns in the same turn. The result is not part of the committed state; a deterministic test host records it as input for replay |
+| **Asynchronous** | HTTP fetch, R2 get/put, D1 query, Container request, AI model call | Returns a reference; does not end the turn. Request committed as an effect. Result arrives as a message tagged with that reference |
 
 No host call blocks the scheduler.
 

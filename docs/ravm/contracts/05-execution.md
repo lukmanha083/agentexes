@@ -472,7 +472,7 @@ where `Result` is `{ok, Value}` or `{error, Reason}`. The Reference is at index 
 
 The outside action may be attempted more than once (after an eviction); the reply is delivered once.
 
-An immediate call's result is not recorded. A turn that is lost before commit runs again and may see a different value (a later clock reading, for example); this is unobservable because nothing from the lost turn escaped.
+An immediate call's result is not part of the committed state. (A deterministic test host records such results as inputs, so that a run can be replayed; that is a property of the host, not of this contract.) A turn that is lost before commit runs again and may see a different value (a later clock reading, for example); this is unobservable because nothing from the lost turn escaped.
 
 ---
 
@@ -493,7 +493,24 @@ External calls made by a closure's code are resolved through the release of the 
 
 ---
 
-## 11. Differences from Erlang
+## 11. Pre-registered atoms
+
+Contract 01 §1.2 pre-registers some atoms in every shard and refers here for the rest. The complete set for v1 is:
+
+| Group | Atoms |
+|---|---|
+| Values | `true`, `false`, `ok`, `error`, `undefined`, `infinity`, `timeout` |
+| Classes | `error`, `exit`, `throw` |
+| Raised reasons | `badarg`, `badarith`, `badfun`, `badarity`, `badmatch`, `undef`, `system_limit` |
+| Exit reasons | `normal`, `kill`, `killed`, `noproc`, `nocatch`, `heap_limit`, `turn_limit`, `mailbox_full`, `outbox_full`, `name_conflict`, `state_corrupt`, `shard_restart` |
+| Message tags | `EXIT`, `DOWN`, `host_reply`, `too_large` |
+| Spawn options | `durable`, `priority`, `high` |
+
+They count against `max_atoms` like any other atom. The host ABI (M8) adds the names of its functions.
+
+---
+
+## 12. Differences from Erlang
 
 | Erlang | RAVM |
 |---|---|
