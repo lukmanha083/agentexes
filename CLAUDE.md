@@ -23,6 +23,8 @@ agentexes is a monorepo; `docs/README.md` maps its components. The only active c
 
 `main` is protected: branch → pull request → four CI checks green → squash-merge.
 
+Branch names set the type label: `feat/…` → `feature`, `fix/…` → `fix`, `chore/…` → `chore`. Other labels come from changed paths (`.github/labeler.yml`): documents get `design`, workflow files get `ci`. Code changes must use `feat/` or `fix/`; a branch with another prefix (such as `m0/` for contract documents) is fine when its paths already give it a type label. Assign each pull request to its milestone.
+
 Before opening or updating a pull request:
 
 1. Run the commands above.

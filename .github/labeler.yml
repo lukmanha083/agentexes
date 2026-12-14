@@ -1,0 +1,49 @@
+# Labels applied automatically to pull requests. See docs/engineering_setup.md §9.
+
+# Component labels, from changed paths.
+ravm:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "crates/ravm-*/**"
+          - "docs/ravm/**"
+
+repo:
+  - changed-files:
+      - any-glob-to-any-file:
+          - ".github/**"
+          - ".coderabbit/**"
+          - ".coderabbit.yaml"
+          - ".cargo/**"
+          - "docs/*.md"
+          - "*.md"
+          - "*.toml"
+          - "Cargo.lock"
+
+# Type labels, from changed paths.
+design:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "docs/**"
+
+ci:
+  - changed-files:
+      - any-glob-to-any-file:
+          - ".github/workflows/**"
+          - ".github/labeler.yml"
+          - ".github/release.yml"
+          - ".github/dependabot.yml"
+
+deps:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "Cargo.lock"
+
+# Type labels, from the branch name.
+feature:
+  - head-branch: ["^feat/"]
+
+fix:
+  - head-branch: ["^fix/"]
+
+chore:
+  - head-branch: ["^chore/"]

@@ -1,0 +1,16 @@
+# Groups merged pull requests in generated release notes by label.
+# A pull request appears in the first category it matches.
+changelog:
+  categories:
+    - title: Features
+      labels: [feature]
+    - title: Fixes
+      labels: [fix]
+    - title: Design and specification
+      labels: [design]
+    - title: Dependencies
+      labels: [deps]
+    - title: CI and repository
+      labels: [ci, chore, repo]
+    - title: Other changes
+      labels: ["*"]
