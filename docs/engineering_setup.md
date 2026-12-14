@@ -249,7 +249,7 @@ Releases so far:
 To cut a release:
 
 1. Check that every issue in the milestone is closed and that `main` is green.
-2. In one pull request, set `version` in `[workspace.package]` to the new version, refresh both lock files (`Cargo.lock` and `fuzz/Cargo.lock`), and update the status lines: `README.md`, `docs/README.md`, §1 and the table above in this file, and the roadmap in the component's specification.
+2. In one pull request, set `version` in `[workspace.package]` to the new version, refresh both lock files (`Cargo.lock` and `fuzz/Cargo.lock`), and update the status lines: `README.md`, `CLAUDE.md`, `docs/README.md`, §1 and the table above in this file, and the roadmap in the component's specification.
 3. After it is merged, create the release from `main`, naming the component's previous tag:
 
    ```
