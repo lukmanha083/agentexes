@@ -9,12 +9,12 @@
 
 | Item | File | State |
 |---|---|---|
-| Cargo workspace, five empty crates | `Cargo.toml`, `crates/*` | Builds, lints and tests clean natively |
+| Cargo workspace, five crates | `Cargo.toml`, `crates/*` | `ravm-format` holds terms and RTF (M1 in progress); the other four are empty |
 | Pinned toolchain | `rust-toolchain.toml` | Rust 1.99.1, with `rustfmt`, `clippy` and both Wasm targets |
 | Lint policy | `[workspace.lints]` in `Cargo.toml` | `unsafe` forbidden everywhere |
 | Command aliases, Wasm test runner | `.cargo/config.toml` | |
 | Dependency audit policy | `deny.toml` | |
-| CI | `.github/workflows/ci.yml` | Written; not yet run (no remote exists) |
+| CI | `.github/workflows/ci.yml` | Four required checks on every pull request |
 | Dependency updates | `.github/dependabot.yml` | Weekly |
 | Git repository | — | `github.com/lukmanha083/agentexes`, public for now |
 | GitHub settings and templates | `SECURITY.md`, `.github/` | See §6.3 |
@@ -44,6 +44,8 @@ Until then, the Wasm job runs only in CI.
 | `ravm-std` | No | `ravm-format` | M4 |
 | `ravm-cf` | No | `ravm-core`, `ravm-host` | M6 |
 
+`ravm-format` holds the formats and the toolchain: its term type is an owned tree and its RTF decoder runs in one call. From M2, `ravm-core` will have its own decoder that writes into an actor's arena, charges reductions and can resume. The two must accept and reject exactly the same inputs; shared conformance tests will check that when the second decoder exists.
+
 `ravm-format` and `ravm-core` are `no_std` (with `alloc`). That is a design guard, not a size trick: without `std` the core cannot read a clock, touch a file, spawn a thread or use a randomly seeded hash map. The determinism promised in the specification (§9.7) is enforced by the compiler.
 
 ## 4. Dependency policy
@@ -64,7 +66,7 @@ Until then, the Wasm job runs only in CI.
 |---|---|---|---|---|
 | `thiserror` | 2.0 | all | M1 | Error type derivation; works without `std` |
 | `sha2` | 0.11 | `ravm-format` | M1 | Module identity hash (SHA-256); pure Rust, `no_std`. A host may use the platform's own SHA-256 instead |
-| `proptest` | 1.12 | dev, all | M1 | Property tests (encodings, collector, preemption) |
+| `proptest` | 1.12 | dev, all | M1 | Property tests (encodings, collector, preemption). Used with only its `std` feature: the `fork` and `timeout` features need processes, which the Wasm test run does not have |
 | `libfuzzer-sys` | 0.4 | `fuzz/` only | M1 | Fuzzing the decoder, validator and RTF |
 | `criterion` | 0.8 | dev, benches | M2 | Benchmarks kept as regressions |
 | `rusqlite` | to pin at M5 | `ravm-host` | M5 | Native SQLite storage adapter |

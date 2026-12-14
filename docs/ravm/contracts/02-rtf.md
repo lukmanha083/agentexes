@@ -201,7 +201,7 @@ A decoder is a security boundary: its input may be chosen by an attacker. Beyond
 
 1. **Check before allocating.** A declared count or length is compared with the bytes remaining before anything is reserved for it. Every term occupies at least 1 byte, every map pair at least 2, and a binary of length `L` exactly `L`; a count that cannot fit in the remaining input is rejected as `truncated` at once.
 2. **Use an explicit work stack**, never native recursion (contract 01 §5). Nesting depth is limited only by the document length, so the work stack is at most proportional to the input.
-3. **Charge and resume.** Decoding charges reductions in proportion to the bytes consumed and the key comparisons made, and can stop when the budget runs out and continue in a later slice (specification §9.4).
+3. **Charge and resume.** Decoding charges reductions in proportion to the bytes consumed and the key comparisons made, and can stop when the budget runs out and continue in a later slice (specification §9.4). This requirement applies to the decoder that runs inside a shard on behalf of an actor (the arena decoder of `ravm-core`). A toolchain decoder that runs outside the scheduler may decode in one call; it must still accept and reject exactly the same inputs.
 4. **Respect the destination arena.** Decoding into an actor's arena is subject to that arena's limit. Exceeding it is not a decoding error; it is reported as `heap_limit` to the caller.
 5. **Leave no trace on rejection.** A rejected document changes nothing: no term is delivered, and **no atom from it is added to the atom table**. New atoms are registered only after the whole document has been accepted.
 6. **Never panic.** Every malformed input produces one of the errors of §8.
