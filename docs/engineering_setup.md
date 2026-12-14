@@ -9,7 +9,7 @@
 
 | Item | File | State |
 |---|---|---|
-| Cargo workspace, five crates | `Cargo.toml`, `crates/*` | `ravm-format` holds terms and RTF (M1 in progress); the other four are empty |
+| Cargo workspace, five crates | `Cargo.toml`, `crates/*` | `ravm-format` holds terms, RTF and the module format (M1 in progress); the other four are empty |
 | Pinned toolchain | `rust-toolchain.toml` | Rust 1.99.1, with `rustfmt`, `clippy` and both Wasm targets |
 | Lint policy | `[workspace.lints]` in `Cargo.toml` | `unsafe` forbidden everywhere |
 | Command aliases, Wasm test runner | `.cargo/config.toml` | |
@@ -65,7 +65,7 @@ Until then, the Wasm job runs only in CI.
 | Dependency | Version | Used by | From | Reason |
 |---|---|---|---|---|
 | `thiserror` | 2.0 | all | M1 | Error type derivation; works without `std` |
-| `sha2` | 0.11 | `ravm-format` | M1 | Module identity hash (SHA-256); pure Rust, `no_std`. A host may use the platform's own SHA-256 instead |
+| `sha2` | 0.11 | `ravm-format` | M1 | Module identity hash (SHA-256); pure Rust, `no_std`, without its default features. A host may use the platform's own SHA-256 instead |
 | `proptest` | 1.12 | dev, all | M1 | Property tests (encodings, collector, preemption). Used with only its `std` feature: the `fork` and `timeout` features need processes, which the Wasm test run does not have |
 | `libfuzzer-sys` | 0.4 | `fuzz/` only | M1 | Fuzzing the decoder, validator and RTF |
 | `criterion` | 0.8 | dev, benches | M2 | Benchmarks kept as regressions |
