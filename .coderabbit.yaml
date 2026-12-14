@@ -1,0 +1,52 @@
+# CodeRabbit configuration, schema V3.
+# Reference: https://docs.coderabbit.ai/reference/configuration-v3
+version: 3
+language: en-US
+
+reviews:
+  behavior:
+    # A VM that runs untrusted bytecode: prefer more findings over fewer.
+    profile: assertive
+    path_filters:
+      - "!Cargo.lock"
+      - "!target/**"
+      - "!fuzz/corpus/**"
+      - "!fuzz/artifacts/**"
+    code_guidelines:
+      enabled: true
+      filePatterns:
+        - "CLAUDE.md"
+        - "docs/engineering_setup.md"
+    auto_approvals:
+      enabled: false
+
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - "main"
+    incremental_review: true
+    # CodeRabbit's default, stated so it is visible: automatic reviews pause
+    # after 5 reviewed commits; comment `@coderabbitai review` to continue.
+    pause_after_reviewed_commits: 5
+
+  output:
+    summary:
+      # Keep the author's PR description; put the summary in the walkthrough.
+      placement: walkthrough
+
+  tools:
+    clippy:
+      enabled: true
+    actionlint:
+      enabled: true
+    zizmor:
+      enabled: true
+    gitleaks:
+      enabled: true
+    osvScanner:
+      enabled: true
+    markdownlint:
+      enabled: true
+    yamllint:
+      enabled: true
