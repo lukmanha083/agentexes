@@ -246,6 +246,12 @@ impl Arena {
         self.limit
     }
 
+    /// Changes the most words the arena may hold. What it already holds
+    /// stays, even if that is more.
+    pub(crate) fn set_limit(&mut self, limit: usize) {
+        self.limit = limit;
+    }
+
     /// The shard this arena's actor belongs to.
     #[must_use]
     pub fn shard(&self) -> u32 {
