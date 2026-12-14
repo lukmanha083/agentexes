@@ -4,7 +4,7 @@
 
 **Document version:** 0.3
 **Date:** 14 December 2026
-**Status:** Design baseline, recommendations accepted on 14 December 2026. The contracts (M0) are merged and the bytecode toolchain (M1) is released as `ravm-v0.1.0`. No interpreter exists yet: that is M2 (§15).
+**Status:** Design baseline, recommendations accepted on 14 December 2026. The contracts (M0) are merged and the bytecode toolchain (M1) is released as `ravm-v0.1.0`. M2, the sequential VM, is in progress (§15).
 **Companion:** `../engineering_setup.md` (tooling, dependencies, CI/CD).
 **Supersedes:** the VM-related sections (4–8, 11.4, 17) of `rustactor_detailed_project_specification_v0.1.md`. The Cloudflare responsibility split (Workers / DO / D1 / R2) from v0.1 still stands.
 
@@ -373,6 +373,8 @@ The VM guarantees the one thing a library cannot: when a shard is reloaded, ever
 
 Every actor has a private **arena**: a chain of fixed-size chunks from a shard-wide chunk pool, filled by bump allocation. This is BEAM's per-process heap.
 
+In M2 an arena is one growable array of words with a size limit, which is all a single actor needs. The chunk pool belongs to the shard and arrives with it in M3; the arena's interface does not show which of the two is underneath.
+
 | Property | Result |
 |---|---|
 | Allocation | Increment a pointer |
@@ -690,7 +692,7 @@ Written in RAVM bytecode (via RASM at first), shipped as modules:
 
 Native first. Nothing touches Cloudflare until M6. Each milestone ends with tests that stay in CI permanently.
 
-**Current position:** S0, M0 and M1 are complete. M0's documents are in `contracts/` (tag `ravm-m0`); M1 is released as `ravm-v0.1.0`. M2 is next.
+**Current position:** S0, M0 and M1 are complete. M0's documents are in `contracts/` (tag `ravm-m0`); M1 is released as `ravm-v0.1.0`. M2 is in progress.
 
 | # | Milestone | Deliverables | Exit criteria |
 |---|---|---|---|
@@ -711,7 +713,7 @@ The first demonstrable product (a durable workflow engine) can start on top of M
 
 ### 15.1 Crate layout
 
-Five crates, split further only when a boundary proves real. `ravm-format` is implemented (M1); the other four are empty until the milestone that first needs them.
+Five crates, split further only when a boundary proves real. `ravm-format` is implemented (M1) and `ravm-core` is being built (M2); the other three are empty until the milestone that first needs them.
 
 | Crate | Content |
 |---|---|

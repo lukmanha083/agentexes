@@ -9,7 +9,7 @@
 
 | Item | File | State |
 |---|---|---|
-| Cargo workspace, five crates | `Cargo.toml`, `crates/*` | `ravm-format` holds terms, RTF, the module format, the instruction table, the code validator and the RASM assembler (M1, released as `ravm-v0.1.0`); the other four are empty |
+| Cargo workspace, five crates | `Cargo.toml`, `crates/*` | `ravm-format` holds terms, RTF, the module format, the instruction table, the code validator and the RASM assembler (M1, released as `ravm-v0.1.0`); `ravm-core` is being built (M2); the other three are empty |
 | Pinned toolchain | `rust-toolchain.toml` | Rust 1.99.1, with `rustfmt`, `clippy` and both Wasm targets |
 | Lint policy | `[workspace.lints]` in `Cargo.toml` | `unsafe` forbidden everywhere |
 | Command aliases, Wasm test runner | `.cargo/config.toml` | |
@@ -77,7 +77,7 @@ Everything CI runs can be run locally. What a development machine needs:
 
 Written by hand rather than imported: LEB128, the term encoding, the arena and collector, the interpreter loop. These are the product.
 
-State at `ravm-v0.1.0`: `ravm-format` uses `thiserror`, `sha2` and (for tests) `proptest`. `criterion` is declared in the catalogue and not used yet. The entries from M5 on are not declared.
+State at `ravm-v0.1.0`: `ravm-format` uses `thiserror`, `sha2` and (for tests) `proptest`. Since M2 `ravm-core` uses `thiserror` and `proptest` as well. `criterion` is declared in the catalogue and not used yet. The entries from M5 on are not declared.
 
 ### 4.3 Settled choice
 

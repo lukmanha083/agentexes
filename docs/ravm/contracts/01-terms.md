@@ -223,7 +223,7 @@ The low 3 bits of a word are its tag:
 
 | Tag | Meaning | Upper 61 bits |
 |---|---|---|
-| `000` | Invalid | — |
+| `000` | Not a term: the header of a boxed object (§6.2), or an all-zero word | — |
 | `001` | Small integer | Signed value, −2⁶⁰ … 2⁶⁰−1 |
 | `010` | Atom | Atom table index |
 | `011` | Nil | Zero |
@@ -234,9 +234,13 @@ The low 3 bits of a word are its tag:
 
 A zeroed word is never a valid term, so uninitialised memory is detected rather than misread.
 
+A Pid of another shard, or one whose serial does not fit 61 bits, is a boxed object.
+
 ### 6.2 Boxed objects
 
-A boxed object starts with a header word: an 8-bit kind and a 56-bit length.
+A boxed object starts with a header word. Its low 3 bits are the tag `000`, the next 8 bits are the kind (never zero) and the upper 53 bits are the length.
+
+The tag is what lets the collector walk an arena from one end to the other: a list cell has no header and holds two terms, so every word it meets is either a term or, with tag `000`, the header of an object whose size the header gives.
 
 | Kind | Length field | Following words |
 |---|---|---|
@@ -244,9 +248,11 @@ A boxed object starts with a header word: an 8-bit kind and a 56-bit length.
 | Float | — | 1: the `f64` bits |
 | Tuple | Element count | One term per element |
 | Map | Entry count | Keys in ascending order, then values in the same order |
-| Binary | Byte length | Bytes, padded to a whole word |
+| Binary | Byte length | Bytes, eight to a word with the first byte lowest, padded to a whole word |
 | Closure | Captured count | 4 words of module hash, 1 word of function index, then captured terms |
 | Reference, Pid, Capability | — | 2: shard, serial |
+
+The words after a header that are not terms (an integer, a float's bits, a binary's bytes, a hash, a function index, a shard and serial) are plain 64-bit values with no tag. The kind says which words those are.
 
 A small map is the flat sorted layout above; lookup is a binary search. A hash-trie form for large maps is a later optimisation behind the same semantics.
 
