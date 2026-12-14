@@ -272,13 +272,16 @@ impl Arena {
             .try_reserve(count)
             .map_err(|_| BuildError::HeapLimit)?;
         let slot = start / 64;
-        if slot >= self.starts.len() {
-            // A large object leaves whole slots without a mark.
-            let missing = slot + 1 - self.starts.len();
+        // The marks are extended over the whole object now, so that their
+        // cost belongs to the object they cover and is in proportion to it,
+        // not to whatever is built after a large one.
+        let last = end.saturating_sub(1).max(start) / 64;
+        if last >= self.starts.len() {
+            let missing = last + 1 - self.starts.len();
             self.starts
                 .try_reserve(missing)
                 .map_err(|_| BuildError::HeapLimit)?;
-            self.starts.resize(slot + 1, 0);
+            self.starts.resize(last + 1, 0);
         }
         self.starts[slot] |= 1 << (start % 64);
         u64::try_from(start).map_err(|_| BuildError::HeapLimit)

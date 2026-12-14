@@ -24,4 +24,5 @@ pub mod budget;
 pub mod code;
 pub mod interp;
 pub mod ops;
+mod walk;
 pub mod word;

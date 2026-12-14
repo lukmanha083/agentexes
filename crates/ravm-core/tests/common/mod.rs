@@ -1,6 +1,8 @@
 //! Strategies shared by the property tests.
 #![allow(dead_code)] // Each test file uses a part of this.
 
+pub mod vm;
+
 use proptest::collection::vec;
 use proptest::prelude::*;
 use ravm_format::term::{Closure, HASH_BYTES, Id, Term};
