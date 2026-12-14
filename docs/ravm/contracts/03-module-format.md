@@ -43,7 +43,7 @@ Rules:
 - Sections appear in ascending id order, each at most once. Every required section is present, even when its table is empty.
 - No other section id is valid in format version 1.
 - A section's `length` is exactly the number of bytes its content occupies. A parser that finishes a section's content before or after `length` bytes rejects the module (`bad_section_length`; §6 fixes how this differs from `truncated`).
-- The file is a sequence of sections and nothing else. Whatever follows a section is parsed as the next section, so stray bytes at the end are rejected by the section rules: as `bad_section` if the next byte is not a valid, later section id (even if nothing follows that byte), and as `truncated` if a section with a valid id is incomplete. §6 fixes the exact order of these checks. There is no separate "trailing bytes" case.
+- The file is a sequence of sections and nothing else. Whatever follows a section is parsed as the next section, under the check order of §6, which alone decides the error. There is no separate "trailing bytes" case: stray bytes at the end fail as a bad or incomplete section.
 
 So a module with no functions is 30 bytes (§7).
 
