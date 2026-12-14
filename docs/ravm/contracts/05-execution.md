@@ -1,6 +1,6 @@
 # Contract 05 — Execution
 
-**Status:** In review
+**Status:** Merged
 **Milestone:** RAVM M0
 **Refines:** `specification.md` §6, §7.4, §8.3–8.4, §10.4
 **Depends on:** contracts 01 (terms), 02 (RTF), 03 (module format), 04 (instructions)
