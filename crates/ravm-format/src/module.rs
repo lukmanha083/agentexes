@@ -1,10 +1,11 @@
 //! The module file format (contract 03): layout, limits, structural
 //! validation and identity.
 //!
-//! [`Module::decode`] is phase 1 of validation (contract 03 §5): it accepts a
-//! byte string only if it is a well-formed module, and reports exactly one
-//! error otherwise. It does not look inside function bodies; that is the code
-//! validation of contract 04. A module must pass both before it may run.
+//! Validation has two phases that depend only on the bytes (contract 03 §5).
+//! [`ModuleParts::decode`] is phase 1: it accepts a byte string only if it
+//! is a well-formed module file, and reports exactly one error otherwise.
+//! [`Module::decode`] adds phase 2, the code validation of contract 04, so
+//! a [`Module`] value is always a module that may run.
 //!
 //! The encoding is unique: for every accepted input, re-encoding the decoded
 //! parts gives the same bytes.
@@ -18,6 +19,7 @@ use sha2::{Digest, Sha256};
 
 use crate::rtf::{self, Context, DecodeOptions};
 use crate::term::{Atom, HASH_BYTES, Term};
+use crate::validate::{self, CodeFault};
 use crate::wire::{self, ReadError, Reader};
 
 /// The four bytes every module starts with: `RAVM`.
@@ -90,6 +92,10 @@ pub enum ModuleError {
     /// A handler breaks a rule of contract 03 §2.7.
     #[error("bad_handler")]
     BadHandler,
+    /// A function body rejected by the code validation of contract 04. The
+    /// fault says which function, where and why.
+    #[error("bad_code")]
+    BadCode(CodeFault),
 }
 
 /// One entry of the Imports table: a function of another module.
@@ -158,7 +164,21 @@ pub struct ModuleParts {
     pub debug: Option<Vec<u8>>,
 }
 
-/// A structurally valid module together with its bytes and identity.
+impl ModuleParts {
+    /// Decodes a module file of at most `max_bytes` bytes and validates its
+    /// structure (phase 1). Function bodies are not examined, so the result
+    /// is for inspection, not for execution; use [`Module::decode`] for a
+    /// module that may run.
+    pub fn decode(input: &[u8], max_bytes: usize) -> Result<Self, ModuleError> {
+        // Decided from the length alone, before any byte is examined.
+        if input.len() > max_bytes {
+            return Err(ModuleError::TooLarge);
+        }
+        decode_parts(input)
+    }
+}
+
+/// A fully validated module together with its bytes and identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Module {
     parts: ModuleParts,
@@ -167,14 +187,11 @@ pub struct Module {
 }
 
 impl Module {
-    /// Decodes and structurally validates a module file of at most
-    /// `max_bytes` bytes.
+    /// Decodes a module file of at most `max_bytes` bytes and validates
+    /// both its structure and its code.
     pub fn decode(input: &[u8], max_bytes: usize) -> Result<Self, ModuleError> {
-        // Decided from the length alone, before any byte is examined.
-        if input.len() > max_bytes {
-            return Err(ModuleError::TooLarge);
-        }
-        let parts = decode_parts(input)?;
+        let parts = ModuleParts::decode(input, max_bytes)?;
+        validate::validate(&parts).map_err(ModuleError::BadCode)?;
         Ok(Self {
             parts,
             bytes: input.to_vec(),
@@ -711,8 +728,14 @@ mod tests {
             }],
             host_calls: alloc::vec![1],
             functions: alloc::vec![
-                function(0, 1, &[1, 2, 3, 4, 5, 6], &[(1, 3, 0), (0, 4, 5)]),
-                function(0, 2, &[9], &[]),
+                // NIL POP NIL RETURN, and a handler target: POP RETURN.
+                function(
+                    0,
+                    1,
+                    &[0x01, 0x06, 0x01, 0x69, 0x06, 0x69],
+                    &[(0, 1, 4), (0, 2, 4)]
+                ),
+                function(0, 2, &[0x01, 0x69], &[]),
             ],
             debug: Some(alloc::vec![0xDE, 0xAD]),
         }
@@ -975,10 +998,13 @@ mod tests {
 
     #[test]
     fn handler_rules() {
+        // Structure only: these bodies are not valid code.
         let check = |handlers: &[(u32, u32, u32)]| {
             let mut parts = sample();
             parts.functions[0] = function(0, 1, &[0; 10], handlers);
-            Module::from_parts(&parts, LIMIT).err()
+            encode_parts(&parts, LIMIT)
+                .and_then(|bytes| ModuleParts::decode(&bytes, LIMIT))
+                .err()
         };
         let bad = Some(ModuleError::BadHandler);
         assert_eq!(check(&[(0, 10, 9)]), None);
@@ -1016,6 +1042,25 @@ mod tests {
             check(&[(1, 2, 0), (3, 5, 0), (0, 4, 0)]),
             bad,
             "cuts a later sibling"
+        );
+    }
+
+    #[test]
+    fn code_is_validated_after_structure() {
+        let mut parts = sample();
+        // POP on an empty stack, in the second function.
+        parts.functions[1].code = alloc::vec![0x06, 0x69];
+        let bytes = encode_parts(&parts, LIMIT).expect("encodable");
+        assert!(ModuleParts::decode(&bytes, LIMIT).is_ok());
+        let fault = CodeFault {
+            function: 1,
+            offset: 0,
+            reason: crate::instr::CodeError::StackUnderflow,
+        };
+        assert_eq!(decode(&bytes).err(), Some(ModuleError::BadCode(fault)));
+        assert_eq!(
+            alloc::format!("{}", ModuleError::BadCode(fault)),
+            "bad_code"
         );
     }
 

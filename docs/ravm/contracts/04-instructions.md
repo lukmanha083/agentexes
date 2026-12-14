@@ -285,7 +285,7 @@ The `code` bytes must decode, from offset 0 to `code_length`, as a sequence of i
 - Every index operand is less than the count of its table; every `slot` is less than `arity + locals`.
 - Every `count` is within the limit stated for its instruction, and every `class` is 0, 1 or 2.
 - `SWITCH` entries are strictly ascending.
-- Every `label`, and every handler `start` and `target`, is the offset of an instruction. Every handler `end` is the offset of an instruction or equals `code_length`.
+- Every `label`, and every handler `start` and `target`, is the offset of an instruction (a label equal to `code_length` is not). Every handler `end` is the offset of an instruction or equals `code_length`.
 - `MAKE_CLOSURE f c`: `c ≤ 255` and `c ≤` the arity of function `f`.
 
 ### 3.2 Stack heights
@@ -330,9 +330,20 @@ The remaining checks are made when an instruction runs: operand types, ranges of
 
 ### 3.5 Reasons for `bad_code`
 
-A validator reports `bad_code` (contract 03 §6). For diagnostics it should also say which rule failed first in code order; these names are for tools and tests and are not part of the module error:
+A validator reports `bad_code` (contract 03 §6). For diagnostics it should also say which rule failed. The checks run in this order, each over the whole body in code order, and the first failure is the one reported:
 
-`unknown_opcode`, `truncated_instruction`, `non_canonical`, `bad_index`, `bad_slot`, `bad_count`, `bad_class`, `bad_label`, `switch_not_sorted`, `bad_closure_capture`, `stack_underflow`, `stack_overflow`, `height_mismatch`, `bad_return_height`, `bad_tail_call_height`, `falls_off_end`, `unreachable`, `tail_call_in_handler`, `handler_misaligned`.
+1. Decoding and operands (§3.1, except labels and handler bounds).
+2. Labels, then handler bounds, fall on instructions.
+3. No falling off the end.
+4. No tail call under a handler.
+5. Stack heights (§3.2).
+6. No unreachable code.
+
+Within step 5 the order in which paths are followed is not fixed, so a body that breaks several height rules may be reported under any one of them.
+
+These names are for tools and tests and are not part of the module error:
+
+`unknown_opcode`, `truncated_instruction`, `non_canonical`, `out_of_range`, `bad_index`, `bad_slot`, `bad_count`, `bad_class`, `bad_label`, `switch_not_sorted`, `bad_closure_capture`, `stack_underflow`, `stack_overflow`, `height_mismatch`, `bad_return_height`, `bad_tail_call_height`, `falls_off_end`, `unreachable`, `tail_call_in_handler`, `handler_misaligned`.
 
 ---
 
