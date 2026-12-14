@@ -216,7 +216,7 @@ The validator's input may be hostile. It must:
 
 1. Check every count and length against the bytes remaining before reserving anything for it.
 2. Use no native recursion.
-3. Do work bounded by the RTF decode bound of contract 02 §1 for the Constants section, and linear in the module size for everything else.
+3. Do work bounded by the RTF decode bound of contract 02 §1 for the Constants section, by `h × log₂ h` for the nesting check of a handler table of `h` entries, and linear in the module size for everything else.
 4. Never panic: every malformed module produces one of the errors of §6.
 5. Leave no trace on rejection: no atom is registered and nothing is cached.
 
@@ -250,7 +250,7 @@ The order of checks for each section is fixed, so that every malformed file has 
 | Error | Meaning |
 |---|---|
 | `too_large` | File larger than the limit |
-| `bad_magic` | The first four bytes are not `RAVM` |
+| `bad_magic` | One of the first four bytes is present and is not the corresponding byte of `RAVM`. A file that is a proper prefix of `RAVM` is `truncated` |
 | `bad_version` | Unknown format version |
 | `truncated` | The **file** ends early: inside `magic`, before the version byte, inside a section's `length`, or before the end of a section's declared payload |
 | `bad_section` | Unknown section id, a section out of order or repeated, or a required section missing |
