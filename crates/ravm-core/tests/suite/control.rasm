@@ -214,7 +214,7 @@ caught:
     RETURN
     handler @try @caught @caught
 end
-func the_inner_handler_comes_first/0 export locals 0 stack 3    ; = {error, badarith, outer}
+func the_inner_handler_comes_first/0 export locals 0 stack 3    ; = {error, inner, outer}
 outer:
 inner:
     INT 1
@@ -222,6 +222,8 @@ inner:
     DIV
     RETURN
 inner_caught:
+    POP                 ; a reason only this handler gives
+    ATOM inner
     RERAISE
 outer_caught:
     ATOM outer
@@ -246,14 +248,15 @@ func reraise_with_a_class_that_is_not_one/0 export locals 0 stack 2 ; ! error ba
 end
 func a_handler_does_not_cover_what_follows_its_range/0 export locals 0 stack 2  ; ! error badarith
 try:
-    NIL
-    POP
-after:
     INT 1
     INT 0
+after:                  ; the range ends before the instruction that raises
     DIV
     RETURN
 caught:
-    RERAISE
+    POP
+    POP
+    ATOM caught
+    RETURN
     handler @try @after @caught
 end

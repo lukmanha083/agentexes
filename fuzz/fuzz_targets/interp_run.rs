@@ -10,6 +10,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
+use ravm_core::arena::{Arena, View};
 use ravm_core::atoms::AtomTable;
 use ravm_core::budget::Budget;
 use ravm_core::code::{LoadedModule, Release};
@@ -17,18 +18,69 @@ use ravm_core::interp::{Class, Outcome, Process};
 use ravm_core::word::Word;
 use ravm_format::instr::Opcode;
 use ravm_format::module::Module;
-use ravm_format::term::Term;
 
 const MODULE_LIMIT: usize = 1 << 16;
 /// Reductions one run may use; a run that needs more is not compared.
 const REDUCTIONS: u64 = 20_000;
-/// Functions of one module that are run.
-const FUNCTIONS: u32 = 16;
+/// Parts of a result that are looked at when two results are compared.
+const DIGEST_PARTS: usize = 4_096;
+
+/// What a term is, part by part and in a fixed order, up to
+/// [`DIGEST_PARTS`] parts. A term can refer to the same sub-term many
+/// times, so that written out as a tree it would not fit in memory;
+/// following the first few thousand parts is enough to tell results apart.
+fn digest(arena: &Arena, term: Word) -> Vec<u64> {
+    let mut parts = Vec::new();
+    let mut todo = vec![term];
+    while let Some(word) = todo.pop() {
+        if parts.len() >= DIGEST_PARTS {
+            break;
+        }
+        // The terms still to do never number more than the parts allowed.
+        let mut later = |words: &[Word]| {
+            let room = DIGEST_PARTS.saturating_sub(todo.len());
+            // Pushed last first, so that the first is looked at first.
+            todo.extend(words.iter().rev().take(room).copied());
+        };
+        match arena.view(word) {
+            View::Integer(value) => parts.extend([1, value.cast_unsigned()]),
+            View::Float(value) => parts.extend([2, value.get().to_bits()]),
+            View::Atom(index) => parts.extend([3, u64::from(index)]),
+            View::Nil => parts.push(4),
+            View::List { head, tail } => {
+                parts.push(5);
+                later(&[head, tail]);
+            }
+            View::Tuple(elements) => {
+                parts.extend([6, elements.len() as u64]);
+                later(elements);
+            }
+            View::Map(map) => {
+                parts.extend([7, map.keys.len() as u64]);
+                later(map.values);
+                later(map.keys);
+            }
+            View::Binary(binary) => {
+                parts.extend([8, binary.len() as u64]);
+                parts.extend(binary.iter().take(64).map(u64::from));
+            }
+            View::Closure(closure) => {
+                parts.extend([9, u64::from(closure.function)]);
+                later(closure.captured);
+            }
+            View::Reference(_) => parts.push(10),
+            View::Pid(_) => parts.push(11),
+            View::Capability(_) => parts.push(12),
+            View::Invalid => panic!("a result is not a term"),
+        }
+    }
+    parts
+}
 
 #[derive(Debug, PartialEq)]
 enum Res {
-    Value(Term),
-    Raised(Class, Term),
+    Value(Vec<u64>),
+    Raised(Class, Vec<u64>),
     HeapLimit,
     Unsupported(Opcode),
     OutOfTime,
@@ -69,12 +121,7 @@ impl Run<'_> {
             spent += (before - budget.left()).max(1);
             let held = process.arena().used() + process.stack_words() + 4 * process.depth();
             assert!(held <= self.limit, "{held} words held under {}", self.limit);
-            let export = |word| {
-                process
-                    .arena()
-                    .export(word, self.atoms)
-                    .expect("a result is a term")
-            };
+            let export = |word| digest(process.arena(), word);
             return match outcome {
                 Outcome::Paused => continue,
                 Outcome::Returned(word) => Res::Value(export(word)),
@@ -102,7 +149,7 @@ fuzz_target!(|data: &[u8]| {
     release.add(loaded).expect("the first module of a release");
 
     let functions = &module.parts().functions;
-    for (function, declared) in (0..FUNCTIONS).zip(functions) {
+    for (function, declared) in (0u32..).zip(functions) {
         let run = Run {
             release: &release,
             atoms: &atoms,
