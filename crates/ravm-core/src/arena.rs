@@ -76,6 +76,12 @@ impl<'a> BinaryView<'a> {
         Some(word.bits().to_le_bytes()[index % 8])
     }
 
+    /// The bytes as whole words, eight to a word with the first byte
+    /// lowest. Bytes of the last word past the length are zero.
+    pub(crate) fn words(self) -> &'a [Word] {
+        self.words
+    }
+
     /// The bytes in order.
     pub fn iter(self) -> impl Iterator<Item = u8> + 'a {
         self.words
@@ -99,13 +105,20 @@ pub struct MapView<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct ClosureView<'a> {
     hash: &'a [Word],
+    fixed: &'a [Word],
     /// Index of the function in its module.
     pub function: u32,
     /// The captured terms, first captured first.
     pub captured: &'a [Word],
 }
 
-impl ClosureView<'_> {
+impl<'a> ClosureView<'a> {
+    /// The words before the captured terms: the hash and the function
+    /// index, as they are stored.
+    pub(crate) fn fixed_words(&self) -> &'a [Word] {
+        self.fixed
+    }
+
     /// The hash of the closure's module.
     #[must_use]
     pub fn module(&self) -> [u8; HASH_BYTES] {
@@ -174,6 +187,24 @@ impl View<'_> {
             Self::Capability(_) => TermType::Capability,
             Self::Invalid => return None,
         })
+    }
+}
+
+/// A boxed object that is being built a block at a time
+/// ([`Arena::begin`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Partial {
+    index: u64,
+    /// Payload words not yet added.
+    missing: usize,
+    /// What the arena's size will be when the object is complete.
+    end: usize,
+}
+
+impl Partial {
+    /// Payload words not yet added.
+    pub(crate) fn missing(&self) -> usize {
+        self.missing
     }
 }
 
@@ -330,6 +361,60 @@ impl Arena {
             usize::try_from(index).unwrap_or(usize::MAX)
         );
         Ok(term)
+    }
+
+    /// Begins a boxed object whose words are added a block at a time, so
+    /// that building a large one can be spread over several slices. Room
+    /// for the whole object is reserved now. Until it is finished nothing
+    /// else may be built in this arena, and no word refers to it.
+    pub(crate) fn begin(&mut self, kind: Kind, length: u64) -> Result<Partial, BuildError> {
+        let header = Word::header(kind, length).ok_or(BuildError::SystemLimit)?;
+        let count = kind.payload_words(length).ok_or(BuildError::HeapLimit)?;
+        let total = count.checked_add(1).ok_or(BuildError::HeapLimit)?;
+        let index = self.reserve(total)?;
+        Word::boxed(index).ok_or(BuildError::HeapLimit)?;
+        self.words.push(header);
+        Ok(Partial {
+            index,
+            missing: count,
+            end: self.words.len() + count,
+        })
+    }
+
+    /// Adds `words` to an object begun with [`Arena::begin`]. They are
+    /// plain values or terms the caller has already checked.
+    pub(crate) fn extend_raw(
+        &mut self,
+        partial: &mut Partial,
+        words: &[Word],
+    ) -> Result<(), BuildError> {
+        // The object must still be the last thing in the arena.
+        let in_place = self.words.len().checked_add(partial.missing) == Some(partial.end);
+        if !in_place || words.len() > partial.missing {
+            return Err(BuildError::BadArg);
+        }
+        self.words.extend_from_slice(words);
+        partial.missing -= words.len();
+        Ok(())
+    }
+
+    /// Adds terms to an object begun with [`Arena::begin`]. `BadArg` if one
+    /// of them is not a term of this arena.
+    pub(crate) fn extend_terms(
+        &mut self,
+        partial: &mut Partial,
+        terms: &[Word],
+    ) -> Result<(), BuildError> {
+        self.check(terms)?;
+        self.extend_raw(partial, terms)
+    }
+
+    /// The finished object. `BadArg` if words are still missing.
+    pub(crate) fn finish(&self, partial: Partial) -> Result<Word, BuildError> {
+        if partial.missing != 0 || self.words.len() < partial.end {
+            return Err(BuildError::BadArg);
+        }
+        Word::boxed(partial.index).ok_or(BuildError::HeapLimit)
     }
 
     /// An integer: in the word itself if it is small, boxed otherwise.
@@ -509,10 +594,12 @@ impl Arena {
                         len: count,
                     }),
                     Kind::Closure => {
+                        let (fixed, _) = payload.split_at(HASH_WORDS + 1);
                         let (hash, rest) = payload.split_at(HASH_WORDS);
                         let (function, captured) = rest.split_first()?;
                         View::Closure(ClosureView {
                             hash,
+                            fixed,
                             function: u32::try_from(function.bits()).ok()?,
                             captured,
                         })
@@ -984,6 +1071,48 @@ mod tests {
             Err(BuildError::BadArg)
         );
         assert!(arena.tuple(&[one_word]).is_ok());
+    }
+
+    #[test]
+    fn an_object_can_be_built_a_block_at_a_time() {
+        let mut arena = arena();
+        let one = arena.integer(1).expect("room");
+        let mut partial = arena.begin(Kind::Tuple, 3).expect("room");
+        let unfinished = Word::boxed(0).expect("fits");
+        // Not a term until it is complete, and it cannot contain itself.
+        assert!(matches!(arena.view(unfinished), View::Invalid));
+        assert_eq!(
+            arena.extend_terms(&mut partial, &[unfinished]),
+            Err(BuildError::BadArg)
+        );
+        arena
+            .extend_terms(&mut partial, &[one, Word::NIL])
+            .expect("two of three");
+        assert_eq!(partial.missing(), 1);
+        assert_eq!(arena.finish(partial), Err(BuildError::BadArg));
+        // More than is missing is refused.
+        assert_eq!(
+            arena.extend_terms(&mut partial, &[one, one]),
+            Err(BuildError::BadArg)
+        );
+        arena.extend_terms(&mut partial, &[one]).expect("the third");
+        let tuple = arena.finish(partial).expect("complete");
+        assert!(matches!(arena.view(tuple), View::Tuple(e) if e == [one, Word::NIL, one]));
+
+        // Room is reserved at the beginning, against the limit.
+        let mut small = Arena::new(0, 3);
+        assert_eq!(
+            small.begin(Kind::Tuple, 3).err(),
+            Some(BuildError::HeapLimit)
+        );
+        assert_eq!(small.used(), 0);
+        // Building something else in between is refused afterwards.
+        let mut partial = arena.begin(Kind::Tuple, 1).expect("room");
+        arena.truncate(arena.used() - 1);
+        assert_eq!(
+            arena.extend_terms(&mut partial, &[one]),
+            Err(BuildError::BadArg)
+        );
     }
 
     #[test]

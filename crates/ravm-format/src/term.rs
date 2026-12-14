@@ -96,7 +96,8 @@ impl TermType {
 
     /// Position in the order across types (contract 01 §3.1). Integer and
     /// Float share a rank.
-    fn rank(self) -> u8 {
+    #[must_use]
+    pub fn rank(self) -> u8 {
         match self {
             Self::Integer | Self::Float => 0,
             Self::Atom => 1,
@@ -729,7 +730,8 @@ fn compare_heads<'a>(x: &'a Term, y: &'a Term, stack: &mut Vec<Frame<'a>>) -> Or
 }
 
 /// Exact comparison of an Integer with a Float (contract 01 §3.3).
-fn integer_against_float(a: i64, b: f64) -> Ordering {
+#[must_use]
+pub fn integer_against_float(a: i64, b: f64) -> Ordering {
     const TWO_POW_63: f64 = 9_223_372_036_854_775_808.0;
     if b >= TWO_POW_63 {
         return Ordering::Less;
