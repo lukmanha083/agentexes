@@ -197,3 +197,74 @@ fn a_collection_is_charged_and_can_be_cut() {
     assert_eq!(process.arena().used(), 80_000);
     assert_eq!(exported(&process, &atoms, outcome), big);
 }
+
+/// A tuple of 700 elements as a constant: 701 words.
+fn with_large_constant(functions: &str) -> Vm {
+    let elements: Vec<String> = (0..700).map(|n| n.to_string()).collect();
+    let source = format!(
+        "module h abi 1\nconst {{{}}}\n{functions}",
+        elements.join(", ")
+    );
+    vm(&[&source])
+}
+
+#[test]
+fn what_an_exception_drops_can_be_collected() {
+    // The tuple is on the operand stack when DIV raises. The handler's call
+    // needs 517 words for its frame, which fit only once the tuple is gone,
+    // also when a collection that kept the tuple has just finished.
+    let vm = with_large_constant(
+        "func f/0 export locals 0 stack 3
+try:
+    CONST 0
+    INT 1
+    INT 0
+    DIV
+    SWAP
+    POP
+    RETURN
+caught:
+    POP
+    POP
+    CALL wide/0
+    RETURN
+    handler @try @caught @caught
+end
+func wide/0 locals 512 stack 1
+    ATOM fits
+    RETURN
+end",
+    );
+    assert_eq!(vm.limited("h", "f", &[], 1024), value(atom("fits")));
+}
+
+#[test]
+fn a_turn_does_not_begin_inside_an_instruction() {
+    let vm = with_large_constant(
+        "func f/0 export locals 0 stack 1
+    CONST 0
+    SIZE
+    RETURN
+end",
+    );
+    let (mut process, atoms) = vm.start("h", "f", &[], 1 << 12);
+    // The copy of the constant is cut.
+    assert_eq!(
+        process.run(&vm.release, &atoms, &mut Budget::new(10)),
+        Outcome::Paused
+    );
+    assert!(process.arena().used() < 701);
+    assert!(!process.begin_turn());
+    assert_eq!(process.floor(), 0);
+    // Between instructions a turn can begin: first when the copy is done.
+    while !process.begin_turn() {
+        assert_eq!(
+            process.run(&vm.release, &atoms, &mut Budget::new(1)),
+            Outcome::Paused
+        );
+    }
+    assert_eq!(process.floor(), 701);
+    process.request_collection();
+    let outcome = process.run(&vm.release, &atoms, &mut Budget::unlimited());
+    assert_eq!(exported(&process, &atoms, outcome), int(700));
+}

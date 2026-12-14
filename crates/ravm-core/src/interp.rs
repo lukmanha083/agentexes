@@ -13,7 +13,7 @@
 //! contract names.
 //!
 //! When the terms of the current turn have grown enough, or an instruction
-//! finds no room, the process collects them ([`crate::gc`]); the roots are
+//! finds no room, the process collects them (module `gc`); the roots are
 //! the slots and operand stacks of all frames. A collection is charged and
 //! can be cut like everything else.
 //!
@@ -286,9 +286,11 @@ impl Process {
 
     /// Begins a turn: the terms the process has now become the region that
     /// collections leave untouched until the next call (specification
-    /// §7.4). `false`, and nothing changes, while a collection is cut.
+    /// §7.4). `false`, and nothing changes, while a collection is cut or an
+    /// instruction is: it may have an object half built, which must not be
+    /// divided between two regions.
     pub fn begin_turn(&mut self) -> bool {
-        if self.collection.is_some() {
+        if self.collection.is_some() || self.walk.is_some() {
             return false;
         }
         self.floor = self.arena.used();
@@ -499,6 +501,9 @@ impl Process {
     /// One step of looking for a handler (contract 05 §1.2): the current
     /// frame either has one, or is removed.
     fn unwind(&mut self, release: &Release, class: Class, reason: Word) {
+        // Operands and frames are about to go, and what only they referred
+        // to with them: a collection may free something again.
+        self.collected = false;
         let Some(frame) = self.frames.last_mut() else {
             self.raising = None;
             self.finished = Some(Outcome::Raised { class, reason });
