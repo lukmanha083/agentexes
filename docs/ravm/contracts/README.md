@@ -7,8 +7,8 @@ These documents fix the exact behaviour that code in M1 and later must implement
 | 01 | [Terms](01-terms.md) | Term types, equality, total order, limits, in-memory layout | Merged |
 | 02 | [RTF — canonical term format](02-rtf.md) | Byte encoding of terms, uniqueness rules, decoder requirements, input contexts, size limits | Merged |
 | 03 | [Module format](03-module-format.md) | Sections, tables, module identity (SHA-256), limits, structural validation and its errors | Merged |
-| 04 | [Instructions](04-instructions.md) | Opcodes, operand encodings, stack effects, raised errors, cost classes, code validation | In review |
-| 05 | Execution | Error classes and handlers, turns and effects, exit signals, links and monitors | Not started |
+| 04 | [Instructions](04-instructions.md) | Opcodes, operand encodings, stack effects, raised errors, cost classes, code validation | Merged |
+| 05 | [Execution](05-execution.md) | Exceptions and handlers, turns and their commit or abort, messages, exit signals, links, monitors, spawn, names, serial counters, host calls in turns | Merged |
 
 They are written in this order because each depends on the ones before it.
 
