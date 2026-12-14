@@ -28,7 +28,7 @@ What the actor instructions *mean* — turns, effects, signals, handlers — is 
 | `count` | `uleb` | A number of items; its limit is stated per instruction |
 | `label` | `uleb` | Byte offset of an instruction within this function's `code` |
 | `int` | `uleb` (64-bit) of the zigzag value | An Integer, encoded as in contract 02 §3 |
-| `class` | `u8` | `0` = `error`, `1` = `exit`, `2` = `throw` |
+| `class` | `u8` | `0` = `error`, `1` = `exit`, `2` = `throw`. Any other value is rejected by the validator |
 
 Every `uleb` must be minimal and, unless stated, 32-bit.
 
@@ -283,7 +283,7 @@ The `code` bytes must decode, from offset 0 to `code_length`, as a sequence of i
 - Every opcode is assigned (§2).
 - Every operand is complete, every `uleb` minimal and within its width.
 - Every index operand is less than the count of its table; every `slot` is less than `arity + locals`.
-- Every `count` is within the limit stated for its instruction.
+- Every `count` is within the limit stated for its instruction, and every `class` is 0, 1 or 2.
 - `SWITCH` entries are strictly ascending.
 - Every `label`, and every handler `start` and `target`, is the offset of an instruction. Every handler `end` is the offset of an instruction or equals `code_length`.
 - `MAKE_CLOSURE f c`: `c ≤ 255` and `c ≤` the arity of function `f`.
@@ -332,7 +332,7 @@ The remaining checks are made when an instruction runs: operand types, ranges of
 
 A validator reports `bad_code` (contract 03 §6). For diagnostics it should also say which rule failed first in code order; these names are for tools and tests and are not part of the module error:
 
-`unknown_opcode`, `truncated_instruction`, `non_canonical`, `bad_index`, `bad_slot`, `bad_count`, `bad_label`, `switch_not_sorted`, `bad_closure_capture`, `stack_underflow`, `stack_overflow`, `height_mismatch`, `bad_return_height`, `bad_tail_call_height`, `falls_off_end`, `unreachable`, `tail_call_in_handler`, `handler_misaligned`.
+`unknown_opcode`, `truncated_instruction`, `non_canonical`, `bad_index`, `bad_slot`, `bad_count`, `bad_class`, `bad_label`, `switch_not_sorted`, `bad_closure_capture`, `stack_underflow`, `stack_overflow`, `height_mismatch`, `bad_return_height`, `bad_tail_call_height`, `falls_off_end`, `unreachable`, `tail_call_in_handler`, `handler_misaligned`.
 
 ---
 
@@ -356,6 +356,7 @@ Six bytes of `code`, no handlers. It is a conformance vector for M1, together wi
 | Replace `08 00` by `08 01` | `bad_slot` |
 | Replace `10` by `10 10` | `stack_underflow` |
 | Replace `02 02` by `02 82 00` | `non_canonical` |
+| Replace `69` by `6A 03` (`RAISE` with class 3) | `bad_class` |
 
 Calling it with `1.5` raises `badarith`, because `ADD` does not mix a Float with an Integer.
 
