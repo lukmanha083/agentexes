@@ -1,6 +1,6 @@
 //! RAVM opcodes, module format, canonical term format, validator and assembler.
 //!
-//! Built up during milestone M1. So far:
+//! The bytecode toolchain of milestone M1:
 //!
 //! - [`term`]: terms, their equality and total order (contract 01).
 //! - [`rtf`]: the canonical term format (contract 02).

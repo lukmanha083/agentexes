@@ -21,4 +21,5 @@ agentexes is one repository holding several components. Each component has its o
 - Design documents go in `docs/<component>/`.
 - Rust crates go in `crates/`, flat, with the component name as prefix.
 - GitHub milestones are prefixed with the component name, for example `RAVM M0`.
+- Releases are tagged `<component>-v<version>`, for example `ravm-v0.1.0` (see [engineering_setup.md](engineering_setup.md) §9.2).
 - A folder or crate is created when the component has real content, not before.

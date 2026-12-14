@@ -17,6 +17,7 @@ Licensed under the [MIT licence](LICENSE).
 | [docs/README.md](docs/README.md) | Map of the documentation |
 | [docs/ravm/specification.md](docs/ravm/specification.md) | RAVM design, BEAM research, milestones |
 | [docs/ravm/contracts/](docs/ravm/contracts/README.md) | RAVM exact behaviour contracts |
+| [docs/ravm/rasm.md](docs/ravm/rasm.md) | RASM, the text form of a RAVM module |
 | [docs/engineering_setup.md](docs/engineering_setup.md) | Tooling, dependencies, CI/CD, review (whole repository) |
 
 ## Layout
@@ -24,6 +25,7 @@ Licensed under the [MIT licence](LICENSE).
 | Path | Content |
 |---|---|
 | `crates/` | All Rust crates, flat, named by component prefix (`ravm-*`) |
+| `fuzz/` | Fuzz targets; a Cargo workspace of its own, needing a nightly compiler |
 | `docs/<component>/` | Design documents per component |
 | `docs/` (top level) | Documents that apply to the whole repository |
 
@@ -36,3 +38,9 @@ Licensed under the [MIT licence](LICENSE).
 | `cargo test --workspace` | Native tests |
 | `cargo wasm-check` | Core crates build for `wasm32-unknown-unknown` |
 | `cargo wasm-test` | Core crate tests under Wasmtime |
+
+Fuzzing is described in [docs/engineering_setup.md](docs/engineering_setup.md) §6.2.
+
+## Releases
+
+Each component is released on its own, with tags of the form `<component>-v<version>`. The latest is [`ravm-v0.1.0`](https://github.com/lukmanha083/agentexes/releases/tag/ravm-v0.1.0): the bytecode toolchain (terms, the canonical term format, the module format, the code validator and the RASM assembler). It cannot run a program yet.
