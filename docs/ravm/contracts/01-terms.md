@@ -260,6 +260,8 @@ A small map is the flat sorted layout above; lookup is a binary search. A hash-t
 
 - An arena is divided into regions by age (at least: before the current turn, and the current turn). No word in an older region points into a newer region. This is §4 rule 2, expressed in the layout. Within the region it is copying, the collector may place objects in any order.
 - The pre-turn region of an arena is never written during a turn (specification §7.4).
+- A collection copies only objects of the region it collects, and writes only there: a forwarding word (tag `111`) replaces the first word of each object it has copied, so that every reference to the object is given the same copy. Sharing inside a term is therefore kept, and a term never grows by being collected.
+- A collection walks its copies from one end to the other instead of keeping a work stack, so its extra memory does not depend on how deep terms are.
 
 ### 6.3.1 Pointers are checked
 

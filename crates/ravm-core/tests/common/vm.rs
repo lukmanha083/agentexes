@@ -113,6 +113,19 @@ impl Vm {
         (process, atoms)
     }
 
+    /// Runs in slices of `slice` reductions and asks for a collection
+    /// before each; also returns how many collections there were.
+    pub fn collecting(
+        &self,
+        module: &str,
+        function: &str,
+        arguments: &[Term],
+        limit: usize,
+        slice: u64,
+    ) -> (Res, u64) {
+        self.driven(module, function, arguments, limit, slice, true)
+    }
+
     /// Runs in slices of `slice` reductions; also returns how many slices.
     pub fn sliced(
         &self,
@@ -122,10 +135,26 @@ impl Vm {
         limit: usize,
         slice: u64,
     ) -> (Res, u64) {
+        self.driven(module, function, arguments, limit, slice, false)
+    }
+
+    /// Runs in slices; returns the slices, or the collections if `collect`.
+    fn driven(
+        &self,
+        module: &str,
+        function: &str,
+        arguments: &[Term],
+        limit: usize,
+        slice: u64,
+        collect: bool,
+    ) -> (Res, u64) {
         let (mut process, atoms) = self.start(module, function, arguments, limit);
         let mut slices = 0;
         loop {
             slices += 1;
+            if collect {
+                process.request_collection();
+            }
             let export =
                 |process: &Process, word| process.arena().export(word, &atoms).expect("a term");
             let result = match process.run(&self.release, &atoms, &mut Budget::new(slice)) {
@@ -136,7 +165,14 @@ impl Vm {
                 Outcome::Unsupported(opcode) => Res::Unsupported(opcode),
                 Outcome::Fault(what) => Res::Fault(what),
             };
-            return (result, slices);
+            return (
+                result,
+                if collect {
+                    process.collections()
+                } else {
+                    slices
+                },
+            );
         }
     }
 
@@ -150,6 +186,14 @@ impl Vm {
             stepped, whole,
             "{module}:{function} one reduction at a time"
         );
+        // Collecting at any point changes nothing either.
+        for slice in [1, 3] {
+            let (collected, _) = self.collecting(module, function, arguments, limit, slice);
+            assert_eq!(
+                collected, whole,
+                "{module}:{function} collecting every {slice} reductions"
+            );
+        }
         let (chunked, _) = self.sliced(module, function, arguments, limit, 7);
         assert_eq!(
             chunked, whole,

@@ -330,6 +330,64 @@ impl Arena {
         }
     }
 
+    // -- For the collector (`crate::gc`) ------------------------------------
+
+    /// The word at `index`, whatever it is.
+    pub(crate) fn raw(&self, index: usize) -> Option<Word> {
+        self.words.get(index).copied()
+    }
+
+    /// `count` words from `index`, whatever they are.
+    pub(crate) fn raw_slice(&self, index: usize, count: usize) -> Option<&[Word]> {
+        self.words.get(index..index.checked_add(count)?)
+    }
+
+    /// Replaces the word at `index`. Only the collector does this, and only
+    /// to leave a forwarding word in a region it is about to discard.
+    pub(crate) fn set_raw(&mut self, index: usize, word: Word) {
+        if let Some(slot) = self.words.get_mut(index) {
+            *slot = word;
+        }
+    }
+
+    /// How many words the object has that the pointer `word` names: two for
+    /// a list cell, the header and what follows it for a boxed object.
+    pub(crate) fn extent(&self, word: Word) -> Option<usize> {
+        match word.decode() {
+            Decoded::List(index) => self.cell(index).map(<[Word]>::len),
+            Decoded::Boxed(index) => self.object(index).map(|(_, _, payload)| payload.len() + 1),
+            _ => None,
+        }
+    }
+
+    /// Adds `words` at the end as they are. Bit `first + i` of `marks` says
+    /// whether an object begins at `words[i]`. The limit is not looked at:
+    /// what a collection puts back is never more than it took away.
+    pub(crate) fn install(&mut self, words: &[Word], marks: &[u64], first: usize) -> Option<()> {
+        let start = self.words.len();
+        let Some(last) = (start + words.len()).checked_sub(1) else {
+            return Some(());
+        };
+        self.words.try_reserve(words.len()).ok()?;
+        if last / 64 >= self.starts.len() {
+            self.starts
+                .try_reserve(last / 64 + 1 - self.starts.len())
+                .ok()?;
+            self.starts.resize(last / 64 + 1, 0);
+        }
+        self.words.extend_from_slice(words);
+        for offset in 0..words.len() {
+            let mark = first + offset;
+            if marks
+                .get(mark / 64)
+                .is_some_and(|bits| (bits >> (mark % 64)) & 1 == 1)
+            {
+                self.starts[(start + offset) / 64] |= 1 << ((start + offset) % 64);
+            }
+        }
+        Some(())
+    }
+
     /// Checks that each of `operands` is a term that already exists in this
     /// arena: an immediate value, or a pointer to the beginning of an object
     /// of the right shape. This is what keeps terms finite trees (contract

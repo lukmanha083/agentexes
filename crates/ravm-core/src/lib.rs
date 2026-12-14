@@ -22,6 +22,7 @@ pub mod arena;
 pub mod atoms;
 pub mod budget;
 pub mod code;
+mod gc;
 pub mod interp;
 pub mod ops;
 mod walk;

@@ -12,6 +12,11 @@
 //! values are checked as each instruction runs and produce the errors the
 //! contract names.
 //!
+//! When the terms of the current turn have grown enough, or an instruction
+//! finds no room, the process collects them ([`crate::gc`]); the roots are
+//! the slots and operand stacks of all frames. A collection is charged and
+//! can be cut like everything else.
+//!
 //! Not yet run by this module: the actor instructions of contract 04 §2.8.
 //! Reaching one gives [`Outcome::Unsupported`].
 
@@ -25,12 +30,15 @@ use crate::arena::{Arena, BuildError, View};
 use crate::atoms::{AtomTable, known};
 use crate::budget::{Budget, Step};
 use crate::code::{Function, LoadedModule, Op, Operands, Release};
+use crate::gc::Collection;
 use crate::ops::{Compare, Copy};
 use crate::walk::{Bytes, FromList, Length, MakeMap, MapEdit, MapToList, Search, WalkError};
 use crate::word::Word;
 
 /// Words a frame is counted as, besides its slots and operand stack.
 const FRAME_WORDS: usize = 4;
+/// The least the young region grows to before it is collected unasked.
+const MIN_YOUNG_WORDS: usize = 4096;
 /// Words allocated for one reduction, beyond an instruction's own.
 const WORDS_PER_REDUCTION: usize = 16;
 
@@ -227,6 +235,17 @@ pub struct Process {
     walk: Option<Walk>,
     scratch: Vec<Word>,
     finished: Option<Outcome>,
+    /// Where the current turn's terms begin. A collection leaves the words
+    /// below it as they are.
+    floor: usize,
+    collection: Option<Collection>,
+    /// The arena size at which a collection begins unasked.
+    collect_at: usize,
+    collect_requested: bool,
+    /// A collection has finished and no instruction has completed since:
+    /// collecting again would free nothing.
+    collected: bool,
+    collections: u64,
 }
 
 impl Process {
@@ -243,6 +262,12 @@ impl Process {
             walk: None,
             scratch: Vec::new(),
             finished: None,
+            floor: 0,
+            collection: None,
+            collect_at: MIN_YOUNG_WORDS,
+            collect_requested: false,
+            collected: false,
+            collections: 0,
         }
     }
 
@@ -257,6 +282,38 @@ impl Process {
     /// running.
     pub fn arena_mut(&mut self) -> &mut Arena {
         &mut self.arena
+    }
+
+    /// Begins a turn: the terms the process has now become the region that
+    /// collections leave untouched until the next call (specification
+    /// §7.4). `false`, and nothing changes, while a collection is cut.
+    pub fn begin_turn(&mut self) -> bool {
+        if self.collection.is_some() {
+            return false;
+        }
+        self.floor = self.arena.used();
+        self.collect_at = self.floor.saturating_add(MIN_YOUNG_WORDS);
+        true
+    }
+
+    /// Where the current turn's terms begin in the arena.
+    #[must_use]
+    pub fn floor(&self) -> usize {
+        self.floor
+    }
+
+    /// Asks for a collection before the next instruction begins. Without
+    /// being asked, the process collects when the terms of the turn have
+    /// grown to twice what the last collection left (and at least 4,096
+    /// words), and when an instruction finds no room.
+    pub fn request_collection(&mut self) {
+        self.collect_requested = true;
+    }
+
+    /// How many collections have finished.
+    #[must_use]
+    pub fn collections(&self) -> u64 {
+        self.collections
     }
 
     /// How many frames there are.
@@ -312,8 +369,49 @@ impl Process {
             if let Some(outcome) = self.finished {
                 return outcome;
             }
+            if let Some(mut collection) = self.collection.take() {
+                match collection.run(&mut self.arena, &mut self.stack, budget) {
+                    Ok(Step::Paused) => {
+                        self.collection = Some(collection);
+                        return Outcome::Paused;
+                    }
+                    Ok(Step::Done(live)) => {
+                        self.collections += 1;
+                        self.collected = true;
+                        let young = live.saturating_mul(2).max(MIN_YOUNG_WORDS);
+                        self.collect_at = self.floor.saturating_add(young);
+                    }
+                    Err(_) => {
+                        return self.finish(Outcome::Fault("a root or a live word is not a term"));
+                    }
+                }
+                continue;
+            }
             if budget.is_spent() {
                 return Outcome::Paused;
+            }
+            // Collections begin between instructions only, and not while an
+            // exception looks for its handler: then the stack holds every
+            // term the process can still reach.
+            // A request made when nothing has run since the last collection
+            // is met already.
+            if self.collected {
+                self.collect_requested = false;
+            }
+            if (self.collect_requested || self.arena.used() >= self.collect_at)
+                && self.walk.is_none()
+                && self.raising.is_none()
+            {
+                self.collect_requested = false;
+                match Collection::new(&self.arena, self.floor) {
+                    Ok(collection) => {
+                        self.collection = Some(collection);
+                        continue;
+                    }
+                    // No memory for the copies now: go on until an
+                    // instruction needs the room.
+                    Err(_) => self.collect_at = usize::MAX,
+                }
             }
             // An instruction that was cut while walking a term has paid for
             // itself already; what is left to pay is the walk, which charges
@@ -337,6 +435,9 @@ impl Process {
                 return self.finish(Outcome::Fault("no instruction at the current position"));
             };
             let next = self.exec(release, atoms, budget, module, op);
+            if next.is_ok() {
+                self.collected = false;
+            }
             // A call is class A: it also pays for the frame it made.
             if next.is_ok()
                 && matches!(
@@ -368,7 +469,22 @@ impl Process {
                     self.raising = Some((class, reason));
                 }
                 Err(Stop::Unsupported(opcode)) => return Outcome::Unsupported(opcode),
-                Err(Stop::HeapLimit) => return self.finish(Outcome::HeapLimit),
+                Err(Stop::HeapLimit) => {
+                    // An instruction that finds no room has changed nothing
+                    // a term can see, and runs again from its beginning
+                    // after a collection. If that was just done, there is
+                    // no room to be had.
+                    let collection = if self.collected {
+                        None
+                    } else {
+                        Collection::new(&self.arena, self.floor).ok()
+                    };
+                    let Some(collection) = collection else {
+                        return self.finish(Outcome::HeapLimit);
+                    };
+                    self.walk = None;
+                    self.collection = Some(collection);
+                }
                 Err(Stop::Fault(what)) => return self.finish(Outcome::Fault(what)),
             }
         }
@@ -1027,8 +1143,9 @@ impl Process {
                     .try_reserve(captured)
                     .map_err(|_| Stop::HeapLimit)?;
                 self.stack
-                    .try_reserve(captured)
+                    .try_reserve(captured + code.locals + code.max_stack)
                     .map_err(|_| Stop::HeapLimit)?;
+                self.frames.try_reserve(1).map_err(|_| Stop::HeapLimit)?;
                 // The callee receives the captured terms first, then the
                 // arguments.
                 self.scratch.clear();
