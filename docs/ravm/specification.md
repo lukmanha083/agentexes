@@ -323,7 +323,7 @@ A small functional language that compiles to RAVM is a separate project, after M
 
 Why the second form is required: a synchronous call is "send a request tagged with a fresh reference, then wait for the reply carrying that reference". With FIFO-only receive, any unrelated message arriving in between breaks the caller. BEAM optimises exactly this case; RAVM supports only this case. General selective receive (arbitrary patterns over the mailbox) stays out: it makes mailbox cost unbounded.
 
-Because a reference is created after all messages already in the mailbox, `RECEIVE_REF` only needs to scan messages that arrived after `MAKE_REF`. The VM records that position, so the scan is short. This is BEAM's receive-marker optimisation.
+`RECEIVE_REF` takes the oldest matching message in the whole mailbox. For a reference the actor created itself, no message already in the mailbox can contain it, so the VM records the mailbox position at creation and scans only from there; this is BEAM's receive-marker optimisation. For a reference the actor received from elsewhere there is no such position, and the whole mailbox is scanned. The shortcut must never change which message is taken.
 
 ### 6.4 Turns
 

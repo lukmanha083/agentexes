@@ -216,7 +216,7 @@ A switch pops one term and jumps to the label paired with the entry equal to it,
 - **Calls.** `k` is the arity of the called function: from the Functions table for `CALL`, from the import for `CALL_EXT`. The first argument pushed goes to slot 0. A call pushes exactly one result when the callee returns.
 - **Tail calls** replace the current frame with the callee's, so a loop written as a tail call runs in constant frame space. The callee's result is returned to the current function's caller.
 - `CALL_EXT` and `TAIL_CALL_EXT` resolve the import through the actor's release when executed. They raise `undef` if the release has no such module, or the module has no exported function of that name and arity.
-- **Closure calls.** `n` is 0–255. The closure is on top of the stack, above its arguments. Raises `badfun` if that term is not a Closure, and `badarity` if `n + captured` is not the arity of the closure's function. The callee receives the captured terms first, in slots `0 … captured−1`, then the `n` arguments. Raises `undef` if the closure's module cannot be loaded (contract 05).
+- **Closure calls.** `n` is 0–255. The closure is on top of the stack, above its arguments. Raises `badfun` if that term is not a Closure or does not fit its module (its function index or captured count is out of range, which only a closure decoded from outside can be), and `badarity` if `n + captured` is not the arity of the closure's function. The callee receives the captured terms first, in slots `0 … captured−1`, then the `n` arguments. Raises `undef` if the closure's module cannot be loaded (contract 05).
 - `RETURN` pops the result and discards the frame.
 - `RAISE` pops a reason and raises it with the class given. `RERAISE` pops a reason, then a class, exactly as a handler received them (contract 05), and raises them again; it raises `badarg` instead if the class term is not one of the atoms `error`, `exit`, `throw`.
 - An actor ends itself with `RAISE` of class `exit`; there is no separate exit instruction.
@@ -231,9 +231,9 @@ Meanings are in contract 05. Errors listed here are those raised at the instruct
 |---|---|---|---|---|---|
 | `0x70` | `SELF` | | `→ pid` | — | S |
 | `0x71` | `MAKE_REF` | | `→ ref` | — | A |
-| `0x72` | `SPAWN` | | `module function args opts → pid` | `badarg`, `system_limit` | W |
-| `0x73` | `SPAWN_LINK` | | `module function args opts → pid` | `badarg`, `system_limit` | W |
-| `0x74` | `SPAWN_MONITOR` | | `module function args opts → {pid, ref}` | `badarg`, `system_limit` | W |
+| `0x72` | `SPAWN` | | `module function args opts → pid` | `badarg`, `undef`, `system_limit` | W |
+| `0x73` | `SPAWN_LINK` | | `module function args opts → pid` | `badarg`, `undef`, `system_limit` | W |
+| `0x74` | `SPAWN_MONITOR` | | `module function args opts → {pid, ref}` | `badarg`, `undef`, `system_limit` | W |
 | `0x75` | `SEND` | | `dest message →` | `badarg`, `system_limit` | W |
 | `0x76` | `RECEIVE` | `label` L | `timeout → message`, or `timeout →` and jump to L | `badarg` | W |
 | `0x77` | `RECEIVE_REF` | `label` L | `ref timeout → message`, or `ref timeout →` and jump to L | `badarg` | W |
@@ -260,11 +260,14 @@ Operand types checked at the instruction (`badarg` otherwise):
 | `DEMONITOR` | A Reference |
 | `SET_TRAP_EXIT` | `true` or `false` |
 | `EXIT_SIGNAL` | `pid`: a Pid. `reason`: any term |
-| `REGISTER` | `name`: an Atom. `pid`: a Pid |
+| `REGISTER` | `name`: an Atom other than `undefined`. `pid`: a Pid. Further conditions in contract 05 §6 |
 | `UNREGISTER`, `WHEREIS` | An Atom |
 
 - `SEND`, `SPAWN*` and `EXIT_SIGNAL` copy a term that will leave the actor, so the size and type rules of contract 02 §5.1 and §6.3 apply at the instruction: `system_limit` if it is too large, `badarg` if it contains a type that cannot be sent to that destination.
 - A receive that finds a message pushes it and continues with the next instruction. On timeout it pushes nothing and control goes to `L`.
+- `RECEIVE_REF` accepts **any** Reference, whoever created it, and takes the oldest message in the whole mailbox that matches it (contract 05 §3.3). An implementation may skip messages that arrived before the actor itself created the reference, since they cannot contain it. It has no such shortcut for a reference received from another actor and must then examine the whole mailbox. The shortcut never changes which message is taken.
+- `SEND` to an Atom raises `badarg` if no actor is registered under that name in the sender's shard.
+- `SPAWN*` raise `undef` if the module is not in the spawner's release or does not export `function` with arity `length(args)`. `args` has at most 255 elements, otherwise `badarg`.
 - `HOST_CALL` names entry `h` of the module's Host calls table and passes `n` arguments, `n` 0–255. It always pushes exactly one term. What that term is, and which errors a host function raises, are defined by the host ABI.
 
 ---
