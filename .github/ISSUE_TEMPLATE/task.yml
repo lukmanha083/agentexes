@@ -1,0 +1,17 @@
+name: Task
+description: A unit of planned work within a milestone
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What
+      description: The deliverable, and the spec section it implements.
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: Checkable exit criteria.
+    validations:
+      required: true

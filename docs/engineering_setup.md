@@ -16,7 +16,8 @@
 | Dependency audit policy | `deny.toml` | |
 | CI | `.github/workflows/ci.yml` | Written; not yet run (no remote exists) |
 | Dependency updates | `.github/dependabot.yml` | Weekly |
-| Git repository | — | `github.com/lukmanha083/agentexes`, private |
+| Git repository | — | `github.com/lukmanha083/agentexes`, public for now |
+| GitHub settings and templates | `SECURITY.md`, `.github/` | See §6.3 |
 | Licence | `LICENSE` | MIT |
 
 Not created yet, on purpose: fuzz targets (M1), benchmarks (M2), the Cloudflare project and deploy workflow (M6).
@@ -114,10 +115,24 @@ The **wasm** job is the important one. It runs the same test suite in WebAssembl
 | Wasm size job in `ci.yml` | Every pull request | Compressed size of the runtime artefact against a budget | M6 |
 | Coverage | Every pull request | `cargo-llvm-cov`, reported, not gating | M2 |
 
-### 6.3 Repository settings to apply on GitHub
+### 6.3 GitHub repository settings (applied 14 December 2026)
 
-- Protect `main`: pull request required, all four CI jobs required.
-- Pin third-party actions to commit hashes once the repository exists (Dependabot keeps them current).
+| Setting | Value |
+|---|---|
+| Ruleset "Protect main" | Pull request required (no approval, since there is one maintainer); all four CI jobs must pass on an up-to-date branch; linear history; no force-push; no deletion |
+| Merging | Squash only; auto-merge allowed; branch deleted after merge |
+| Dependabot | Version updates (weekly), alerts, security-fix pull requests |
+| Secret scanning | On, with push protection |
+| CodeQL | Default setup, languages `rust` and `actions` |
+| Private vulnerability reporting | On; see `SECURITY.md` |
+| Milestones | M0–M9 and M6a, matching the specification |
+| Templates | Pull request checklist; issue forms for task, bug and design decision |
+
+Workflow: branch → pull request → CI green → squash-merge (auto-merge can be set when opening the PR).
+
+Secret scanning and CodeQL are free because the repository is public. If it becomes private again they need GitHub Advanced Security, which GitHub Pro does not include; the rest stays available under Pro.
+
+Still to do: pin third-party actions to commit hashes (Dependabot keeps them current).
 
 ## 7. Continuous deployment (designed now, built at M6)
 
