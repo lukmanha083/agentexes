@@ -15,7 +15,7 @@ RTF guarantees three things. Sections 2–6 exist to make them true.
 
 1. **Unique.** Every term has exactly one encoding. Two terms are equal (contract 01 §2) exactly when their encodings are byte-for-byte equal.
 2. **Strict.** A decoder accepts a byte string only if it is the encoding of some term. So for every accepted input `b`, `encode(decode(b)) = b`.
-3. **Safe to decode.** The cost of decoding, in time and memory, is bounded by a constant multiple of the input length, whatever the input contains.
+3. **Safe to decode.** For an input of `N` bytes, whatever it contains, decoding uses memory bounded by a constant multiple of `N` and work bounded by a constant multiple of `N × log₂ N`. All of that work is charged in reductions (§7).
 
 What RTF does **not** promise: the byte order of two encodings says nothing about the term order of contract 01 §3. To order terms, decode and compare.
 
@@ -111,6 +111,8 @@ An encoder must produce, and a decoder must require, all of the following. A dec
 
 Map keys are ordered by the **term** order, not by comparing their encoded bytes. A decoder therefore compares each key with the one before it; that comparison is part of the charged cost of decoding (§7).
 
+This is why the work bound in §1 is `N × log₂ N` and not `N`. Comparing two adjacent keys costs at most the size of the smaller one, so one map costs at most its own size. But a key can itself contain a map whose keys are compared, and so on. A map needs at least two keys before any comparison happens, so each level of maps-inside-keys at least doubles the bytes involved: there can be at most `log₂ N` such levels, and each byte is compared at most once per level. An implementation may do better; it must not do worse.
+
 ---
 
 ## 5. Contexts: which types an input may contain
@@ -148,6 +150,8 @@ An encoder is also given the context it is encoding for, and refuses a term cont
 | `SEND` to an actor in another shard, and the message contains a Capability | `SEND` raises `badarg` |
 | `SEND` to an actor in the same shard | Any term is allowed |
 
+A message can break this rule and the size limit of §6 at once. The encoder walks the term in encoding order (the order of the bytes of §3) and reports the **first** violation it reaches: `badarg` if a forbidden type's tag would be written while the size is still within the limit, `system_limit` if the limit is passed first. The encoder stops there; it never walks past the size limit looking for a forbidden type.
+
 This is the one place where sending depends on where the receiver lives. It is accepted for v1 and removed when capability delegation is defined.
 
 ### 5.2 Closures and their modules
@@ -180,7 +184,7 @@ Module constants are limited by the module size limits of contract 03.
 
 | Event | Result |
 |---|---|
-| `SEND` of a term with `size(t) > max_message_bytes` | `SEND` raises `system_limit`. The check is the same whether the receiver is in this shard or another, so a program behaves identically wherever its peers are placed |
+| `SEND` of a term with `size(t) > max_message_bytes` | `SEND` raises `system_limit`, unless a forbidden type is reached first (§5.1). The size check is the same whether the receiver is in this shard or another |
 | A durable actor's continuation exceeds `max_state_bytes` at the end of a turn | The turn is aborted and the actor exits with reason `system_limit` (contract 01 §5) |
 | A document whose term part (its length minus the version byte) exceeds the limit for its use is presented to a decoder | Rejected as `too_large`, before any of it is decoded |
 | Decoding would add an atom when the table already holds `max_atoms` | Rejected as `atom_limit` |
@@ -206,7 +210,7 @@ A decoder is a security boundary: its input may be chosen by an attacker. Beyond
 
 ## 8. Decode errors
 
-A decoder reports exactly one of these, for the first violation it meets in input order.
+A decoder reports exactly one of these. `too_large` is decided first, from the document's length alone, before any byte is examined; an oversized document is `too_large` even if its version byte or contents are also invalid. Otherwise the decoder reports the first violation it meets in input order.
 
 | Error | Meaning |
 |---|---|
