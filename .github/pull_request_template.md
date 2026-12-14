@@ -4,7 +4,7 @@
 
 ## Spec
 
-- [ ] Matches `docs/ravm_specification.md`, or the spec is updated in this PR
+- [ ] Matches `docs/ravm/specification.md`, or the spec is updated in this PR
 - [ ] No new dependency, or it is added to the catalogue in `docs/engineering_setup.md` with a reason
 
 ## Tests

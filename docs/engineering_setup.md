@@ -1,7 +1,7 @@
 # RAVM — Engineering Setup, Dependencies and CI/CD
 
 **Date:** 14 December 2026
-**Status:** In place for step S0 (repository foundation). Companion to `ravm_specification.md`.
+**Status:** In place for step S0 (repository foundation). Companion to `ravm/specification.md`.
 
 ---
 
@@ -125,7 +125,7 @@ The **wasm** job is the important one. It runs the same test suite in WebAssembl
 | Secret scanning | On, with push protection |
 | CodeQL | Default setup, languages `rust` and `actions` |
 | Private vulnerability reporting | On; see `SECURITY.md` |
-| Milestones | M0–M9 and M6a, matching the specification |
+| Milestones | `RAVM M0`–`RAVM M9` and `RAVM M6a`, matching the RAVM specification; other components use their own prefix |
 | Templates | Pull request checklist; issue forms for task, bug and design decision |
 
 Workflow: branch → pull request → CI green → squash-merge (auto-merge can be set when opening the PR).

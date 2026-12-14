@@ -1,16 +1,31 @@
-# RAVM — Rust Actor Virtual Machine
+# agentexes
 
-A bytecode virtual machine for lightweight, immutable, supervised actors, inspired by the Erlang BEAM, written in Rust and designed to run inside Cloudflare Durable Objects.
+An open-source platform for running long-lived, supervised software agents on Cloudflare, built in layers. Everything lives in this one repository.
 
-**Status:** repository foundation only. No VM code exists yet.
+| Component | What it is | Status |
+|---|---|---|
+| **RAVM** — Rust Actor Virtual Machine | A bytecode VM for lightweight, immutable, supervised actors, inspired by the Erlang BEAM; runs inside Cloudflare Durable Objects | Design contracts in progress (milestone RAVM M0); no VM code yet |
+| Durable workflow engine | Timers, retries and recovery on top of RAVM actors | Planned, not started |
+| Agent harness | Persistent, supervised AI agents and tool orchestration on top of workflows | Planned, not started |
 
 Licensed under the [MIT licence](LICENSE).
 
+## Documents
+
 | Document | Content |
 |---|---|
-| [docs/ravm_specification.md](docs/ravm_specification.md) | Design, BEAM research, milestones |
-| [docs/contracts/](docs/contracts/README.md) | Exact behaviour contracts (milestone M0, in progress) |
-| [docs/engineering_setup.md](docs/engineering_setup.md) | Tooling, dependencies, CI/CD |
+| [docs/README.md](docs/README.md) | Map of the documentation |
+| [docs/ravm/specification.md](docs/ravm/specification.md) | RAVM design, BEAM research, milestones |
+| [docs/ravm/contracts/](docs/ravm/contracts/README.md) | RAVM exact behaviour contracts |
+| [docs/engineering_setup.md](docs/engineering_setup.md) | Tooling, dependencies, CI/CD, review (whole repository) |
+
+## Layout
+
+| Path | Content |
+|---|---|
+| `crates/` | All Rust crates, flat, named by component prefix (`ravm-*`) |
+| `docs/<component>/` | Design documents per component |
+| `docs/` (top level) | Documents that apply to the whole repository |
 
 ## Local commands
 

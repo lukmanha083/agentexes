@@ -2,7 +2,7 @@
 
 **Status:** In review
 **Milestone:** M0
-**Refines:** `ravm_specification.md` §5.2, §5.3, §10.1
+**Refines:** `specification.md` §5.2, §5.3, §10.1
 
 A *term* is a value that RAVM bytecode can hold, send or store. This document fixes which terms exist, when two terms are equal, how any two terms are ordered, the size limits, and how terms are laid out in an actor's arena.
 
