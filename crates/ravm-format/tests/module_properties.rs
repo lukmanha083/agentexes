@@ -24,19 +24,29 @@ fn constant() -> impl Strategy<Value = Term> {
     ]
 }
 
-/// Handlers that satisfy the nesting rules: a chain of ranges, each inside
-/// the next, innermost first.
-fn handlers(code_length: u32) -> impl Strategy<Value = Vec<Handler>> {
-    (0..=code_length / 2, 0..code_length).prop_map(move |(depth, target)| {
-        (0..depth)
-            .rev()
-            .map(|inset| Handler {
-                start: inset,
-                end: code_length - inset,
-                target,
-            })
-            .collect()
-    })
+/// A few bodies that pass code validation, with the handlers and the
+/// smallest `max_stack` each needs. None uses a slot or a table.
+fn body() -> impl Strategy<Value = (Vec<u8>, Vec<Handler>, u32)> {
+    let handler = |start, end, target| Handler { start, end, target };
+    prop_oneof![
+        // NIL RETURN
+        Just((vec![0x01, 0x69], vec![], 1)),
+        // INT 1; INT 2; ADD; RETURN
+        Just((vec![0x02, 0x02, 0x02, 0x04, 0x10, 0x69], vec![], 2)),
+        // NIL POP NIL RETURN, and a handler target: POP RETURN
+        Just((
+            vec![0x01, 0x06, 0x01, 0x69, 0x06, 0x69],
+            vec![handler(0, 2, 4)],
+            2
+        )),
+        Just((
+            vec![0x01, 0x06, 0x01, 0x69, 0x06, 0x69],
+            vec![handler(0, 1, 4), handler(0, 2, 4)],
+            2
+        )),
+        // YIELD; JUMP 0
+        Just((vec![0x81, 0x60, 0x00], vec![], 0)),
+    ]
 }
 
 fn function(atoms: usize) -> impl Strategy<Value = Function> {
@@ -46,20 +56,19 @@ fn function(atoms: usize) -> impl Strategy<Value = Function> {
         any::<bool>(),
         0..200u32,
         0..200u32,
-        vec(any::<u8>(), 1..12),
+        body(),
     )
-        .prop_flat_map(|(name, arity, exported, locals, max_stack, code)| {
-            let code_length = code.len() as u32;
-            handlers(code_length).prop_map(move |handlers| Function {
+        .prop_map(
+            |(name, arity, exported, locals, extra_stack, (code, handlers, needed))| Function {
                 name,
                 arity,
                 exported,
                 locals,
-                max_stack,
-                code: code.clone(),
+                max_stack: needed + extra_stack,
+                code,
                 handlers,
-            })
-        })
+            },
+        )
 }
 
 fn parts() -> impl Strategy<Value = ModuleParts> {
