@@ -1,6 +1,6 @@
-# RAVM — project guide
+# agentexes — project guide
 
-RAVM is a BEAM-inspired actor VM in Rust, targeting Cloudflare Durable Objects through Wasm. The design is in `docs/ravm_specification.md`; tooling and policies are in `docs/engineering_setup.md`. Both are the source of truth: code follows them, or the same change updates them.
+agentexes is a monorepo; `docs/README.md` maps its components. The only active component is RAVM, a BEAM-inspired actor VM in Rust, targeting Cloudflare Durable Objects through Wasm. Its design is in `docs/ravm/specification.md` and `docs/ravm/contracts/`; tooling and policies for the whole repository are in `docs/engineering_setup.md`. These are the source of truth: code follows them, or the same change updates them.
 
 ## Rules
 

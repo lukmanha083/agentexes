@@ -5,7 +5,7 @@
 **Document version:** 0.3
 **Date:** 14 December 2026
 **Status:** Design baseline, recommendations accepted on 14 December 2026. Repository foundation in place; no VM code exists yet.
-**Companion:** `engineering_setup.md` (tooling, dependencies, CI/CD).
+**Companion:** `../engineering_setup.md` (tooling, dependencies, CI/CD).
 **Supersedes:** the VM-related sections (4–8, 11.4, 17) of `rustactor_detailed_project_specification_v0.1.md`. The Cloudflare responsibility split (Workers / DO / D1 / R2) from v0.1 still stands.
 
 ---
@@ -687,7 +687,7 @@ Native first. Nothing touches Cloudflare until M6. Each milestone ends with test
 
 | # | Milestone | Deliverables | Exit criteria |
 |---|---|---|---|
-| **S0** | Repository foundation | Cargo workspace, pinned toolchain, lint policy, dependency policy, CI workflow (see `engineering_setup.md`) | Empty workspace builds, lints and tests clean — **done** |
+| **S0** | Repository foundation | Cargo workspace, pinned toolchain, lint policy, dependency policy, CI workflow (see `../engineering_setup.md`) | Empty workspace builds, lints and tests clean — **done** |
 | **M0** | Contracts | Opcode table with encodings; module format; RTF; term order; tag layout ADR; turn semantics; error classes | Documents reviewed; no instruction with undefined behaviour |
 | **M1** | Bytecode toolchain | Module encoder/decoder; validator; RASM assembler and disassembler; builder API | Round-trip tests; malformed-module corpus rejected; fuzzer runs clean for a fixed period |
 | **M2** | Sequential VM | Terms; arena; interpreter for data, control, pattern tests, closures, errors, tail calls; reduction counting; resumable built-ins; copying collector | Semantic test suite passes; unbounded tail recursion runs in constant memory; any program can be stopped and resumed at any instruction with identical results; reduction calibration report |

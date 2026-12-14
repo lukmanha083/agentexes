@@ -1,6 +1,6 @@
 # RAVM contracts (milestone M0)
 
-These documents fix the exact behaviour that code in M1 and later must implement. `../ravm_specification.md` says what RAVM is and why; the contracts say precisely what each part does. Where a contract is more detailed than the specification, the contract wins; where they disagree, that is a defect to fix in the same pull request.
+These documents fix the exact behaviour that code in M1 and later must implement. `../specification.md` says what RAVM is and why; the contracts say precisely what each part does. Where a contract is more detailed than the specification, the contract wins; where they disagree, that is a defect to fix in the same pull request.
 
 | # | Document | Fixes | Status |
 |---|---|---|---|
