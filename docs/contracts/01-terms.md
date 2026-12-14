@@ -189,11 +189,23 @@ Restating specification §5.3 as requirements:
 | Binary length | 2³²−1 bytes | `system_limit` |
 | List length | None, beyond memory | — |
 | Nesting depth | None, in memory or encoded | — |
+| Encoded size | The limit of the use: message size or persisted state size (values in contract 02) | See below |
 | Total size of an actor's terms | The actor's arena limit | Actor exits with `heap_limit` |
 
 In practice the arena limit is reached long before the map and binary limits. The limits exist so that every length fits a fixed-width field.
 
-There is deliberately no nesting limit. Any term that can exist in memory can be encoded, so a durable actor can always persist its state and any term can be sent (subject only to the size limits of contract 02). A limit on encoded depth alone would create states that are legal to hold but impossible to commit.
+There is deliberately no nesting limit: depth alone never makes a term impossible to encode.
+
+**Encoded size is limited, and it is not the same as size in memory.** The encoded form of a term is a tree: a subterm that is shared in memory is written out once for every place it occurs (§4 rule 3: sharing is not observable, so it is not preserved). A term built by repeatedly pairing a term with itself occupies a few words in an arena and doubles in encoded size at each level. So a term that fits in memory is **not** guaranteed to fit an encoded-size limit.
+
+When encoding a term would exceed the limit that applies, the outcome is defined:
+
+| Use | Outcome |
+|---|---|
+| Sending a message | The send raises `system_limit` in the sender |
+| Persisting a durable actor's state at the end of a turn | The turn is aborted and the actor exits with reason `system_limit` |
+
+The encoder must detect the excess by counting as it goes, and stop; it must not first materialise the oversized output. The same expansion applies to copying a term into another actor's arena, where the receiver-side limits of contract 05 apply.
 
 Because nesting depth is unlimited, **every operation that walks a term — equality, comparison, copying, encoding, decoding, collection — must use an explicit work stack, never native recursion**, and must charge reductions in proportion to the work and be able to stop and resume (specification §9.4).
 
