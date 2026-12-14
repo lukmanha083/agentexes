@@ -26,7 +26,7 @@ RAVM is a BEAM-inspired actor VM in Rust, targeting Cloudflare Durable Objects t
 Before opening or updating a pull request:
 
 1. Run the commands above.
-2. Run a local CodeRabbit review against `main`: `coderabbit review --agent --base main -c CLAUDE.md` (or `/coderabbit:code-review --base main`). Fix real findings; note rejected ones in the PR description.
+2. Run a local CodeRabbit review against `main`: `coderabbit review --agent --base main -c CLAUDE.md` (or `/coderabbit:code-review --base main`). Fix real findings; note rejected ones in the PR description. If the review allowance is used up, say in the PR description that the local review was skipped and continue: the local review is not a prerequisite for opening or updating a pull request.
 3. After pushing, CodeRabbit reviews the pull request on GitHub. Address its comments, or reply with the reason when declining.
 
 CodeRabbit limits: included reviews are counted per developer over a rolling hour (5 at setup time), and reviews in other repositories use the same allowance. Check what is left with `coderabbit usage`. Never pass `--use-credits` (it bills extra) unless the user asks.
