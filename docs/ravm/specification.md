@@ -552,7 +552,7 @@ Measured in M2 (`calibration.md`): with these charges a reduction costs between 
 | Collection | 1 per 16 roots or words scanned, per 64 words of one object copied, per 256 words put back |
 | Send, spawn, RTF inside an actor | Not implemented yet; set when they are (M3) |
 
-The charges are constants of the implementation, not of the module format: changing one changes how long an actor runs before it yields, never what a program computes.
+The charges are constants of the implementation, not of the module format: a module does not depend on them. Changing one changes where an actor's slices end, and so the order in which actors run, and it can move a turn that was close to `max_turn_reductions` across that limit (contract 05). A shard therefore keeps one set of charges for as long as its recorded history has to replay identically.
 
 ### 9.4 Resumable built-ins
 

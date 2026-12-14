@@ -6,7 +6,7 @@
 
 A *term* is a value that RAVM bytecode can hold, send or store. This document fixes which terms exist, when two terms are equal, how any two terms are ordered, the size limits, and how terms are laid out in an actor's arena.
 
-Sections 1–5 are **normative and permanent**: bytecode, messages and stored state depend on them. Section 6 (memory layout) is **internal**, and was kept as written by the M2 measurements: nothing outside a running shard can observe it, so it may change after the M2 benchmarks without breaking anything.
+Sections 1–5 are **normative and permanent**: bytecode, messages and stored state depend on them. Section 6 (memory layout) is **internal**, and was kept as written by the M2 measurements: nothing outside a running shard can observe it, so it can still change without breaking anything.
 
 ---
 
