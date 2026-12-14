@@ -1,0 +1,12 @@
+module m abi 1
+func f/0 locals 0 stack 2
+try:
+    NIL
+    POP
+done:
+    NIL
+    RETURN
+caught:
+    RERAISE
+    handler @try @done @caught
+end

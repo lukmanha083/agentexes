@@ -1,0 +1,50 @@
+; A module that uses most of the syntax.
+module demo abi 1
+atom unused
+const {ok, [1, -2, 1.5], #{a => <<1,2>>, 'B c' => []}}
+const []
+import lists:reverse/1
+host clock.now
+debug dead00
+
+func add1/1 export locals 0 stack 2
+    LOAD_LOCAL 0
+    INT 1
+    ADD
+    RETURN
+end
+
+func classify/1 locals 1 stack 3   ; not exported
+    LOAD_LOCAL 0
+    SWITCH_ATOM ok @yes, error @no, _ @other
+yes:
+    CONST 0
+    RETURN
+no:
+    ATOM 'not ok'
+    RETURN
+other:
+    LOAD_LOCAL 0
+    IS_INT @fail
+    LOAD_LOCAL 0
+    CALL add1/1
+    CALL_EXT lists:reverse/1
+    HOST_CALL clock.now 1
+    MAKE_CLOSURE add1/1 1
+    RETURN
+fail:
+    ATOM badarg
+    RAISE error
+end
+
+func guarded/0 export locals 0 stack 2
+try:
+    NIL
+    POP
+done:
+    NIL
+    RETURN
+caught:
+    RERAISE
+    handler @try @done @caught
+end

@@ -1,0 +1,51 @@
+# Fuzz targets for RAVM (docs/engineering_setup.md §5.3).
+#
+# This is a workspace of its own, with its own lock file: the targets need a
+# nightly compiler and libFuzzer, which the main workspace must not depend
+# on. Run a target with `cargo +nightly fuzz run <target>`.
+[package]
+name = "ravm-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+ravm-format = { path = "../crates/ravm-format" }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[[bin]]
+name = "rtf_decode"
+path = "fuzz_targets/rtf_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "module_decode"
+path = "fuzz_targets/module_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "code_validate"
+path = "fuzz_targets/code_validate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rasm_assemble"
+path = "fuzz_targets/rasm_assemble.rs"
+test = false
+doc = false
+bench = false

@@ -15,12 +15,14 @@
 | Command aliases, Wasm test runner | `.cargo/config.toml` | |
 | Dependency audit policy | `deny.toml` | |
 | CI | `.github/workflows/ci.yml` | Four required checks on every pull request |
+| Fuzz targets | `fuzz/` | A workspace of its own; see §6.2 |
+| Nightly fuzzing | `.github/workflows/fuzz.yml` | Not a required check |
 | Dependency updates | `.github/dependabot.yml` | Weekly |
 | Git repository | — | `github.com/lukmanha083/agentexes`, public for now |
-| GitHub settings and templates | `SECURITY.md`, `.github/` | See §6.3 |
+| GitHub settings and templates | `SECURITY.md`, `.github/` | See §6.4 |
 | Licence | `LICENSE` | MIT |
 
-Not created yet, on purpose: fuzz targets (M1), benchmarks (M2), the Cloudflare project and deploy workflow (M6).
+Not created yet, on purpose: benchmarks (M2), the Cloudflare project and deploy workflow (M6).
 
 ## 2. Local machine
 
@@ -31,6 +33,7 @@ This machine has Rust 1.99.1 from the Arch package, without `rustup` and without
 | `wasm32-unknown-unknown` and `wasm32-wasip1` standard libraries | Install `rustup` (it then reads `rust-toolchain.toml` and installs everything), replacing the Arch `rust` package |
 | `wasmtime` | Arch package `wasmtime`, or the upstream installer |
 | `cargo-deny` (optional locally) | `cargo install cargo-deny` |
+| Fuzzing (optional locally) | With `rustup` installed as above: `rustup toolchain install nightly --profile minimal` and `cargo install cargo-fuzz --locked` |
 
 Until then, the Wasm job runs only in CI.
 
@@ -67,7 +70,7 @@ Until then, the Wasm job runs only in CI.
 | `thiserror` | 2.0 | all | M1 | Error type derivation; works without `std` |
 | `sha2` | 0.11 | `ravm-format` | M1 | Module identity hash (SHA-256); pure Rust, `no_std`, without its default features. A host may use the platform's own SHA-256 instead |
 | `proptest` | 1.12 | dev, all | M1 | Property tests (encodings, collector, preemption). Used with only its `std` feature: the `fork` and `timeout` features need processes, which the Wasm test run does not have |
-| `libfuzzer-sys` | 0.4 | `fuzz/` only | M1 | Fuzzing the decoder, validator and RTF |
+| `libfuzzer-sys` | 0.4 | `fuzz/` only | M1 | Fuzzing the decoder, validator, RTF and assembler. Declared in `fuzz/Cargo.toml`, not in the catalogue: `fuzz/` is a workspace of its own, because it needs a nightly compiler |
 | `criterion` | 0.8 | dev, benches | M2 | Benchmarks kept as regressions |
 | `rusqlite` | to pin at M5 | `ravm-host` | M5 | Native SQLite storage adapter |
 | `wasmtime` | to pin at M6 | `ravm-host` (optional feature) | M6 | Wasmtime host for the conformance suite |
@@ -103,21 +106,46 @@ If the arena later needs `unsafe` for performance, that is a recorded decision f
 | **lint** | `cargo fmt --check`; `cargo lint`; `cargo doc` | Style, Clippy findings, broken or missing docs |
 | **test** | `cargo test --workspace --locked` | Native behaviour |
 | **wasm** | `cargo wasm-check`; `cargo wasm-test` (under Wasmtime) | Platform dependencies in the core; native/Wasm differences |
-| **deny** | `cargo deny check` | Vulnerable, yanked, wrongly licensed or off-registry dependencies |
+| **deny** | `cargo deny check`, for the workspace and for `fuzz/` | Vulnerable, yanked, wrongly licensed or off-registry dependencies |
 
 The **wasm** job is the important one. It runs the same test suite in WebAssembly from the first line of VM code, long before anything is deployed, so "native and Wasm behave identically" is checked continuously instead of discovered at M6.
 
-### 6.2 Added with later milestones
+### 6.2 Fuzzing
+
+`fuzz/` holds the fuzz targets, built with `cargo-fuzz` and libFuzzer. Each target feeds arbitrary input to one entry point of `ravm-format` and fails on a panic, on a hang, or when a stated property does not hold:
+
+| Target | Input is read as | Property, beyond "returns without panicking" |
+|---|---|---|
+| `rtf_decode` | An RTF document, in each context | A document that decodes encodes back to the same bytes |
+| `module_decode` | A module file | An accepted module is rebuilt byte for byte from its tables, and from its disassembly |
+| `code_validate` | One function body and its handler table, inside a fixed module | An accepted body survives disassembly; the validator copes with unchecked handler bounds |
+| `rasm_assemble` | RASM text | An assembled module decodes again and survives disassembly |
+
+Run one locally, from `fuzz/`:
+
+```sh
+mkdir -p corpus/rtf_decode
+cargo +nightly fuzz run rtf_decode corpus/rtf_decode seeds/rtf_decode -- -max_total_time=60
+```
+
+Without `-max_total_time` a run continues until it finds a failure or is interrupted.
+
+`fuzz/seeds/` is committed: a few valid inputs per target to start from. `fuzz/corpus/` (what the fuzzer has learned) and `fuzz/artifacts/` (failing inputs) are not.
+
+`fuzz.yml` runs every target for **300 seconds each night**, starting from the corpus the previous night saved. A failure uploads the failing input as an artefact; the fix goes in with that input turned into a unit test. The workflow also runs for 30 seconds per target on a pull request that changes `fuzz/` or the workflow itself, to show that the targets still build. It is not a required check.
+
+"The fuzzer runs clean for a fixed period" in a milestone's exit criteria means: every target, 300 seconds, no failure.
+
+### 6.3 Added with later milestones
 
 | Workflow | Trigger | Content | From |
 |---|---|---|---|
-| `fuzz.yml` | Nightly | Each fuzz target for a fixed time; corpus cached; crash uploads an artefact | M1 |
 | `bench.yml` | Nightly, and on demand for a pull request | Criterion run compared with `main`; fails on a regression above a threshold | M2 |
 | Simulation job in `ci.yml` | Every pull request (short), nightly (long, many seeds) | Deterministic simulation with crash and message-fault injection | M3 |
 | Wasm size job in `ci.yml` | Every pull request | Compressed size of the runtime artefact against a budget | M6 |
 | Coverage | Every pull request | `cargo-llvm-cov`, reported, not gating | M2 |
 
-### 6.3 GitHub repository settings (applied 14 December 2026)
+### 6.4 GitHub repository settings (applied 14 December 2026)
 
 | Setting | Value |
 |---|---|
