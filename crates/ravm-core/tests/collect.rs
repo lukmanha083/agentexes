@@ -224,9 +224,11 @@ try:
     POP
     RETURN
 caught:
+    CALL wide/0         ; the handler's first instruction: nothing has
+    SWAP                ; completed since the exception
     POP
+    SWAP
     POP
-    CALL wide/0
     RETURN
     handler @try @caught @caught
 end
