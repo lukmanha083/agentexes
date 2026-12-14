@@ -1,0 +1,15 @@
+name: Design decision (ADR)
+description: A decision the specification leaves open
+labels: [adr]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: Question and options
+    validations:
+      required: true
+  - type: textarea
+    id: criteria
+    attributes:
+      label: How to decide
+      description: Benchmark, experiment or argument that settles it.

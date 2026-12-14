@@ -1,0 +1,17 @@
+name: Bug
+description: Behaviour that differs from the specification
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens, and what the spec says should happen
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: How to reproduce
+      description: A RASM program, test or command; and native or Wasm.
+    validations:
+      required: true
