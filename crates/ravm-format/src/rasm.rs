@@ -354,7 +354,8 @@ enum Operands {
 }
 
 enum Item {
-    Label(String),
+    /// A label and, optionally, the offset the layout should start it at.
+    Label(String, Option<u32>),
     Handler(String, String, String),
     Instr(Opcode, Operands),
 }
@@ -442,7 +443,12 @@ fn function_line(scanner: &mut Scanner<'_>) -> Result<Option<Item>, AsmErrorKind
         return Err(Syntax("expected an instruction, a label, handler or end"));
     }
     if scanner.eat(":") {
-        return Ok(Some(Item::Label(word.into())));
+        let hint = if scanner.keyword("at") {
+            Some(scanner.unsigned()?)
+        } else {
+            None
+        };
+        return Ok(Some(Item::Label(word.into(), hint)));
     }
     Ok(Some(match word {
         "end" => return Ok(None),
@@ -686,15 +692,26 @@ fn build(
     Instr::new(opcode, args).map_err(AsmErrorKind::Code)
 }
 
+/// How many times a body is laid out before the assembler gives up. A
+/// layout that starts from 0 settles within a few rounds; only misleading
+/// `at` hints can keep it moving.
+const MAX_LAYOUT_ROUNDS: usize = 64;
+
 /// Encodes a function body. A label's offset decides how many bytes an
 /// operand that names it takes, which moves later labels, so the body is
-/// laid out repeatedly until no label moves. Offsets start at 0 and can only
-/// grow from one round to the next, so this ends.
+/// laid out repeatedly until no label moves.
+///
+/// Without hints every label starts at 0 and offsets only grow from one
+/// round to the next, which gives the smallest layout. A body can have other
+/// consistent layouts, in which an operand is wider because its label is
+/// further away because the operand is wider. An `at` hint starts a label at
+/// a given offset, so that such a layout can be reproduced: a layout that is
+/// consistent stays as it is.
 fn layout(function: &FunctionSource, tables: &Tables) -> Result<(Vec<u8>, Vec<Handler>), AsmError> {
     let mut labels: BTreeMap<&str, u32> = BTreeMap::new();
     for (line, item) in &function.items {
-        if let Item::Label(name) = item
-            && labels.insert(name, 0).is_some()
+        if let Item::Label(name, hint) = item
+            && labels.insert(name, hint.unwrap_or(0)).is_some()
         {
             return Err(AsmError {
                 line: *line,
@@ -703,13 +720,14 @@ fn layout(function: &FunctionSource, tables: &Tables) -> Result<(Vec<u8>, Vec<Ha
         }
     }
     let mut code = Vec::new();
-    loop {
+    let mut settled = false;
+    for _ in 0..MAX_LAYOUT_ROUNDS {
         code.clear();
         let mut moved = false;
         for (line, item) in &function.items {
             let fail = |kind| AsmError { line: *line, kind };
             match item {
-                Item::Label(name) => {
+                Item::Label(name, _) => {
                     let offset = u32::try_from(code.len())
                         .map_err(|_| fail(Syntax("function too large")))?;
                     if let Some(known) = labels.get_mut(name.as_str())
@@ -730,8 +748,15 @@ fn layout(function: &FunctionSource, tables: &Tables) -> Result<(Vec<u8>, Vec<Ha
             }
         }
         if !moved {
+            settled = true;
             break;
         }
+    }
+    if !settled {
+        return Err(AsmError {
+            line: function.line,
+            kind: Syntax("label layout does not settle"),
+        });
     }
     let mut handlers = Vec::new();
     for (line, item) in &function.items {
@@ -928,7 +953,7 @@ fn write_instr(instr: &Instr, names: &Names<'_>, out: &mut String) {
     out.push('\n');
 }
 
-fn write_function(function: &Function, names: &Names<'_>, out: &mut String) {
+fn write_function(function: &Function, names: &Names<'_>, hints: bool, out: &mut String) {
     out.push_str("\nfunc ");
     names.write_atom(function.name, out);
     let _ = write!(out, "/{}", function.arity);
@@ -962,15 +987,20 @@ fn write_function(function: &Function, names: &Names<'_>, out: &mut String) {
         labels.extend([handler.start, handler.end, handler.target]);
     }
     let is_label = |offset: usize| u32::try_from(offset).is_ok_and(|o| labels.contains(&o));
-    for (offset, instr) in &instrs {
-        if is_label(*offset) {
-            let _ = writeln!(out, "L{offset}:");
+    let write_label = |offset: usize, out: &mut String| {
+        if is_label(offset) {
+            let _ = if hints {
+                writeln!(out, "L{offset}: at {offset}")
+            } else {
+                writeln!(out, "L{offset}:")
+            };
         }
+    };
+    for (offset, instr) in &instrs {
+        write_label(*offset, out);
         write_instr(instr, names, out);
     }
-    if is_label(function.code.len()) {
-        let _ = writeln!(out, "L{}:", function.code.len());
-    }
+    write_label(function.code.len(), out);
     for handler in &function.handlers {
         let _ = writeln!(
             out,
@@ -983,8 +1013,21 @@ fn write_function(function: &Function, names: &Names<'_>, out: &mut String) {
 
 /// Writes a module as RASM text. Assembling the result gives a module with
 /// the same bytes.
+///
+/// Labels are written without offsets when the assembler's smallest layout
+/// reproduces the module, which is the usual case. Otherwise every label
+/// carries an `at` hint with its offset.
 #[must_use]
 pub fn disassemble(module: &Module) -> String {
+    let text = render(module, false);
+    let limit = module.as_bytes().len();
+    match assemble(&text, limit) {
+        Ok(again) if again.as_bytes() == module.as_bytes() => text,
+        _ => render(module, true),
+    }
+}
+
+fn render(module: &Module, hints: bool) -> String {
     let parts = module.parts();
     let names = Names { parts };
     let mut out = String::from("module ");
@@ -1046,7 +1089,7 @@ pub fn disassemble(module: &Module) -> String {
         out.push('\n');
     }
     for function in &parts.functions {
-        write_function(function, &names, &mut out);
+        write_function(function, &names, hints, &mut out);
     }
     out
 }
@@ -1246,6 +1289,54 @@ end
             assemble_ok(&disassemble(&module)).as_bytes(),
             module.as_bytes()
         );
+    }
+
+    #[test]
+    fn a_wider_layout_than_the_smallest_is_preserved() {
+        // NIL; IS_NIL @far; 124 x YIELD; far: NIL; RETURN. With a two-byte
+        // operand the label sits at 128, which needs two bytes: a valid
+        // module. The smallest layout puts it at 127 with one byte.
+        let mut code = alloc::vec![0x01, 0x53, 0x80, 0x01];
+        code.extend([0x81; 124]);
+        code.extend([0x01, 0x69]);
+        let parts = ModuleParts {
+            atoms: alloc::vec![Atom::new("f").expect("atom"), Atom::new("m").expect("atom")],
+            name: 1,
+            abi_version: 1,
+            functions: alloc::vec![Function {
+                name: 0,
+                arity: 0,
+                exported: false,
+                locals: 0,
+                max_stack: 1,
+                code,
+                handlers: Vec::new(),
+            }],
+            ..ModuleParts::default()
+        };
+        let wide = Module::from_parts(&parts, LIMIT).expect("valid module");
+        let text = disassemble(&wide);
+        assert!(text.contains("L128: at 128"), "{text}");
+        assert_eq!(assemble_ok(&text).as_bytes(), wide.as_bytes());
+
+        // Without the hint the same text settles on the smallest layout,
+        // which the disassembler writes without hints.
+        let small = assemble_ok(&text.replace(" at 128", ""));
+        assert_eq!(small.as_bytes().len() + 1, wide.as_bytes().len());
+        assert!(!disassemble(&small).contains(" at "));
+    }
+
+    #[test]
+    fn a_wrong_hint_is_corrected_by_the_layout() {
+        let body = |hint: &str| {
+            alloc::format!(
+                "module m abi 1\nfunc f/0 locals 0 stack 1\n    JUMP @l\nl:{hint}\n    NIL\n    RETURN\nend"
+            )
+        };
+        let plain = assemble_ok(&body(""));
+        // A wrong hint is corrected by the layout.
+        assert_eq!(assemble_ok(&body(" at 2")).as_bytes(), plain.as_bytes());
+        assert_eq!(assemble_ok(&body(" at 77")).as_bytes(), plain.as_bytes());
     }
 
     #[test]

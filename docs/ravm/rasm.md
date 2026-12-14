@@ -45,6 +45,7 @@ Inside a function:
 | Line | Meaning |
 |---|---|
 | `LABEL:` | Names the offset of the next instruction, or of the end of the code |
+| `LABEL: at N` | The same, with a hint that the label is at offset `N` (see *Label layout*) |
 | `INSTRUCTION operands` | One instruction, by its contract name |
 | `handler @START @END @TARGET` | One handler table entry. Entries keep the order written, so inner handlers come before outer ones |
 
@@ -65,6 +66,14 @@ Inside a function:
 | Switch entries | `value @label,` for each, then `_ @label` for the default | `SWITCH_ATOM ok @a, error @b, _ @c` |
 
 Switch entries may be written in any order; the assembler sorts them.
+
+## Label layout
+
+A label operand is written in as few bytes as its offset needs, so the size of an instruction can depend on where its label ends up, which in turn depends on the sizes of the instructions before it. The assembler lays the code out repeatedly until nothing moves, starting every label at offset 0. That gives the **smallest** layout.
+
+A function can have other consistent layouts: a label at offset 128 needs a two-byte operand, and it may be at 128 only *because* the operand is two bytes; with one byte it would be at 127. Both are valid modules, with different bytes and therefore different identities.
+
+`LABEL: at N` starts the layout with that label at offset `N`. If the hinted layout is consistent, the assembler keeps it. The disassembler writes hints on every label of a module whose layout is not the smallest one, and on none otherwise, so hand-written code never needs them. A wrong hint is corrected by the layout; if the layout does not settle, the assembler reports an error.
 
 ## Atoms and terms
 
