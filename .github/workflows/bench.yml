@@ -1,0 +1,84 @@
+name: Bench
+
+# Criterion benchmarks of the interpreter. Every night on main, to keep a
+# record; on request for any branch, compared with main; and on a pull
+# request that touches the benchmarks or this file, built but not run.
+# See docs/engineering_setup.md §6.3. Not a required check: shared runners
+# are too noisy for that.
+on:
+  schedule:
+    - cron: "47 2 * * *"
+  workflow_dispatch:
+    inputs:
+      threshold:
+        description: Fail if a benchmark is slower than main by more than this many percent
+        default: "30"
+  pull_request:
+    paths:
+      - "crates/ravm-core/benches/**"
+      - ".github/workflows/bench.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  THRESHOLD: ${{ inputs.threshold || '30' }}
+
+jobs:
+  bench:
+    name: Benchmarks
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the benchmarks
+        run: cargo bench --locked -p ravm-core --bench vm --no-run
+      - name: Measure main as the baseline
+        if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+        run: |
+          git worktree add ../main origin/main
+          cd ../main
+          CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" \
+            cargo bench --locked -p ravm-core --bench vm -- --save-baseline main
+      - name: Run the benchmarks
+        if: github.event_name != 'pull_request'
+        env:
+          COMPARE: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
+        run: |
+          if [ "$COMPARE" = "true" ]; then
+            cargo bench --locked -p ravm-core --bench vm -- --baseline main
+          else
+            cargo bench --locked -p ravm-core --bench vm
+          fi
+      - name: Fail on a regression above the threshold
+        if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+        run: |
+          case "$THRESHOLD" in
+            ''|*[!0-9]*) echo "threshold must be a whole number of percent" >&2; exit 2 ;;
+          esac
+          failed=0
+          for file in target/criterion/vm/*/change/estimates.json; do
+            name=$(basename "$(dirname "$(dirname "$file")")")
+            change=$(jq '.median.point_estimate * 100' "$file")
+            printf '%-10s %+.1f%%\n' "$name" "$change"
+            if jq -e --argjson limit "$THRESHOLD" '.median.point_estimate * 100 > $limit' "$file" >/dev/null; then
+              failed=1
+            fi
+          done
+          exit "$failed"
+      - name: Keep the report
+        if: always() && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: criterion-${{ github.run_id }}
+          path: target/criterion
+          retention-days: 30

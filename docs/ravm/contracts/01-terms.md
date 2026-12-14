@@ -6,7 +6,7 @@
 
 A *term* is a value that RAVM bytecode can hold, send or store. This document fixes which terms exist, when two terms are equal, how any two terms are ordered, the size limits, and how terms are laid out in an actor's arena.
 
-Sections 1–5 are **normative and permanent**: bytecode, messages and stored state depend on them. Section 6 (memory layout) is **internal and provisional**: nothing outside a running shard can observe it, so it may change after the M2 benchmarks without breaking anything.
+Sections 1–5 are **normative and permanent**: bytecode, messages and stored state depend on them. Section 6 (memory layout) is **internal**, and was kept as written by the M2 measurements: nothing outside a running shard can observe it, so it can still change without breaking anything.
 
 ---
 
@@ -211,9 +211,9 @@ Because nesting depth is unlimited, **every operation that walks a term — equa
 
 ---
 
-## 6. Memory layout (internal, provisional)
+## 6. Memory layout (internal)
 
-This section describes how the reference implementation is expected to lay terms out in an arena. It is **not observable** from bytecode, from messages or from storage: continuations and messages use the encoded form of contract 02, never this layout. It can therefore be changed without a format version change. It is recorded here so that M2 starts from a definite design, and it is confirmed or replaced by the M2 benchmarks.
+This section describes how the reference implementation is expected to lay terms out in an arena. It is **not observable** from bytecode, from messages or from storage: continuations and messages use the encoded form of contract 02, never this layout. It can therefore be changed without a format version change. It was provisional until the M2 benchmarks, which kept it (`../calibration.md` §6).
 
 ### 6.1 Words
 
@@ -267,9 +267,9 @@ A small map is the flat sorted layout above; lookup is a binary search. A hash-t
 
 Beside the words, an arena keeps one bit per word that is set where an object begins (a header, or the head of a list cell). A pointer is followed only if its bit is set and the word there has the right shape. So an index into the middle of an object, such as the bytes of a binary, is recognised as invalid instead of being read as a term.
 
-This does not identify the arena a pointer came from: a pointer holds an index, not an arena. A word taken from another arena is either invalid here or names some whole object of this arena, possibly the wrong one. What is guaranteed is that every pointer that is followed leads to a complete, well-formed object, so terms remain finite trees whatever words a caller supplies. The cost is 1/64 of the arena's size; whether it stays is decided with the other measurements in M2.
+This does not identify the arena a pointer came from: a pointer holds an index, not an arena. A word taken from another arena is either invalid here or names some whole object of this arena, possibly the wrong one. What is guaranteed is that every pointer that is followed leads to a complete, well-formed object, so terms remain finite trees whatever words a caller supplies. The cost is 1/64 of the arena's size and, as measured in M2, at most a few percent of time on work that follows many pointers (`../calibration.md` §6). It stays.
 
-### 6.4 Alternatives to measure in M2
+### 6.4 Alternatives
 
 | Alternative | Possible gain | Cost |
 |---|---|---|
@@ -277,7 +277,7 @@ This does not identify the arena a pointer came from: a pointer holds an index, 
 | 16-byte Rust enum per term | Simplest code | Twice the memory per term |
 | 32-bit words with a separate large-object area | Half the memory | Small integers limited to about 29 bits |
 
-The choice is made on measured interpreter speed and bytes per actor, natively and in Wasm.
+These were to be measured in M2. They were not built: the layout above was measured on its own, found fast and compact enough, and kept (`../calibration.md` §6). They remain open, since the layout can change without a format change.
 
 ---
 

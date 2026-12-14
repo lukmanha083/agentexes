@@ -194,7 +194,7 @@ An aborted turn is always the actor's last: the actor then exits (§4.1). A turn
 
 ### 2.7 The turn ceiling
 
-`max_turn_reductions` is a per-namespace parameter (default **Proposed**: 20,000,000; calibrated in M2). A turn that would exceed it ends with `turn_limit` (§1.4). This is what turns an actor that loops forever without receiving into a crash.
+`max_turn_reductions` is a per-namespace parameter (default **Proposed**: 20,000,000, which is 0.3 to 0.7 s of CPU in Wasm as measured in M2, `../calibration.md`; settled when turns exist, in M3). A turn that would exceed it ends with `turn_limit` (§1.4). This is what turns an actor that loops forever without receiving into a crash.
 
 ---
 

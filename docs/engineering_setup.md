@@ -17,12 +17,13 @@
 | CI | `.github/workflows/ci.yml` | Four required checks on every pull request |
 | Fuzz targets | `fuzz/` | A workspace of its own; see §6.2 |
 | Nightly fuzzing | `.github/workflows/fuzz.yml` | Not a required check |
+| Benchmarks | `crates/ravm-core/benches/`, `.github/workflows/bench.yml` | Criterion; see §6.3 |
 | Dependency updates | `.github/dependabot.yml` | Weekly |
 | Git repository | — | `github.com/lukmanha083/agentexes`, public for now |
 | GitHub settings and templates | `SECURITY.md`, `.github/` | See §6.4 |
 | Licence | `LICENSE` | MIT |
 
-Not created yet, on purpose: benchmarks (M2), the Cloudflare project and deploy workflow (M6).
+Not created yet, on purpose: the Cloudflare project and deploy workflow (M6).
 
 ## 2. Local machine
 
@@ -77,7 +78,7 @@ Everything CI runs can be run locally. What a development machine needs:
 
 Written by hand rather than imported: LEB128, the term encoding, the arena and collector, the interpreter loop. These are the product.
 
-State at `ravm-v0.1.0`: `ravm-format` uses `thiserror`, `sha2` and (for tests) `proptest`. Since M2 `ravm-core` uses `thiserror` and `proptest` as well. `criterion` is declared in the catalogue and not used yet. The entries from M5 on are not declared.
+State at `ravm-v0.1.0`: `ravm-format` uses `thiserror`, `sha2` and (for tests) `proptest`. Since M2 `ravm-core` uses `thiserror` and `proptest` as well. `criterion` is used by the benchmarks of `ravm-core` since M2, as a development dependency for native targets only. The entries from M5 on are not declared.
 
 ### 4.3 Settled choice
 
@@ -136,14 +137,17 @@ Without `-max_total_time` a run continues until it finds a failure or is interru
 
 "The fuzzer runs clean for a fixed period" in a milestone's exit criteria means: every target, 300 seconds, no failure.
 
-### 6.3 Added with later milestones
+### 6.3 Benchmarks, and what later milestones add
+
+`crates/ravm-core/benches/vm.rs` measures the interpreter with Criterion on eight workloads, one per kind of work. Run it with `cargo bench -p ravm-core`. The same workloads, timed by a plain clock so that they also run in Wasm, give the cost of a reduction: `cargo run --release -p ravm-core --example calibrate`, with `--target wasm32-wasip1` for Wasm. The results and what follows from them are in `ravm/calibration.md`.
+
+`bench.yml` runs the benchmarks every night on `main` and keeps the Criterion report as an artefact. Started by hand on another branch, it measures `main` first in the same job and fails if a benchmark is slower by more than a threshold (30% unless another is given): shared runners differ too much from each other to compare one night with the next. On a pull request that changes the benchmarks or the workflow it only builds them. It is not a required check.
 
 | Workflow | Trigger | Content | From |
 |---|---|---|---|
-| `bench.yml` | Nightly, and on demand for a pull request | Criterion run compared with `main`; fails on a regression above a threshold | M2 |
 | Simulation job in `ci.yml` | Every pull request (short), nightly (long, many seeds) | Deterministic simulation with crash and message-fault injection | M3 |
 | Wasm size job in `ci.yml` | Every pull request | Compressed size of the runtime artefact against a budget | M6 |
-| Coverage | Every pull request | `cargo-llvm-cov`, reported, not gating | M2 |
+| Coverage | Every pull request | `cargo-llvm-cov`, reported, not gating | Later |
 
 ### 6.4 GitHub repository settings (applied 14 December 2026)
 

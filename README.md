@@ -18,6 +18,7 @@ Licensed under the [MIT licence](LICENSE).
 | [docs/ravm/specification.md](docs/ravm/specification.md) | RAVM design, BEAM research, milestones |
 | [docs/ravm/contracts/](docs/ravm/contracts/README.md) | RAVM exact behaviour contracts |
 | [docs/ravm/rasm.md](docs/ravm/rasm.md) | RASM, the text form of a RAVM module |
+| [docs/ravm/calibration.md](docs/ravm/calibration.md) | What a reduction costs, measured natively and in Wasm |
 | [docs/engineering_setup.md](docs/engineering_setup.md) | Tooling, dependencies, CI/CD, review (whole repository) |
 
 ## Layout

@@ -198,7 +198,7 @@ The twelve term types, equality, the total order, the limits and the memory layo
 
 There is no boolean, null or string type: booleans are atoms, and text is a binary. Lists are always proper.
 
-The tag layout is provisional until the M2 benchmarks. Bytecode never sees a raw address: boxed terms are offsets into the owning actor's arena.
+The tag layout was provisional until the M2 benchmarks and was kept (`calibration.md` §6). Bytecode never sees a raw address: boxed terms are offsets into the owning actor's arena.
 
 ### 5.3 Rules that immutability imposes
 
@@ -517,11 +517,11 @@ Column-level design is an M5 deliverable.
 
 | Level | Unit | Budget | On exhaustion |
 |---|---|---|---|
-| Actor slice | One actor | **Proposed** 2,000 reductions | Actor back to its run queue |
-| Shard slice | One pass of the scheduler | **Proposed** a count calibrated to about 5 ms of CPU | Commit, yield to the event loop |
+| Actor slice | One actor | 2,000 reductions (31 to 65 µs in Wasm as measured in M2) | Actor back to its run queue |
+| Shard slice | One pass of the scheduler | 150,000 reductions to start with: 2.3 to 4.9 ms of CPU in Wasm as measured in M2 (`calibration.md` §5), to be measured again in a Durable Object (M6) | Commit, yield to the event loop |
 | Turn ceiling | One turn of one actor | **Proposed** configurable, default in the tens of millions | Actor crashes with `turn_limit` |
 
-All three are counts. The reduction-to-CPU ratio is measured natively and in Wasm (M2) and stored as a calibration constant.
+All three are counts. The reduction-to-CPU ratio was measured natively and in Wasm in M2 (`calibration.md`): about 9 to 16 ns per reduction natively and 16 to 33 ns in Wasm.
 
 ### 9.2 Run queues
 
@@ -533,18 +533,26 @@ Round-robin within a queue.
 
 ### 9.3 Reduction costs
 
-| Operation | Cost |
-|---|---|
-| Simple instruction | 1 |
-| Call, return | 1 |
-| Allocation | 1 + words / 16 |
-| Send | Base + size of the copied term |
-| Spawn | Fixed, higher |
-| Built-in over n elements | Proportional to n |
-| Collection | Proportional to words copied |
-| RTF encode/decode | Proportional to bytes |
+Measured in M2 (`calibration.md`): with these charges a reduction cost between 16 and 33 ns in Wasm on each of the eight workloads measured, a factor of about two. Work that no workload covers is listed in `calibration.md` §3.
 
-Initial numbers are placeholders; M2 calibrates them.
+| Operation | Cost in reductions |
+|---|---|
+| Any instruction | 1, plus what follows for its kind |
+| Call | + words of the callee's frame ÷ 16 |
+| Tail call, return | Nothing more |
+| Removing a frame while an exception looks for its handler | 1 |
+| Allocation by an instruction of class A | + words ÷ 16 |
+| Comparison (`EQ` … `GE`, map keys) | 1 for each pair of terms compared; binaries 1 per 16 words |
+| Copy of a constant (`CONST`) | 1 for each term, and 1 per 16 words of a large object |
+| Walking a list (`LENGTH`, the first pass of `BINARY_FROM_LIST`) | 1 per 16 cells |
+| Writing a new map or binary (`MAP_PUT`, `MAP_REMOVE`, `MAKE_MAP`, `BINARY_CONCAT`, `BINARY_SLICE`, `BINARY_FROM_LIST`) | 1 per 4 words |
+| `MAKE_MAP`, besides | 1 per 256 pairs to number them, then a merge sort: its comparisons, and 1 per 16 pairs moved when one run of a merge is used up |
+| `MAP_TO_LIST` | 1 per 3 entries |
+| `SWITCH_ATOM`, `SWITCH_INT` | + log₂(entries) ÷ 4 |
+| Collection | 1 per 16 roots or words scanned, per 64 words of one object copied, per 256 words put back |
+| Send, spawn, RTF inside an actor | Not implemented yet; set when they are (M3) |
+
+The charges are constants of the implementation, not of the module format: a module does not depend on them. Changing one changes where an actor's slices end, and so the order in which actors run, and it can move a turn that was close to `max_turn_reductions` across that limit (contract 05). A shard therefore keeps one set of charges for as long as its recorded history has to replay identically.
 
 ### 9.4 Resumable built-ins
 
@@ -766,8 +774,8 @@ Still open, each with a milestone:
 
 | Question | Decided in |
 |---|---|
-| Tag layout of the 64-bit term word | Provisional layout written in contract 01 §6 (M0); confirmed or changed by benchmark in M2 |
-| Reduction budgets and cost table | M2 calibration |
+| Tag layout of the 64-bit term word | Decided in M2: the layout of contract 01 §6 is kept (`calibration.md` §6). The alternatives were not built |
+| Reduction budgets and cost table | Measured in M2 (§9.3, `calibration.md`); the charges for send, spawn and RTF in M3; the shard slice measured again in a Durable Object in M6 |
 | Shard memory budget | M6 measurement |
 | Source language | After M3 |
 

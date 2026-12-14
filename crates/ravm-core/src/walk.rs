@@ -25,8 +25,26 @@ use crate::word::{Kind, Word};
 
 /// List cells passed for one reduction.
 const CELLS_PER_REDUCTION: usize = 16;
-/// Words put into an object for one reduction.
-const BLOCK_WORDS: usize = 16;
+/// Words put into an object for one reduction. Measured: writing a word
+/// costs about a quarter of what a simple instruction does
+/// (`docs/ravm/calibration.md`).
+const WORDS_PER_REDUCTION: usize = 4;
+/// The most words put into an object between two looks at the budget.
+const BLOCK_WORDS: usize = 64;
+
+/// How many of `missing` words to write now, charged to `budget`; `None`
+/// if the budget is spent. Never more than the budget pays for.
+fn block(missing: usize, budget: &mut Budget) -> Option<usize> {
+    if budget.is_spent() {
+        return None;
+    }
+    let paid = usize::try_from(budget.left())
+        .unwrap_or(usize::MAX)
+        .saturating_mul(WORDS_PER_REDUCTION);
+    let count = missing.min(BLOCK_WORDS).min(paid);
+    budget.charge(u64::try_from(count.div_ceil(WORDS_PER_REDUCTION)).unwrap_or(u64::MAX));
+    Some(count)
+}
 /// Pairs numbered for one reduction when a sort begins.
 const NUMBERS_PER_REDUCTION: usize = 256;
 /// Entries of a map turned into list elements for one reduction.
@@ -250,6 +268,15 @@ impl MapEdit {
                     // Nothing to remove: the map itself is the equal map.
                     (Err(_), None) => return Ok(Step::Done(map)),
                 };
+                // The words of the old map are terms already; the two new
+                // ones are checked here, once.
+                let new = [self.search.key, self.value.unwrap_or(Word::NIL)];
+                if new
+                    .iter()
+                    .any(|word| matches!(arena.view(*word), View::Invalid))
+                {
+                    return Err(WalkError::Corrupt);
+                }
                 let object = arena.begin(Kind::Map, length_field(entries)?)?;
                 MapBuild {
                     change,
@@ -263,12 +290,10 @@ impl MapEdit {
             if build.object.missing() == 0 {
                 break Step::Done(arena.finish(build.object)?);
             }
-            if budget.is_spent() {
+            let Some(count) = block(build.object.missing(), budget) else {
                 break Step::Paused;
-            }
-            budget.charge(1);
+            };
             let mut block = [Word::NIL; BLOCK_WORDS];
-            let count = build.object.missing().min(BLOCK_WORDS);
             let View::Map(old) = arena.view(map) else {
                 return Err(WalkError::Corrupt);
             };
@@ -293,7 +318,7 @@ impl MapEdit {
                     None => new,
                 };
             }
-            arena.extend_terms(&mut build.object, &block[..count])?;
+            arena.extend_raw(&mut build.object, &block[..count])?;
             build.next += count;
         };
         self.build = Some(build);
@@ -479,7 +504,7 @@ impl MakeMap {
                         } else {
                             (second, right)
                         };
-                        let moved = (end - *from).min(BLOCK_WORDS);
+                        let moved = (end - *from).min(CELLS_PER_REDUCTION);
                         self.spare[*out..*out + moved]
                             .copy_from_slice(&self.order[*from..*from + moved]);
                         *from += moved;
@@ -524,12 +549,10 @@ impl MakeMap {
                     if object.missing() == 0 {
                         break Step::Done(arena.finish(*object)?);
                     }
-                    if budget.is_spent() {
+                    let Some(words) = block(object.missing(), budget) else {
                         break Step::Paused;
-                    }
-                    budget.charge(1);
+                    };
                     let mut block = [Word::NIL; BLOCK_WORDS];
-                    let words = object.missing().min(BLOCK_WORDS);
                     for (word, position) in block[..words].iter_mut().zip(*next..) {
                         let (entry, part) = if position < *entries {
                             (position, 0)
@@ -540,7 +563,8 @@ impl MakeMap {
                             usize::try_from(self.order[entry]).map_err(|_| WalkError::Corrupt)?;
                         *word = *pairs.get(2 * pair + part).ok_or(WalkError::Corrupt)?;
                     }
-                    arena.extend_terms(object, &block[..words])?;
+                    // Operands from the stack: terms already.
+                    arena.extend_raw(object, &block[..words])?;
                     *next += words;
                 }
             }
@@ -623,22 +647,27 @@ struct Part {
 }
 
 impl Part {
-    /// Eight bytes of the binary beginning `offset` bytes into the part,
-    /// the first lowest. Bytes past the end of the binary are zero; bytes
-    /// past the end of the part are whatever the binary has there.
-    fn read(&self, arena: &Arena, offset: usize) -> Result<u64, WalkError> {
-        let View::Binary(binary) = arena.view(self.binary) else {
-            return Err(WalkError::Corrupt);
-        };
-        let words = binary.words();
+    /// The words of the part's binary.
+    fn words<'a>(&self, arena: &'a Arena) -> Result<&'a [Word], WalkError> {
+        match arena.view(self.binary) {
+            View::Binary(binary) => Ok(binary.words()),
+            _ => Err(WalkError::Corrupt),
+        }
+    }
+
+    /// Eight bytes of the binary, whose words are `words`, beginning
+    /// `offset` bytes into the part, the first lowest. Bytes past the end
+    /// of the binary are zero; bytes past the end of the part are whatever
+    /// the binary has there.
+    fn read(&self, words: &[Word], offset: usize) -> u64 {
         let word = |index: usize| words.get(index).map_or(0, |word| word.bits());
         let position = self.start + offset;
         let (index, shift) = (position / 8, 8 * (position % 8));
-        Ok(if shift == 0 {
+        if shift == 0 {
             word(index)
         } else {
             (word(index) >> shift) | (word(index + 1) << (64 - shift))
-        })
+        }
     }
 }
 
@@ -709,23 +738,24 @@ impl Bytes {
         })
     }
 
-    /// Word `index` of the new binary.
-    fn word(&self, arena: &Arena, index: usize) -> Result<Word, WalkError> {
+    /// Word `index` of the new binary, from the words of the two parts'
+    /// binaries.
+    fn word(&self, sources: [&[Word]; 2], index: usize) -> Word {
         let offset = 8 * index;
         let [first, second] = &self.parts;
         let bits = if offset < first.len {
             let here = (first.len - offset).min(8);
-            let mut bits = low_bytes(first.read(arena, offset)?, here);
+            let mut bits = low_bytes(first.read(sources[0], offset), here);
             if here < 8 {
                 // The word straddles the two parts.
-                bits |= second.read(arena, 0)? << (8 * here);
+                bits |= second.read(sources[1], 0) << (8 * here);
             }
             bits
         } else {
-            second.read(arena, offset - first.len)?
+            second.read(sources[1], offset - first.len)
         };
         // Bytes of the last word past the length are zero.
-        Ok(Word::raw(low_bytes(bits, self.total - offset)))
+        Word::raw(low_bytes(bits, self.total - offset))
     }
 
     pub(crate) fn run(&mut self, arena: &mut Arena, budget: &mut Budget) -> Walked<Word> {
@@ -737,14 +767,13 @@ impl Bytes {
             if object.missing() == 0 {
                 break Step::Done(arena.finish(object)?);
             }
-            if budget.is_spent() {
+            let Some(count) = block(object.missing(), budget) else {
                 break Step::Paused;
-            }
-            budget.charge(1);
+            };
             let mut block = [Word::NIL; BLOCK_WORDS];
-            let count = object.missing().min(BLOCK_WORDS);
+            let sources = [self.parts[0].words(arena)?, self.parts[1].words(arena)?];
             for (word, index) in block[..count].iter_mut().zip(next..) {
-                *word = self.word(arena, index)?;
+                *word = self.word(sources, index);
             }
             arena.extend_raw(&mut object, &block[..count])?;
             next += count;
@@ -817,12 +846,10 @@ impl FromList {
             if object.missing() == 0 {
                 break Step::Done(arena.finish(object)?);
             }
-            if budget.is_spent() {
+            let Some(count) = block(object.missing(), budget) else {
                 break Step::Paused;
-            }
-            budget.charge(1);
+            };
             let mut block = [Word::NIL; BLOCK_WORDS];
-            let count = object.missing().min(BLOCK_WORDS);
             for word in &mut block[..count] {
                 let mut bits = 0;
                 for place in 0..8 {

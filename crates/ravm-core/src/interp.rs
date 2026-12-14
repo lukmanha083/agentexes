@@ -371,13 +371,11 @@ impl Process {
             if let Some(outcome) = self.finished {
                 return outcome;
             }
-            if let Some(mut collection) = self.collection.take() {
+            if let Some(collection) = &mut self.collection {
                 match collection.run(&mut self.arena, &mut self.stack, budget) {
-                    Ok(Step::Paused) => {
-                        self.collection = Some(collection);
-                        return Outcome::Paused;
-                    }
+                    Ok(Step::Paused) => return Outcome::Paused,
                     Ok(Step::Done(live)) => {
+                        self.collection = None;
                         self.collections += 1;
                         self.collected = true;
                         let young = live.saturating_mul(2).max(MIN_YOUNG_WORDS);
@@ -734,23 +732,7 @@ impl Process {
                 self.push(word)
             }
             O::Atom => self.push(Word::atom(one()?)),
-            O::Const => {
-                let (constants, term) = module.constant(one()?).ok_or(OPERANDS)?;
-                let mut copy = match self.walk.take() {
-                    Some(Walk::Copy(copy)) => copy,
-                    _ => Copy::new(term),
-                };
-                match copy
-                    .run(constants, &mut self.arena, atoms, budget)
-                    .map_err(built)?
-                {
-                    Step::Done(word) => self.push(word),
-                    Step::Paused => {
-                        self.walk = Some(Walk::Copy(copy));
-                        Err(Stop::Paused)
-                    }
-                }
-            }
+            O::Const => self.exec_walking(atoms, budget, op, module),
             O::Dup => self.push(self.one()?),
             O::Pop => self.pop().map(|_| Next::Advance),
             O::Swap => {
@@ -863,16 +845,17 @@ impl Process {
             // Comparison.
             O::Eq | O::Ne | O::Lt | O::Le | O::Gt | O::Ge => {
                 let (a, b) = self.two()?;
-                let mut compare = match self.walk.take() {
-                    Some(Walk::Compare(compare)) => compare,
-                    _ => Compare::new(a, b),
+                // Two integers, the common case, need no walk. The charge
+                // is the one step the walk would have made.
+                let quick = match (self.walk.is_none(), a.small(), b.small()) {
+                    (true, Some(x), Some(y)) => Some(x.cmp(&y)),
+                    _ => None,
                 };
-                let step = compare
-                    .run(&self.arena, &self.arena, atoms, budget)
-                    .map_err(|_| Stop::Fault("an operand is not a term"))?;
-                let Step::Done(order) = step else {
-                    self.walk = Some(Walk::Compare(compare));
-                    return Err(Stop::Paused);
+                let order = if let Some(order) = quick {
+                    budget.charge(1);
+                    order
+                } else {
+                    self.compare(a, b, atoms, budget)?
                 };
                 let holds = match opcode {
                     O::Eq => order == Ordering::Equal,
@@ -1192,8 +1175,102 @@ impl Process {
                 Err(Stop::Raise(class.ok_or(error(known::BADARG))?, reason))
             }
 
-            // Walking instructions (class W). Operands stay on the stack
-            // until the result exists; progress is kept in `self.walk`.
+            // Walking instructions (class W), kept out of this function so
+            // that their large states do not widen its frame.
+            O::Length
+            | O::MapGet
+            | O::MapPut
+            | O::MapRemove
+            | O::MakeMap
+            | O::MapToList
+            | O::BinaryConcat
+            | O::BinarySlice
+            | O::BinaryFromList => self.exec_walking(atoms, budget, op, module),
+
+            // Actor instructions: with the shard, in M3.
+            O::SelfPid
+            | O::MakeRef
+            | O::Spawn
+            | O::SpawnLink
+            | O::SpawnMonitor
+            | O::Send
+            | O::Receive
+            | O::ReceiveRef
+            | O::Link
+            | O::Unlink
+            | O::Monitor
+            | O::Demonitor
+            | O::SetTrapExit
+            | O::ExitSignal
+            | O::Register
+            | O::Unregister
+            | O::Whereis
+            | O::Yield
+            | O::HostCall => Err(Stop::Unsupported(opcode)),
+        }
+    }
+
+    /// The order of two terms that are not both small integers, by a walk
+    /// that can be cut.
+    #[inline(never)]
+    fn compare(
+        &mut self,
+        a: Word,
+        b: Word,
+        atoms: &AtomTable,
+        budget: &mut Budget,
+    ) -> Result<Ordering, Stop> {
+        let mut compare = match self.walk.take() {
+            Some(Walk::Compare(compare)) => compare,
+            _ => Compare::new(a, b),
+        };
+        let step = compare
+            .run(&self.arena, &self.arena, atoms, budget)
+            .map_err(|_| Stop::Fault("an operand is not a term"))?;
+        match step {
+            Step::Done(order) => Ok(order),
+            Step::Paused => {
+                self.walk = Some(Walk::Compare(compare));
+                Err(Stop::Paused)
+            }
+        }
+    }
+
+    /// The instructions whose work depends on the size of their operands.
+    /// Operands stay on the stack until the result exists; progress is kept
+    /// in `self.walk`.
+    #[inline(never)]
+    fn exec_walking(
+        &mut self,
+        atoms: &AtomTable,
+        budget: &mut Budget,
+        op: &Op,
+        module: &LoadedModule,
+    ) -> Result<Next, Stop> {
+        use Opcode as O;
+        let one = || match op.operands {
+            Operands::One(value) => Ok(value),
+            _ => Err(OPERANDS),
+        };
+        let count = |value: u32| usize::try_from(value).map_err(|_| OPERANDS);
+        match op.opcode {
+            O::Const => {
+                let (constants, term) = module.constant(one()?).ok_or(OPERANDS)?;
+                let mut copy = match self.walk.take() {
+                    Some(Walk::Copy(copy)) => copy,
+                    _ => Copy::new(term),
+                };
+                match copy
+                    .run(constants, &mut self.arena, atoms, budget)
+                    .map_err(built)?
+                {
+                    Step::Done(word) => self.push(word),
+                    Step::Paused => {
+                        self.walk = Some(Walk::Copy(copy));
+                        Err(Stop::Paused)
+                    }
+                }
+            }
             O::Length => {
                 let mut walk = resume!(self, Length, Length::new(self.one()?));
                 let length = done!(self, Length, walk, walk.run(&self.arena, budget));
@@ -1281,26 +1358,7 @@ impl Process {
                 self.replace(1, binary)
             }
 
-            // Actor instructions: with the shard, in M3.
-            O::SelfPid
-            | O::MakeRef
-            | O::Spawn
-            | O::SpawnLink
-            | O::SpawnMonitor
-            | O::Send
-            | O::Receive
-            | O::ReceiveRef
-            | O::Link
-            | O::Unlink
-            | O::Monitor
-            | O::Demonitor
-            | O::SetTrapExit
-            | O::ExitSignal
-            | O::Register
-            | O::Unregister
-            | O::Whereis
-            | O::Yield
-            | O::HostCall => Err(Stop::Unsupported(opcode)),
+            _ => Err(OPERANDS),
         }
     }
 }
