@@ -20,6 +20,8 @@ pub const MAX_TUPLE_SIZE: usize = 65_535;
 pub const MAX_CAPTURED: usize = 255;
 /// Greatest length of an atom name, in bytes.
 pub const MAX_ATOM_BYTES: usize = 255;
+/// Greatest number of entries in a map, and of bytes in a binary.
+pub const MAX_LENGTH: u64 = u32::MAX as u64;
 /// Length of a module hash, in bytes.
 pub const HASH_BYTES: usize = 32;
 
@@ -244,9 +246,13 @@ impl List {
 pub struct Map(Vec<(Term, Term)>);
 
 impl Map {
-    /// Builds a map from pairs in any order; `None` if two keys are equal.
+    /// Builds a map from pairs in any order; `None` if two keys are equal
+    /// or there are more than 2³²−1 pairs.
     #[must_use]
     pub fn new(mut pairs: Vec<(Term, Term)>) -> Option<Self> {
+        if pairs.len() as u64 > MAX_LENGTH {
+            return None;
+        }
         pairs.sort_by(|a, b| compare(&a.0, &b.0));
         let distinct = pairs.windows(2).all(|w| match w {
             [a, b] => compare(&a.0, &b.0) == Ordering::Less,
@@ -258,6 +264,24 @@ impl Map {
     /// The pairs in ascending key order.
     #[must_use]
     pub fn pairs(&self) -> &[(Term, Term)] {
+        &self.0
+    }
+}
+
+/// A sequence of at most 2³²−1 bytes (contract 01 §1.7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Binary(Vec<u8>);
+
+impl Binary {
+    /// Builds a binary; `None` if it is longer than 2³²−1 bytes.
+    #[must_use]
+    pub fn new(bytes: Vec<u8>) -> Option<Self> {
+        (bytes.len() as u64 <= MAX_LENGTH).then_some(Self(bytes))
+    }
+
+    /// The bytes.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
 }
@@ -289,8 +313,8 @@ pub enum Term {
     List(List),
     /// Map.
     Map(Map),
-    /// Binary. RTF can encode at most 2³²−1 bytes.
-    Binary(Vec<u8>),
+    /// Binary.
+    Binary(Binary),
 }
 
 impl Term {
@@ -318,7 +342,14 @@ impl Term {
         List::new(elements).map_or(Self::Nil, Self::List)
     }
 
-    /// A map term; `None` if two keys are equal.
+    /// A binary term; `None` if it is longer than 2³²−1 bytes.
+    #[must_use]
+    pub fn binary(bytes: Vec<u8>) -> Option<Self> {
+        Binary::new(bytes).map(Self::Binary)
+    }
+
+    /// A map term; `None` if two keys are equal or there are more than
+    /// 2³²−1 pairs.
     #[must_use]
     pub fn map(pairs: Vec<(Term, Term)>) -> Option<Self> {
         Map::new(pairs).map(Self::Map)
@@ -640,7 +671,7 @@ fn compare_heads<'a>(x: &'a Term, y: &'a Term, stack: &mut Vec<Frame<'a>>) -> Or
         (Term::Reference(a), Term::Reference(b))
         | (Term::Pid(a), Term::Pid(b))
         | (Term::Capability(a), Term::Capability(b)) => a.cmp(b),
-        (Term::Binary(a), Term::Binary(b)) => a.cmp(b),
+        (Term::Binary(a), Term::Binary(b)) => a.0.cmp(&b.0),
         (Term::Closure(a), Term::Closure(b)) => {
             let head = a
                 .module
@@ -789,9 +820,9 @@ impl fmt::Debug for Term {
                 Term::Pid(id) => write!(f, "<{}.{}>", id.shard, id.serial)?,
                 Term::Capability(id) => write!(f, "#Cap<{}.{}>", id.shard, id.serial)?,
                 Term::Nil => f.write_str("[]")?,
-                Term::Binary(bytes) => {
+                Term::Binary(binary) => {
                     f.write_str("<<")?;
-                    for (index, byte) in bytes.iter().enumerate() {
+                    for (index, byte) in binary.0.iter().enumerate() {
                         if index > 0 {
                             f.write_str(",")?;
                         }
@@ -845,6 +876,10 @@ mod tests {
         Term::float(value).expect("valid float")
     }
 
+    fn binary(bytes: Vec<u8>) -> Term {
+        Term::binary(bytes).expect("short binary")
+    }
+
     fn id(shard: u32, serial: u64) -> Id {
         Id::new(shard, serial).expect("non-zero serial")
     }
@@ -885,7 +920,7 @@ mod tests {
             Term::map(Vec::new()).expect("map"),
             Term::Nil,
             Term::list(alloc::vec![Term::Integer(0)]),
-            Term::Binary(Vec::new()),
+            binary(Vec::new()),
         ];
         for (i, low) in ascending.iter().enumerate() {
             for high in ascending.iter().skip(i + 1) {
@@ -933,7 +968,7 @@ mod tests {
         );
         assert!(map(alloc::vec![(one(), two())]) < map(alloc::vec![(two(), one())]));
         assert!(map(alloc::vec![(one(), one())]) < map(alloc::vec![(one(), two())]));
-        assert!(Term::Binary(alloc::vec![1]) < Term::Binary(alloc::vec![1, 0]));
+        assert!(binary(alloc::vec![1]) < binary(alloc::vec![1, 0]));
     }
 
     #[test]
@@ -953,11 +988,7 @@ mod tests {
         let term = Term::tuple(alloc::vec![
             atom("ok"),
             Term::list(alloc::vec![Term::Integer(1), float(1.5)]),
-            Term::map(alloc::vec![(
-                atom("Key"),
-                Term::Binary(alloc::vec![104, 105])
-            )])
-            .expect("map"),
+            Term::map(alloc::vec![(atom("Key"), binary(alloc::vec![104, 105]))]).expect("map"),
             Term::Pid(id(3, 300)),
         ])
         .expect("tuple");

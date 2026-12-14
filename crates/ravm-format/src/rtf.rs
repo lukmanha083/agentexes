@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 
 use crate::term::{
-    Atom, Builder, Float, HASH_BYTES, Id, MAX_TUPLE_SIZE, Shape, Term, TermType, compare,
+    Atom, Binary, Builder, Float, HASH_BYTES, Id, MAX_TUPLE_SIZE, Shape, Term, TermType, compare,
 };
 use crate::wire::{self, ReadError, Reader};
 
@@ -227,9 +227,37 @@ pub fn encode_term(
     result
 }
 
-fn encode_into(term: &Term, context: Context, sink: &mut Sink<'_>) -> Result<(), EncodeError> {
-    let mut stack = alloc::vec![term];
-    while let Some(term) = stack.pop() {
+/// Where the encoder is inside a container whose head has been written.
+enum Cursor<'a> {
+    Elements(core::slice::Iter<'a, Term>),
+    /// The pairs still to write, and the value of the pair whose key was
+    /// handed out last.
+    Pairs(core::slice::Iter<'a, (Term, Term)>, Option<&'a Term>),
+}
+
+impl<'a> Cursor<'a> {
+    fn next(&mut self) -> Option<&'a Term> {
+        match self {
+            Self::Elements(elements) => elements.next(),
+            Self::Pairs(pairs, value) => value.take().or_else(|| {
+                let (key, next_value) = pairs.next()?;
+                *value = Some(next_value);
+                Some(key)
+            }),
+        }
+    }
+}
+
+fn encode_into<'a>(
+    term: &'a Term,
+    context: Context,
+    sink: &mut Sink<'_>,
+) -> Result<(), EncodeError> {
+    // Children are taken one at a time, so the walk stops at the first
+    // violation without having queued the rest of a container.
+    let mut open: Vec<Cursor<'a>> = Vec::new();
+    let mut next = Some(term);
+    while let Some(term) = next.take() {
         let ty = term.term_type();
         // The tag is counted before the type is judged, so that the size
         // limit wins when both are broken at the same byte.
@@ -253,28 +281,32 @@ fn encode_into(term: &Term, context: Context, sink: &mut Sink<'_>) -> Result<(),
                 let captured = closure.captured();
                 let count = u8::try_from(captured.len()).map_err(|_| EncodeError::TooLarge)?;
                 sink.put(&[count])?;
-                stack.extend(captured.iter().rev());
+                open.push(Cursor::Elements(captured.iter()));
             }
             Term::Tuple(tuple) => {
                 sink.count32(tuple.elements().len())?;
-                stack.extend(tuple.elements().iter().rev());
+                open.push(Cursor::Elements(tuple.elements().iter()));
             }
             Term::Nil => {}
             Term::List(list) => {
                 sink.uleb(list.elements().len() as u64)?;
-                stack.extend(list.elements().iter().rev());
+                open.push(Cursor::Elements(list.elements().iter()));
             }
             Term::Map(map) => {
                 sink.count32(map.pairs().len())?;
-                for (key, value) in map.pairs().iter().rev() {
-                    stack.push(value);
-                    stack.push(key);
-                }
+                open.push(Cursor::Pairs(map.pairs().iter(), None));
             }
-            Term::Binary(bytes) => {
-                sink.count32(bytes.len())?;
-                sink.put(bytes)?;
+            Term::Binary(binary) => {
+                sink.count32(binary.as_bytes().len())?;
+                sink.put(binary.as_bytes())?;
             }
+        }
+        while let Some(cursor) = open.last_mut() {
+            next = cursor.next();
+            if next.is_some() {
+                break;
+            }
+            open.pop();
         }
     }
     Ok(())
@@ -427,7 +459,8 @@ fn decode_checked(input: &[u8], options: &DecodeOptions<'_>) -> Result<Term, Dec
                 let len = reader.uleb32()?;
                 let len = usize::try_from(len).map_err(|_| DecodeError::Truncated)?;
                 let bytes = reader.bytes(len)?;
-                builder.push(Term::Binary(bytes.to_vec()), &mut check_keys)?
+                let binary = Binary::new(bytes.to_vec()).ok_or(DecodeError::OutOfRange)?;
+                builder.push(Term::Binary(binary), &mut check_keys)?
             }
         };
         if let Some(term) = step {
@@ -451,6 +484,10 @@ mod tests {
 
     fn atom(name: &str) -> Term {
         Term::atom(name).expect("valid atom")
+    }
+
+    fn binary(bytes: Vec<u8>) -> Term {
+        Term::binary(bytes).expect("short binary")
     }
 
     fn pid(shard: u32, serial: u64) -> Term {
@@ -491,7 +528,7 @@ mod tests {
                 alloc::vec![0x01, 0x0B, 0x01, 0x03, 0x01, 0x61, 0x01, 0x02],
             ),
             (
-                Term::Binary(b"hi".to_vec()),
+                binary(b"hi".to_vec()),
                 alloc::vec![0x01, 0x0C, 0x02, 0x68, 0x69]
             ),
             (pid(3, 300), alloc::vec![0x01, 0x05, 0x03, 0xAC, 0x02]),
@@ -624,7 +661,7 @@ mod tests {
     #[test]
     fn the_encoder_reports_the_first_violation() {
         let capability = Term::Capability(Id::new(1, 1).expect("serial"));
-        let big = Term::Binary(alloc::vec![0; 100]);
+        let big = binary(alloc::vec![0; 100]);
         let size_first = Term::list(alloc::vec![big.clone(), capability.clone()]);
         let type_first = Term::list(alloc::vec![capability, big]);
         assert_eq!(
@@ -635,6 +672,13 @@ mod tests {
             encode_document(&type_first, Context::Channel, 50),
             Err(EncodeError::ForbiddenType)
         );
+        // The walk stops at the violation: a long list that cannot fit is
+        // rejected at its first element.
+        let long = Term::list(alloc::vec![Term::Nil; 100_000]);
+        assert_eq!(
+            encode_document(&long, Context::Storage, 4),
+            Err(EncodeError::TooLarge)
+        );
         // A failed encoding leaves the output untouched.
         let mut out = alloc::vec![0xAA];
         assert!(encode_term(&size_first, Context::Channel, 50, &mut out).is_err());
@@ -643,7 +687,7 @@ mod tests {
 
     #[test]
     fn encoder_and_decoder_measure_size_the_same_way() {
-        let term = Term::Binary(alloc::vec![0; 10]);
+        let term = binary(alloc::vec![0; 10]);
         let size = encode_document(&term, Context::Storage, ANY)
             .expect("encode")
             .len()

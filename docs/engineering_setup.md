@@ -44,7 +44,7 @@ Until then, the Wasm job runs only in CI.
 | `ravm-std` | No | `ravm-format` | M4 |
 | `ravm-cf` | No | `ravm-core`, `ravm-host` | M6 |
 
-`ravm-format` holds the formats and the toolchain: its term type is an owned tree and its RTF decoder runs in one call. `ravm-core` has its own decoder that writes into an actor's arena, charges reductions and can resume; the two must accept and reject exactly the same inputs, which the shared conformance tests check from M2.
+`ravm-format` holds the formats and the toolchain: its term type is an owned tree and its RTF decoder runs in one call. From M2, `ravm-core` will have its own decoder that writes into an actor's arena, charges reductions and can resume. The two must accept and reject exactly the same inputs; shared conformance tests will check that when the second decoder exists.
 
 `ravm-format` and `ravm-core` are `no_std` (with `alloc`). That is a design guard, not a size trick: without `std` the core cannot read a clock, touch a file, spawn a thread or use a randomly seeded hash map. The determinism promised in the specification (§9.7) is enforced by the compiler.
 

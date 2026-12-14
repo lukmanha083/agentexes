@@ -28,7 +28,7 @@ fn leaf() -> impl Strategy<Value = Term> {
         id().prop_map(Term::Pid),
         id().prop_map(Term::Capability),
         Just(Term::Nil),
-        vec(any::<u8>(), 0..6).prop_map(Term::Binary),
+        vec(any::<u8>(), 0..6).prop_filter_map("binary", Term::binary),
     ]
 }
 
@@ -109,8 +109,12 @@ proptest! {
         }
     }
 
+    /// The version byte is supplied, so that every case reaches the term
+    /// parser instead of stopping at `bad_version`.
     #[test]
-    fn arbitrary_bytes_never_panic(bytes in vec(any::<u8>(), 0..64)) {
+    fn arbitrary_bytes_never_panic(body in vec(any::<u8>(), 0..64)) {
+        let mut bytes = vec![ravm_format::rtf::VERSION];
+        bytes.extend(body);
         if let Ok(decoded) = decode(&bytes) {
             prop_assert_eq!(encode(&decoded), bytes);
         }
