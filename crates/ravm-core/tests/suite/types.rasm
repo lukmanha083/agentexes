@@ -1,0 +1,306 @@
+module types abi 1
+const 1.5
+const [1]
+const {a, b}
+const #{k => v}
+const <<1>>
+
+; A type test pops its operand and jumps when the test fails. Pids,
+; References and Capabilities cannot be made without the actor instructions,
+; so those three tests are only seen failing here.
+func is_int/0 export locals 0 stack 1               ; = yes
+    INT 1
+    IS_INT @no
+    ATOM yes
+    RETURN
+no:
+    ATOM no
+    RETURN
+end
+func is_int_fails/0 export locals 0 stack 1         ; = no
+    ATOM a
+    IS_INT @no
+    ATOM yes
+    RETURN
+no:
+    ATOM no
+    RETURN
+end
+func is_float/0 export locals 0 stack 1             ; = yes
+    CONST 0
+    IS_FLOAT @no
+    ATOM yes
+    RETURN
+no:
+    ATOM no
+    RETURN
+end
+func is_float_fails/0 export locals 0 stack 1       ; = no
+    INT 1
+    IS_FLOAT @no
+    ATOM yes
+    RETURN
+no:
+    ATOM no
+    RETURN
+end
+func is_atom/0 export locals 0 stack 1              ; = yes
+    ATOM a
+    IS_ATOM @no
+    ATOM yes
+    RETURN
+no:
+    ATOM no
+    RETURN
+end
+func is_atom_fails/0 export locals 0 stack 1        ; = no
+    INT 1
+    IS_ATOM @no
+    ATOM yes
+    RETURN
+no:
+    ATOM no
+    RETURN
+end
+func is_nil/0 export locals 0 stack 1               ; = yes
+    NIL
+    IS_NIL @no
+    ATOM yes
+    RETURN
+no:
+    ATOM no
+    RETURN
+end
+func is_nil_fails/0 export locals 0 stack 1         ; = no
+    CONST 1
+    IS_NIL @no
+    ATOM yes
+    RETURN
+no:
+    ATOM no
+    RETURN
+end
+func is_list/0 export locals 0 stack 1              ; = yes
+    CONST 1
+    IS_LIST @no
+    ATOM yes
+    RETURN
+no:
+    ATOM no
+    RETURN
+end
+func is_list_fails/0 export locals 0 stack 1        ; = no
+    NIL
+    IS_LIST @no
+    ATOM yes
+    RETURN
+no:
+    ATOM no
+    RETURN
+end
+func is_tuple/0 export locals 0 stack 1             ; = yes
+    CONST 2
+    IS_TUPLE @no
+    ATOM yes
+    RETURN
+no:
+    ATOM no
+    RETURN
+end
+func is_tuple_fails/0 export locals 0 stack 1       ; = no
+    CONST 1
+    IS_TUPLE @no
+    ATOM yes
+    RETURN
+no:
+    ATOM no
+    RETURN
+end
+func is_map/0 export locals 0 stack 1               ; = yes
+    CONST 3
+    IS_MAP @no
+    ATOM yes
+    RETURN
+no:
+    ATOM no
+    RETURN
+end
+func is_map_fails/0 export locals 0 stack 1         ; = no
+    CONST 2
+    IS_MAP @no
+    ATOM yes
+    RETURN
+no:
+    ATOM no
+    RETURN
+end
+func is_binary/0 export locals 0 stack 1            ; = yes
+    CONST 4
+    IS_BINARY @no
+    ATOM yes
+    RETURN
+no:
+    ATOM no
+    RETURN
+end
+func is_binary_fails/0 export locals 0 stack 1      ; = no
+    CONST 1
+    IS_BINARY @no
+    ATOM yes
+    RETURN
+no:
+    ATOM no
+    RETURN
+end
+func is_closure/0 export locals 0 stack 1           ; = yes
+    MAKE_CLOSURE colour/1 0
+    IS_CLOSURE @no
+    ATOM yes
+    RETURN
+no:
+    ATOM no
+    RETURN
+end
+func is_closure_fails/0 export locals 0 stack 1     ; = no
+    ATOM colour
+    IS_CLOSURE @no
+    ATOM yes
+    RETURN
+no:
+    ATOM no
+    RETURN
+end
+func is_pid_fails/0 export locals 0 stack 1         ; = no
+    INT 1
+    IS_PID @no
+    ATOM yes
+    RETURN
+no:
+    ATOM no
+    RETURN
+end
+func is_ref_fails/0 export locals 0 stack 1         ; = no
+    INT 1
+    IS_REF @no
+    ATOM yes
+    RETURN
+no:
+    ATOM no
+    RETURN
+end
+func is_cap_fails/0 export locals 0 stack 1         ; = no
+    INT 1
+    IS_CAP @no
+    ATOM yes
+    RETURN
+no:
+    ATOM no
+    RETURN
+end
+func nil_is_not_a_list/0 export locals 0 stack 1     ; = no
+    NIL
+    IS_LIST @no
+    ATOM yes
+    RETURN
+no:
+    ATOM no
+    RETURN
+end
+func test_arity/0 export locals 0 stack 1            ; = yes
+    CONST 2
+    TEST_ARITY 2 @no
+    ATOM yes
+    RETURN
+no:
+    ATOM no
+    RETURN
+end
+func test_arity_of_another_size/0 export locals 0 stack 1    ; = no
+    CONST 2
+    TEST_ARITY 3 @no
+    ATOM yes
+    RETURN
+no:
+    ATOM no
+    RETURN
+end
+func test_arity_of_a_list/0 export locals 0 stack 1  ; = no
+    CONST 1
+    TEST_ARITY 1 @no
+    ATOM yes
+    RETURN
+no:
+    ATOM no
+    RETURN
+end
+
+func colour/1 locals 0 stack 1
+    LOAD_LOCAL 0
+    SWITCH_ATOM red @r, green @g, blue @b, _ @other
+r:
+    INT 1
+    RETURN
+g:
+    INT 2
+    RETURN
+b:
+    INT 3
+    RETURN
+other:
+    INT 0
+    RETURN
+end
+func switch_atom/0 export locals 0 stack 3           ; = {1, 2, 3}
+    ATOM red
+    CALL colour/1
+    ATOM green
+    CALL colour/1
+    ATOM blue
+    CALL colour/1
+    MAKE_TUPLE 3
+    RETURN
+end
+func switch_atom_default/0 export locals 0 stack 2   ; = {0, 0}
+    ATOM pink
+    CALL colour/1
+    INT 1
+    CALL colour/1
+    MAKE_TUPLE 2
+    RETURN
+end
+func digit/1 locals 0 stack 1
+    LOAD_LOCAL 0
+    SWITCH_INT -1 @minus, 0 @zero, 9223372036854775807 @max, _ @other
+minus:
+    ATOM minus
+    RETURN
+zero:
+    ATOM zero
+    RETURN
+max:
+    ATOM max
+    RETURN
+other:
+    ATOM other
+    RETURN
+end
+func switch_int/0 export locals 0 stack 3            ; = {minus, zero, max}
+    INT -1
+    CALL digit/1
+    INT 0
+    CALL digit/1
+    INT 9223372036854775807
+    CALL digit/1
+    MAKE_TUPLE 3
+    RETURN
+end
+func switch_int_default/0 export locals 0 stack 3    ; = {other, other, other}
+    INT 5
+    CALL digit/1
+    CONST 0
+    CALL digit/1
+    ATOM zero
+    CALL digit/1
+    MAKE_TUPLE 3
+    RETURN
+end

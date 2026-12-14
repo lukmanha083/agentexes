@@ -21,7 +21,9 @@ State: milestones M0 (contracts) and M1 (bytecode toolchain, all of it in `ravm-
 | `cargo test --workspace` | Native tests |
 | `cargo wasm-check` / `cargo wasm-test` | Core crates on Wasm (needs `wasmtime`) |
 
-Fuzz targets live in `fuzz/`, a separate workspace that needs a nightly compiler; how to run one is in `docs/engineering_setup.md` §6.2. They run nightly in CI and are not part of the checks before a pull request, but a change to a decoder, the validator or the assembler is worth a short run.
+Fuzz targets live in `fuzz/`, a separate workspace that needs a nightly compiler; how to run one is in `docs/engineering_setup.md` §6.2. They run nightly in CI and are not part of the checks before a pull request, but a change to a decoder, the validator, the assembler or the interpreter is worth a short run.
+
+The semantic suite is `crates/ravm-core/tests/suite/`: RASM programs whose `func` lines say what they must do. A new instruction or error needs a case there; `tests/semantic.rs` fails if an instruction outside contract 04 §2.8 is missing.
 
 ## Workflow
 

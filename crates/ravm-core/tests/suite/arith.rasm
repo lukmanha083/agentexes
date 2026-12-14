@@ -1,0 +1,222 @@
+module arith abi 1
+const 0.5
+const 0.25
+const 7.0
+const 2.0
+const -2.9
+const 1.0e300
+const 0.0
+
+func add/0 export locals 0 stack 2                  ; = 5
+    INT 2
+    INT 3
+    ADD
+    RETURN
+end
+func add_floats/0 export locals 0 stack 2           ; = 0.75
+    CONST 0
+    CONST 1
+    ADD
+    RETURN
+end
+func add_overflow/0 export locals 0 stack 2         ; ! error badarith
+    INT 9223372036854775807
+    INT 1
+    ADD
+    RETURN
+end
+func add_mixed/0 export locals 0 stack 2            ; ! error badarith
+    INT 1
+    CONST 0
+    ADD
+    RETURN
+end
+func add_atom/0 export locals 0 stack 2             ; ! error badarith
+    ATOM one
+    INT 1
+    ADD
+    RETURN
+end
+func sub/0 export locals 0 stack 2                  ; = -1
+    INT 2
+    INT 3
+    SUB
+    RETURN
+end
+func sub_overflow/0 export locals 0 stack 2         ; ! error badarith
+    INT -9223372036854775808
+    INT 1
+    SUB
+    RETURN
+end
+func mul/0 export locals 0 stack 2                  ; = -20
+    INT -4
+    INT 5
+    MUL
+    RETURN
+end
+func mul_overflow/0 export locals 0 stack 2         ; ! error badarith
+    INT 9223372036854775807
+    INT 2
+    MUL
+    RETURN
+end
+func mul_float_overflow/0 export locals 0 stack 2   ; ! error badarith
+    CONST 5
+    CONST 5
+    MUL
+    RETURN
+end
+func div_rounds_toward_zero/0 export locals 0 stack 2   ; = -3
+    INT -7
+    INT 2
+    DIV
+    RETURN
+end
+func div_floats/0 export locals 0 stack 2           ; = 3.5
+    CONST 2
+    CONST 3
+    DIV
+    RETURN
+end
+func div_by_zero/0 export locals 0 stack 2          ; ! error badarith
+    INT 1
+    INT 0
+    DIV
+    RETURN
+end
+func div_float_by_zero/0 export locals 0 stack 2    ; ! error badarith
+    CONST 2
+    CONST 6
+    DIV
+    RETURN
+end
+func div_min_by_minus_one/0 export locals 0 stack 2 ; ! error badarith
+    INT -9223372036854775808
+    INT -1
+    DIV
+    RETURN
+end
+func rem_has_the_sign_of_the_dividend/0 export locals 0 stack 2  ; = -1
+    INT -7
+    INT 3
+    REM
+    RETURN
+end
+func rem_min_by_minus_one/0 export locals 0 stack 2 ; = 0
+    INT -9223372036854775808
+    INT -1
+    REM
+    RETURN
+end
+func rem_by_zero/0 export locals 0 stack 2          ; ! error badarith
+    INT 1
+    INT 0
+    REM
+    RETURN
+end
+func rem_floats/0 export locals 0 stack 2           ; ! error badarith
+    CONST 2
+    CONST 3
+    REM
+    RETURN
+end
+func neg/0 export locals 0 stack 1                  ; = -5
+    INT 5
+    NEG
+    RETURN
+end
+func neg_float/0 export locals 0 stack 1            ; = 2.9
+    CONST 4
+    NEG
+    RETURN
+end
+func neg_min/0 export locals 0 stack 1              ; ! error badarith
+    INT -9223372036854775808
+    NEG
+    RETURN
+end
+func int_to_float/0 export locals 0 stack 1         ; = 7.0
+    INT 7
+    INT_TO_FLOAT
+    RETURN
+end
+func int_to_float_of_a_float/0 export locals 0 stack 1  ; ! error badarith
+    CONST 2
+    INT_TO_FLOAT
+    RETURN
+end
+func float_to_int_rounds_toward_zero/0 export locals 0 stack 1  ; = -2
+    CONST 4
+    FLOAT_TO_INT
+    RETURN
+end
+func float_to_int_out_of_range/0 export locals 0 stack 1    ; ! error badarith
+    CONST 5
+    FLOAT_TO_INT
+    RETURN
+end
+func float_to_int_of_an_int/0 export locals 0 stack 1   ; ! error badarith
+    INT 1
+    FLOAT_TO_INT
+    RETURN
+end
+func band/0 export locals 0 stack 2                 ; = 8
+    INT 12
+    INT 10
+    BAND
+    RETURN
+end
+func bor/0 export locals 0 stack 2                  ; = 14
+    INT 12
+    INT 10
+    BOR
+    RETURN
+end
+func bxor/0 export locals 0 stack 2                 ; = 6
+    INT 12
+    INT 10
+    BXOR
+    RETURN
+end
+func bnot/0 export locals 0 stack 1                 ; = -1
+    INT 0
+    BNOT
+    RETURN
+end
+func bits_of_a_float/0 export locals 0 stack 2      ; ! error badarith
+    INT 1
+    CONST 0
+    BAND
+    RETURN
+end
+func bsl/0 export locals 0 stack 2                  ; = 4611686018427387904
+    INT 1
+    INT 62
+    BSL
+    RETURN
+end
+func bsl_overflow/0 export locals 0 stack 2         ; ! error badarith
+    INT 1
+    INT 63
+    BSL
+    RETURN
+end
+func bsl_count_64/0 export locals 0 stack 2         ; ! error badarith
+    INT 0
+    INT 64
+    BSL
+    RETURN
+end
+func bsr_is_arithmetic/0 export locals 0 stack 2    ; = -4
+    INT -8
+    INT 1
+    BSR
+    RETURN
+end
+func bsr_negative_count/0 export locals 0 stack 2   ; ! error badarith
+    INT 1
+    INT -1
+    BSR
+    RETURN
+end

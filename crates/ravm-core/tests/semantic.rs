@@ -1,0 +1,221 @@
+//! Runs the semantic suite of `tests/suite/` (see its README): RASM
+//! programs with the result each must give.
+
+mod common;
+
+use std::collections::BTreeSet;
+use std::sync::OnceLock;
+
+use common::vm::*;
+use proptest::collection::vec;
+use proptest::prelude::*;
+use ravm_core::budget::Budget;
+use ravm_core::interp::{Class, Outcome};
+use ravm_format::instr::{Instr, Opcode};
+use ravm_format::module::DEFAULT_MAX_MODULE_BYTES;
+use ravm_format::rasm::assemble;
+use ravm_format::term::Term;
+use ravm_format::wire::Reader;
+
+/// Words a process of the suite may hold.
+const LIMIT: usize = 1 << 12;
+
+/// The files of the suite. They are part of the test binary, because the
+/// Wasm run has no file system.
+const SOURCES: &[(&str, &str)] = &[
+    ("helper", include_str!("suite/helper.rasm")),
+    ("arith", include_str!("suite/arith.rasm")),
+    ("compare", include_str!("suite/compare.rasm")),
+    ("data", include_str!("suite/data.rasm")),
+    ("maps", include_str!("suite/maps.rasm")),
+    ("binaries", include_str!("suite/binaries.rasm")),
+    ("types", include_str!("suite/types.rasm")),
+    ("control", include_str!("suite/control.rasm")),
+];
+
+struct Case {
+    module: &'static str,
+    function: String,
+    expected: Res,
+}
+
+/// A term in the notation of RASM constants.
+fn term(text: &str) -> Term {
+    let source = format!("module t abi 1\nconst {text}\n");
+    let module = assemble(&source, DEFAULT_MAX_MODULE_BYTES)
+        .unwrap_or_else(|error| panic!("{text}: {error}"));
+    module.parts().constants[0].clone()
+}
+
+/// What the comment on a `func` line asks for.
+fn expectation(comment: &str) -> Res {
+    if let Some(text) = comment.strip_prefix("= ") {
+        return Res::Value(term(text.trim()));
+    }
+    let raised = comment
+        .strip_prefix("! ")
+        .unwrap_or_else(|| panic!("not an expectation: {comment}"))
+        .trim();
+    if raised == "heap_limit" {
+        return Res::HeapLimit;
+    }
+    let (class, reason) = raised.split_once(' ').expect("a class and a reason");
+    let class = match class {
+        "error" => Class::Error,
+        "exit" => Class::Exit,
+        "throw" => Class::Throw,
+        other => panic!("not a class: {other}"),
+    };
+    Res::Raised(class, term(reason.trim()))
+}
+
+/// Every exported function of arity 0, with what its line says it does.
+fn cases() -> Vec<Case> {
+    let mut cases = Vec::new();
+    for (module, source) in SOURCES {
+        for line in source.lines() {
+            // The assembler allows blanks before the keyword.
+            let Some(rest) = line.trim_start().strip_prefix("func ") else {
+                continue;
+            };
+            let (head, comment) = match rest.split_once(';') {
+                Some((head, comment)) => (head, Some(comment.trim())),
+                None => (rest, None),
+            };
+            let mut words = head.split_whitespace();
+            let (name, arity) = words
+                .next()
+                .and_then(|word| word.split_once('/'))
+                .expect("name/arity");
+            if arity != "0" || words.next() != Some("export") {
+                continue;
+            }
+            let comment =
+                comment.unwrap_or_else(|| panic!("{module}:{name} does not say what it does"));
+            cases.push(Case {
+                module,
+                function: name.to_string(),
+                expected: expectation(comment),
+            });
+        }
+    }
+    cases
+}
+
+/// The suite, assembled and loaded once.
+fn suite() -> &'static (Vm, Vec<Case>) {
+    static SUITE: OnceLock<(Vm, Vec<Case>)> = OnceLock::new();
+    SUITE.get_or_init(|| {
+        let sources: Vec<&str> = SOURCES.iter().map(|(_, source)| *source).collect();
+        (vm(&sources), cases())
+    })
+}
+
+#[test]
+fn every_case_does_what_its_line_says() {
+    let (vm, cases) = suite();
+    assert!(cases.len() >= 170, "{} cases", cases.len());
+    for case in cases {
+        // In one piece, cut at every reduction, cut every seven, and with
+        // collections between: `limited` requires them to agree.
+        let result = vm.limited(case.module, &case.function, &[], LIMIT);
+        assert_eq!(result, case.expected, "{}:{}", case.module, case.function);
+    }
+}
+
+#[test]
+fn the_suite_has_every_instruction_and_every_error() {
+    let mut present = BTreeSet::new();
+    for (_, source) in SOURCES {
+        let module = assemble(source, DEFAULT_MAX_MODULE_BYTES).expect("assembles");
+        for function in &module.parts().functions {
+            let mut reader = Reader::new(&function.code);
+            while reader.remaining() > 0 {
+                let instr = Instr::decode(&mut reader).expect("validated code");
+                present.insert(instr.opcode().byte());
+            }
+        }
+    }
+    // Contract 04 §2.8, the actor instructions, begins at 0x70.
+    let missing: Vec<&str> = Opcode::ALL
+        .iter()
+        .filter(|opcode| opcode.byte() < 0x70 && !present.contains(&opcode.byte()))
+        .map(|opcode| opcode.name())
+        .collect();
+    assert!(missing.is_empty(), "not in the suite: {missing:?}");
+
+    // `system_limit` is left out: no instruction outside §2.8 can reach a
+    // limit of contract 01 §5 in a process of this size.
+    let (_, cases) = suite();
+    let raised = |class: Class, reason: &str| {
+        cases
+            .iter()
+            .any(|case| case.expected == Res::Raised(class, atom(reason)))
+    };
+    for reason in ["badarith", "badarg", "badfun", "badarity", "undef"] {
+        assert!(raised(Class::Error, reason), "no case raises {reason}");
+    }
+    let class = |class: Class| {
+        cases
+            .iter()
+            .any(|case| matches!(&case.expected, Res::Raised(c, _) if *c == class))
+    };
+    assert!(class(Class::Exit) && class(Class::Throw));
+    assert!(cases.iter().any(|case| case.expected == Res::HeapLimit));
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 256, ..common::config() })]
+
+    /// A case gives its result however the run is cut and wherever a
+    /// collection is asked for.
+    #[test]
+    fn a_run_can_be_cut_anywhere(
+        pick in any::<prop::sample::Index>(),
+        slices in vec(1u64..60, 1..8),
+        collect in vec(any::<bool>(), 1..8),
+    ) {
+        let (vm, cases) = suite();
+        let case = pick.get(cases);
+        let (mut process, atoms) = vm.start(case.module, &case.function, &[], LIMIT);
+        let mut step = 0;
+        let outcome = loop {
+            if collect[step % collect.len()] {
+                process.request_collection();
+            }
+            let mut budget = Budget::new(slices[step % slices.len()]);
+            step += 1;
+            let outcome = process.run(&vm.release, &atoms, &mut budget);
+            let held = process.arena().used() + process.stack_words() + 4 * process.depth();
+            prop_assert!(held <= LIMIT, "{} words held", held);
+            if outcome != Outcome::Paused {
+                break outcome;
+            }
+        };
+        let export = |word| process.arena().export(word, &atoms).expect("a term");
+        let result = match outcome {
+            Outcome::Returned(word) => Res::Value(export(word)),
+            Outcome::Raised { class, reason } => Res::Raised(class, export(reason)),
+            Outcome::HeapLimit => Res::HeapLimit,
+            other => panic!("{other:?}"),
+        };
+        prop_assert_eq!(&result, &case.expected, "{}:{}", case.module, &case.function);
+    }
+}
+
+/// Writes the suite's modules as seeds for the `interp_run` fuzz target:
+/// `RAVM_WRITE_SEEDS=<directory> cargo test -p ravm-core --test semantic
+/// -- --ignored`. Each seed is three bytes that choose how the target runs
+/// the module, then the module file.
+#[test]
+#[ignore = "writes files; run it to refresh the fuzz seeds"]
+#[cfg(not(target_family = "wasm"))]
+fn write_fuzz_seeds() {
+    let directory = std::env::var("RAVM_WRITE_SEEDS").expect("RAVM_WRITE_SEEDS names a directory");
+    for (name, source) in SOURCES {
+        let module = assemble(source, DEFAULT_MAX_MODULE_BYTES).expect("assembles");
+        let mut seed = vec![3, 0, 1];
+        seed.extend_from_slice(module.as_bytes());
+        std::fs::write(format!("{directory}/{name}.seed"), seed).expect("writes");
+    }
+}

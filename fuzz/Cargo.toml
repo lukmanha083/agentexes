@@ -17,6 +17,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4.13"
+ravm-core = { path = "../crates/ravm-core" }
 ravm-format = { path = "../crates/ravm-format" }
 
 [lints.clippy]
@@ -46,6 +47,13 @@ bench = false
 [[bin]]
 name = "rasm_assemble"
 path = "fuzz_targets/rasm_assemble.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "interp_run"
+path = "fuzz_targets/interp_run.rs"
 test = false
 doc = false
 bench = false
