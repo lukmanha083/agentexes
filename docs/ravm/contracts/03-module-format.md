@@ -43,7 +43,7 @@ Rules:
 - Sections appear in ascending id order, each at most once. Every required section is present, even when its table is empty.
 - No other section id is valid in format version 1.
 - A section's `length` is exactly the number of bytes its content occupies. A parser that finishes a section's content before or after `length` bytes rejects the module (`bad_section_length`; §6 fixes how this differs from `truncated`).
-- The file is a sequence of sections and nothing else. Whatever follows a section is parsed as the next section, so stray bytes at the end are rejected by the section rules: as `bad_section` if the next byte is not a valid, later section id, and as `truncated` if a section starts but is incomplete. There is no separate "trailing bytes" case.
+- The file is a sequence of sections and nothing else. Whatever follows a section is parsed as the next section, so stray bytes at the end are rejected by the section rules: as `bad_section` if the next byte is not a valid, later section id (even if nothing follows that byte), and as `truncated` if a section with a valid id is incomplete. §6 fixes the exact order of these checks. There is no separate "trailing bytes" case.
 
 So a module with no functions is 30 bytes (§7).
 
@@ -239,14 +239,20 @@ Loading is all-or-nothing, like decoding: a module that fails any check leaves t
 
 A validator reports exactly one error: `too_large` if the file exceeds the size limit, otherwise the first violation in file order.
 
-The boundary between the two length errors is fixed by checking in this order for each section: first that its `id` and `length` can be read and that `length` bytes remain in the file (otherwise `truncated`); only then is the content parsed, strictly inside those `length` bytes. Running out of bytes *inside* a payload is therefore always `bad_section_length`, never `truncated`. Example: in the module of §7, replacing `03 01 00` by `03 00` gives a Constants section with no room for its count; that is `bad_section_length`.
+The order of checks for each section is fixed, so that every malformed file has one error:
+
+1. If no byte remains, the file has ended. A required section that has not appeared is `bad_section`.
+2. Read `id`. If it is not a valid section id, or is not greater than the previous section's id, or skips a required section: `bad_section`. This is decided from the `id` byte alone, before `length` is read.
+3. Read `length`. If the file ends inside it: `truncated`. If it is not minimal: `non_canonical`.
+4. If fewer than `length` bytes remain in the file: `truncated`.
+5. Parse the content strictly inside those `length` bytes. Running out of bytes *inside* a payload is therefore always `bad_section_length`, never `truncated`. Example: in the module of §7, replacing `03 01 00` by `03 00` gives a Constants section with no room for its count; that is `bad_section_length`.
 
 | Error | Meaning |
 |---|---|
 | `too_large` | File larger than the limit |
 | `bad_magic` | The first four bytes are not `RAVM` |
 | `bad_version` | Unknown format version |
-| `truncated` | The **file** ends early: inside `magic`, the version byte or a section's `id` and `length`, or before the end of a section's declared payload |
+| `truncated` | The **file** ends early: inside `magic`, before the version byte, inside a section's `length`, or before the end of a section's declared payload |
 | `bad_section` | Unknown section id, a section out of order or repeated, or a required section missing |
 | `bad_section_length` | The section's declared payload is fully present in the file, but its content does not occupy exactly `length` bytes: a field, count or entry would run past the end of the payload, or bytes are left over |
 | `non_canonical` | A non-minimal `uleb` |
