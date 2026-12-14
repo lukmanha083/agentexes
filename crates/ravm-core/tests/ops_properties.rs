@@ -110,7 +110,7 @@ proptest! {
         let mut atoms = AtomTable::default();
         let mut arena = Arena::new(SHARD, ROOM);
         let word = arena.import(&a, &mut atoms).expect("room");
-        prop_assert_eq!(compare_in_slices((&arena, word), (&arena, word), &atoms, 2), (Ordering::Equal, 1));
+        prop_assert_eq!(compare_in_slices((&arena, word), (&arena, word), &atoms, 1), (Ordering::Equal, 1));
     }
 
     /// A copy is equal to its source, however the work is cut into slices,

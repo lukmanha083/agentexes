@@ -99,12 +99,20 @@ impl Compare {
         // In one arena the same word is the same term, whatever its size.
         let same_arena = core::ptr::eq(left, right);
         loop {
+            // Knowing that nothing is left to compare is not work.
+            if self.pending.is_none() && self.stack.is_empty() {
+                return Ok(Step::Done(Ordering::Equal));
+            }
             if budget.is_spent() {
                 return Ok(Step::Paused);
             }
             budget.charge(1);
             if let Some((x, y)) = self.pending.take() {
                 if same_arena && x == y {
+                    // Equal without looking inside, but it must be a term.
+                    if matches!(left.view(x), View::Invalid) {
+                        return Err(Corrupt);
+                    }
                     continue;
                 }
                 let order = self.heads(left, right, atoms, x, y)?;
@@ -114,7 +122,7 @@ impl Compare {
                 continue;
             }
             let Some(frame) = self.stack.last_mut() else {
-                return Ok(Step::Done(Ordering::Equal));
+                continue;
             };
             match frame {
                 Frame::Sequence {
@@ -726,6 +734,9 @@ mod tests {
         let run = |a, b| Compare::new(a, b).run(&arena, &arena, &atoms, &mut Budget::unlimited());
         assert_eq!(run(bad, tuple), Err(Corrupt));
         assert_eq!(run(tuple, bad), Err(Corrupt));
+        // Also against itself, where no sub-term is looked at.
+        assert_eq!(run(bad, bad), Err(Corrupt));
+        assert_eq!(run(tuple, tuple), Ok(Step::Done(Ordering::Equal)));
         let mut destination = Arena::new(1, 100);
         let copy = Copy::new(bad).run(&arena, &mut destination, &mut Budget::unlimited());
         assert_eq!(copy, Err(BuildError::BadArg));
