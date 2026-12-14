@@ -27,6 +27,9 @@ env:
   CARGO_TERM_COLOR: always
   # Nightly: 300 s. Pull request: 30 s. Manual: as asked.
   SECONDS_PER_TARGET: ${{ github.event_name == 'pull_request' && '30' || inputs.seconds || '300' }}
+  # cargo-fuzz defaults to the target it was built for itself, and the
+  # prebuilt binary is a musl one. The sanitizers need glibc.
+  FUZZ_TARGET_TRIPLE: x86_64-unknown-linux-gnu
 
 jobs:
   fuzz:
@@ -39,6 +42,8 @@ jobs:
         target: [rtf_decode, module_decode, code_validate, rasm_assemble]
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Install a nightly toolchain (libFuzzer needs one)
         run: rustup toolchain install nightly --profile minimal
       - uses: Swatinem/rust-cache@v2
@@ -67,14 +72,17 @@ jobs:
             echo "seconds must be greater than 0" >&2; exit 2
           fi
           mkdir -p "corpus/$TARGET"
-          cargo +nightly fuzz run "$TARGET" "corpus/$TARGET" "seeds/$TARGET" -- \
+          cargo +nightly fuzz run --target "$FUZZ_TARGET_TRIPLE" \
+            "$TARGET" "corpus/$TARGET" "seeds/$TARGET" -- \
             -max_total_time="$SECONDS_PER_TARGET"
+      # Not after a failure: the failing input must be uploaded first, and
+      # minimising could spend the rest of the job's time.
       - name: Keep only inputs that add coverage
-        if: always() && github.event_name != 'pull_request'
+        if: success() && github.event_name != 'pull_request'
         working-directory: fuzz
         env:
           TARGET: ${{ matrix.target }}
-        run: cargo +nightly fuzz cmin "$TARGET" "corpus/$TARGET"
+        run: cargo +nightly fuzz cmin --target "$FUZZ_TARGET_TRIPLE" "$TARGET" "corpus/$TARGET"
       - uses: actions/cache/save@v6
         if: always() && github.event_name != 'pull_request'
         with:

@@ -33,7 +33,7 @@ This machine has Rust 1.99.1 from the Arch package, without `rustup` and without
 | `wasm32-unknown-unknown` and `wasm32-wasip1` standard libraries | Install `rustup` (it then reads `rust-toolchain.toml` and installs everything), replacing the Arch `rust` package |
 | `wasmtime` | Arch package `wasmtime`, or the upstream installer |
 | `cargo-deny` (optional locally) | `cargo install cargo-deny` |
-| Fuzzing (optional locally) | `rustup toolchain install nightly --profile minimal` and `cargo install cargo-fuzz --locked` |
+| Fuzzing (optional locally) | With `rustup` installed as above: `rustup toolchain install nightly --profile minimal` and `cargo install cargo-fuzz --locked` |
 
 Until then, the Wasm job runs only in CI.
 
