@@ -176,7 +176,7 @@ Verdicts: **Adopt** (same semantics), **Adapt** (same purpose, different mechani
 
 ### 5.1 Machine model
 
-- Stack machine with typed validation, as in v0.1.
+- Stack machine. Terms are dynamically typed; the validator checks structure, stack height and local-slot use, and each instruction checks the types of its operands when it runs.
 - Each function declares parameter count, local count and maximum operand depth.
 - Locals are frame slots. Re-assigning a slot is allowed; it does not mutate any heap object.
 - Call frames live in a per-actor frame stack that the VM owns. Nothing about an actor is ever on the native or Wasm stack between instructions. This is what makes preemption, persistence and migration possible.
@@ -246,19 +246,22 @@ There is no `CHECK_BUDGET`; the interpreter counts on its own. There is no `SLEE
 
 ### 5.6 Module format
 
-As v0.1 §5.4, with these additions:
+The byte layout, limits and structural validation are fixed in `contracts/03-module-format.md`. In summary, a module is a magic number, a format version and eight sections in fixed order:
 
-- An **import table** (external modules and functions used) and an **export table**.
 - An **atom table** local to the module, mapped to shard atoms at load.
-- **Handler tables** per function for exceptions.
-- **Capability declarations**: the host calls the module may make.
-- Module identity is the hash of its canonical bytes.
+- **Meta**: module name and host ABI version.
+- A **constant pool** of RTF terms.
+- An **import table** (functions of other modules it calls). Exports are a flag on each function.
+- A **host call table**: the host functions the module may call.
+- A **function table** and a **code** section with one body and one **handler table** per function.
+- An optional opaque **debug** section.
+- Module identity is the SHA-256 hash of the whole file.
 
 ### 5.7 Validation
 
 Everything in v0.1 §5.8, plus:
 
-- Stack and local types are checked across all control-flow joins.
+- Stack height and local-slot assignment are checked across all control-flow joins.
 - `TAIL_CALL` is checked to be in tail position.
 - Handler table ranges are well-formed and nested.
 - Every `HOST_CALL` id is covered by a declared capability.
@@ -602,7 +605,7 @@ This is stronger than BEAM in one respect: a `DOWN` is never lost to a network p
 
 ## 11. Code loading
 
-- A module is immutable and identified by the hash of its bytes. Stored in R2, cached in the shard's SQLite and memory.
+- A module is immutable and identified by the SHA-256 hash of its bytes (`contracts/03-module-format.md` §3). Stored in R2, cached in the shard's SQLite and memory.
 - A **release** maps module names to hashes. Releases are registered in D1.
 - An actor is bound to one release. `CALL_EXT` resolves names through that release.
 - **Upgrade** happens only at a turn boundary: the actor's binding is switched and, if the module exports a `code_change` function, it is run on the state term as the first thing in the next turn. A failed `code_change` leaves the actor on the old release.
@@ -751,7 +754,6 @@ Still open, each with a milestone:
 | Question | Decided in |
 |---|---|
 | Tag layout of the 64-bit term word | M0, by benchmark in M2 |
-| Module hash: BLAKE3 or SHA-256 | M0 |
 | Reduction budgets and cost table | M2 calibration |
 | Shard memory budget | M6 measurement |
 | Source language | After M3 |

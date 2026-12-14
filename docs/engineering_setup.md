@@ -63,7 +63,7 @@ Until then, the Wasm job runs only in CI.
 | Dependency | Version | Used by | From | Reason |
 |---|---|---|---|---|
 | `thiserror` | 2.0 | all | M1 | Error type derivation; works without `std` |
-| `blake3` | 1.8 | `ravm-format` | M1 | Module identity hash; pure Rust, `no_std` |
+| `sha2` | 0.11 | `ravm-format` | M1 | Module identity hash (SHA-256); pure Rust, `no_std`. A host may use the platform's own SHA-256 instead |
 | `proptest` | 1.12 | dev, all | M1 | Property tests (encodings, collector, preemption) |
 | `libfuzzer-sys` | 0.4 | `fuzz/` only | M1 | Fuzzing the decoder, validator and RTF |
 | `criterion` | 0.8 | dev, benches | M2 | Benchmarks kept as regressions |
@@ -75,9 +75,9 @@ Written by hand rather than imported: LEB128, the term encoding, the arena and c
 
 The first four entries are already declared in `Cargo.toml`. No crate uses them yet, so the lock file contains only the workspace.
 
-### 4.3 Open choice
+### 4.3 Settled choice
 
-`blake3` versus SHA-256 for module hashes. BLAKE3 is faster and needs no platform API. SHA-256 is what R2 checksums and Web Crypto speak natively. Decide in M0; the catalogue entry changes with it.
+Module hashes use SHA-256, not BLAKE3 (`ravm/contracts/03-module-format.md` §3): it is what R2 checksums, Web Crypto and standard tools provide, and hashing speed does not matter for files of at most 1 MiB.
 
 ## 5. Code rules enforced by tooling
 
