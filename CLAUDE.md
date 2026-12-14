@@ -1,0 +1,32 @@
+# RAVM — project guide
+
+RAVM is a BEAM-inspired actor VM in Rust, targeting Cloudflare Durable Objects through Wasm. The design is in `docs/ravm_specification.md`; tooling and policies are in `docs/engineering_setup.md`. Both are the source of truth: code follows them, or the same change updates them.
+
+## Rules
+
+- `ravm-format` and `ravm-core` are `no_std` + `alloc` and must build for `wasm32-unknown-unknown`. No clocks, threads, I/O, randomness or hash-map iteration in them.
+- No `unsafe` (workspace lint). No panics on untrusted input: return errors.
+- Terms are immutable. No instruction mutates an existing heap object.
+- Every input-sized loop in a built-in charges reductions and can resume.
+- New dependencies: declared in `[workspace.dependencies]` and justified in `docs/engineering_setup.md` §4.2 first.
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `cargo fmt --all` | Format |
+| `cargo lint` | Clippy, warnings are errors |
+| `cargo test --workspace` | Native tests |
+| `cargo wasm-check` / `cargo wasm-test` | Core crates on Wasm (needs `wasmtime`) |
+
+## Workflow
+
+`main` is protected: branch → pull request → four CI checks green → squash-merge.
+
+Before opening or updating a pull request:
+
+1. Run the commands above.
+2. Run a local CodeRabbit review against `main`: `coderabbit review --agent --base main -c CLAUDE.md` (or `/coderabbit:code-review --base main`). Fix real findings; note rejected ones in the PR description. If the review allowance is used up, say in the PR description that the local review was skipped and continue: the local review is not a prerequisite for opening or updating a pull request.
+3. After pushing, CodeRabbit reviews the pull request on GitHub. Address its comments, or reply with the reason when declining.
+
+CodeRabbit limits: included reviews are counted per developer over a rolling hour (5 at setup time), and reviews in other repositories use the same allowance. Check what is left with `coderabbit usage`. Never pass `--use-credits` (it bills extra) unless the user asks.

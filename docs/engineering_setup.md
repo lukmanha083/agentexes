@@ -156,3 +156,25 @@ Two rules specific to RAVM:
 ### 7.1 Platform validation (step M6a)
 
 The 11 unconfirmed platform facts (specification §18) are tested on Cloudflare at the start of M6, with a small experiments Worker deployed through the Preview path. Their results are written into the specification before the DO adapter is built.
+
+## 8. Code review with CodeRabbit
+
+CodeRabbit (Essentials plan) reviews every change twice: locally before the pull request, and on GitHub after it.
+
+| Where | How | Configured by |
+|---|---|---|
+| Local, by Claude Code | `coderabbit review --agent --base main -c CLAUDE.md`, or the `/coderabbit:code-review` command from the `coderabbit` Claude Code plugin | `CLAUDE.md` |
+| Local, by hand | `coderabbit review --base main` | — |
+| GitHub pull request | Automatic on every non-draft PR to `main`, re-run on each push until 5 commits have been reviewed (`pause_after_reviewed_commits`, CodeRabbit's default); after that, comment `@coderabbitai review` to run it manually. Drafts are not reviewed; if no review starts when a draft is marked ready, push a commit or comment `@coderabbitai review` | `.coderabbit.yaml` |
+
+Repository configuration:
+
+| File | Content |
+|---|---|
+| `.coderabbit.yaml` | Schema V3; assertive profile; guidelines read from `CLAUDE.md` and this document; Clippy, actionlint, zizmor, gitleaks, OSV-Scanner, markdownlint and yamllint enabled |
+| `.coderabbit/instructions/*.md` | Review rules per path: core crates, host and adapters, docs, CI |
+| `.coderabbit/pre-merge-checks/*.md` | Warnings: specification kept in sync, dependency policy |
+
+The CodeRabbit check is **not** a required status check: included reviews are limited per developer per rolling hour, and a rate-limited review must not block merging. Its findings are handled in the pull request conversation instead.
+
+Machine setup: CodeRabbit CLI 0.9.9 in `~/.local/bin` (`coderabbit update` needs `TMPDIR` on the home filesystem on this machine, because `/tmp` is a separate mount); signed in as `lukmanha083`; Claude Code plugin `coderabbit@claude-plugins-official`.
