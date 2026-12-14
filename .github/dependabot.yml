@@ -4,6 +4,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    labels: [deps]
     groups:
       rust:
         patterns: ["*"]
@@ -11,3 +12,4 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    labels: [deps, ci]

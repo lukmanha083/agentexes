@@ -1,0 +1,25 @@
+name: Label pull requests
+
+# pull_request_target is required so the token can add labels to pull
+# requests from Dependabot and from forks. This is safe here because the
+# job never checks out or runs code from the pull request: the labeler
+# reads only the list of changed paths and the config on the base branch.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+jobs:
+  label:
+    name: Apply labels
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/labeler@v7
+        with:
+          # Remove a label from this config when its rule stops matching,
+          # for example after a pushed commit drops the docs change.
+          sync-labels: true
