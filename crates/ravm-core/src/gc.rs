@@ -160,6 +160,12 @@ impl Collection {
                     let count = left.min(COPY_WORDS_PER_REDUCTION);
                     let words = arena.raw_slice(from, count).ok_or(CollectError::Corrupt)?;
                     self.to.extend_from_slice(words);
+                    // The marks grow with the copy, a word at most for each
+                    // step, not all at once when the next object begins.
+                    let covered = self.to.len().div_ceil(64);
+                    if covered > self.marks.len() {
+                        self.marks.resize(covered, 0);
+                    }
                     self.pending = Some((from + count, left - count));
                 }
                 continue;

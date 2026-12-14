@@ -403,7 +403,12 @@ Rule 2 of §5.3 gives two free optimisations:
 
 Collection happens only between instructions, is charged in reductions, and is resumable for large heaps (it must not blow the shard slice).
 
-As implemented in M2 (`ravm-core`, module `gc`): a collection copies the live terms of the current turn (everything above the turn's mark; the whole arena when no turn has been marked) and puts them back in place, packed. It begins when the turn's terms have grown to twice what the last collection left (at least 4,096 words), when an instruction finds no room, or when the embedder asks. An instruction that found no room runs again after the collection; if the collection freed too little, the actor ends with `heap_limit`. The copies need memory outside the arena while a collection runs, at most the size of the region collected: this is the copy reserve of §7.6. The mailbox becomes a root in M3.
+As implemented in M2 (`ravm-core`, module `gc`): a collection copies the live terms of the current turn (everything above the turn's mark; the whole arena when no turn has been marked) and puts them back in place, packed. The mailbox becomes a root in M3.
+
+- **When.** A collection begins between instructions when the turn's terms have grown to twice what the last collection left (at least 4,096 words), when an instruction finds no room, or when the embedder asks. None begins while an exception is looking for its handler; it waits until the handler is found or the frames are gone.
+- **No room.** An instruction that finds no room has changed nothing, and runs again from its beginning after a collection. The actor ends with `heap_limit` when an instruction finds no room and a collection has finished with no instruction completed and no exception unwound since: then nothing more can be freed.
+- **Copy reserve.** While it runs a collection needs memory outside the arena: at most the size of the region it collects, plus one word of marks for every 64 words. This is the copy reserve of §7.6. It is taken when the collection begins. If it cannot be had, a collection that began because the terms had grown is put off until an instruction finds no room, and one that began because an instruction found no room ends the actor with `heap_limit`.
+- **Turns.** A turn's mark (§7.4) is not set while a collection is unfinished, nor while an instruction that was cut has an object half built: an object lies in one region.
 
 ### 7.4 Turn rollback
 
