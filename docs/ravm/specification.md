@@ -690,13 +690,13 @@ Written in RAVM bytecode (via RASM at first), shipped as modules:
 
 Native first. Nothing touches Cloudflare until M6. Each milestone ends with tests that stay in CI permanently.
 
-**Current position:** S0 is complete. M0 is in progress; its documents are in `contracts/`.
+**Current position:** S0, M0 and M1 are complete. M0's documents are in `contracts/` (tag `ravm-m0`); M1 is released as `ravm-v0.1.0`. M2 is next.
 
 | # | Milestone | Deliverables | Exit criteria |
 |---|---|---|---|
 | **S0** | Repository foundation | Cargo workspace, pinned toolchain, lint policy, dependency policy, CI workflow (see `../engineering_setup.md`) | Empty workspace builds, lints and tests clean — **done** |
-| **M0** | Contracts | Opcode table with encodings; module format; RTF; term order; tag layout ADR; turn semantics; error classes | Documents reviewed; no instruction with undefined behaviour |
-| **M1** | Bytecode toolchain | Module encoder/decoder; validator; RASM assembler and disassembler; builder API | Round-trip tests; malformed-module corpus rejected; fuzzer runs clean for a fixed period |
+| **M0** | Contracts | Opcode table with encodings; module format; RTF; term order; tag layout ADR; turn semantics; error classes | Documents reviewed; no instruction with undefined behaviour — **done** |
+| **M1** | Bytecode toolchain | Module encoder/decoder; validator; RASM assembler and disassembler; builder API | Round-trip tests; malformed-module corpus rejected; fuzzer runs clean for a fixed period — **done** |
 | **M2** | Sequential VM | Terms; arena; interpreter for data, control, pattern tests, closures, errors, tail calls; reduction counting; resumable built-ins; copying collector | Semantic test suite passes; unbounded tail recursion runs in constant memory; any program can be stopped and resumed at any instruction with identical results; reduction calibration report |
 | **M3** | Actors and scheduler | Actors, mailboxes, both receive forms, timeouts, turns and effect buffers, rollback, links, monitors, names, priorities, timer wheel | Ping-pong and fan-out examples; a busy actor cannot starve others; killed turn leaves no trace; **same event log gives the same commit sequence on every run** |
 | **M4** | Standard library | `server`, `supervisor`, `timer`, `task`, collections | Supervision fault-injection suite: every strategy and restart type |
