@@ -185,16 +185,20 @@ Verdicts: **Adopt** (same semantics), **Adapt** (same purpose, different mechani
 
 A term is one 64-bit word.
 
+The twelve term types, equality, the total order, the limits and the memory layout are fixed in `contracts/01-terms.md`. In summary:
+
 | Kind | Representation |
 |---|---|
 | Small integer | Immediate (61 bits); integers outside that range are boxed as full `i64`, invisibly to bytecode |
-| Atom, nil, true, false | Immediate |
-| Local PID, reference | Immediate where they fit, boxed otherwise |
-| Float | Boxed `f64` |
-| Tuple, cons cell, map, binary, closure | Boxed, in the actor's arena |
-| Remote PID, capability | Boxed, opaque |
+| Atom (including `true` and `false`), Nil (the empty list) | Immediate |
+| Local Pid | Immediate where it fits, boxed otherwise |
+| Float | Boxed `f64`; never NaN, infinite or −0.0 |
+| Tuple, list cell, map, binary, closure | Boxed, in the actor's arena |
+| Reference, remote Pid, capability | Boxed, opaque |
 
-The exact tag layout is an ADR, to be settled by benchmark. Bytecode never sees a raw address: boxed terms are offsets into the owning actor's arena.
+There is no boolean, null or string type: booleans are atoms, and text is a binary. Lists are always proper.
+
+The tag layout is provisional until the M2 benchmarks. Bytecode never sees a raw address: boxed terms are offsets into the owning actor's arena.
 
 ### 5.3 Rules that immutability imposes
 
@@ -557,7 +561,7 @@ Time and randomness are host calls whose results are part of that input.
 
 ### 10.1 PIDs
 
-A PID holds: shard id, local actor id, and — for volatile actors — the shard incarnation in which it was created. A message to a volatile PID from an older incarnation is dropped, and monitors on it answer `noproc`. Durable PIDs carry no incarnation; they survive restarts.
+A PID holds a shard index and a serial number taken from a per-shard counter that never repeats, including across restarts (`contracts/01-terms.md` §1.3). A PID is therefore never reused: after a restart, the PID of a lost volatile actor names nothing, a message to it is dropped, and a monitor on it answers `noproc`. Durable PIDs keep naming the same actor.
 
 ### 10.2 Shard channels
 
@@ -678,7 +682,7 @@ Written in RAVM bytecode (via RASM at first), shipped as modules:
 
 Native first. Nothing touches Cloudflare until M6. Each milestone ends with tests that stay in CI permanently.
 
-**Current position:** S0 is complete. M0 is next.
+**Current position:** S0 is complete. M0 is in progress; its documents are in `contracts/`.
 
 | # | Milestone | Deliverables | Exit criteria |
 |---|---|---|---|
