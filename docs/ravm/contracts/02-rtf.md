@@ -1,6 +1,6 @@
 # Contract 02 — RTF, the canonical term format
 
-**Status:** In review
+**Status:** Merged
 **Milestone:** RAVM M0
 **Refines:** `specification.md` §5.4
 **Depends on:** contract 01 (terms)
