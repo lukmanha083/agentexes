@@ -793,10 +793,37 @@ fn push_sequence<'a>(stack: &mut Vec<Piece<'a>>, items: &'a [Term], close: &'sta
     }
 }
 
+/// Whether `c` may appear in an atom written without quotes, after its
+/// first character.
+#[must_use]
+pub fn is_plain_atom_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '@' | '.')
+}
+
 fn is_plain_atom(name: &str) -> bool {
     let mut chars = name.chars();
-    chars.next().is_some_and(|c| c.is_ascii_lowercase())
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '@')
+    chars.next().is_some_and(|c| c.is_ascii_lowercase()) && chars.all(is_plain_atom_char)
+}
+
+/// Writes an atom name as text: bare if it starts with a lowercase ASCII
+/// letter and continues with letters, digits, `_`, `@` or `.`; otherwise in
+/// single quotes, with `'`, `\\` and control characters escaped. This is the
+/// form RASM reads back.
+pub fn write_atom(name: &str, out: &mut impl fmt::Write) -> fmt::Result {
+    if is_plain_atom(name) {
+        return out.write_str(name);
+    }
+    out.write_char('\'')?;
+    for c in name.chars() {
+        match c {
+            '\'' => out.write_str("\\'")?,
+            '\\' => out.write_str("\\\\")?,
+            '\n' => out.write_str("\\n")?,
+            c if c.is_control() => write!(out, "\\u{{{:x}}}", u32::from(c))?,
+            c => out.write_char(c)?,
+        }
+    }
+    out.write_char('\'')
 }
 
 /// Erlang-like notation, for tests and diagnostics.
@@ -814,8 +841,7 @@ impl fmt::Debug for Term {
             match term {
                 Term::Integer(n) => write!(f, "{n}")?,
                 Term::Float(x) => write!(f, "{:?}", x.0)?,
-                Term::Atom(atom) if is_plain_atom(&atom.0) => f.write_str(&atom.0)?,
-                Term::Atom(atom) => write!(f, "'{}'", atom.0)?,
+                Term::Atom(atom) => write_atom(&atom.0, f)?,
                 Term::Reference(id) => write!(f, "#Ref<{}.{}>", id.shard, id.serial)?,
                 Term::Pid(id) => write!(f, "<{}.{}>", id.shard, id.serial)?,
                 Term::Capability(id) => write!(f, "#Cap<{}.{}>", id.shard, id.serial)?,
