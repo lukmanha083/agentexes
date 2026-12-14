@@ -9,12 +9,12 @@
 
 | Item | File | State |
 |---|---|---|
-| Cargo workspace, five empty crates | `Cargo.toml`, `crates/*` | Builds, lints and tests clean natively |
+| Cargo workspace, five crates | `Cargo.toml`, `crates/*` | `ravm-format` holds terms and RTF (M1 in progress); the other four are empty |
 | Pinned toolchain | `rust-toolchain.toml` | Rust 1.99.1, with `rustfmt`, `clippy` and both Wasm targets |
 | Lint policy | `[workspace.lints]` in `Cargo.toml` | `unsafe` forbidden everywhere |
 | Command aliases, Wasm test runner | `.cargo/config.toml` | |
 | Dependency audit policy | `deny.toml` | |
-| CI | `.github/workflows/ci.yml` | Written; not yet run (no remote exists) |
+| CI | `.github/workflows/ci.yml` | Four required checks on every pull request |
 | Dependency updates | `.github/dependabot.yml` | Weekly |
 | Git repository | — | `github.com/lukmanha083/agentexes`, public for now |
 | GitHub settings and templates | `SECURITY.md`, `.github/` | See §6.3 |

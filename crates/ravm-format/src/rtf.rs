@@ -141,8 +141,9 @@ pub struct DecodeOptions<'a> {
     pub context: Context,
     /// Limit on the encoded size of the term, without the version byte.
     pub max_bytes: usize,
-    /// The shard's atom table. With `None`, any atom is accepted, as a tool
-    /// without a shard needs. The External context is only safe with a table.
+    /// The shard's atom table. With `None`, no atom limit applies, as a tool
+    /// without a shard needs. The External context is the exception: without
+    /// a table no atom is known, so every atom is rejected as `unknown_atom`.
     pub atoms: Option<&'a dyn AtomTable>,
 }
 
@@ -365,15 +366,18 @@ fn decode_checked(input: &[u8], options: &DecodeOptions<'_>) -> Result<Term, Dec
                 }
                 let bytes = reader.bytes(usize::from(len))?;
                 let name = core::str::from_utf8(bytes).map_err(|_| DecodeError::BadAtom)?;
-                if let Some(table) = options.atoms
-                    && !table.contains(name)
-                {
+                let known = options.atoms.is_some_and(|table| table.contains(name));
+                if !known {
+                    // Outside input can never introduce an atom, whether or
+                    // not the caller supplied a table.
                     if options.context == Context::External {
                         return Err(DecodeError::UnknownAtom);
                     }
-                    new_atoms.insert(name);
-                    if new_atoms.len() > table.free_slots() {
-                        return Err(DecodeError::AtomLimit);
+                    if let Some(table) = options.atoms {
+                        new_atoms.insert(name);
+                        if new_atoms.len() > table.free_slots() {
+                            return Err(DecodeError::AtomLimit);
+                        }
                     }
                 }
                 let atom = Atom::new(name).ok_or(DecodeError::BadAtom)?;
@@ -683,6 +687,13 @@ mod tests {
             decode_document(&[0x01, 0x03, 0x01, 0x61], &options),
             Err(DecodeError::UnknownAtom)
         );
+        // Without a table nothing is known, so nothing is accepted.
+        let no_table = DecodeOptions::new(Context::External, ANY);
+        assert_eq!(
+            decode_document(&[0x01, 0x03, 0x02, 0x6F, 0x6B], &no_table),
+            Err(DecodeError::UnknownAtom)
+        );
+        assert!(decode_document(&[0x01, 0x01, 0x02], &no_table).is_ok());
     }
 
     #[test]

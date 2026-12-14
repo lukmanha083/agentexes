@@ -921,7 +921,8 @@ mod tests {
         let one = || Term::Integer(1);
         let two = || Term::Integer(2);
         // Tuples: size first.
-        assert!(Term::tuple(alloc::vec![two()]) < Term::tuple(alloc::vec![one(), one()]));
+        let tuple = |elements| Term::tuple(elements).expect("tuple");
+        assert!(tuple(alloc::vec![two()]) < tuple(alloc::vec![one(), one()]));
         // Lists: elements first, then a prefix is smaller.
         assert!(Term::list(alloc::vec![one(), one()]) < Term::list(alloc::vec![two()]));
         assert!(Term::list(alloc::vec![one()]) < Term::list(alloc::vec![one(), one()]));
