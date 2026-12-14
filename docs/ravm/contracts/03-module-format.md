@@ -42,7 +42,7 @@ Rules:
 
 - Sections appear in ascending id order, each at most once. Every required section is present, even when its table is empty.
 - No other section id is valid in format version 1.
-- A section's `length` is exactly the number of bytes its content occupies. A parser that finishes a section's content before or after `length` bytes rejects the module.
+- A section's `length` is exactly the number of bytes its content occupies. A parser that finishes a section's content before or after `length` bytes rejects the module (`bad_section_length`; §6 fixes how this differs from `truncated`).
 - The file is a sequence of sections and nothing else. Whatever follows a section is parsed as the next section, so stray bytes at the end are rejected by the section rules: as `bad_section` if the next byte is not a valid, later section id, and as `truncated` if a section starts but is incomplete. There is no separate "trailing bytes" case.
 
 So a module with no functions is 30 bytes (§7).
@@ -239,14 +239,16 @@ Loading is all-or-nothing, like decoding: a module that fails any check leaves t
 
 A validator reports exactly one error: `too_large` if the file exceeds the size limit, otherwise the first violation in file order.
 
+The boundary between the two length errors is fixed by checking in this order for each section: first that its `id` and `length` can be read and that `length` bytes remain in the file (otherwise `truncated`); only then is the content parsed, strictly inside those `length` bytes. Running out of bytes *inside* a payload is therefore always `bad_section_length`, never `truncated`. Example: in the module of §7, replacing `03 01 00` by `03 00` gives a Constants section with no room for its count; that is `bad_section_length`.
+
 | Error | Meaning |
 |---|---|
 | `too_large` | File larger than the limit |
 | `bad_magic` | The first four bytes are not `RAVM` |
 | `bad_version` | Unknown format version |
-| `truncated` | The file ends early, or a count or length cannot fit in what remains |
+| `truncated` | The **file** ends early: inside `magic`, the version byte or a section's `id` and `length`, or before the end of a section's declared payload |
 | `bad_section` | Unknown section id, a section out of order or repeated, or a required section missing |
-| `bad_section_length` | A section's content does not occupy exactly `length` bytes |
+| `bad_section_length` | The section's declared payload is fully present in the file, but its content does not occupy exactly `length` bytes: a field, count or entry would run past the end of the payload, or bytes are left over |
 | `non_canonical` | A non-minimal `uleb` |
 | `out_of_range` | A count or field above its limit; frame slots above 65,535; `code_length` of 0 |
 | `bad_atom` | An atom name of length 0 or not valid UTF-8 |
