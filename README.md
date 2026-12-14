@@ -4,7 +4,7 @@ An open-source platform for running long-lived, supervised software agents on Cl
 
 | Component | What it is | Status |
 |---|---|---|
-| **RAVM** — Rust Actor Virtual Machine | A bytecode VM for lightweight, immutable, supervised actors, inspired by the Erlang BEAM; runs inside Cloudflare Durable Objects | Design contracts in progress (milestone RAVM M0); no VM code yet |
+| **RAVM** — Rust Actor Virtual Machine | A bytecode VM for lightweight, immutable, supervised actors, inspired by the Erlang BEAM; runs inside Cloudflare Durable Objects | Bytecode toolchain released as `ravm-v0.1.0` (milestone RAVM M1); the VM itself starts with M2 |
 | Durable workflow engine | Timers, retries and recovery on top of RAVM actors | Planned, not started |
 | Agent harness | Persistent, supervised AI agents and tool orchestration on top of workflows | Planned, not started |
 

@@ -9,7 +9,7 @@
 
 | Item | File | State |
 |---|---|---|
-| Cargo workspace, five crates | `Cargo.toml`, `crates/*` | `ravm-format` holds terms, RTF, the module format, the instruction table, the code validator and the RASM assembler (M1 in progress); the other four are empty |
+| Cargo workspace, five crates | `Cargo.toml`, `crates/*` | `ravm-format` holds terms, RTF, the module format, the instruction table, the code validator and the RASM assembler (M1, released as `ravm-v0.1.0`); the other four are empty |
 | Pinned toolchain | `rust-toolchain.toml` | Rust 1.99.1, with `rustfmt`, `clippy` and both Wasm targets |
 | Lint policy | `[workspace.lints]` in `Cargo.toml` | `unsafe` forbidden everywhere |
 | Command aliases, Wasm test runner | `.cargo/config.toml` | |
