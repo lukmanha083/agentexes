@@ -37,7 +37,7 @@ use crate::code::{Function, LoadedModule, Op, Operands, Release};
 use crate::gc::Collection;
 use crate::ops::{Compare, Copy};
 use crate::rtf::{Decode, DecodeFailure, Encode, EncodeError};
-use crate::shard::{Effect, Priority, Turn};
+use crate::shard::{Effect, Priority, Reason, Turn};
 use crate::walk::{
     Bytes, CELLS_PER_REDUCTION, FromList, Length, MakeMap, MapEdit, MapToList, Search, WalkError,
 };
@@ -249,6 +249,8 @@ struct Sending {
     to: Id,
     /// The reference a `RECEIVE_REF` finds the message by, if it has one.
     key: Option<Id>,
+    /// Whether it is the reason of an `EXIT_SIGNAL` and not a message.
+    signal: bool,
 }
 
 /// A `SPAWN` whose arguments are being copied to the child, one by one.
@@ -1313,7 +1315,13 @@ impl Process {
             | O::Yield
             | O::Send
             | O::Receive
-            | O::ReceiveRef => match turn {
+            | O::ReceiveRef
+            | O::Link
+            | O::Unlink
+            | O::Monitor
+            | O::Demonitor
+            | O::SetTrapExit
+            | O::ExitSignal => match turn {
                 Some(turn) => self.exec_actor(release, atoms, budget, op, turn),
                 None => Err(Stop::Unsupported(opcode)),
             },
@@ -1321,12 +1329,6 @@ impl Process {
             // The other actor instructions: later in M3.
             O::SpawnLink
             | O::SpawnMonitor
-            | O::Link
-            | O::Unlink
-            | O::Monitor
-            | O::Demonitor
-            | O::SetTrapExit
-            | O::ExitSignal
             | O::Register
             | O::Unregister
             | O::Whereis
@@ -1360,7 +1362,56 @@ impl Process {
                 self.push(reference)
             }
             Opcode::Spawn => self.spawn(release, atoms, budget, turn),
-            Opcode::Send => self.send(atoms, budget, turn),
+            Opcode::Send | Opcode::ExitSignal => {
+                self.send(atoms, budget, turn, opcode == Opcode::ExitSignal)
+            }
+            Opcode::Link | Opcode::Unlink => {
+                let View::Pid(peer) = self.arena.view(self.one()?) else {
+                    return Err(error(known::BADARG));
+                };
+                let effect = if opcode == Opcode::Link {
+                    Effect::Link(peer)
+                } else {
+                    Effect::Unlink(peer)
+                };
+                self.effect(turn, effect)
+            }
+            Opcode::Monitor => {
+                let View::Pid(target) = self.arena.view(self.one()?) else {
+                    return Err(error(known::BADARG));
+                };
+                // An actor holds only so many monitors (contract 05 §4.5).
+                if *turn.monitored >= turn.max_monitored {
+                    return Err(error(known::SYSTEM_LIMIT));
+                }
+                turn.effects
+                    .try_reserve(1)
+                    .map_err(|_| error(known::SYSTEM_LIMIT))?;
+                // As for `MAKE_REF`, a serial is wasted if there is no
+                // room for the reference.
+                let reference = Id {
+                    shard: self.arena.shard(),
+                    serial: turn.serials.reference().ok_or(error(known::SYSTEM_LIMIT))?,
+                };
+                let word = self.arena.reference(reference).map_err(built)?;
+                turn.effects.push(Effect::Monitor { reference, target });
+                *turn.monitored += 1;
+                self.replace(1, word)
+            }
+            Opcode::Demonitor => {
+                let View::Reference(reference) = self.arena.view(self.one()?) else {
+                    return Err(error(known::BADARG));
+                };
+                self.effect(turn, Effect::Demonitor(reference))
+            }
+            Opcode::SetTrapExit => {
+                let traps = match self.arena.view(self.one()?) {
+                    View::Atom(known::TRUE) => true,
+                    View::Atom(known::FALSE) => false,
+                    _ => return Err(error(known::BADARG)),
+                };
+                self.effect(turn, Effect::TrapExit(traps))
+            }
             Opcode::Receive | Opcode::ReceiveRef => {
                 let Operands::One(label) = op.operands else {
                     return Err(OPERANDS);
@@ -1371,13 +1422,25 @@ impl Process {
         }
     }
 
-    /// `SEND` (contract 05 §3). The message is encoded here, at the
-    /// sender's cost; it is delivered when the turn commits.
+    /// Buffers `effect` and drops the instruction's one operand.
+    fn effect(&mut self, turn: &mut Turn<'_>, effect: Effect) -> Result<Next, Stop> {
+        turn.effects
+            .try_reserve(1)
+            .map_err(|_| error(known::SYSTEM_LIMIT))?;
+        turn.effects.push(effect);
+        self.pop()?;
+        Ok(Next::Advance)
+    }
+
+    /// `SEND` (contract 05 §3) and, with `signal`, `EXIT_SIGNAL` (§4.3).
+    /// The message or the reason is encoded here, at the sender's cost;
+    /// it is delivered when the turn commits.
     fn send(
         &mut self,
         atoms: &AtomTable,
         budget: &mut Budget,
         turn: &mut Turn<'_>,
+        signal: bool,
     ) -> Result<Next, Stop> {
         let (destination, message) = self.two()?;
         let mut sending = match self.walk.take() {
@@ -1387,7 +1450,7 @@ impl Process {
                 let to = match self.arena.view(destination) {
                     View::Pid(id) => id,
                     // A name is resolved here and now (contract 05 §3.6).
-                    View::Atom(name) => match turn.names.get(&name) {
+                    View::Atom(name) if !signal => match turn.names.get(&name) {
                         Some(serial) => Id {
                             shard,
                             serial: *serial,
@@ -1419,8 +1482,19 @@ impl Process {
                 }
                 let room = most_bytes.saturating_sub(bytes);
                 let limit = turn.max_message_bytes.min(room);
-                let encode = Encode::document(message, context, limit);
-                Box::new(Sending { encode, to, key })
+                // A reason travels without a version byte: it becomes a
+                // part of the message that tells of it.
+                let encode = if signal {
+                    Encode::term(message, context, limit)
+                } else {
+                    Encode::document(message, context, limit)
+                };
+                Box::new(Sending {
+                    encode,
+                    to,
+                    key,
+                    signal,
+                })
             }
         };
         match sending.encode.run(&self.arena, atoms, budget) {
@@ -1429,11 +1503,20 @@ impl Process {
                     .try_reserve(1)
                     .map_err(|_| error(known::SYSTEM_LIMIT))?;
                 turn.sent.0 += 1;
-                turn.sent.1 = turn.sent.1.saturating_add(bytes.len().saturating_sub(1));
-                turn.effects.push(Effect::Send {
-                    to: sending.to,
-                    bytes,
-                    key: sending.key,
+                // A size is of the term, without a document's version byte.
+                let size = bytes.len() - usize::from(!sending.signal && !bytes.is_empty());
+                turn.sent.1 = turn.sent.1.saturating_add(size);
+                turn.effects.push(if sending.signal {
+                    Effect::Signal {
+                        to: sending.to,
+                        reason: Reason::encoded(bytes),
+                    }
+                } else {
+                    Effect::Send {
+                        to: sending.to,
+                        bytes,
+                        key: sending.key,
+                    }
                 });
                 let rest = self.stack.len().checked_sub(2).ok_or(UNDERFLOW)?;
                 self.stack.truncate(rest);

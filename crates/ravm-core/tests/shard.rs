@@ -290,7 +290,9 @@ fn ends(shard: &Shard, records: &[Record]) -> Vec<(Id, End)> {
     records
         .iter()
         .filter_map(|record| match record {
-            Record::Exited { pid, exit, remains } => Some((*pid, end(shard, *exit, remains))),
+            Record::Exited { pid, exit, remains } => {
+                Some((*pid, end(shard, exit.clone(), remains)))
+            }
             _ => None,
         })
         .collect()
@@ -868,7 +870,7 @@ fn history(config: Config) -> Vec<String> {
         for record in shard.take_records() {
             history.push(match &record {
                 Record::Exited { pid, exit, remains } => {
-                    format!("{pid:?} {:?}", end(&shard, *exit, remains))
+                    format!("{pid:?} {:?}", end(&shard, exit.clone(), remains))
                 }
                 other => format!("{other:?}"),
             });

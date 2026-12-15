@@ -51,26 +51,47 @@
 //! are kept in the order in which they expire; [`Shard::next_timer`] is
 //! the first of them, which a host turns into an alarm.
 //!
-//! What does not exist yet: a message
-//! to another shard is encoded under the rules for leaving the shard and
-//! then dropped, because there are no channels; names are given from
-//! outside only ([`Shard::register`]). Signals come with the following
-//! parts of M3.
+//! # Exits and signals
+//!
+//! An actor that exits tells the actors linked with it, by an exit signal,
+//! and the monitors on it, by a `'DOWN'` message, whether its last turn
+//! committed or not (§4.1). An exit signal ends the actor it reaches or
+//! becomes a message for it, by the value of `trap_exit` that the actor's
+//! last commit left (§4.2, §4.3, §4.6). Links, monitors, `trap_exit` and
+//! `EXIT_SIGNAL` are effects: they take hold when their turn commits.
+//!
+//! A reason travels as the RTF encoding of its term ([`Reason`]): made
+//! once when an actor exits that somebody is told of, and shared by the
+//! messages of all that get it as a message. It is joined to the rest of
+//! such a message when its receiver takes it, who decodes it at its own
+//! cost like any message. Signals are handled from a queue, one after
+//! another: the exit of one actor can end any number of others, and none
+//! of that is done inside the handling of another signal.
+//!
+//! What does not exist yet: a message or a signal to another shard is
+//! encoded under the rules for leaving the shard and then dropped, and a
+//! link or a monitor with an actor of another shard is kept and tells
+//! nothing, because there are no channels; names are given from outside
+//! only ([`Shard::register`]).
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::num::NonZeroU64;
 
 use ravm_format::instr::Opcode;
-use ravm_format::rtf::{AtomTable as _, Context, encode_document};
-use ravm_format::term::{Id, Term};
+use ravm_format::rtf::{
+    AtomTable as _, Context, DecodeOptions, VERSION, decode_document, encode_document, encode_term,
+};
+use ravm_format::term::{Id, Term, TermType};
 
 use crate::arena::Arena;
 use crate::atoms::{AtomTable, known};
-use crate::budget::Budget;
+use crate::budget::{Budget, Step};
 use crate::code::Release;
 use crate::interp::{Class, Outcome, Process, Timeout};
+use crate::rtf::{Encode, EncodeError};
 use crate::word::{MAX_PAYLOAD, Word};
 
 /// Slices in a row that `high` may take while `normal` waits.
@@ -126,6 +147,8 @@ pub struct Config {
     pub max_turn_messages: usize,
     /// The most bytes the messages one turn sends encode to together.
     pub max_turn_message_bytes: usize,
+    /// The most monitors one actor holds (contract 05 §4.5).
+    pub max_monitors: usize,
 }
 
 impl Default for Config {
@@ -143,6 +166,7 @@ impl Default for Config {
             max_mailbox_bytes: 8 << 20,
             max_turn_messages: 100_000,
             max_turn_message_bytes: 8 << 20,
+            max_monitors: 10_000,
         }
     }
 }
@@ -227,6 +251,117 @@ pub(crate) enum Effect {
         /// The reference a `RECEIVE_REF` finds it by, if it has one.
         key: Option<Id>,
     },
+    /// Link the actor with another.
+    Link(Id),
+    /// Remove its link with another.
+    Unlink(Id),
+    /// Monitor `target` under `reference`.
+    Monitor { reference: Id, target: Id },
+    /// Remove the monitor it holds under this reference.
+    Demonitor(Id),
+    /// Send an exit signal.
+    Signal { to: Id, reason: Reason },
+    /// Trap exits from this commit on, or stop.
+    TrapExit(bool),
+}
+
+/// An exit reason as it travels to links and monitors (contract 05 §4.1):
+/// the RTF encoding of the term, without a version byte.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reason(Arc<[u8]>);
+
+impl Reason {
+    /// The reason that is the atom `name`.
+    pub(crate) fn atom(name: &str) -> Self {
+        Self(atom_bytes(name).into())
+    }
+
+    /// The reason whose term encodes to `term`.
+    pub(crate) fn encoded(term: Vec<u8>) -> Self {
+        Self(term.into())
+    }
+
+    /// The reason `{nocatch, Thrown}`, from the encoding of `Thrown`.
+    fn nocatch(thrown: &[u8]) -> Self {
+        let mut term = tuple_head(2);
+        term.extend_from_slice(&atom_bytes("nocatch"));
+        term.extend_from_slice(thrown);
+        Self(term.into())
+    }
+
+    /// Whether the reason is the atom `name`.
+    #[must_use]
+    pub fn is(&self, name: &str) -> bool {
+        matches!(
+            &*self.0,
+            [tag, length, rest @ ..]
+                if *tag == TermType::Atom.tag()
+                    && usize::from(*length) == name.len()
+                    && rest == name.as_bytes()
+        )
+    }
+
+    /// The reason as a term.
+    #[must_use]
+    pub fn term(&self) -> Option<Term> {
+        let mut document = alloc::vec![VERSION];
+        document.extend_from_slice(&self.0);
+        decode_document(&document, &DecodeOptions::new(Context::Storage, usize::MAX)).ok()
+    }
+}
+
+/// The encoding of the atom `name`, which is one of the short names the
+/// runtime itself uses.
+fn atom_bytes(name: &str) -> Vec<u8> {
+    let mut bytes = alloc::vec![
+        TermType::Atom.tag(),
+        u8::try_from(name.len()).unwrap_or(u8::MAX)
+    ];
+    bytes.extend_from_slice(name.as_bytes());
+    bytes
+}
+
+/// The beginning of the encoding of a tuple of `count` elements, fewer
+/// than 128.
+fn tuple_head(count: u8) -> Vec<u8> {
+    alloc::vec![TermType::Tuple.tag(), count]
+}
+
+/// The beginning of the document of the message a signal or a monitor
+/// becomes: a tuple of `tag`, the identities, and the reason, without the
+/// reason, which is its last element and is put there when the message is
+/// taken.
+fn notice(tag: &str, identities: &[Term]) -> Vec<u8> {
+    let mut document = alloc::vec![VERSION];
+    document.extend_from_slice(&tuple_head(
+        u8::try_from(identities.len() + 2).unwrap_or(u8::MAX),
+    ));
+    document.extend_from_slice(&atom_bytes(tag));
+    for identity in identities {
+        // An identity always encodes for storage.
+        let _ = encode_term(identity, Context::Storage, usize::MAX, &mut document);
+    }
+    document
+}
+
+/// A signal on its way to an actor of this shard.
+#[derive(Debug)]
+enum Signal {
+    /// An exit signal (contract 05 §4.2, §4.3). `sent` says that an
+    /// `EXIT_SIGNAL` made it, and not the exit of a linked actor.
+    Exit {
+        to: NonZeroU64,
+        from: Id,
+        reason: Reason,
+        sent: bool,
+    },
+    /// The `'DOWN'` of a monitor.
+    Down {
+        to: NonZeroU64,
+        reference: Id,
+        pid: Id,
+        reason: Reason,
+    },
 }
 
 /// What the actor instructions of a running process act on.
@@ -247,13 +382,22 @@ pub(crate) struct Turn<'a> {
     /// together, and the most it may.
     pub(crate) sent: &'a mut (usize, usize),
     pub(crate) max_sent: (usize, usize),
+    /// How many monitors the turn has made, and how many it may: those
+    /// the actor may hold, less those it held when the slice began.
+    pub(crate) monitored: &'a mut usize,
+    pub(crate) max_monitored: usize,
 }
 
 /// A message in a mailbox.
 #[derive(Debug)]
 struct Message {
-    /// Its RTF document.
+    /// Its RTF document, or the beginning of it if `reason` ends it.
     bytes: Vec<u8>,
+    /// The reason that is the last element of an `'EXIT'` or a `'DOWN'`.
+    /// It is shared by all that are told of one exit, and joined to the
+    /// rest only when the message is taken: however many are told, the
+    /// reason is in memory once.
+    reason: Option<Reason>,
     /// The reference that is its element at index 1, if it is a tuple with
     /// one there: what `RECEIVE_REF` looks for (contract 05 §3.3).
     key: Option<Id>,
@@ -261,6 +405,13 @@ struct Message {
     /// arrived. A message cannot contain a reference of this shard with
     /// that serial or a greater one: it did not exist yet.
     stamp: u64,
+}
+
+impl Message {
+    /// The size the message counts as in its mailbox.
+    fn size(&self) -> usize {
+        size(&self.bytes).saturating_add(self.reason.as_ref().map_or(0, |reason| reason.0.len()))
+    }
 }
 
 /// The size a document counts as (contract 02 §6.1): without its version
@@ -330,6 +481,8 @@ enum Phase {
         reference: Option<Id>,
         timer: Option<u64>,
     },
+    /// Its last turn is committing. To a signal it is gone already.
+    Ending,
 }
 
 /// How long an actor that finds nothing in its mailbox waits.
@@ -379,6 +532,18 @@ struct Actor {
     /// The messages the turn in progress has sent: how many, and their
     /// sizes together.
     sent: (usize, usize),
+    /// The actors it is linked with (contract 05 §4.4).
+    links: BTreeSet<Id>,
+    /// The monitors it holds: the serial of each one's reference, and its
+    /// target (§4.5).
+    monitors: BTreeMap<u64, Id>,
+    /// The monitors on it: the serial of each one's reference, and the
+    /// actor that holds it.
+    watchers: BTreeMap<u64, NonZeroU64>,
+    /// Whether it traps exits, as its last commit left it (§4.6).
+    trap_exit: bool,
+    /// The monitors the turn in progress has made.
+    monitored: usize,
 }
 
 impl Actor {
@@ -434,7 +599,7 @@ impl Actor {
 }
 
 /// How an actor ended (contract 05 §1.3, §1.4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Exit {
     /// Its starting function returned. The exit reason is `normal`.
     Normal,
@@ -456,6 +621,9 @@ pub enum Exit {
     /// turn was to commit (contract 05 §3.5). The exit reason is
     /// `mailbox_full`.
     MailboxFull,
+    /// An exit signal ended it (contract 05 §4.2, §4.3). The exit reason
+    /// is the signal's, or `killed`.
+    Signal(Reason),
     /// It reached an instruction the shard does not run yet.
     Unsupported(Opcode),
     /// A defect in the runtime.
@@ -466,7 +634,7 @@ impl Exit {
     /// Whether the actor's last turn committed (contract 05 §2.5): it
     /// returned, or ended itself with an `exit`.
     #[must_use]
-    pub fn committed(self) -> bool {
+    pub fn committed(&self) -> bool {
         matches!(
             self,
             Self::Normal
@@ -571,6 +739,12 @@ pub struct Shard {
     /// The timeouts of the actors that wait, in the order in which they
     /// expire: the time, and the actor. An actor has at most one.
     timers: BTreeSet<(u64, NonZeroU64)>,
+    /// Signals that are still to be handled, in order.
+    signals: VecDeque<Signal>,
+    /// The actor whose turn is committing, and the signals for it that
+    /// wait until the commit is complete (contract 05 §4.8).
+    committing: Option<NonZeroU64>,
+    held: Vec<Signal>,
     serials: Serials,
     /// Actors the shard can still admit.
     free: usize,
@@ -601,6 +775,9 @@ impl Shard {
             names: BTreeMap::new(),
             now: 0,
             timers: BTreeSet::new(),
+            signals: VecDeque::new(),
+            committing: None,
+            held: Vec::new(),
             serials,
             free: config.max_actors,
             high_run: 0,
@@ -633,7 +810,8 @@ impl Shard {
         self.actors.len()
     }
 
-    /// Whether an actor is runnable.
+    /// Whether an actor is runnable. An actor that a signal ended while it
+    /// was runnable counts until the scheduler gets to it.
     #[must_use]
     pub fn is_runnable(&self) -> bool {
         self.queues.iter().any(|queue| !queue.is_empty())
@@ -733,6 +911,11 @@ impl Shard {
                 name: None,
                 unpaid: 0,
                 sent: (0, 0),
+                links: BTreeSet::new(),
+                monitors: BTreeMap::new(),
+                watchers: BTreeMap::new(),
+                trap_exit: false,
+                monitored: 0,
             },
         );
         self.queues[priority.queue()].push_back(serial);
@@ -773,7 +956,7 @@ impl Shard {
                 return Progress::Idle;
             };
             let Some(actor) = self.actors.get_mut(&serial) else {
-                // A queue names only live actors.
+                // It was ended by a signal while it was in its queue.
                 continue;
             };
             // A turn is not given more than is left of its ceiling, so it
@@ -803,8 +986,12 @@ impl Shard {
                         budget
                             .charge(u64::try_from(moved / MOVED_PER_REDUCTION).unwrap_or(u64::MAX));
                         if let Some(message) = actor.mailbox.remove(index) {
-                            actor.taken = Some(size(&message.bytes));
-                            actor.process.deliver(message.bytes);
+                            actor.taken = Some(message.size());
+                            let mut document = message.bytes;
+                            if let Some(reason) = message.reason {
+                                document.extend_from_slice(&reason.0);
+                            }
+                            actor.process.deliver(document);
                         }
                         actor.phase = Phase::Running;
                     }
@@ -854,6 +1041,11 @@ impl Shard {
                     self.config.max_turn_messages,
                     self.config.max_turn_message_bytes,
                 ),
+                monitored: &mut actor.monitored,
+                max_monitored: self
+                    .config
+                    .max_monitors
+                    .saturating_sub(actor.monitors.len()),
             };
             let outcome = if runs {
                 Some(
@@ -888,7 +1080,7 @@ impl Shard {
                 // Still searching, or waiting for a message to arrive. The
                 // search is part of the turn and of what it may spend.
                 if turn_reductions >= ceiling {
-                    self.exit(serial, Exit::TurnLimit);
+                    self.end(serial, Exit::TurnLimit);
                 } else if let Phase::Looking { .. } = phase {
                     self.queues[priority.queue()].push_back(serial);
                 }
@@ -921,7 +1113,7 @@ impl Shard {
                 _ if turn_reductions > ceiling => Exit::TurnLimit,
                 _ => exit,
             };
-            self.exit(serial, exit);
+            self.end(serial, exit);
         }
         if self.is_runnable() {
             Progress::More
@@ -941,9 +1133,9 @@ impl Shard {
             actor.mailbox_bytes = actor.mailbox_bytes.saturating_sub(taken);
         }
         let effects = core::mem::take(&mut actor.effects);
-        if !self.fits(&effects) {
+        if !self.fits(serial, &effects) {
             self.abort(effects);
-            self.exit(serial, Exit::MailboxFull);
+            self.end(serial, Exit::MailboxFull);
             return;
         }
         self.commit(serial, effects);
@@ -953,6 +1145,7 @@ impl Shard {
         actor.turn += 1;
         actor.turn_reductions = 0;
         actor.sent = (0, 0);
+        actor.monitored = 0;
         // A timeout is measured from this commit (contract 05 §3.4).
         let until = match timeout {
             Timeout::After(0) => Until::Now,
@@ -971,13 +1164,18 @@ impl Shard {
     /// the mailbox will be when that effect is applied (contract 05 §2.4):
     /// with the earlier messages of the same turn in it. A message to an
     /// actor that is not alive is dropped and fits.
-    fn fits(&self, effects: &[Effect]) -> bool {
+    ///
+    /// A monitor on nobody puts its `'DOWN'` into the mailbox of `serial`,
+    /// the actor whose turn it is, where it counts for the messages that
+    /// the turn sends to itself after it (§3.5). What the turn's exit
+    /// signals will do is not foreseen (§2.4).
+    fn fits(&self, serial: NonZeroU64, effects: &[Effect]) -> bool {
         let mut added: BTreeMap<NonZeroU64, (usize, usize)> = BTreeMap::new();
         let mut born = BTreeSet::new();
         for effect in effects {
             match effect {
-                Effect::Spawn { serial, .. } => {
-                    born.insert(*serial);
+                Effect::Spawn { serial: child, .. } => {
+                    born.insert(*child);
                 }
                 Effect::Send { to, bytes, .. } if to.shard == self.id => {
                     let (messages, held) = match self.actors.get(&to.serial) {
@@ -994,66 +1192,230 @@ impl Shard {
                         return false;
                     }
                 }
+                Effect::Monitor { reference, target }
+                    if target.shard == self.id
+                        && !self.actors.contains_key(&target.serial)
+                        && !born.contains(&target.serial) =>
+                {
+                    let identities = [Term::Reference(*reference), Term::Pid(*target)];
+                    let reason = Reason::atom("noproc");
+                    let (more, larger) = added.entry(serial).or_default();
+                    *more += 1;
+                    *larger = larger
+                        .saturating_add(size(&notice("DOWN", &identities)))
+                        .saturating_add(reason.0.len());
+                }
                 // Other shards are reached over channels: M7.
-                Effect::Send { .. } => {}
+                _ => {}
             }
         }
         true
     }
 
-    /// Ends the actor `serial`. The last turn of an actor that chose to
-    /// stop commits, if its messages fit; any other is aborted (contract 05
-    /// §2.5).
+    /// Ends the actor `serial` and handles the signals that follow from it.
+    fn end(&mut self, serial: NonZeroU64, exit: Exit) {
+        self.exit(serial, exit);
+        self.drain();
+    }
+
+    /// The actor `serial` exits (contract 05 §4.1). The signals to its
+    /// links and monitors are put in the queue and not handled here: the
+    /// exit of one actor can end many, one after another and not one
+    /// inside another.
     fn exit(&mut self, serial: NonZeroU64, exit: Exit) {
-        // The last turn commits before the actor is gone (contract 05
-        // §4.1), so what it sent to itself is checked like the rest, with
-        // the message it took out of its mailbox.
+        // The last turn commits before the actor is gone, so what it sent
+        // to itself is checked like the rest, with the message it took out
+        // of its mailbox.
         let Some(actor) = self.actors.get_mut(&serial) else {
             return;
         };
         if let Some(taken) = actor.taken.take() {
             actor.mailbox_bytes = actor.mailbox_bytes.saturating_sub(taken);
         }
+        if let Phase::Waiting {
+            timer: Some(time), ..
+        } = actor.phase
+        {
+            self.timers.remove(&(time, serial));
+        }
+        // From here on a signal finds nobody (§4.8).
+        actor.phase = Phase::Ending;
         let effects = core::mem::take(&mut actor.effects);
-        let exit = if exit.committed() && !self.fits(&effects) {
+        let exit = if exit.committed() && !self.fits(serial, &effects) {
             Exit::MailboxFull
         } else {
             exit
         };
+        // The record of the exit stands before those of what its last
+        // turn did.
+        let at = self.records.len();
+        if exit.committed() {
+            self.commit(serial, effects);
+        } else {
+            self.abort(effects);
+        }
         let Some(actor) = self.actors.remove(&serial) else {
             return;
         };
         let Actor {
             process,
             name,
-            phase,
+            links,
+            monitors,
+            watchers,
             ..
         } = actor;
         if let Some(name) = name {
             self.names.remove(&name);
         }
-        if let Phase::Waiting {
-            timer: Some(time), ..
-        } = phase
-        {
-            self.timers.remove(&(time, serial));
-        }
         self.free += 1;
-        self.records.push(Record::Exited {
-            pid: self.pid(serial),
+        let pid = self.pid(serial);
+        // The reason is worked out only if somebody is told.
+        if !links.is_empty() || !watchers.is_empty() {
+            let reason = self.reason(&exit, &process);
+            for peer in links {
+                // Other shards are told over channels: M7.
+                if peer.shard != self.id {
+                    continue;
+                }
+                if let Some(peer) = self.actors.get_mut(&peer.serial) {
+                    peer.links.remove(&pid);
+                }
+                self.signals.push_back(Signal::Exit {
+                    to: peer.serial,
+                    from: pid,
+                    reason: reason.clone(),
+                    sent: false,
+                });
+            }
+            for (reference, watcher) in watchers {
+                if let Some(watcher) = self.actors.get_mut(&watcher) {
+                    watcher.monitors.remove(&reference);
+                }
+                let Some(serial) = NonZeroU64::new(reference) else {
+                    continue;
+                };
+                self.signals.push_back(Signal::Down {
+                    to: watcher,
+                    reference: Id {
+                        shard: self.id,
+                        serial,
+                    },
+                    pid,
+                    reason: reason.clone(),
+                });
+            }
+        }
+        for (reference, target) in monitors {
+            if target.shard == self.id
+                && let Some(target) = self.actors.get_mut(&target.serial)
+            {
+                target.watchers.remove(&reference);
+            }
+        }
+        let record = Record::Exited {
+            pid,
             exit,
             remains: Box::new(process),
-        });
-        if exit.committed() {
-            self.commit(serial, effects);
-        } else {
-            self.abort(effects);
+        };
+        self.records.insert(at.min(self.records.len()), record);
+    }
+
+    /// The exit reason of an actor that ended with `exit`, as its links
+    /// and monitors get it (contract 05 §1.3, §1.4, §4.1). `process` is
+    /// what the actor left.
+    fn reason(&self, exit: &Exit, process: &Process) -> Reason {
+        let (class, word) = match exit {
+            Exit::Normal => return Reason::atom("normal"),
+            Exit::HeapLimit => return Reason::atom("heap_limit"),
+            Exit::TurnLimit => return Reason::atom("turn_limit"),
+            Exit::MailboxFull => return Reason::atom("mailbox_full"),
+            Exit::Signal(reason) => return reason.clone(),
+            // A defect of the runtime, which no contract names.
+            Exit::Unsupported(_) | Exit::Fault(_) => return Reason::atom("system_limit"),
+            Exit::Raised { class, reason } => (*class, *reason),
+        };
+        // The actor is gone and cannot pay for this. It is at most what
+        // one message may be.
+        let limit = self.config.max_message_bytes;
+        let mut encode = Encode::term(word, Context::Storage, limit);
+        match encode.run(process.arena(), &self.atoms, &mut Budget::new(u64::MAX)) {
+            Ok(Step::Done(term)) if class == Class::Throw => {
+                let reason = Reason::nocatch(&term);
+                if reason.0.len() > limit {
+                    Reason::atom("too_large")
+                } else {
+                    reason
+                }
+            }
+            Ok(Step::Done(term)) => Reason::encoded(term),
+            Err(EncodeError::TooLarge) => Reason::atom("too_large"),
+            _ => Reason::atom("invalid_reason"),
+        }
+    }
+
+    /// Handles the signals in the queue, and those that handling them
+    /// puts there, until there are none.
+    fn drain(&mut self) {
+        while let Some(signal) = self.signals.pop_front() {
+            // A turn is never undone by what its own effects lead to: an
+            // exit signal for the actor that commits waits for the end of
+            // the commit (contract 05 §4.8).
+            if let Signal::Exit { to, .. } = &signal
+                && self.committing == Some(*to)
+            {
+                self.held.push(signal);
+                continue;
+            }
+            match signal {
+                Signal::Exit {
+                    to,
+                    from,
+                    reason,
+                    sent,
+                } => self.signal(to, from, reason, sent),
+                Signal::Down {
+                    to,
+                    reference,
+                    pid,
+                    reason,
+                } => {
+                    let identities = [Term::Reference(reference), Term::Pid(pid)];
+                    let document = notice("DOWN", &identities);
+                    self.arrive(to, document, Some(reason), Some(reference));
+                }
+            }
+        }
+    }
+
+    /// An exit signal from `from` reaches the actor `to` (contract 05
+    /// §4.2, §4.3, §4.7), with the value of `trap_exit` that its last
+    /// commit left (§4.6).
+    fn signal(&mut self, to: NonZeroU64, from: Id, reason: Reason, sent: bool) {
+        let traps = match self.actors.get(&to) {
+            Some(actor) if !matches!(actor.phase, Phase::Ending) => actor.trap_exit,
+            _ => return,
+        };
+        if sent && reason.is("kill") {
+            // Not `kill`: the actors linked with it see an ordinary
+            // reason, and the kill goes no further.
+            self.exit(to, Exit::Signal(Reason::atom("killed")));
+        } else if traps {
+            let document = notice("EXIT", &[Term::Pid(from)]);
+            self.arrive(to, document, Some(reason), None);
+        } else if !reason.is("normal") {
+            // The turn it is in, if it is in one, is aborted.
+            self.exit(to, Exit::Signal(reason));
         }
     }
 
     /// Applies the effects of a turn of `serial`, in the order they were
     /// buffered (contract 05 §2.3).
     fn commit(&mut self, serial: NonZeroU64, effects: Vec<Effect>) {
+        let pid = self.pid(serial);
+        // A commit is not inside another: an actor that a signal ends has
+        // no turn to commit.
+        self.committing = Some(serial);
         for effect in effects {
             match effect {
                 Effect::Spawn {
@@ -1066,16 +1428,120 @@ impl Shard {
                 Effect::Send { to, bytes, key } => {
                     // Other shards are reached over channels: M7.
                     if to.shard == self.id {
-                        self.arrive(to.serial, bytes, key);
+                        self.arrive(to.serial, bytes, None, key);
+                    }
+                }
+                Effect::Link(peer) => self.link(serial, pid, peer),
+                Effect::Unlink(peer) => {
+                    if let Some(actor) = self.actors.get_mut(&serial) {
+                        actor.links.remove(&peer);
+                    }
+                    if peer.shard == self.id
+                        && let Some(peer) = self.actors.get_mut(&peer.serial)
+                    {
+                        peer.links.remove(&pid);
+                    }
+                }
+                Effect::Monitor { reference, target } => {
+                    self.monitor(serial, reference, target);
+                }
+                Effect::Demonitor(reference) => {
+                    if reference.shard == self.id
+                        && let Some(actor) = self.actors.get_mut(&serial)
+                        && let Some(target) = actor.monitors.remove(&reference.serial.get())
+                        && target.shard == self.id
+                        && let Some(target) = self.actors.get_mut(&target.serial)
+                    {
+                        target.watchers.remove(&reference.serial.get());
+                    }
+                }
+                Effect::Signal { to, reason } => {
+                    // Other shards are reached over channels: M7.
+                    if to.shard == self.id {
+                        self.signals.push_back(Signal::Exit {
+                            to: to.serial,
+                            from: pid,
+                            reason,
+                            sent: true,
+                        });
+                    }
+                }
+                Effect::TrapExit(traps) => {
+                    if let Some(actor) = self.actors.get_mut(&serial) {
+                        actor.trap_exit = traps;
                     }
                 }
             }
+            // A signal is handled where its effect stands among the
+            // others, so that what it leads to comes before what a later
+            // effect does.
+            self.drain();
+        }
+        // The commit is complete: now the actor's own signals.
+        self.committing = None;
+        self.signals.extend(self.held.drain(..));
+        self.drain();
+    }
+
+    /// `LINK` at commit (contract 05 §4.4).
+    fn link(&mut self, serial: NonZeroU64, pid: Id, peer: Id) {
+        if peer == pid {
+            return;
+        }
+        // Whether an actor of another shard is alive is known there: M7.
+        let alive = peer.shard != self.id
+            || match self.actors.get_mut(&peer.serial) {
+                Some(actor) if !matches!(actor.phase, Phase::Ending) => {
+                    actor.links.insert(pid);
+                    true
+                }
+                _ => false,
+            };
+        if !alive {
+            self.signals.push_back(Signal::Exit {
+                to: serial,
+                from: peer,
+                reason: Reason::atom("noproc"),
+                sent: false,
+            });
+        } else if let Some(actor) = self.actors.get_mut(&serial) {
+            actor.links.insert(peer);
+        }
+    }
+
+    /// `MONITOR` at commit (contract 05 §4.5).
+    fn monitor(&mut self, serial: NonZeroU64, reference: Id, target: Id) {
+        // Whether an actor of another shard is alive is known there: M7.
+        let alive = target.shard != self.id
+            || match self.actors.get_mut(&target.serial) {
+                Some(actor) if !matches!(actor.phase, Phase::Ending) || target.serial == serial => {
+                    actor.watchers.insert(reference.serial.get(), serial);
+                    true
+                }
+                _ => false,
+            };
+        if !alive {
+            self.signals.push_back(Signal::Down {
+                to: serial,
+                reference,
+                pid: target,
+                reason: Reason::atom("noproc"),
+            });
+        } else if let Some(actor) = self.actors.get_mut(&serial) {
+            actor.monitors.insert(reference.serial.get(), target);
         }
     }
 
     /// Puts a message in the mailbox of `serial`, if that actor is alive,
     /// and wakes it if it waits for such a message.
-    fn arrive(&mut self, serial: NonZeroU64, bytes: Vec<u8>, key: Option<Id>) {
+    /// `reason` ends the document of an `'EXIT'` or a `'DOWN'`.
+    fn arrive(
+        &mut self,
+        serial: NonZeroU64,
+        bytes: Vec<u8>,
+        reason: Option<Reason>,
+        key: Option<Id>,
+    ) {
         let mut stamp = self.serials.next_reference();
         let Some(actor) = self.actors.get_mut(&serial) else {
             return;
@@ -1091,8 +1557,14 @@ impl Shard {
         if let Some(last) = actor.mailbox.back() {
             stamp = stamp.max(last.stamp);
         }
-        actor.mailbox_bytes = actor.mailbox_bytes.saturating_add(size(&bytes));
-        actor.mailbox.push_back(Message { bytes, key, stamp });
+        let message = Message {
+            bytes,
+            reason,
+            key,
+            stamp,
+        };
+        actor.mailbox_bytes = actor.mailbox_bytes.saturating_add(message.size());
+        actor.mailbox.push_back(message);
         // Only what arrives is looked at while an actor waits (contract 05
         // §3.3).
         if let Phase::Waiting { reference, timer } = actor.phase {
@@ -1117,9 +1589,8 @@ impl Shard {
     /// §2.6).
     fn abort(&mut self, effects: Vec<Effect>) {
         for effect in effects {
-            match effect {
-                Effect::Spawn { .. } => self.free += 1,
-                Effect::Send { .. } => {}
+            if let Effect::Spawn { .. } = effect {
+                self.free += 1;
             }
         }
     }
@@ -1147,7 +1618,7 @@ impl Shard {
         Arena::new(self.id, usize::MAX)
             .import(message, &mut self.atoms)
             .map_err(|_| SendError::SystemLimit)?;
-        self.arrive(to.serial, bytes, key(message));
+        self.arrive(to.serial, bytes, None, key(message));
         Ok(())
     }
 
@@ -1305,6 +1776,8 @@ end
             max_message_bytes: 1 << 20,
             sent: &mut (0, 0),
             max_sent: (usize::MAX, usize::MAX),
+            monitored: &mut 0,
+            max_monitored: usize::MAX,
         };
         let outcome = process.run_in(release, atoms, &mut Budget::new(1 << 20), &mut turn);
         match outcome {

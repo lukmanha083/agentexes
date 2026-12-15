@@ -558,7 +558,7 @@ fn ended(shard: &Shard, records: &[Record], pid: Id) -> Option<End> {
             pid: exited,
             exit,
             remains,
-        } if *exited == pid => Some(end(shard, *exit, remains)),
+        } if *exited == pid => Some(end(shard, exit.clone(), remains)),
         _ => None,
     })
 }
@@ -627,7 +627,7 @@ fn ping_and_pong_play_their_rounds() {
         assert_eq!(end_of(&shard, &records, ping), End::Exit(atom("done")));
         let stopped = records.iter().find_map(|record| match record {
             Record::Exited { pid, exit, remains } if *pid != ping => {
-                Some(end(&shard, *exit, remains))
+                Some(end(&shard, exit.clone(), remains))
             }
             _ => None,
         });
@@ -1483,7 +1483,7 @@ fn the_same_events_at_the_same_times_give_the_same_run() {
                 log.push(match &record {
                     Record::Slice { pid, reductions } => format!("{pid:?} ran {reductions}"),
                     Record::Exited { pid, exit, remains } => {
-                        format!("{pid:?} ended {:?}", end(shard, *exit, remains))
+                        format!("{pid:?} ended {:?}", end(shard, exit.clone(), remains))
                     }
                     other => format!("{other:?}"),
                 });
