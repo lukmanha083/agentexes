@@ -90,7 +90,7 @@ The RTF codec of the arena (`ravm_core::rtf`, M3) is measured by the same progra
 | A map of 2,000 such tuples | 43,876 | encode | 20,002 | 13.1 | 22.5 |
 | | | decode | 24,661 | 19.2 | 29.1 |
 
-That is inside the range of the workloads of §2 (this table is from a later run than §2, on the same machine).
+In Wasm every row is inside the range of the workloads of §2 (15.6 to 32.7 ns). Natively four decoding rows are above the dearest workload of §2 (16.2 ns), the highest at 20.4 ns. This table is from a later run than §2, on the same machine.
 
 Not measured, because nothing implements it yet: sending (M3). `SPAWN` exists since M3 and is charged from parts that exist here: a list walk for counting its arguments and the words of a frame for the child's first, which were measured, and for each argument the copy of a term at the charge of `CONST`, which was not measured on its own (below). `SPAWN` has no workload of its own yet: it gets one with the other actor instructions at the end of M3. The copy of a constant (`CONST`) and the allocation charge of a large tuple (1 + words ÷ 16) are exercised by tests but have no workload of their own here.
 

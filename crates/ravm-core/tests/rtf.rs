@@ -343,10 +343,16 @@ fn deep_nesting_is_paid_for_on_the_way_out_and_held_to_the_arena() {
     document.push(0x09);
     let mut atoms = AtomTable::default();
     let mut arena = Arena::new(SHARD, ROOM);
-    let state = Decode::document(Context::Storage, 1 << 20);
-    let (word, _) = decode(&document, &mut arena, &mut atoms, state, 100);
-    let word = word.expect("decodes");
     // No slice does much more than it was given, in either direction.
+    let mut state = Decode::document(Context::Storage, 1 << 20);
+    let word = loop {
+        let mut budget = Budget::new(100);
+        let step = state.run(&document, &mut arena, &mut atoms, &mut budget);
+        assert!(budget.overdrawn() <= 2, "{}", budget.overdrawn());
+        if let Step::Done(word) = step.expect("decodes") {
+            break word;
+        }
+    };
     let mut state = Encode::document(word, Context::Storage, 1 << 20);
     loop {
         let mut budget = Budget::new(100);
@@ -366,34 +372,80 @@ fn deep_nesting_is_paid_for_on_the_way_out_and_held_to_the_arena() {
     assert!(charged < 3_000, "{charged}");
 }
 
-#[test]
-fn a_table_that_others_fill_while_atoms_are_added_ends_the_document() {
-    let table = AtomTable::new(PRE_REGISTERED.len() + 2);
+/// Decodes `{p, q}` one reduction at a time into a table with room for two
+/// atoms; as soon as `p` is in the table, another actor adds `rival`.
+fn with_a_rival(rival: &str) -> (Result<Word, DecodeFailure>, Arena, AtomTable) {
     let two = [0x01, 0x08, 0x02, 0x03, 0x01, b'p', 0x03, 0x01, b'q'];
     let mut arena = Arena::new(SHARD, ROOM);
-    let mut atoms = table.clone();
+    let mut atoms = AtomTable::new(PRE_REGISTERED.len() + 2);
     let mut state = Decode::document(Context::Storage, LIMIT);
-    let mut filled = false;
-    let result = loop {
+    let mut added = false;
+    loop {
         let mut budget = Budget::new(1);
         match state.run(&two, &mut arena, &mut atoms, &mut budget) {
             Ok(Step::Paused) => {
-                // As soon as the first of them is in the table, another
-                // actor takes the last place.
-                if !filled && atoms.lookup("p").is_some() {
-                    atoms.intern("other").expect("room for one");
-                    filled = true;
+                if !added && atoms.lookup("p").is_some() {
+                    atoms.intern(rival).expect("room for one");
+                    added = true;
                 }
             }
-            other => break other,
+            Ok(Step::Done(word)) => {
+                assert!(added);
+                return (Ok(word), arena, atoms);
+            }
+            Err(failure) => {
+                assert!(added);
+                return (Err(failure), arena, atoms);
+            }
         }
-    };
-    assert!(filled);
-    assert_eq!(
-        result.err(),
-        Some(DecodeFailure::Rejected(DecodeError::AtomLimit))
-    );
+    }
+}
+
+#[test]
+fn a_table_that_others_fill_while_atoms_are_added_ends_the_document() {
+    let (result, arena, atoms) = with_a_rival("other");
+    assert_eq!(result, Err(DecodeFailure::Rejected(DecodeError::AtomLimit)));
     assert_eq!(arena.used(), 0);
+    // What was added before the cut stays, and nothing else was.
+    let first = u32::try_from(PRE_REGISTERED.len()).expect("small");
+    assert_eq!(atoms.lookup("p"), Some(first));
+    assert_eq!(atoms.lookup("other"), Some(first + 1));
+    assert_eq!(atoms.lookup("q"), None);
+}
+
+#[test]
+fn an_atom_that_others_added_meanwhile_is_used() {
+    let (result, arena, atoms) = with_a_rival("q");
+    let term = Term::tuple(vec![
+        Term::atom("p").expect("atom"),
+        Term::atom("q").expect("atom"),
+    ])
+    .expect("tuple");
+    assert_eq!(arena.export(result.expect("accepted"), &atoms), Some(term));
+    assert_eq!(atoms.len(), PRE_REGISTERED.len() + 2);
+}
+
+#[test]
+fn a_name_that_others_added_needs_no_place_of_its_own() {
+    // Room for two; the document needs `a` and `b`. While it is cut after
+    // reading `a`, another actor adds `a`: `b` still fits.
+    let document = [0x01, 0x08, 0x02, 0x03, 0x01, b'a', 0x03, 0x01, b'b'];
+    let mut arena = Arena::new(SHARD, ROOM);
+    let mut atoms = AtomTable::new(PRE_REGISTERED.len() + 2);
+    let mut state = Decode::document(Context::Storage, LIMIT);
+    // The tuple's head and the first atom, and no more.
+    let mut budget = Budget::new(3);
+    let step = state.run(&document, &mut arena, &mut atoms, &mut budget);
+    assert!(matches!(step, Ok(Step::Paused)));
+    assert_eq!(atoms.lookup("a"), None);
+    atoms.intern("a").expect("room");
+    let (result, _) = decode(&document, &mut arena, &mut atoms, state, 1);
+    let term = Term::tuple(vec![
+        Term::atom("a").expect("atom"),
+        Term::atom("b").expect("atom"),
+    ])
+    .expect("tuple");
+    assert_eq!(arena.export(result.expect("accepted"), &atoms), Some(term));
 }
 
 #[test]
@@ -408,7 +460,8 @@ fn the_charge_follows_the_bytes() {
     let (word, charged) = decode(&document, &mut arena, &mut atoms, state, u64::MAX);
     assert!((2_000..2_200).contains(&charged), "{charged}");
     let state = Encode::document(word.expect("decodes"), Context::Storage, 1 << 20);
-    let (_, charged) = encode(&arena, &atoms, state, u64::MAX);
+    let (bytes, charged) = encode(&arena, &atoms, state, u64::MAX);
+    assert_eq!(bytes, Ok(document));
     assert!((2_000..2_200).contains(&charged), "{charged}");
 }
 

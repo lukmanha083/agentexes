@@ -558,9 +558,7 @@ fn fits(reader: &Reader<'_>, count: u64, min_bytes: u64) -> Result<(), DecodeErr
 /// the arena again, and the table is as it was. The one exception is a
 /// table that others fill while the adding of an accepted document's atoms
 /// is cut: that document ends with `atom_limit`, and the atoms added before
-/// the cut stay. Room in the table is judged as each new atom is read,
-/// against the table as it is then: decoders that are cut while others
-/// add atoms may find a nearly full table full a little early.
+/// the cut stay.
 #[derive(Debug)]
 pub struct Decode {
     context: Context,
@@ -580,6 +578,10 @@ pub struct Decode {
     /// Names of the atoms the table does not hold, in the order met.
     pending: Vec<Box<str>>,
     pending_index: BTreeMap<Box<str>, u32>,
+    /// How many of them others are known to have added to the table since,
+    /// and how many names of the table have been looked at to know it.
+    registered: usize,
+    seen: usize,
     /// Where in the arena a word stands that names a pending atom.
     patches: Vec<usize>,
 }
@@ -614,6 +616,8 @@ impl Decode {
             task: None,
             pending: Vec::new(),
             pending_index: BTreeMap::new(),
+            registered: 0,
+            seen: 0,
             patches: Vec::new(),
         }
     }
@@ -668,6 +672,7 @@ impl Decode {
                 self.position = 1;
             }
             self.floor = arena.used();
+            self.seen = atoms.len();
             self.started = true;
         }
         loop {
@@ -800,10 +805,14 @@ impl Decode {
                         });
                         continue;
                     }
+                    if real.is_empty() {
+                        // All of it before the first atom is added, so that
+                        // memory cannot run out between two of them.
+                        reserve(&mut real, self.pending.len())?;
+                    }
                     let names = self.pending.get(real.len()..).unwrap_or_default();
                     let afforded = usize::try_from(budget.left() / NEW_ATOM).unwrap_or(usize::MAX);
                     let count = names.len().min(afforded.max(1));
-                    reserve(&mut real, count)?;
                     budget.charge(NEW_ATOM.saturating_mul(count as u64));
                     for name in &names[..count] {
                         // There was room for every one of them when it was
@@ -980,8 +989,25 @@ impl Decode {
         if let Some(index) = self.pending_index.get(name) {
             return Ok(*index);
         }
-        if self.pending.len() >= atoms.free_slots() {
-            return Err(DecodeError::AtomLimit.into());
+        if self.unregistered() >= atoms.free_slots() {
+            // Others may have added some of this document's names while it
+            // was cut: those need no place any more. Each name of the table
+            // is looked at once in a decoder's life.
+            let added = self.seen..atoms.len();
+            budget.charge(u64::try_from(added.len()).unwrap_or(u64::MAX));
+            for index in added {
+                let ours = u32::try_from(index)
+                    .ok()
+                    .and_then(|index| atoms.name(index))
+                    .is_some_and(|added| self.pending_index.contains_key(added));
+                if ours {
+                    self.registered += 1;
+                }
+            }
+            self.seen = atoms.len();
+            if self.unregistered() >= atoms.free_slots() {
+                return Err(DecodeError::AtomLimit.into());
+            }
         }
         let index = u32::try_from(self.pending.len())
             .ok()
@@ -992,6 +1018,11 @@ impl Decode {
         self.pending.push(name.into());
         self.pending_index.insert(name.into(), index);
         Ok(index)
+    }
+
+    /// How many of the document's new names the table is not known to hold.
+    fn unregistered(&self) -> usize {
+        self.pending.len().saturating_sub(self.registered)
     }
 
     /// The decoder's own lists are held to the arena's limit too, so that
