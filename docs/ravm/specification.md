@@ -427,6 +427,10 @@ At the start of a turn the VM records the arena's bump position and a copy of th
 
 A minor collection during a turn must keep the pre-turn region intact. That constraint is part of the collector's specification.
 
+As implemented in M3 (`ravm-core`, module `shard`): nothing is reset when a turn aborts, because an aborted turn is always the actor's last (contract 05 §2.6): the effect buffer is dropped and the actor is gone with its whole arena and all its frames, which undoes more than a reset would. The term that says why it exited was built in the aborted turn, and it is copied out to whoever is told before the arena is given back. So no copy of the frame stack is kept in memory. What an actor was at its last commit matters again after an eviction, and there it is read from storage (§8), not from a copy.
+
+The mark is therefore only what makes a collection during a turn cheap: the region below it is not scanned, and not collected either. An actor's first turn has no mark, so that what it was given at its spawn can be collected once it is dropped. A later turn's mark is set where the turn before it ended, after the collection at the end of that turn (§7.3); that arrives with receive.
+
 ### 7.5 Messages and large binaries
 
 - Sending copies the term into the effect buffer, in RTF or a direct heap-to-heap copy for local targets; at commit it is copied into the receiver's arena. Copy cost is charged to the sender in reductions.
@@ -530,7 +534,7 @@ Column-level design is an M5 deliverable.
 |---|---|---|---|
 | Actor slice | One actor | 2,000 reductions (31 to 65 µs in Wasm as measured in M2) | Actor back to its run queue |
 | Shard slice | One pass of the scheduler | 150,000 reductions to start with: 2.3 to 4.9 ms of CPU in Wasm as measured in M2 (`calibration.md` §5), to be measured again in a Durable Object (M6) | Commit, yield to the event loop |
-| Turn ceiling | One turn of one actor | **Proposed** configurable, default in the tens of millions | Actor crashes with `turn_limit` |
+| Turn ceiling | One turn of one actor | `max_turn_reductions`, configurable, default 20,000,000 (contract 05 §2.7) | Actor crashes with `turn_limit` |
 
 All three are counts. The reduction-to-CPU ratio was measured natively and in Wasm in M2 (`calibration.md`): about 9 to 16 ns per reduction natively and 16 to 33 ns in Wasm.
 

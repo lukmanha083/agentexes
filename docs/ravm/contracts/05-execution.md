@@ -194,7 +194,17 @@ An aborted turn is always the actor's last: the actor then exits (§4.1). A turn
 
 ### 2.7 The turn ceiling
 
-`max_turn_reductions` is a per-namespace parameter (default **Proposed**: 20,000,000, which is 0.3 to 0.7 s of CPU in Wasm as measured in M2, `../calibration.md`; settled when turns exist, in M3). A turn that would exceed it ends with `turn_limit` (§1.4). This is what turns an actor that loops forever without receiving into a crash.
+`max_turn_reductions` is a per-namespace parameter. Its default is 20,000,000, which is 0.3 to 0.7 s of CPU in Wasm as measured in M2 (`../calibration.md`). A turn that would exceed it ends with `turn_limit` (§1.4). This is what turns an actor that loops forever without receiving into a crash.
+
+The reductions of a turn are counted over all its slices; `YIELD` does not reset the count, because it does not end the turn (§2.1). The count is of everything the turn was charged: when the last instruction of a slice costs more than the slice has left, it is finished (specification §9.1) and its whole cost counts for the turn. So what an instruction costs counts for the turn in full, wherever a slice ends. One thing still depends on the slices: an operation that is cut and taken up again, such as the copy of a large term, is charged a little for each time it is taken up, so the same turn costs somewhat more in short slices than in long ones. A shard keeps one set of slice sizes and charges for as long as its history has to replay identically (specification §9.3), so the count of a turn is the same on every run.
+
+| The turn's count | The turn |
+|---|---|
+| Reaches the ceiling, and the turn has not ended | Is aborted; the actor exits with `turn_limit`. It is given no further slice |
+| Is at most the ceiling when the turn ends | Commits or aborts as it otherwise would (§2.5) |
+| Is above the ceiling when the turn ends, because its last instruction went over | Is aborted with `turn_limit`: it did not end within the ceiling |
+
+A turn is never given a slice longer than what is left of its ceiling, so it does at most one instruction's work beyond it.
 
 ---
 
