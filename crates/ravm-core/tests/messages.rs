@@ -778,6 +778,30 @@ fn receive_ref_looks_at_the_whole_mailbox_for_a_reference_from_elsewhere() {
 }
 
 #[test]
+fn taking_from_the_middle_is_charged_by_what_moves() {
+    // A message taken at position 64 moves the shorter side: 63 messages
+    // of 128, and 64 of 129, which is the first to cost a reduction.
+    let foreign = Term::Reference(Id::new(9, 5).expect("serial"));
+    let spent_with = |after: i64| {
+        let mut shard = shard();
+        shard.trace_slices(true);
+        let waiter = spawn(&mut shard, "wait_ref", core::slice::from_ref(&foreign));
+        let wanted = tuple(vec![atom("it"), foreign.clone()]);
+        for n in 0..64 + after {
+            if n == 64 {
+                assert_eq!(shard.send(waiter, &wanted), Ok(()));
+            }
+            assert_eq!(shard.send(waiter, &int(n)), Ok(()));
+        }
+        let records = settle(&mut shard);
+        assert_eq!(end_of(&shard, &records, waiter), End::Exit(wanted));
+        spent(&records, waiter)
+    };
+    assert_eq!(spent_with(64), spent_with(63) + 1);
+    assert_eq!(spent_with(200), spent_with(64));
+}
+
+#[test]
 fn a_receive_without_waiting_goes_to_its_target_when_nothing_is_there() {
     let mut shard = shard();
     let empty = spawn(&mut shard, "poll", &[]);
@@ -849,14 +873,14 @@ fn a_mailbox_is_limited_in_bytes_too() {
         max_mailbox_bytes: 5,
         ..Config::default()
     });
-    let waiter = spawn(
-        &mut shard,
-        "wait_ref",
-        &[Term::Reference(Id::new(9, 1).expect("serial"))],
-    );
-    let fits = spawn(&mut shard, "flood", &[pid(waiter), int(2)]);
+    let collector = spawn(&mut shard, "collect", &[int(2)]);
+    let fits = spawn(&mut shard, "flood", &[pid(collector), int(2)]);
     let records = settle(&mut shard);
     assert_eq!(end_of(&shard, &records, fits), End::Normal);
+    assert_eq!(
+        end_of(&shard, &records, collector),
+        End::Exit(list(vec![int(1), int(0)]))
+    );
     let mut shard = shard_with(Config {
         max_mailbox_bytes: 5,
         ..Config::default()
@@ -1202,6 +1226,30 @@ fn what_is_not_delivered_or_registered_adds_no_atom() {
     assert!(shard.register("taker", taker));
     assert!(!shard.register("never_seen_5", taker));
     assert_eq!(shard.atoms().len(), atoms + 1);
+}
+
+#[test]
+fn a_message_from_outside_adds_all_its_atoms_or_none() {
+    let mut shard = shard();
+    let taker = spawn(&mut shard, "collect", &[int(2)]);
+    settle(&mut shard);
+    // One place is left in the table.
+    let used = shard.atoms().len();
+    *shard.atoms_mut() = {
+        let mut table = ravm_core::atoms::AtomTable::new(used + 1);
+        for index in 0..used {
+            let name = shard.atoms().name(u32::try_from(index).expect("index"));
+            table.intern(name.expect("name")).expect("room");
+        }
+        table
+    };
+    let two = tuple(vec![atom("never_seen_1"), atom("never_seen_2")]);
+    assert_eq!(shard.send(taker, &two), Err(SendError::SystemLimit));
+    assert_eq!(shard.atoms().len(), used);
+    // The same atom twice needs one place.
+    let one = tuple(vec![atom("never_seen_2"), atom("never_seen_2")]);
+    assert_eq!(shard.send(taker, &one), Ok(()));
+    assert_eq!(shard.atoms().len(), used + 1);
 }
 
 #[test]

@@ -333,7 +333,7 @@ The design is written, as a document of its own, when M3 closes and before any c
 
 Why the second form is required: a synchronous call is "send a request tagged with a fresh reference, then wait for the reply carrying that reference". With FIFO-only receive, any unrelated message arriving in between breaks the caller. BEAM optimises exactly this case; RAVM supports only this case. General selective receive (arbitrary patterns over the mailbox) stays out: it makes mailbox cost unbounded.
 
-`RECEIVE_REF` takes the oldest matching message in the whole mailbox. For a reference the actor created itself, no message already in the mailbox can contain it, so the VM records the mailbox position at creation and scans only from there; this is BEAM's receive-marker optimisation. For a reference the actor received from elsewhere there is no such position, and the whole mailbox is scanned. The shortcut must never change which message is taken.
+`RECEIVE_REF` takes the oldest matching message in the whole mailbox. No message that was in a mailbox before this shard issued a reference can contain that reference, whichever actor it was issued to. So the VM knows for every message whether it arrived before a given reference of this shard was issued, and scans only from the first that did not (`contracts/05-execution.md`, C16); this is BEAM's receive-marker optimisation, extended to references received from other actors of the shard. For a reference this shard did not issue there is no such position, and the whole mailbox is scanned. The shortcut must never change which message is taken.
 
 ### 6.4 Turns
 

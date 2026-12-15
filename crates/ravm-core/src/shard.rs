@@ -53,7 +53,7 @@ use alloc::vec::Vec;
 use core::num::NonZeroU64;
 
 use ravm_format::instr::Opcode;
-use ravm_format::rtf::{Context, encode_document};
+use ravm_format::rtf::{AtomTable as _, Context, encode_document};
 use ravm_format::term::{Id, Term};
 
 use crate::arena::Arena;
@@ -257,6 +257,27 @@ struct Message {
 /// byte.
 fn size(document: &[u8]) -> usize {
     document.len().saturating_sub(1)
+}
+
+/// How many atoms of `term` the table does not hold yet.
+fn new_atoms(term: &Term, atoms: &AtomTable) -> usize {
+    let mut new = BTreeSet::new();
+    let mut terms = alloc::vec![term];
+    while let Some(term) = terms.pop() {
+        match term {
+            Term::Atom(atom) if atoms.lookup(atom.as_str()).is_none() => {
+                new.insert(atom.as_str());
+            }
+            Term::Tuple(tuple) => terms.extend(tuple.elements()),
+            Term::List(list) => terms.extend(list.elements()),
+            Term::Map(map) => {
+                terms.extend(map.pairs().iter().flat_map(|(key, value)| [key, value]));
+            }
+            Term::Closure(closure) => terms.extend(closure.captured()),
+            _ => {}
+        }
+    }
+    new.len()
 }
 
 /// The reference a `RECEIVE_REF` finds `message` by.
@@ -745,7 +766,7 @@ impl Shard {
                 budget.charge(u64::try_from(unpaid / MESSAGES_PER_REDUCTION).unwrap_or(u64::MAX));
                 match actor.look(reference, next, &mut budget) {
                     Looked::Found(index) => {
-                        let moved = index.min(actor.mailbox.len() - index);
+                        let moved = index.min(actor.mailbox.len() - index - 1);
                         budget
                             .charge(u64::try_from(moved / MOVED_PER_REDUCTION).unwrap_or(u64::MAX));
                         if let Some(message) = actor.mailbox.remove(index) {
@@ -1051,7 +1072,11 @@ impl Shard {
             return Err(SendError::MailboxFull);
         }
         // The receiver reads the message with the shard's atoms: they must
-        // all be in the table. Only a message that is delivered adds any.
+        // all be in the table. Only a message that is delivered adds any,
+        // so there must be room for all of them before the first is added.
+        if new_atoms(message, &self.atoms) > self.atoms.free_slots() {
+            return Err(SendError::SystemLimit);
+        }
         Arena::new(self.id, usize::MAX)
             .import(message, &mut self.atoms)
             .map_err(|_| SendError::SystemLimit)?;
