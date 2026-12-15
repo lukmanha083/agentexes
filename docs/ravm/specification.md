@@ -46,7 +46,8 @@ Three labels are used throughout:
 | D13 | The module format is a stack machine | Decided |
 | D14 | Per-actor arena with a copying collector | Decided |
 | D15 | The unconfirmed platform facts (§18) are tested on Cloudflare at M6a, not earlier | Decided |
-| D16 | Whether to build a source language is decided after M3 | Decided |
+| D16 | A source language is built: shaped like Gleam, with its own compiler in Rust, not a fork of Gleam's. Its design starts when M3 closes (§5.8) | Decided |
+| D17 | The standard library is bytecode: RASM at first, the source language once it exists. What is in Rust stays what contract 04 §6 allows, instructions and host calls, written by hand; a Rust macro generates only the glue of host calls (§14) | Decided |
 
 ## 2. What changes from v0.1
 
@@ -279,7 +280,15 @@ v0.x has no source language. Two tools make the VM usable and testable:
 1. **RASM**, a text assembly in which atoms, functions, imports and host calls are written by name and code offsets as labels, compiled to the module format. Needed for tests regardless. Implemented in M1 with a disassembler (`ravm_format::rasm`); its syntax is in [`rasm.md`](rasm.md). Local slots are numbers, not names.
 2. A **Rust builder API** that emits modules programmatically. In M1 this is `ModuleParts`, a plain description of a module's tables, which `Module::from_parts` encodes and validates.
 
-A small functional language that compiles to RAVM is a separate project, after M5. The immutable data model was chosen so that such a compiler is simple.
+A source language that compiles to RAVM is a separate project (D16). It is shaped like Gleam: statically typed, with inferred types that are erased when a module is compiled, custom types, pattern matching and no mutation. Its compiler is written in Rust for RAVM and emits modules through the builder above; it is not a fork of Gleam's compiler, because what makes RAVM different has to be part of the language, not added to one that does not know it:
+
+- **Turns.** A send or a spawn happens when the turn commits, and a turn that fails leaves nothing (§6.4).
+- **Integers** are checked `i64` (D12), not of any size as on BEAM.
+- **Time and randomness** are host calls that need a capability (§9.7, §12), so a function that uses them shows it.
+- **Messages are typed**, over the two receive forms of §6.3: the oldest message, and the reply that carries a given reference. There is no receive by pattern (D9), and the language offers none.
+- **Durability** is an option of a spawn that the types know.
+
+The design is written, as a document of its own, when M3 closes and before any compiler code; when it is implemented is set then. The immutable data model was chosen so that such a compiler is simple.
 
 ---
 
@@ -391,6 +400,8 @@ In M2 an arena is one growable array of words with a size limit, which is all a 
 | Count updates | On every copy of a pointer, in the hot loop | None |
 | Compaction | None; fragmentation in a memory that cannot shrink | Copying collection compacts |
 | Cross-actor sharing | Easy, but breaks accounting | Not needed (copy on send) |
+
+**Why not ownership.** Memory that is freed where its owner ends, as in Rust, is something a compiler proves about a source program before it runs. RAVM runs modules it does not trust, whose terms are typed only when an instruction looks at them (§5), so the proof would have to be made by the validator over linear types in the module format: a much larger format and validator, for what the arena already gives. An actor owns its whole arena and nothing else can refer into it; it is returned in one step when the actor exits; a failed turn is undone by moving one pointer (§7.4); and because terms are immutable a collection needs no write barrier (§7.3). Ownership does its work one level down: the runtime itself is Rust without `unsafe`.
 
 ### 7.3 Collection
 
@@ -691,7 +702,7 @@ Running mutually untrusted tenants in one isolate is not a v0.x goal. Wasm and t
 
 ## 14. Standard library
 
-Written in RAVM bytecode (via RASM at first), shipped as modules:
+Written in RAVM bytecode, shipped as modules: in RASM at first, and in the source language once it exists (D16).
 
 | Module | BEAM counterpart | Milestone |
 |---|---|---|
@@ -701,6 +712,13 @@ Written in RAVM bytecode (via RASM at first), shipped as modules:
 | `timer` | Send-after, intervals | M4 |
 | `task` | Spawn, await by reference | M4 |
 | `statem` | `gen_statem` | Later |
+
+**What is written in Rust (D17).** Bytecode is cut and charged by the interpreter with no effort from its author, so a library function is bytecode. There is no third kind of function: a primitive operation is an instruction, and everything else is bytecode or a host call (contract 04 §6). The two that are Rust are written by hand:
+
+- An **instruction** whose cost depends on its input charges reductions and can stop and resume, with its progress kept in a state of its own (§9.4; `ravm-core`, module `walk`). No macro can make ordinary Rust do that.
+- A **host call** (§12) does its work outside the shard and never blocks the scheduler. What is the same for all host calls is generated by a Rust macro: the registration under a name, the check of the number and types of the operands, the capability it asks for, and the typed signature under which the source language sees it.
+
+**Open:** if the language design finds library functions that are too slow as bytecode and are not primitive enough to be instructions, built-in functions called by name would be a third kind. That changes contract 04 §6 and needs a contract of its own (how one is named, called, charged and resumed). It is not decided here; it is looked at with the language design.
 
 ---
 
@@ -759,7 +777,7 @@ Five crates, split further only when a boundary proves real. `ravm-format` is im
 | Actors per shard far below hopes | Product economics | Passivation; measure in M6 and publish real numbers |
 | One SQLite transaction per turn too costly | Durable tier expensive | Batch turns per shard slice into one transaction; volatile tier for chatter |
 | Turn semantics surprise BEAM users | Sends not visible until commit | Document clearly; it is the price of atomicity |
-| No source language | Nobody can write actors comfortably | RASM and builder first; plan the language as its own project |
+| No source language | Nobody can write actors comfortably | RASM and builder first; the language is decided (D16) and designed when M3 closes |
 | Wasm memory cannot shrink | Shard degrades after a spike | Per-actor limits; isolate recycling |
 | Continuation format locks in runtime internals | Painful runtime upgrades | Version it from M5; keep frames simple; prefer server-loop actors |
 | Scope | Never finishing | Milestone exit criteria; `Defer` list is binding |
@@ -769,7 +787,7 @@ Five crates, split further only when a boundary proves real. `ravm-format` is im
 
 ## 17. Decisions
 
-All eight questions raised in v0.2 were settled on 14 December 2026 with the recommended answers. They are recorded as D7–D16 in §1.
+All eight questions raised in v0.2 were settled on 14 December 2026 with the recommended answers. They are recorded as D7–D16 in §1. D16 was settled further, and D17 added, on 15 December 2026.
 
 Still open, each with a milestone:
 
@@ -778,7 +796,7 @@ Still open, each with a milestone:
 | Tag layout of the 64-bit term word | Decided in M2: the layout of contract 01 §6 is kept (`calibration.md` §6). The alternatives were not built |
 | Reduction budgets and cost table | Measured in M2 (§9.3, `calibration.md`); the charges for send, spawn and RTF in M3; the shard slice measured again in a Durable Object in M6 |
 | Shard memory budget | M6 measurement |
-| Source language | After M3 |
+| Source language | Decided (D16, D17). Its design, and whether built-in functions are added (§14), after M3 |
 
 ---
 
