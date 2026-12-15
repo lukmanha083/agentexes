@@ -38,10 +38,20 @@
 //! actor ends with `mailbox_full`. An actor in front of a receive searches
 //! its mailbox at its own cost, as the first thing of its next turn, and
 //! decodes the message it takes into its own memory. With nothing to
-//! take it leaves the run queues until a message arrives that it takes.
+//! take it leaves the run queues until a message arrives that it takes,
+//! or until its timeout expires.
 //!
-//! What does not exist yet: a timeout that is neither zero nor infinite
-//! waits like an infinite one, because the shard has no timers; a message
+//! # Time
+//!
+//! The shard has no clock. It is told the time, in milliseconds, by
+//! [`Shard::advance`], and never takes it from anywhere else, so that the
+//! same calls with the same times give the same run (specification §9.7).
+//! A timeout is measured from the commit that ended the turn (§3.4), by
+//! the time the shard was last told. The timeouts of the actors that wait
+//! are kept in the order in which they expire; [`Shard::next_timer`] is
+//! the first of them, which a host turns into an alarm.
+//!
+//! What does not exist yet: a message
 //! to another shard is encoded under the rules for leaving the shard and
 //! then dropped, because there are no channels; names are given from
 //! outside only ([`Shard::register`]). Signals come with the following
@@ -310,12 +320,27 @@ enum Phase {
     /// searched from message `next` on.
     Looking {
         reference: Option<Id>,
-        timeout: Timeout,
+        until: Until,
         next: usize,
     },
     /// In front of a receive, with nothing in the mailbox that it takes.
-    /// Not in a run queue.
-    Waiting { reference: Option<Id> },
+    /// Not in a run queue. `timer` is when its timeout expires, and is
+    /// then in the shard's timers.
+    Waiting {
+        reference: Option<Id>,
+        timer: Option<u64>,
+    },
+}
+
+/// How long an actor that finds nothing in its mailbox waits.
+#[derive(Debug, Clone, Copy)]
+enum Until {
+    /// Not at all.
+    Now,
+    /// Until the shard's time is this.
+    At(u64),
+    /// Until a message arrives.
+    Never,
 }
 
 /// What a search of the mailbox came to.
@@ -541,6 +566,11 @@ pub struct Shard {
     queues: [VecDeque<NonZeroU64>; 3],
     /// The registry of names (contract 05 §6): atom to actor.
     names: BTreeMap<u32, NonZeroU64>,
+    /// The time the shard was last told, in milliseconds.
+    now: u64,
+    /// The timeouts of the actors that wait, in the order in which they
+    /// expire: the time, and the actor. An actor has at most one.
+    timers: BTreeSet<(u64, NonZeroU64)>,
     serials: Serials,
     /// Actors the shard can still admit.
     free: usize,
@@ -569,6 +599,8 @@ impl Shard {
             actors: BTreeMap::new(),
             queues: [VecDeque::new(), VecDeque::new(), VecDeque::new()],
             names: BTreeMap::new(),
+            now: 0,
+            timers: BTreeSet::new(),
             serials,
             free: config.max_actors,
             high_run: 0,
@@ -756,14 +788,15 @@ impl Shard {
             // An actor in front of a receive first finds its message, at
             // its own cost, and runs only once it has one or has timed out.
             let mut runs = true;
+            // What arrived while it waited and was not taken was looked at.
+            let unpaid = core::mem::take(&mut actor.unpaid);
+            budget.charge(u64::try_from(unpaid / MESSAGES_PER_REDUCTION).unwrap_or(u64::MAX));
             if let Phase::Looking {
                 reference,
-                timeout,
+                until,
                 next,
             } = actor.phase
             {
-                let unpaid = core::mem::take(&mut actor.unpaid);
-                budget.charge(u64::try_from(unpaid / MESSAGES_PER_REDUCTION).unwrap_or(u64::MAX));
                 match actor.look(reference, next, &mut budget) {
                     Looked::Found(index) => {
                         let moved = index.min(actor.mailbox.len() - index - 1);
@@ -775,20 +808,33 @@ impl Shard {
                         }
                         actor.phase = Phase::Running;
                     }
-                    Looked::Nothing if timeout == Timeout::After(0) => {
-                        actor.process.time_out();
-                        actor.phase = Phase::Running;
-                    }
-                    // A timeout that is neither zero nor infinite waits
-                    // like an infinite one until the shard has timers.
-                    Looked::Nothing => {
-                        actor.phase = Phase::Waiting { reference };
-                        runs = false;
-                    }
+                    Looked::Nothing => match until {
+                        Until::At(time) if time > self.now => {
+                            self.timers.insert((time, serial));
+                            actor.phase = Phase::Waiting {
+                                reference,
+                                timer: Some(time),
+                            };
+                            runs = false;
+                        }
+                        Until::Never => {
+                            actor.phase = Phase::Waiting {
+                                reference,
+                                timer: None,
+                            };
+                            runs = false;
+                        }
+                        // No wait at all, or the search took until the
+                        // timeout had expired.
+                        Until::Now | Until::At(_) => {
+                            actor.process.time_out();
+                            actor.phase = Phase::Running;
+                        }
+                    },
                     Looked::Cut(next) => {
                         actor.phase = Phase::Looking {
                             reference,
-                            timeout,
+                            until,
                             next,
                         };
                         runs = false;
@@ -907,9 +953,15 @@ impl Shard {
         actor.turn += 1;
         actor.turn_reductions = 0;
         actor.sent = (0, 0);
+        // A timeout is measured from this commit (contract 05 §3.4).
+        let until = match timeout {
+            Timeout::After(0) => Until::Now,
+            Timeout::After(wait) => Until::At(self.now.saturating_add(u64::from(wait))),
+            Timeout::Infinity => Until::Never,
+        };
         actor.phase = Phase::Looking {
             reference,
-            timeout,
+            until,
             next: actor.first_candidate(reference, self.id, self.serials.next_reference()),
         };
         self.queues[actor.priority.queue()].push_back(serial);
@@ -971,9 +1023,20 @@ impl Shard {
         let Some(actor) = self.actors.remove(&serial) else {
             return;
         };
-        let Actor { process, name, .. } = actor;
+        let Actor {
+            process,
+            name,
+            phase,
+            ..
+        } = actor;
         if let Some(name) = name {
             self.names.remove(&name);
+        }
+        if let Phase::Waiting {
+            timer: Some(time), ..
+        } = phase
+        {
+            self.timers.remove(&(time, serial));
         }
         self.free += 1;
         self.records.push(Record::Exited {
@@ -1032,11 +1095,15 @@ impl Shard {
         actor.mailbox.push_back(Message { bytes, key, stamp });
         // Only what arrives is looked at while an actor waits (contract 05
         // §3.3).
-        if let Phase::Waiting { reference } = actor.phase {
+        if let Phase::Waiting { reference, timer } = actor.phase {
             if takes(reference, key) {
+                // The message came first: the timeout is cancelled.
+                if let Some(time) = timer {
+                    self.timers.remove(&(time, serial));
+                }
                 actor.phase = Phase::Looking {
                     reference,
-                    timeout: Timeout::Infinity,
+                    until: Until::Never,
                     next: actor.mailbox.len() - 1,
                 };
                 self.queues[actor.priority.queue()].push_back(serial);
@@ -1082,6 +1149,54 @@ impl Shard {
             .map_err(|_| SendError::SystemLimit)?;
         self.arrive(to.serial, bytes, key(message));
         Ok(())
+    }
+
+    /// Tells the shard the time, in milliseconds since a moment of the
+    /// host's choosing. The timeouts that have expired by then fire, in the
+    /// order of their times and, for one time, of their actors' Pids: each
+    /// actor becomes runnable at the target of its receive (contract 05
+    /// §3.3). Returns how many fired.
+    ///
+    /// The shard's time does not go back: an earlier time than the last
+    /// changes nothing. By that time a timeout is never early, and it is
+    /// as late as the call that tells the shard its time has come.
+    ///
+    /// A timeout is measured from the time the shard knows when the turn
+    /// before it commits. So tell the shard the time before every
+    /// [`Shard::run`] and every event given to it: one that runs on an old
+    /// time sets its timeouts early by as much.
+    ///
+    /// Only an actor that waits has a timeout to fire. One that still
+    /// looks through its mailbox takes a message that is there when it
+    /// gets to it, also when its time has passed, and times out when it
+    /// finds none.
+    pub fn advance(&mut self, now: u64) -> usize {
+        self.now = self.now.max(now);
+        let mut fired = 0;
+        while let Some(&(time, serial)) = self.timers.first()
+            && time <= self.now
+        {
+            self.timers.remove(&(time, serial));
+            if let Some(actor) = self.actors.get_mut(&serial) {
+                actor.process.time_out();
+                actor.phase = Phase::Running;
+                self.queues[actor.priority.queue()].push_back(serial);
+                fired += 1;
+            }
+        }
+        fired
+    }
+
+    /// The time the shard was last told.
+    #[must_use]
+    pub fn now(&self) -> u64 {
+        self.now
+    }
+
+    /// When the first timeout expires, if an actor waits with one.
+    #[must_use]
+    pub fn next_timer(&self) -> Option<u64> {
+        self.timers.first().map(|&(time, _)| time)
     }
 
     /// Gives the live actor `pid` of this shard the name `name`, from

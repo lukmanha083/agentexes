@@ -35,6 +35,7 @@ The specification left these open. Each is the simplest rule that gives one outc
 | C16 | `RECEIVE_REF` may skip every message that arrived **before the shard issued the reference**, whoever made it: such a message cannot contain it. Only for a reference this shard did not issue is the whole mailbox examined | §3.3 |
 | C17 | Finding and taking a message is **the beginning of the turn it starts**: it is charged to the receiver and counts for that turn's ceiling, like the rest of the turn | §3.3, §2.7 |
 | C18 | A final turn that commits is checked **while the actor still exists**: what it sent to itself must fit its own mailbox like any other message, although that mailbox is then discarded | §2.5 |
+| C19 | **The shard's clock is the time it was last told.** Time reaches a shard only as an incoming event, in order with messages, and never goes back. Timeouts that expire at one event fire in the order of their times, and for one time in the order of their actors' Pid serials | §3.4 |
 
 ---
 
@@ -248,6 +249,10 @@ Finding the message and taking it are the first things of the turn that the mess
 `timeout` is an Integer from 0 to 2³²−1, in milliseconds, or the atom `infinity`; anything else raises `badarg` at the instruction.
 
 A finite, non-zero timeout is measured from the commit that ended the turn, on the shard's clock. It is part of the actor's committed state, so a durable actor's timeout survives eviction. It is cancelled when the actor takes a message or exits. A timeout never fires early; how late it may fire depends on the platform (specification §9.6).
+
+The shard's clock is not read: it is the time the shard was last told by an incoming event, and it never goes back. So the timeout of an actor that waits (§3.3 step 3) expires when the shard processes an event that tells it a time at or after the timeout's. For such an actor "whichever the shard processes first" is the order of the two events: a message the actor takes that is delivered before that event cancels the timeout, even if the actor has not run yet; one delivered after it stays in the mailbox for the actor's next receive. An actor that has not finished looking through its mailbox (§3.3 step 1) does not wait yet and has no timeout to expire: it takes a message it can take that is there when its search reaches it, also one delivered after the time of its timeout, since a timeout may be late and until it fires a message comes first.
+
+A timeout is measured on that clock, so it is as exact as the clock is fresh: a host tells the shard the time before it gives it other events or lets it run. A shard that runs on an old time measures from the old time, and its timeouts are early by as much. Timeouts that expire at one event fire in the order of their times, and those of one time in the order of their actors' Pid serials. A timeout that has expired while its actor still searched its mailbox (§3.3 step 1) fires when the search ends without a message.
 
 ### 3.5 Mailbox limits
 

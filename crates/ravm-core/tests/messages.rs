@@ -450,6 +450,31 @@ none:
     RAISE exit
 end
 
+; `RECEIVE_REF` on Ref with a timeout.
+func wait_ref_for/2 export locals 2 stack 2
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    RECEIVE_REF @none
+    RAISE exit
+none:
+    ATOM timeout
+    RAISE exit
+end
+
+; Waits for Timeout twice, and ends with `twice` if nothing came.
+func wait_twice/1 export locals 1 stack 1
+    LOAD_LOCAL 0
+    RECEIVE @first
+    RAISE exit
+first:
+    LOAD_LOCAL 0
+    RECEIVE @second
+    RAISE exit
+second:
+    ATOM twice
+    RAISE exit
+end
+
 ; N turns that each find the mailbox empty.
 func idle/1 export locals 1 stack 2
 loop:
@@ -1259,4 +1284,252 @@ fn a_message_to_an_actor_that_has_ended_is_dropped() {
     settle(&mut shard);
     assert_eq!(shard.send(gone, &int(1)), Err(SendError::NoActor));
     assert_eq!(shard.mailbox(gone), None);
+}
+
+fn timed_out() -> End {
+    End::Exit(atom("timeout"))
+}
+
+/// The actors that ended, in the order in which they did.
+fn exits(records: &[Record]) -> Vec<Id> {
+    records
+        .iter()
+        .filter_map(|record| match record {
+            Record::Exited { pid, .. } => Some(*pid),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_timeout_fires_when_the_shard_is_told_its_time_has_come() {
+    let mut shard = shard();
+    assert_eq!((shard.now(), shard.next_timer()), (0, None));
+    let waiter = spawn(&mut shard, "wait", &[int(100)]);
+    assert!(exits(&settle(&mut shard)).is_empty());
+    assert_eq!(shard.next_timer(), Some(100));
+    // Never early, and not by running.
+    assert_eq!(shard.advance(99), 0);
+    assert!(!shard.is_runnable());
+    assert_eq!(shard.next_timer(), Some(100));
+    assert_eq!(shard.advance(100), 1);
+    assert_eq!(shard.next_timer(), None);
+    let records = settle(&mut shard);
+    assert_eq!(end_of(&shard, &records, waiter), timed_out());
+}
+
+#[test]
+fn a_timeout_is_measured_from_the_commit_before_the_wait() {
+    let mut shard = shard();
+    assert_eq!(shard.advance(1_000), 0);
+    let waiter = spawn(&mut shard, "wait_twice", &[int(50)]);
+    settle(&mut shard);
+    assert_eq!(shard.next_timer(), Some(1_050));
+    // Told late: the second wait begins at the time the shard knows.
+    assert_eq!(shard.advance(1_200), 1);
+    assert!(exits(&settle(&mut shard)).is_empty());
+    assert_eq!(shard.next_timer(), Some(1_250));
+    assert_eq!(shard.advance(1_250), 1);
+    let records = settle(&mut shard);
+    assert_eq!(end_of(&shard, &records, waiter), End::Exit(atom("twice")));
+}
+
+#[test]
+fn a_message_that_arrives_first_cancels_the_timeout() {
+    let mut shard = shard();
+    let waiter = spawn(&mut shard, "wait", &[int(100)]);
+    settle(&mut shard);
+    assert_eq!(shard.send(waiter, &int(7)), Ok(()));
+    assert_eq!(shard.next_timer(), None);
+    // The time comes before the actor has run: the message was first.
+    assert_eq!(shard.advance(500), 0);
+    let records = settle(&mut shard);
+    assert_eq!(end_of(&shard, &records, waiter), End::Exit(int(7)));
+}
+
+#[test]
+fn a_message_that_is_not_taken_does_not_cancel_the_timeout() {
+    let foreign = Term::Reference(Id::new(9, 5).expect("serial"));
+    let mut shard = shard();
+    let waiter = spawn(&mut shard, "wait_ref_for", &[foreign.clone(), int(100)]);
+    settle(&mut shard);
+    assert_eq!(shard.send(waiter, &int(7)), Ok(()));
+    assert_eq!(shard.next_timer(), Some(100));
+    assert!(!shard.is_runnable());
+    // The one it waits for does.
+    let mut other = shard_with(Config::default());
+    let second = spawn(&mut other, "wait_ref_for", &[foreign.clone(), int(100)]);
+    settle(&mut other);
+    let wanted = tuple(vec![atom("it"), foreign]);
+    assert_eq!(other.send(second, &wanted), Ok(()));
+    assert_eq!(other.next_timer(), None);
+    let records = settle(&mut other);
+    assert_eq!(end_of(&other, &records, second), End::Exit(wanted));
+    assert_eq!(shard.advance(100), 1);
+    let records = settle(&mut shard);
+    assert_eq!(end_of(&shard, &records, waiter), timed_out());
+}
+
+#[test]
+fn timeouts_fire_in_the_order_of_their_times_and_then_of_their_actors() {
+    let mut shard = shard();
+    let waits = [30, 10, 20, 10];
+    let actors: Vec<Id> = waits
+        .iter()
+        .map(|wait| spawn(&mut shard, "wait", &[int(*wait)]))
+        .collect();
+    settle(&mut shard);
+    assert_eq!(shard.next_timer(), Some(10));
+    // All at once: in the order of their times, not of their spawns.
+    assert_eq!(shard.advance(1_000), 4);
+    let records = settle(&mut shard);
+    assert_eq!(
+        exits(&records),
+        [actors[1], actors[3], actors[2], actors[0]]
+    );
+    // Step by step, with a message between two of them.
+    let mut shard = self::shard();
+    let actors: Vec<Id> = waits
+        .iter()
+        .map(|wait| spawn(&mut shard, "wait", &[int(*wait)]))
+        .collect();
+    settle(&mut shard);
+    assert_eq!(shard.advance(10), 2);
+    assert_eq!(shard.next_timer(), Some(20));
+    assert_eq!(shard.send(actors[0], &int(1)), Ok(()));
+    assert_eq!(shard.advance(20), 1);
+    let records = settle(&mut shard);
+    assert_eq!(
+        exits(&records),
+        [actors[1], actors[3], actors[0], actors[2]]
+    );
+    assert_eq!(end_of(&shard, &records, actors[0]), End::Exit(int(1)));
+    assert_eq!(shard.next_timer(), None);
+}
+
+#[test]
+fn a_wait_without_an_end_or_without_a_wait_has_no_timer() {
+    let mut shard = shard();
+    spawn(&mut shard, "wait", &[atom("infinity")]);
+    let poll = spawn(&mut shard, "wait", &[int(0)]);
+    let records = settle(&mut shard);
+    assert_eq!(end_of(&shard, &records, poll), timed_out());
+    assert_eq!(shard.next_timer(), None);
+    assert_eq!(shard.advance(u64::MAX), 0);
+    assert_eq!(shard.actors(), 1);
+}
+
+#[test]
+fn the_longest_timeout_is_a_time_like_another() {
+    let mut shard = shard();
+    assert_eq!(shard.advance(5), 0);
+    let waiter = spawn(&mut shard, "wait", &[int(i64::from(u32::MAX))]);
+    settle(&mut shard);
+    let time = 5 + u64::from(u32::MAX);
+    assert_eq!(shard.next_timer(), Some(time));
+    assert_eq!(shard.advance(time - 1), 0);
+    assert_eq!(shard.advance(time), 1);
+    let records = settle(&mut shard);
+    assert_eq!(end_of(&shard, &records, waiter), timed_out());
+}
+
+#[test]
+fn the_time_of_a_shard_does_not_go_back() {
+    let mut shard = shard();
+    assert_eq!(shard.advance(100), 0);
+    assert_eq!(shard.advance(40), 0);
+    assert_eq!(shard.now(), 100);
+    spawn(&mut shard, "wait", &[int(10)]);
+    settle(&mut shard);
+    assert_eq!(shard.next_timer(), Some(110));
+}
+
+#[test]
+fn a_timeout_that_expires_during_the_search_fires_when_the_search_ends() {
+    // The search of 2,000 messages takes many shard slices; the time is
+    // told in the middle of it.
+    let foreign = Term::Reference(Id::new(9, 5).expect("serial"));
+    let mut shard = shard_with(Config {
+        actor_slice: 4,
+        shard_slice: 4,
+        ..Config::default()
+    });
+    let waiter = spawn(&mut shard, "wait_ref_for", &[foreign, int(10)]);
+    for n in 0..2_000 {
+        assert_eq!(shard.send(waiter, &int(n)), Ok(()));
+    }
+    for _ in 0..5 {
+        assert_eq!(shard.run(), Progress::More);
+    }
+    assert_eq!(shard.next_timer(), None);
+    assert_eq!(shard.advance(10), 0);
+    let records = settle(&mut shard);
+    assert_eq!(end_of(&shard, &records, waiter), timed_out());
+    assert_eq!(shard.next_timer(), None);
+}
+
+#[test]
+fn the_same_events_at_the_same_times_give_the_same_run() {
+    // What happened, slice by slice, as text.
+    fn run(slice: u64) -> Vec<String> {
+        let mut shard = shard_with(Config {
+            actor_slice: slice,
+            ..Config::default()
+        });
+        shard.trace_slices(true);
+        let mut log = Vec::new();
+        let note = |shard: &mut Shard, log: &mut Vec<String>| {
+            for record in settle(shard) {
+                log.push(match &record {
+                    Record::Slice { pid, reductions } => format!("{pid:?} ran {reductions}"),
+                    Record::Exited { pid, exit, remains } => {
+                        format!("{pid:?} ended {:?}", end(shard, *exit, remains))
+                    }
+                    other => format!("{other:?}"),
+                });
+            }
+            log.push(format!("timer {:?}", shard.next_timer()));
+        };
+        let collector = spawn(&mut shard, "collect", &[int(3)]);
+        let slow = spawn(&mut shard, "wait", &[int(70)]);
+        let twice = spawn(&mut shard, "wait_twice", &[int(40)]);
+        note(&mut shard, &mut log);
+        for (time, message) in [(10, 1), (40, 2), (55, 3), (80, 4), (200, 5)] {
+            log.push(format!("at {time}: {}", shard.advance(time)));
+            for to in [collector, slow, twice] {
+                log.push(format!("{:?}", shard.send(to, &int(message))));
+            }
+            note(&mut shard, &mut log);
+        }
+        log
+    }
+    let first = run(2_000);
+    assert_eq!(first, run(2_000));
+    assert!(first.iter().any(|line| line.contains("ended")));
+    // Another slice is another run, with the same ends.
+    let ends = |log: &[String]| -> Vec<String> {
+        log.iter()
+            .filter(|line| !line.contains("ran"))
+            .cloned()
+            .collect()
+    };
+    assert_eq!(ends(&first), ends(&run(3)));
+}
+
+#[test]
+fn an_actor_that_still_looks_takes_a_message_that_came_after_its_time() {
+    // Only an actor that waits has a timeout to fire: this one has not
+    // run since its receive, so it does not wait yet.
+    let mut shard = shard_with(Config {
+        actor_slice: 1,
+        shard_slice: 1,
+        ..Config::default()
+    });
+    let waiter = spawn(&mut shard, "wait", &[int(100)]);
+    assert_eq!(shard.run(), Progress::More);
+    assert_eq!(shard.next_timer(), None);
+    assert_eq!(shard.advance(100), 0);
+    assert_eq!(shard.send(waiter, &int(7)), Ok(()));
+    let records = settle(&mut shard);
+    assert_eq!(end_of(&shard, &records, waiter), End::Exit(int(7)));
 }

@@ -569,7 +569,7 @@ Measured in M2 (`calibration.md`): with these charges a reduction cost between 1
 | RTF, encoding a term | 2 for each term (a term with sub-terms pays 1 when it is met and 1 after its last sub-term), + 1 per 32 bytes of an atom's name or a binary; a list besides 1 and 1 per 16 cells, to count it first |
 | RTF, decoding a term | 2 for each term, + 1 per 32 bytes of an atom's name or a binary; 1 for each block of up to 64 words moved into a tuple, map, closure or binary, and for a tuple, map or closure 1 per 16 words besides; 1 for each list element; the comparisons of a map's keys; for an atom the table does not hold 24 when it is first read and 24 when it is added, and 1 per 16 places where such an atom stands in the term; when the table looks full for a new atom, 1 for each name others have added to the table since the decoder last looked, each name at most once, and the atom is then read again for another 2. In both directions each step that moves a block (the bytes of a binary, the count of a list, the places of new atoms) costs 1 besides, and a step is at most what is left of the slice, so the total grows a little with the number of cuts |
 | `SEND` | The encoding of the message as RTF (above). Not measured yet (M3) |
-| `RECEIVE`, `RECEIVE_REF` | 1 when the instruction is reached, which ends the turn, and 1 when it goes on. In between, charged to the turn that begins: 1 per 16 messages of the mailbox looked at, and 1 for each step of the search; 1 per 64 messages moved when one is taken from the middle; the decoding of the message taken as RTF (above). A message that arrives while the actor waits and is not the one it waits for is looked at once, 1 per 16 of them charged when the actor next runs. Not measured yet (M3) |
+| `RECEIVE`, `RECEIVE_REF` | Setting, cancelling and firing a timeout are not charged apart. 1 when the instruction is reached, which ends the turn, and 1 when it goes on. In between, charged to the turn that begins: 1 per 16 messages of the mailbox looked at, and 1 for each step of the search; 1 per 64 messages moved when one is taken from the middle; the decoding of the message taken as RTF (above). A message that arrives while the actor waits and is not the one it waits for is looked at once, 1 per 16 of them charged when the actor next runs. Not measured yet (M3) |
 
 The charges are constants of the implementation, not of the module format: a module does not depend on them. Changing one changes where an actor's slices end, and so the order in which actors run, and it can move a turn that was close to `max_turn_reductions` across that limit (contract 05). A shard therefore keeps one set of charges for as long as its recorded history has to replay identically.
 
@@ -587,7 +587,9 @@ A Durable Object runs only when an event arrives. The shard needs something to k
 
 ### 9.6 Timers
 
-Receive timeouts (the only timers in v1; there is no separate timer effect) are entries in an in-memory wheel, mirrored in the `timers` table for durable actors. The single alarm always points at the earliest durable entry. Timer resolution is whatever alarms deliver — **Verify**; expect milliseconds, not microseconds. Volatile timers die with the shard.
+Receive timeouts (the only timers in v1; there is no separate timer effect) are entries in memory, kept in the order in which they expire, and mirrored in the `timers` table for durable actors. As implemented in M3 they are an ordered set of (time, actor): setting and cancelling one is logarithmic in their number, and the earliest is read directly, which is what the alarm needs. A timer wheel makes setting and cancelling constant and finding the earliest harder; whether it is worth that is decided by the measurements of M3 and M6.
+
+The shard has no clock. Its time is the time it was last told, in milliseconds, by an input event (§9.7); that time never goes back. A timeout is set when an actor that found nothing to take begins to wait, for the time of the commit before plus its length, and is removed when a message the actor takes arrives or the actor exits. When the shard is told a time, the timeouts up to that time fire, in the order of their times and, for one time, of their actors' PIDs; each actor becomes runnable at the target of its receive. A timeout that has expired while its actor still searched its mailbox fires when the search ends with nothing. The host tells the shard the time before it gives it other events or lets it run, since a timeout is measured from the time the shard knows. The shard reports the earliest time, which the host turns into an alarm (M6). The single alarm always points at the earliest durable entry. Timer resolution is whatever alarms deliver — **Verify**; expect milliseconds, not microseconds. Volatile timers die with the shard.
 
 ### 9.7 Determinism
 
@@ -596,7 +598,7 @@ Within one shard, execution is a function of: the stored state, the ordered sequ
 - The same event log produces the same commits natively and in Wasm. This is the main test oracle (§15, M3).
 - A production incident can be reproduced by replaying a recorded event log locally.
 
-Time and randomness are host calls whose results are part of that input.
+Time and randomness are host calls whose results are part of that input. The time by which timeouts expire (§9.6) is an incoming event like a message: the shard is told it, in order with the other events.
 
 ---
 
