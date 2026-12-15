@@ -496,6 +496,9 @@ enum Task {
         next: usize,
         end: usize,
     },
+    /// Look at the names others have added to the table since `seen`, for
+    /// those of this document's new names that are among them.
+    Scan,
     /// The document is accepted: add its new atoms to the table. `real`
     /// holds the indices of those added so far.
     Atoms { real: Vec<u32>, term: Word },
@@ -704,6 +707,26 @@ impl Decode {
                     }
                 }
                 Some(Task::Add(word)) => self.add(word, arena)?,
+                Some(Task::Scan) => {
+                    // Each name of the table is looked at once in a
+                    // decoder's life.
+                    let afforded = usize::try_from(budget.left()).unwrap_or(usize::MAX);
+                    let end = atoms.len().min(self.seen.saturating_add(afforded.max(1)));
+                    budget.charge(u64::try_from(end.saturating_sub(self.seen)).unwrap_or(u64::MAX));
+                    for index in self.seen..end {
+                        let ours = u32::try_from(index)
+                            .ok()
+                            .and_then(|index| atoms.name(index))
+                            .is_some_and(|added| self.pending_index.contains_key(added));
+                        if ours {
+                            self.registered += 1;
+                        }
+                    }
+                    self.seen = end;
+                    if end < atoms.len() {
+                        self.task = Some(Task::Scan);
+                    }
+                }
                 Some(Task::Fill {
                     mut object,
                     map,
@@ -882,8 +905,12 @@ impl Decode {
                 }
                 let bytes = reader.bytes(usize::from(length))?;
                 let name = core::str::from_utf8(bytes).map_err(|_| DecodeError::BadAtom)?;
+                let Some(index) = self.atom(name, atoms, budget)? else {
+                    // Nothing was read: the term is read again.
+                    return Ok(());
+                };
                 charge(budget, bytes.len(), BYTES_PER_REDUCTION);
-                Some(Word::atom(self.atom(name, atoms, budget)?))
+                Some(Word::atom(index))
             }
             TermType::Reference | TermType::Pid | TermType::Capability => {
                 let shard = reader.uleb32()?;
@@ -972,42 +999,33 @@ impl Decode {
     }
 
     /// The index of the atom `name`: the table's, or one of its own for an
-    /// atom the table does not hold.
+    /// atom the table does not hold. `None` when [`Task::Scan`] has to run
+    /// before that can be said.
     fn atom(
         &mut self,
         name: &str,
         atoms: &AtomTable,
         budget: &mut Budget,
-    ) -> Result<u32, DecodeFailure> {
+    ) -> Result<Option<u32>, DecodeFailure> {
         if let Some(index) = atoms.lookup(name) {
-            return Ok(index);
+            return Ok(Some(index));
         }
         // Outside input can never introduce an atom.
         if self.context == Context::External {
             return Err(DecodeError::UnknownAtom.into());
         }
         if let Some(index) = self.pending_index.get(name) {
-            return Ok(*index);
+            return Ok(Some(*index));
         }
         if self.unregistered() >= atoms.free_slots() {
             // Others may have added some of this document's names while it
-            // was cut: those need no place any more. Each name of the table
-            // is looked at once in a decoder's life.
-            let added = self.seen..atoms.len();
-            budget.charge(u64::try_from(added.len()).unwrap_or(u64::MAX));
-            for index in added {
-                let ours = u32::try_from(index)
-                    .ok()
-                    .and_then(|index| atoms.name(index))
-                    .is_some_and(|added| self.pending_index.contains_key(added));
-                if ours {
-                    self.registered += 1;
-                }
+            // was cut: those need no place any more. The names added since
+            // are looked at first, and the atom is read again after that.
+            if self.seen < atoms.len() {
+                self.task = Some(Task::Scan);
+                return Ok(None);
             }
-            self.seen = atoms.len();
-            if self.unregistered() >= atoms.free_slots() {
-                return Err(DecodeError::AtomLimit.into());
-            }
+            return Err(DecodeError::AtomLimit.into());
         }
         let index = u32::try_from(self.pending.len())
             .ok()
@@ -1017,7 +1035,7 @@ impl Decode {
         reserve(&mut self.pending, 1)?;
         self.pending.push(name.into());
         self.pending_index.insert(name.into(), index);
-        Ok(index)
+        Ok(Some(index))
     }
 
     /// How many of the document's new names the table is not known to hold.

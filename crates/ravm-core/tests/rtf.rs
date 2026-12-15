@@ -449,6 +449,41 @@ fn a_name_that_others_added_needs_no_place_of_its_own() {
 }
 
 #[test]
+fn looking_at_what_others_added_can_be_cut() {
+    // Room for 1,002; the document needs `a` and `b`. While it is cut after
+    // reading `a`, another actor adds 1,001 names, none of them `b`.
+    let document = [0x01, 0x08, 0x02, 0x03, 0x01, b'a', 0x03, 0x01, b'b'];
+    let mut arena = Arena::new(SHARD, ROOM);
+    let mut atoms = AtomTable::new(PRE_REGISTERED.len() + 1_002);
+    let mut state = Decode::document(Context::Storage, LIMIT);
+    let mut budget = Budget::new(3);
+    let step = state.run(&document, &mut arena, &mut atoms, &mut budget);
+    assert!(matches!(step, Ok(Step::Paused)));
+    for n in 0..1_001 {
+        atoms.intern(&format!("other{n}")).expect("room");
+    }
+    let mut calls = 0;
+    let result = loop {
+        let mut budget = Budget::new(10);
+        let step = state.run(&document, &mut arena, &mut atoms, &mut budget);
+        assert!(budget.overdrawn() <= 30, "{}", budget.overdrawn());
+        calls += 1;
+        match step {
+            Ok(Step::Paused) => {}
+            other => break other,
+        }
+    };
+    // `a` is still not in the table, so there is no place for `b`.
+    assert_eq!(
+        result.err(),
+        Some(DecodeFailure::Rejected(DecodeError::AtomLimit))
+    );
+    assert!(calls >= 100, "{calls}");
+    assert_eq!(atoms.lookup("a"), None);
+    assert_eq!(arena.used(), 0);
+}
+
+#[test]
 fn the_charge_follows_the_bytes() {
     // A binary of 64,000 bytes: 1 reduction per 32 bytes, each way.
     let bytes = vec![7u8; 64_000];
