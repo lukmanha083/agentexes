@@ -37,7 +37,7 @@ use crate::code::{Function, LoadedModule, Op, Operands, Release};
 use crate::gc::Collection;
 use crate::ops::{Compare, Copy};
 use crate::rtf::{Decode, DecodeFailure, Encode, EncodeError};
-use crate::shard::{Effect, Priority, Reason, Turn};
+use crate::shard::{Bond, Effect, Priority, Reason, Turn};
 use crate::walk::{
     Bytes, CELLS_PER_REDUCTION, FromList, Length, MakeMap, MapEdit, MapToList, Search, WalkError,
 };
@@ -1321,18 +1321,18 @@ impl Process {
             | O::Monitor
             | O::Demonitor
             | O::SetTrapExit
-            | O::ExitSignal => match turn {
+            | O::ExitSignal
+            | O::SpawnLink
+            | O::SpawnMonitor
+            | O::Register
+            | O::Unregister
+            | O::Whereis => match turn {
                 Some(turn) => self.exec_actor(release, atoms, budget, op, turn),
                 None => Err(Stop::Unsupported(opcode)),
             },
 
-            // The other actor instructions: later in M3.
-            O::SpawnLink
-            | O::SpawnMonitor
-            | O::Register
-            | O::Unregister
-            | O::Whereis
-            | O::HostCall => Err(Stop::Unsupported(opcode)),
+            // Host calls: M8.
+            O::HostCall => Err(Stop::Unsupported(opcode)),
         }
     }
 
@@ -1361,7 +1361,60 @@ impl Process {
                 let reference = self.arena.reference(id).map_err(built)?;
                 self.push(reference)
             }
-            Opcode::Spawn => self.spawn(release, atoms, budget, turn),
+            Opcode::Spawn | Opcode::SpawnLink | Opcode::SpawnMonitor => {
+                self.spawn(release, atoms, budget, turn, opcode)
+            }
+            Opcode::Register => {
+                let (name, pid) = self.two()?;
+                let (View::Atom(name), View::Pid(id)) =
+                    (self.arena.view(name), self.arena.view(pid))
+                else {
+                    return Err(error(known::BADARG));
+                };
+                // Actors of other shards are named there.
+                if name == known::UNDEFINED || id.shard != self.arena.shard() {
+                    return Err(error(known::BADARG));
+                }
+                turn.effects
+                    .try_reserve(1)
+                    .map_err(|_| error(known::SYSTEM_LIMIT))?;
+                if !turn.register(name, id.serial) {
+                    return Err(error(known::BADARG));
+                }
+                turn.effects.push(Effect::Register {
+                    name,
+                    serial: id.serial,
+                });
+                self.pop()?;
+                self.pop()?;
+                Ok(Next::Advance)
+            }
+            Opcode::Unregister => {
+                let View::Atom(name) = self.arena.view(self.one()?) else {
+                    return Err(error(known::BADARG));
+                };
+                turn.effects
+                    .try_reserve(1)
+                    .map_err(|_| error(known::SYSTEM_LIMIT))?;
+                if !turn.unregister(name) {
+                    return Err(error(known::BADARG));
+                }
+                turn.effects.push(Effect::Unregister(name));
+                self.pop()?;
+                Ok(Next::Advance)
+            }
+            Opcode::Whereis => {
+                let View::Atom(name) = self.arena.view(self.one()?) else {
+                    return Err(error(known::BADARG));
+                };
+                let word = match turn.whereis(name) {
+                    Some(serial) => {
+                        Word::local_pid(serial.get()).ok_or(error(known::SYSTEM_LIMIT))?
+                    }
+                    None => Word::atom(known::UNDEFINED),
+                };
+                self.replace(1, word)
+            }
             Opcode::Send | Opcode::ExitSignal => {
                 self.send(atoms, budget, turn, opcode == Opcode::ExitSignal)
             }
@@ -1450,11 +1503,8 @@ impl Process {
                 let to = match self.arena.view(destination) {
                     View::Pid(id) => id,
                     // A name is resolved here and now (contract 05 §3.6).
-                    View::Atom(name) if !signal => match turn.names.get(&name) {
-                        Some(serial) => Id {
-                            shard,
-                            serial: *serial,
-                        },
+                    View::Atom(name) if !signal => match turn.whereis(name) {
+                        Some(serial) => Id { shard, serial },
                         None => return Err(error(known::BADARG)),
                     },
                     _ => return Err(error(known::BADARG)),
@@ -1593,16 +1643,24 @@ impl Process {
         }
     }
 
-    /// `SPAWN` (contract 05 §5.2). The child is made here, with its
-    /// arguments copied into its own memory and its first frame entered; it
-    /// joins the shard when the turn commits.
+    /// `SPAWN`, `SPAWN_LINK` and `SPAWN_MONITOR` (contract 05 §5.2). The
+    /// child is made here, with its arguments copied into its own memory
+    /// and its first frame entered; it joins the shard when the turn
+    /// commits, linked or monitored from that moment if `opcode` says so.
     fn spawn(
         &mut self,
         release: &Release,
         atoms: &AtomTable,
         budget: &mut Budget,
         turn: &mut Turn<'_>,
+        opcode: Opcode,
     ) -> Result<Next, Stop> {
+        // A monitor on the child is one of those the actor may hold
+        // (contract 05 §4.5). Checked again at the end: an instruction that
+        // was cut finds what the others left.
+        let monitors = opcode == Opcode::SpawnMonitor;
+        let full =
+            |turn: &Turn<'_>| *turn.free == 0 || monitors && *turn.monitored >= turn.max_monitored;
         let badarg = || error(known::BADARG);
         let [module, function, arguments, options] = *self.top(4)? else {
             return Err(UNDERFLOW);
@@ -1662,7 +1720,7 @@ impl Process {
                     .module(index)
                     .and_then(|module| module.exported(function, arity))
                     .ok_or(error(known::UNDEF))?;
-                if *turn.free == 0 {
+                if full(turn) {
                     return Err(error(known::SYSTEM_LIMIT));
                 }
                 let mut copied = Vec::new();
@@ -1730,24 +1788,41 @@ impl Process {
         budget.charge(u64::try_from(words / WORDS_PER_REDUCTION).unwrap_or(u64::MAX));
         // Checked again: the copy may have been cut, and other actors
         // spawned in between.
-        if *turn.free == 0 {
+        if full(turn) {
             return Err(error(known::SYSTEM_LIMIT));
         }
         turn.effects
             .try_reserve(1)
             .map_err(|_| error(known::SYSTEM_LIMIT))?;
-        // Nothing fails after the serial is taken, so none is wasted here.
         let serial = turn.serials.pid().ok_or(error(known::SYSTEM_LIMIT))?;
         let pid = Word::local_pid(serial.get()).ok_or(error(known::SYSTEM_LIMIT))?;
+        // As for `MONITOR`, serials are wasted if there is no room for
+        // the reference and the pair.
+        let (bond, result) = match opcode {
+            Opcode::SpawnLink => (Bond::Link, pid),
+            Opcode::SpawnMonitor => {
+                let reference = Id {
+                    shard: self.arena.shard(),
+                    serial: turn.serials.reference().ok_or(error(known::SYSTEM_LIMIT))?,
+                };
+                let word = self.arena.reference(reference).map_err(built)?;
+                let pair = self.arena.tuple(&[pid, word]).map_err(built)?;
+                *turn.monitored += 1;
+                (Bond::Monitor(reference), pair)
+            }
+            _ => (Bond::None, pid),
+        };
         *turn.free -= 1;
+        turn.bear(serial);
         turn.effects.push(Effect::Spawn {
             serial,
             pid,
             child: Box::new(child),
             priority,
             durable,
+            bond,
         });
-        self.replace(4, pid)
+        self.replace(4, result)
     }
 
     /// The order of two terms that are not both small integers, by a walk

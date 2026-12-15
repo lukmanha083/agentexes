@@ -71,8 +71,20 @@
 //! What does not exist yet: a message or a signal to another shard is
 //! encoded under the rules for leaving the shard and then dropped, and a
 //! link or a monitor with an actor of another shard is kept and tells
-//! nothing, because there are no channels; names are given from outside
-//! only ([`Shard::register`]).
+//! nothing, because there are no channels.
+//!
+//! # Children and names
+//!
+//! `SPAWN_LINK` and `SPAWN_MONITOR` make the link or the monitor in the
+//! step that makes the child (§5.3): a child never exists without it.
+//!
+//! The registry of names (§6) is two maps, name to actor and actor to
+//! name. A running actor sees them with what its own turn has changed
+//! (`Changes`): a name it has given or taken away, a child it has
+//! spawned. `REGISTER` is checked against that view at the instruction
+//! and again when the turn commits, against the registry as it is then;
+//! a name that can no longer be given aborts the turn, and its actor
+//! exits with `name_conflict`.
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -242,7 +254,13 @@ pub(crate) enum Effect {
         child: Box<Process>,
         priority: Priority,
         durable: bool,
+        /// What joins the child to its spawner from the start.
+        bond: Bond,
     },
+    /// Give an actor a name.
+    Register { name: u32, serial: NonZeroU64 },
+    /// Take a name away.
+    Unregister(u32),
     /// Deliver a message.
     Send {
         to: Id,
@@ -263,6 +281,32 @@ pub(crate) enum Effect {
     Signal { to: Id, reason: Reason },
     /// Trap exits from this commit on, or stop.
     TrapExit(bool),
+}
+
+/// What joins a child to its spawner from the moment it exists (contract
+/// 05 §5.3).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Bond {
+    /// Nothing: `SPAWN`.
+    None,
+    /// A link: `SPAWN_LINK`.
+    Link,
+    /// The spawner's monitor under this reference: `SPAWN_MONITOR`.
+    Monitor(Id),
+}
+
+/// What a turn in progress has done to the registry of names and to the
+/// set of actors, as its own actor sees it before the commit (contract 05
+/// §6).
+#[derive(Debug, Default)]
+pub(crate) struct Changes {
+    /// Names the turn has given (`Some`) or taken away (`None`).
+    names: BTreeMap<u32, Option<NonZeroU64>>,
+    /// The actors the turn has given a name that it has not taken away
+    /// again, with that name.
+    given: BTreeMap<NonZeroU64, u32>,
+    /// The actors the turn has spawned.
+    born: BTreeSet<NonZeroU64>,
 }
 
 /// An exit reason as it travels to links and monitors (contract 05 §4.1):
@@ -377,6 +421,12 @@ pub(crate) struct Turn<'a> {
     pub(crate) child_words: usize,
     /// The registry of names, as the actor sees it (contract 05 §6).
     pub(crate) names: &'a BTreeMap<u32, NonZeroU64>,
+    /// The same, by actor.
+    pub(crate) named: &'a BTreeMap<NonZeroU64, u32>,
+    /// The actors of the shard.
+    pub(crate) live: &'a BTreeSet<NonZeroU64>,
+    /// What the turn has changed of these, for its own actor's view.
+    pub(crate) changes: &'a mut Changes,
     pub(crate) max_message_bytes: usize,
     /// How many messages the turn has sent and what they encode to
     /// together, and the most it may.
@@ -386,6 +436,74 @@ pub(crate) struct Turn<'a> {
     /// the actor may hold, less those it held when the slice began.
     pub(crate) monitored: &'a mut usize,
     pub(crate) max_monitored: usize,
+}
+
+impl Changes {
+    /// The actor that holds `name`, with these changes made to `names`.
+    fn holder(&self, names: &BTreeMap<u32, NonZeroU64>, name: u32) -> Option<NonZeroU64> {
+        match self.names.get(&name) {
+            Some(changed) => *changed,
+            None => names.get(&name).copied(),
+        }
+    }
+
+    /// Whether `serial` has a name, with these changes made to the
+    /// registry. The name it has there counts unless the turn has taken
+    /// that name away: what others did to the registry since is seen.
+    fn is_named(&self, named: &BTreeMap<NonZeroU64, u32>, serial: NonZeroU64) -> bool {
+        self.given.contains_key(&serial)
+            || named
+                .get(&serial)
+                .is_some_and(|name| !self.names.contains_key(name))
+    }
+
+    /// Gives `name` to `serial`.
+    fn give(&mut self, name: u32, serial: NonZeroU64) {
+        self.names.insert(name, Some(serial));
+        self.given.insert(serial, name);
+    }
+
+    /// Takes `name` away from `holder`.
+    fn take(&mut self, name: u32, holder: NonZeroU64) {
+        self.names.insert(name, None);
+        if self.given.get(&holder) == Some(&name) {
+            self.given.remove(&holder);
+        }
+    }
+}
+
+impl Turn<'_> {
+    /// The actor that holds `name`, as the running actor sees it.
+    pub(crate) fn whereis(&self, name: u32) -> Option<NonZeroU64> {
+        self.changes.holder(self.names, name)
+    }
+
+    /// Notes that the turn has spawned `serial`.
+    pub(crate) fn bear(&mut self, serial: NonZeroU64) {
+        self.changes.born.insert(serial);
+    }
+
+    /// `REGISTER` at the instruction (contract 05 §6): whether `name` can
+    /// be given to `serial` in the running actor's view. If so it is
+    /// given there.
+    pub(crate) fn register(&mut self, name: u32, serial: NonZeroU64) -> bool {
+        let live = self.live.contains(&serial) || self.changes.born.contains(&serial);
+        if !live || self.whereis(name).is_some() || self.changes.is_named(self.named, serial) {
+            return false;
+        }
+        self.changes.give(name, serial);
+        true
+    }
+
+    /// `UNREGISTER` at the instruction: whether `name` is registered in
+    /// the running actor's view. If so it is taken away there.
+    pub(crate) fn unregister(&mut self, name: u32) -> bool {
+        let Some(holder) = self.whereis(name) else {
+            return false;
+        };
+        self.changes.take(name, holder);
+        true
+    }
 }
 
 /// A message in a mailbox.
@@ -524,8 +642,8 @@ struct Actor {
     mailbox_bytes: usize,
     /// The size of the message the current turn took.
     taken: Option<usize>,
-    /// The name it is registered under.
-    name: Option<u32>,
+    /// What the turn in progress has changed of names and actors.
+    changes: Changes,
     /// Messages that arrived while the actor waited and were looked at and
     /// left: the actor pays for them when it next runs.
     unpaid: usize,
@@ -621,6 +739,9 @@ pub enum Exit {
     /// turn was to commit (contract 05 §3.5). The exit reason is
     /// `mailbox_full`.
     MailboxFull,
+    /// A name the turn gave could not be given when the turn was to
+    /// commit (contract 05 §6). The exit reason is `name_conflict`.
+    NameConflict,
     /// An exit signal ended it (contract 05 §4.2, §4.3). The exit reason
     /// is the signal's, or `killed`.
     Signal(Reason),
@@ -734,6 +855,11 @@ pub struct Shard {
     queues: [VecDeque<NonZeroU64>; 3],
     /// The registry of names (contract 05 §6): atom to actor.
     names: BTreeMap<u32, NonZeroU64>,
+    /// The same, by actor.
+    named: BTreeMap<NonZeroU64, u32>,
+    /// The serials of the actors: what a running actor may know of the
+    /// others.
+    live: BTreeSet<NonZeroU64>,
     /// The time the shard was last told, in milliseconds.
     now: u64,
     /// The timeouts of the actors that wait, in the order in which they
@@ -773,6 +899,8 @@ impl Shard {
             actors: BTreeMap::new(),
             queues: [VecDeque::new(), VecDeque::new(), VecDeque::new()],
             names: BTreeMap::new(),
+            named: BTreeMap::new(),
+            live: BTreeSet::new(),
             now: 0,
             timers: BTreeSet::new(),
             signals: VecDeque::new(),
@@ -908,7 +1036,7 @@ impl Shard {
                 mailbox: VecDeque::new(),
                 mailbox_bytes: 0,
                 taken: None,
-                name: None,
+                changes: Changes::default(),
                 unpaid: 0,
                 sent: (0, 0),
                 links: BTreeSet::new(),
@@ -918,6 +1046,7 @@ impl Shard {
                 monitored: 0,
             },
         );
+        self.live.insert(serial);
         self.queues[priority.queue()].push_back(serial);
         self.records.push(Record::Spawned {
             pid: self.pid(serial),
@@ -1035,6 +1164,9 @@ impl Shard {
                 free: &mut self.free,
                 child_words: self.config.actor_words,
                 names: &self.names,
+                named: &self.named,
+                live: &self.live,
+                changes: &mut actor.changes,
                 max_message_bytes: self.config.max_message_bytes,
                 sent: &mut actor.sent,
                 max_sent: (
@@ -1133,9 +1265,9 @@ impl Shard {
             actor.mailbox_bytes = actor.mailbox_bytes.saturating_sub(taken);
         }
         let effects = core::mem::take(&mut actor.effects);
-        if !self.fits(serial, &effects) {
+        if let Some(refused) = self.refused(serial, &effects) {
             self.abort(effects);
-            self.end(serial, Exit::MailboxFull);
+            self.end(serial, refused);
             return;
         }
         self.commit(serial, effects);
@@ -1146,6 +1278,7 @@ impl Shard {
         actor.turn_reductions = 0;
         actor.sent = (0, 0);
         actor.monitored = 0;
+        actor.changes = Changes::default();
         // A timeout is measured from this commit (contract 05 §3.4).
         let until = match timeout {
             Timeout::After(0) => Until::Now,
@@ -1160,27 +1293,33 @@ impl Shard {
         self.queues[actor.priority.queue()].push_back(serial);
     }
 
-    /// Whether every message of `effects` fits its receiver's mailbox, as
-    /// the mailbox will be when that effect is applied (contract 05 §2.4):
-    /// with the earlier messages of the same turn in it. A message to an
-    /// actor that is not alive is dropped and fits.
+    /// What keeps `effects` from being applied, if anything (contract 05
+    /// §2.4): the first of them that fails in the state the earlier ones
+    /// leave.
+    ///
+    /// A message must fit its receiver's mailbox with the earlier messages
+    /// of the same turn in it. A message to an actor that is not alive is
+    /// dropped and fits.
+    ///
+    /// A name must be free and its actor alive and without a name (§6),
+    /// whatever was so when the instruction ran.
     ///
     /// A monitor on nobody puts its `'DOWN'` into the mailbox of `serial`,
     /// the actor whose turn it is, where it counts for the messages that
     /// the turn sends to itself after it (§3.5). What the turn's exit
     /// signals will do is not foreseen (§2.4).
-    fn fits(&self, serial: NonZeroU64, effects: &[Effect]) -> bool {
+    fn refused(&self, serial: NonZeroU64, effects: &[Effect]) -> Option<Exit> {
         let mut added: BTreeMap<NonZeroU64, (usize, usize)> = BTreeMap::new();
-        let mut born = BTreeSet::new();
+        let mut changes = Changes::default();
         for effect in effects {
             match effect {
                 Effect::Spawn { serial: child, .. } => {
-                    born.insert(*child);
+                    changes.born.insert(*child);
                 }
                 Effect::Send { to, bytes, .. } if to.shard == self.id => {
                     let (messages, held) = match self.actors.get(&to.serial) {
                         Some(actor) => (actor.messages(), actor.mailbox_bytes),
-                        None if born.contains(&to.serial) => (0, 0),
+                        None if changes.born.contains(&to.serial) => (0, 0),
                         None => continue,
                     };
                     let (more, larger) = added.entry(to.serial).or_default();
@@ -1189,13 +1328,13 @@ impl Shard {
                     if messages.saturating_add(*more) > self.config.max_mailbox_messages
                         || held.saturating_add(*larger) > self.config.max_mailbox_bytes
                     {
-                        return false;
+                        return Some(Exit::MailboxFull);
                     }
                 }
                 Effect::Monitor { reference, target }
                     if target.shard == self.id
                         && !self.actors.contains_key(&target.serial)
-                        && !born.contains(&target.serial) =>
+                        && !changes.born.contains(&target.serial) =>
                 {
                     let identities = [Term::Reference(*reference), Term::Pid(*target)];
                     let reason = Reason::atom("noproc");
@@ -1205,11 +1344,29 @@ impl Shard {
                         .saturating_add(size(&notice("DOWN", &identities)))
                         .saturating_add(reason.0.len());
                 }
+                Effect::Register {
+                    name,
+                    serial: target,
+                } => {
+                    let live = self.actors.contains_key(target) || changes.born.contains(target);
+                    if !live
+                        || changes.holder(&self.names, *name).is_some()
+                        || changes.is_named(&self.named, *target)
+                    {
+                        return Some(Exit::NameConflict);
+                    }
+                    changes.give(*name, *target);
+                }
+                Effect::Unregister(name) => {
+                    if let Some(holder) = changes.holder(&self.names, *name) {
+                        changes.take(*name, holder);
+                    }
+                }
                 // Other shards are reached over channels: M7.
                 _ => {}
             }
         }
-        true
+        None
     }
 
     /// Ends the actor `serial` and handles the signals that follow from it.
@@ -1241,11 +1398,12 @@ impl Shard {
         // From here on a signal finds nobody (§4.8).
         actor.phase = Phase::Ending;
         let effects = core::mem::take(&mut actor.effects);
-        let exit = if exit.committed() && !self.fits(serial, &effects) {
-            Exit::MailboxFull
+        let refused = if exit.committed() {
+            self.refused(serial, &effects)
         } else {
-            exit
+            None
         };
+        let exit = refused.unwrap_or(exit);
         // The record of the exit stands before those of what its last
         // turn did.
         let at = self.records.len();
@@ -1259,13 +1417,13 @@ impl Shard {
         };
         let Actor {
             process,
-            name,
             links,
             monitors,
             watchers,
             ..
         } = actor;
-        if let Some(name) = name {
+        self.live.remove(&serial);
+        if let Some(name) = self.named.remove(&serial) {
             self.names.remove(&name);
         }
         self.free += 1;
@@ -1330,6 +1488,7 @@ impl Shard {
             Exit::HeapLimit => return Reason::atom("heap_limit"),
             Exit::TurnLimit => return Reason::atom("turn_limit"),
             Exit::MailboxFull => return Reason::atom("mailbox_full"),
+            Exit::NameConflict => return Reason::atom("name_conflict"),
             Exit::Signal(reason) => return reason.clone(),
             // A defect of the runtime, which no contract names.
             Exit::Unsupported(_) | Exit::Fault(_) => return Reason::atom("system_limit"),
@@ -1424,7 +1583,31 @@ impl Shard {
                     child: process,
                     priority,
                     durable,
-                } => self.admit(child, pid, *process, priority, durable, Some(serial)),
+                    bond,
+                } => {
+                    self.admit(child, pid, *process, priority, durable, Some(serial));
+                    self.bind(serial, child, bond);
+                }
+                // What `refused` could not foresee is an exit signal of
+                // this turn that ended the actor: its name would be gone
+                // with it.
+                Effect::Register {
+                    name,
+                    serial: target,
+                } => {
+                    if self.actors.contains_key(&target)
+                        && !self.names.contains_key(&name)
+                        && !self.named.contains_key(&target)
+                    {
+                        self.names.insert(name, target);
+                        self.named.insert(target, name);
+                    }
+                }
+                Effect::Unregister(name) => {
+                    if let Some(holder) = self.names.remove(&name) {
+                        self.named.remove(&holder);
+                    }
+                }
                 Effect::Send { to, bytes, key } => {
                     // Other shards are reached over channels: M7.
                     if to.shard == self.id {
@@ -1506,6 +1689,32 @@ impl Shard {
             });
         } else if let Some(actor) = self.actors.get_mut(&serial) {
             actor.links.insert(peer);
+        }
+    }
+
+    /// Joins the new actor `child` to its spawner `serial` (contract 05
+    /// §5.3), in the step that made it.
+    fn bind(&mut self, serial: NonZeroU64, child: NonZeroU64, bond: Bond) {
+        let (parent, born) = (self.pid(serial), self.pid(child));
+        match bond {
+            Bond::None => {}
+            Bond::Link => {
+                if let Some(spawner) = self.actors.get_mut(&serial) {
+                    spawner.links.insert(born);
+                }
+                if let Some(actor) = self.actors.get_mut(&child) {
+                    actor.links.insert(parent);
+                }
+            }
+            Bond::Monitor(reference) => {
+                let reference = reference.serial.get();
+                if let Some(spawner) = self.actors.get_mut(&serial) {
+                    spawner.monitors.insert(reference, born);
+                }
+                if let Some(actor) = self.actors.get_mut(&child) {
+                    actor.watchers.insert(reference, serial);
+                }
+            }
         }
     }
 
@@ -1672,14 +1881,13 @@ impl Shard {
 
     /// Gives the live actor `pid` of this shard the name `name`, from
     /// outside any actor. `false`, and nothing changes, if the name is
-    /// taken, the actor has a name, or there is no such actor. The
-    /// instructions for names come with contract 05 §6.
+    /// taken or is `undefined`, the actor has a name, or there is no such
+    /// actor (contract 05 §6).
     pub fn register(&mut self, name: &str, pid: Id) -> bool {
         // Only a name that is given is added to the atom table.
-        let free = matches!(
-            self.actors.get(&pid.serial),
-            Some(actor) if pid.shard == self.id && actor.name.is_none()
-        );
+        let free = pid.shard == self.id
+            && self.actors.contains_key(&pid.serial)
+            && !self.named.contains_key(&pid.serial);
         let taken = self
             .atoms
             .lookup(name)
@@ -1687,13 +1895,19 @@ impl Shard {
         if !free || taken {
             return false;
         }
-        let (Ok(name), Some(actor)) = (self.atoms.intern(name), self.actors.get_mut(&pid.serial))
-        else {
+        let Ok(name) = self.atoms.intern(name) else {
             return false;
         };
-        actor.name = Some(name);
         self.names.insert(name, pid.serial);
+        self.named.insert(pid.serial, name);
         true
+    }
+
+    /// The actor that has the name `name`, as of the last commit.
+    #[must_use]
+    pub fn whereis(&self, name: &str) -> Option<Id> {
+        let serial = self.names.get(&self.atoms.lookup(name)?)?;
+        Some(self.pid(*serial))
     }
 
     /// How many messages the mailbox of `pid` holds; `None` if no such
@@ -1773,6 +1987,9 @@ end
             free: &mut free,
             child_words: words,
             names: &BTreeMap::new(),
+            named: &BTreeMap::new(),
+            live: &BTreeSet::new(),
+            changes: &mut Changes::default(),
             max_message_bytes: 1 << 20,
             sent: &mut (0, 0),
             max_sent: (usize::MAX, usize::MAX),

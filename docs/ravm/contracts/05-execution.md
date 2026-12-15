@@ -42,6 +42,9 @@ The specification left these open. Each is the simplest rule that gives one outc
 | C23 | `'EXIT'` and `'DOWN'` messages are never refused (C5) and **do count** for the mailbox they are in: a mailbox they have filled refuses the ordinary messages that follow | §3.5 |
 | C24 | The commit-time checks **do not foresee what the turn's own exit signals do**: a receiver counts as alive, and its mailbox as it is, although an earlier `EXIT_SIGNAL` of the same turn will end it or put `'EXIT'` or `'DOWN'` messages into a mailbox | §2.4 |
 | C25 | **An actor holds at most `max_monitors` monitors.** `MONITOR` raises `system_limit` beyond that. Links need no such limit: there is one between two actors | §4.5 |
+| C26 | The monitor of a `SPAWN_MONITOR` is **one of the monitors its actor may hold** (C25): the instruction raises `system_limit` when the actor holds `max_monitors` | §5.2 |
+| C27 | As for messages (C24), the commit-time check of a `REGISTER` **does not foresee what the turn's own exit signals do**. If an earlier `EXIT_SIGNAL` of the same turn has ended the actor to name, the name is not given and the turn commits: it is what giving the name and removing it at the exit would leave | §6 |
+| C28 | `UNREGISTER` at commit removes the name **from whichever actor holds it then**, also one that got it after the instruction ran | §6 |
 
 ---
 
@@ -447,7 +450,7 @@ The child is always created in the spawner's shard and bound to the spawner's re
 
 1. The operands are checked (§5.1).
 2. `module` is resolved through the spawner's release, and the function `function` with arity `length(args)` is looked up (§10). If the module is not in the release, cannot be loaded, or does not export that function, the instruction raises **`undef` in the spawner**.
-3. If the shard cannot admit another actor (specification §7.6), the instruction raises `system_limit`.
+3. If the shard cannot admit another actor (specification §7.6), the instruction raises `system_limit`. So does `SPAWN_MONITOR` when the spawner holds as many monitors as it may (§4.5): its monitor on the child is one of them.
 4. A new Pid is allocated (§7); for `SPAWN_MONITOR` also a new Reference.
 5. The spawn effect is buffered. The instruction returns the Pid, or `{Pid, Ref}` for `SPAWN_MONITOR`.
 
@@ -475,11 +478,13 @@ An actor's **view** of the registry is the committed registry with its own curre
 
 | Instruction | At the instruction, against the caller's view | At commit |
 |---|---|---|
-| `REGISTER(name, pid)` | Raises `badarg` if `name` is not an Atom or is `undefined`, if `pid` is not the Pid of a live actor in this shard (a child spawned earlier in this turn counts as live), if `name` is taken, or if `pid` already has a name | Re-checked against the committed registry with the turn's earlier effects applied (§2.4). It fails if, in that state, `name` is taken, `pid` already has a name, or `pid` is not a live actor of this shard — whatever changed since the instruction ran (another actor's commit or exit, or an earlier effect of this turn). Then the turn is aborted and the caller exits with `name_conflict` |
-| `UNREGISTER(name)` | Raises `badarg` if `name` is not a registered Atom | The name is removed if it is still registered; otherwise nothing |
+| `REGISTER(name, pid)` | Raises `badarg` if `name` is not an Atom or is `undefined`, if `pid` is not the Pid of a live actor in this shard (a child spawned earlier in this turn counts as live), if `name` is taken, or if `pid` already has a name | Re-checked against the committed registry with the turn's earlier effects applied (§2.4). It fails if, in that state, `name` is taken, `pid` already has a name, or `pid` is not a live actor of this shard — whatever changed since the instruction ran (another actor's commit or exit, or a name given from outside). Then the turn is aborted and the caller exits with `name_conflict`. One thing is not foreseen, as in §2.4: an actor that an earlier exit signal of the same turn ends before the name is given. Then the name is not given, and the turn commits |
+| `UNREGISTER(name)` | Raises `badarg` if `name` is not a registered Atom | The name is removed if it is still registered, whichever actor holds it then; otherwise nothing |
 | `WHEREIS(name)` | Returns the Pid, or the atom `undefined`. Raises `badarg` if `name` is not an Atom | — |
 
-Any actor may register or unregister any local actor. A name is removed when its actor exits (§4.1).
+Any actor may register or unregister any local actor. A name is removed when its actor exits (§4.1); a name given in an actor's last turn is given and removed with it.
+
+`SEND` to a name (§3.6) resolves it in the same view, so a turn can send to a name it has just given.
 
 ---
 
