@@ -36,6 +36,11 @@ The specification left these open. Each is the simplest rule that gives one outc
 | C17 | Finding and taking a message is **the beginning of the turn it starts**: it is charged to the receiver and counts for that turn's ceiling, like the rest of the turn | §3.3, §2.7 |
 | C18 | A final turn that commits is checked **while the actor still exists**: what it sent to itself must fit its own mailbox like any other message, although that mailbox is then discarded | §2.5 |
 | C19 | **The shard's clock is the time it was last told.** Time reaches a shard only as an incoming event, in order with messages, and never goes back. Timeouts that expire at one event fire in the order of their times, and for one time in the order of their actors' Pid serials | §3.4 |
+| C20 | An exit tells the linked actors **in the order of their Pids**, and then the monitors **in the order in which their References were issued**. Signals are handled one after another, in the order in which they were sent | §4.1 |
+| C21 | An exit signal that reaches the committing actor **because of** what its commit did (the exit of an actor it ended, coming back over a link) is handled after the commit like the actor's own signals | §4.8 |
+| C22 | The reason of an `EXIT_SIGNAL` counts for what one turn may send (C15), like a message | §4.3 |
+| C23 | `'EXIT'` and `'DOWN'` messages are never refused (C5) and **do count** for the mailbox they are in: a mailbox they have filled refuses the ordinary messages that follow | §3.5 |
+| C24 | The commit-time checks **do not foresee what the turn's own exit signals do**: a receiver counts as alive, and its mailbox as it is, although an earlier `EXIT_SIGNAL` of the same turn will end it or put `'EXIT'` or `'DOWN'` messages into a mailbox | §2.4 |
 
 ---
 
@@ -176,6 +181,8 @@ Checked in this order; the first failure decides the exit reason. Each effect is
 
 Every other effect always succeeds at commit (a link to a dead Pid, for example, succeeds and produces a `noproc` signal; §4.4).
 
+One thing the checks do not take into account: what an exit signal of the same turn will do when it is applied. Which actors a signal ends, through any number of links, and which mailboxes get an `'EXIT'` or `'DOWN'` message from that, is only known by applying it, and a check must not apply anything. So for the checks every actor that is alive before the commit is alive, and its mailbox holds what it holds then and what this turn sends it. Two things follow. A turn that sends an exit signal to an actor and, after it, a message to the same actor or to one that the signal will end, is checked as if that actor still took the message: with a full mailbox there, the turn is aborted with `mailbox_full`, although the message would have been dropped. And a message that passed the check is delivered even if a signal of the same turn has meanwhile put an `'EXIT'` or `'DOWN'` message into that mailbox, which can then hold more than its limit by those messages, as it can whenever they arrive (§3.5).
+
 ### 2.5 The final turn
 
 When an actor exits, its last turn either commits or aborts:
@@ -274,7 +281,7 @@ What happens at a limit (decision D10, made precise):
 | A turn's `SEND` to an actor **in the same shard** would exceed that actor's limits when the effect is applied (§2.4) | The sending turn is aborted; the sender exits with `mailbox_full` (§2.4). Nothing is raised at `SEND` |
 | A turn's messages to **another shard** would exceed that shard's outbox limit at commit | The sending turn is aborted; the sender exits with `outbox_full` |
 | A message from another shard arrives and the receiver's mailbox is full | The message is dropped and counted. The sender, whose turn committed long ago, is not told |
-| An `'EXIT'` or `'DOWN'` message or a host reply arrives at a full mailbox | Delivered regardless. These are never refused |
+| An `'EXIT'` or `'DOWN'` message or a host reply arrives at a full mailbox | Delivered regardless. These are never refused. Once in the mailbox they count for its limits like any message |
 
 The check counts the messages the same turn sent earlier to the same receiver. An actor that sends to itself is subject to the same rule.
 
@@ -301,6 +308,8 @@ An actor exits exactly once, with one reason term. At that moment, atomically:
 2. The actor ceases to exist. Its mailbox is discarded, its receive timeout is cancelled, and its registered name, if any, is removed.
 3. Every actor linked to it is sent an **exit signal** carrying the reason (§4.2). The links are removed.
 4. Every monitor on it delivers one message `{'DOWN', Ref, Pid, Reason}` to the monitoring actor. The monitors are removed.
+
+   Steps 3 and 4 go through the linked actors in the order of their Pids (shard, then serial) and then through the monitors in the order in which their References were issued. Each signal is handled completely, with every exit it causes and the signals of those exits put behind the ones already waiting, before the next is handled: a signal is never handled inside the handling of another.
 5. Monitors it held on other actors are removed.
 
 Replies to its outstanding host calls are dropped when they arrive.
@@ -341,6 +350,10 @@ Sends an exit signal from the calling actor `From` without `From` exiting. It is
 A target that does not exist: nothing happens. `pid` not a Pid: raises `badarg` at the instruction.
 
 The target may be the caller itself; the same table applies, with no special case. When it takes effect is fixed in §4.8.
+
+`reason` is copied out of the caller at the instruction, like a message (§3.6): `system_limit` if its encoding exceeds `max_message_bytes`, `badarg` if the target is in another shard and the reason may not be sent there. It counts for what the turn may send (§3.5), like a message.
+
+The signal takes its place among the effects of its turn: what it does to its target, and everything that follows from the target's exit, is done before the turn's next effect is applied.
 
 Because the target of `kill` exits with `killed`, not `kill`, actors linked to it see `killed` and the kill does not cascade as an untrappable signal.
 
@@ -388,7 +401,9 @@ A signal the actor's own commit sends to itself (§4.8) is handled after that co
 
 A commit can produce a signal for the committing actor: `EXIT_SIGNAL` aimed at itself, or `LINK` to a Pid that names nothing (§4.4). Such a signal is handled **after the commit is complete**, as if the actor were waiting in its receive (first row of §4.7). The turn that sent it has committed and all its effects stand; if the signal terminates the actor, the actor then exits with an empty final turn. A turn is never aborted by its own effects.
 
-If the committing turn was the actor's final turn, the actor no longer exists when the signal is handled, and nothing happens.
+The same holds for an exit signal that reaches the committing actor because of what its commit did: the commit ended an actor that is linked with it, and that actor's exit comes back over the link. It is handled after the commit is complete, and the commit stands.
+
+If the committing turn was the actor's final turn, the actor no longer exists when the signal is handled, and nothing happens. To every signal the actor is gone from the moment its final turn begins to commit: the reason it exits with is its own.
 
 ### 4.9 Shard restart
 
