@@ -14,6 +14,17 @@ use ravm_format::term::MAX_ATOM_BYTES;
 /// Default for `max_atoms` (contract 02 §6).
 pub const DEFAULT_MAX_ATOMS: usize = 65_536;
 
+/// Indices from here on are never given to an atom of a table. A decoder
+/// uses them for the atoms of a document it has not accepted yet
+/// ([`crate::rtf::Decode`]).
+pub const PENDING_BASE: u32 = 1 << 31;
+
+/// Something that knows the names of atoms by their indices.
+pub trait Names {
+    /// The name of the atom with index `index`.
+    fn name(&self, index: u32) -> Option<&str>;
+}
+
 /// Why an atom could not be added.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum AtomError {
@@ -106,7 +117,9 @@ impl AtomTable {
         let mut table = Self {
             names: Vec::new(),
             indices: BTreeMap::new(),
-            max_atoms: max_atoms.max(PRE_REGISTERED.len()),
+            max_atoms: max_atoms
+                .max(PRE_REGISTERED.len())
+                .min(PENDING_BASE as usize),
         };
         for name in PRE_REGISTERED {
             // Cannot fail: the names are valid and the limit allows them.
@@ -156,6 +169,12 @@ impl AtomTable {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.names.is_empty()
+    }
+}
+
+impl Names for AtomTable {
+    fn name(&self, index: u32) -> Option<&str> {
+        AtomTable::name(self, index)
     }
 }
 

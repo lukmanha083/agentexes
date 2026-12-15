@@ -566,7 +566,9 @@ Measured in M2 (`calibration.md`): with these charges a reduction cost between 1
 | `SWITCH_ATOM`, `SWITCH_INT` | + log₂(entries) ÷ 4 |
 | Collection | 1 per 16 roots or words scanned, per 64 words of one object copied, per 256 words put back |
 | `SPAWN` | 1 per 16 cells of the argument list walked to count it (at most 255; charged also when the walk ends in `badarg`), + the copy of each argument as for a constant, + words of the child's first frame ÷ 16. Not measured yet (M3) |
-| Send, RTF inside an actor | Not implemented yet; set when they are (M3) |
+| RTF, encoding a term | 2 for each term (a term with sub-terms pays 1 when it is met and 1 after its last sub-term), + 1 per 32 bytes of an atom's name or a binary; a list besides 1 and 1 per 16 cells, to count it first |
+| RTF, decoding a term | 2 for each term, + 1 per 32 bytes of an atom's name or a binary; 1 for each block of up to 64 words moved into a tuple, map, closure or binary, and for a tuple, map or closure 1 per 16 words besides; 1 for each list element; the comparisons of a map's keys; for an atom the table does not hold 24 when it is first read and 24 when it is added, and 1 per 16 places where such an atom stands in the term |
+| Send | Not implemented yet; set when it is (M3) |
 
 The charges are constants of the implementation, not of the module format: a module does not depend on them. Changing one changes where an actor's slices end, and so the order in which actors run, and it can move a turn that was close to `max_turn_reductions` across that limit (contract 05). A shard therefore keeps one set of charges for as long as its recorded history has to replay identically.
 
@@ -780,7 +782,7 @@ Five crates, split further only when a boundary proves real. `ravm-format` is im
 |---|---|
 | Conformance suite (RASM programs with expected results) | Every host |
 | Property tests | Encodings, term order, collector (collect-anywhere equals never-collect), preempt-anywhere equals run-to-completion |
-| Fuzzing | Module decoder, validator, RTF and assembler (nightly since M1); the interpreter on validated modules (nightly since M2, target `interp_run`) |
+| Fuzzing | Module decoder, validator, RTF and assembler (nightly since M1); the arena's RTF decoder against the one-call decoder (since M3, target `rtf_arena`); the interpreter on validated modules (nightly since M2, target `interp_run`) |
 | Deterministic simulation | Scheduler, turns, crash at every commit step, message duplication and reordering between shards |
 | Benchmarks kept as regressions | Dispatch, calls, allocation, collection, send, spawn, commit, recovery |
 
@@ -812,7 +814,7 @@ Still open, each with a milestone:
 | Question | Decided in |
 |---|---|
 | Tag layout of the 64-bit term word | Decided in M2: the layout of contract 01 §6 is kept (`calibration.md` §6). The alternatives were not built |
-| Reduction budgets and cost table | Measured in M2 (§9.3, `calibration.md`); the charges for send, spawn and RTF in M3; the shard slice measured again in a Durable Object in M6 |
+| Reduction budgets and cost table | Measured in M2 (§9.3, `calibration.md`); the charges for spawn and RTF set in M3, for send still to come; the shard slice measured again in a Durable Object in M6 |
 | Shard memory budget | M6 measurement |
 | Starting actors on another shard, giving a slot to another shard (§10.6) | M7 |
 | Source language | Decided (D16, D17). Its design, and whether built-in functions are added (§14), after M3 |

@@ -26,6 +26,7 @@ pub mod code;
 mod gc;
 pub mod interp;
 pub mod ops;
+pub mod rtf;
 pub mod shard;
 mod walk;
 pub mod word;

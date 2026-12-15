@@ -117,6 +117,7 @@ The **wasm** job is the important one. It runs the same test suite in WebAssembl
 | Target | Input is read as | Property, beyond "returns without panicking" |
 |---|---|---|
 | `rtf_decode` | An RTF document, in each context | A document that decodes encodes back to the same bytes |
+| `rtf_arena` | One byte that chooses a slice size and how full the atom table is, then an RTF document, in each context | The arena decoder of `ravm-core`, run in slices, accepts and rejects what the one-call decoder does, with the same error; an accepted term encodes from the arena to the same bytes; a rejected document leaves no words in the arena and no atoms in the table |
 | `module_decode` | A module file | An accepted module is rebuilt byte for byte from its tables, and from its disassembly |
 | `code_validate` | One function body and its handler table, inside a fixed module | An accepted body survives disassembly; the validator copes with unchecked handler bounds |
 | `rasm_assemble` | RASM text | An assembled module decodes again and survives disassembly |

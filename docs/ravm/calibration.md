@@ -71,7 +71,28 @@ The last row made simple instructions about 1.6 times faster in Wasm (27 ns to 1
 
 Charges that were measured and left as they were: one reduction per simple instruction, per call and per return; one per pair of terms compared; one per 16 list cells walked; and the collector's (one per 16 roots or scanned words, per 64 words of one object copied, per 256 words put back). A reduction spent collecting costs about the same as any other natively and about 1.3 times a simple instruction in Wasm.
 
-Not measured, because nothing implements them yet: sending and RTF inside an actor (M3). `SPAWN` exists since M3 and is charged from parts that exist here: a list walk for counting its arguments and the words of a frame for the child's first, which were measured, and for each argument the copy of a term at the charge of `CONST`, which was not measured on its own (below). `SPAWN` has no workload of its own yet: it gets one with the other actor instructions at the end of M3. The copy of a constant (`CONST`) and the allocation charge of a large tuple (1 + words ÷ 16) are exercised by tests but have no workload of their own here.
+The RTF codec of the arena (`ravm_core::rtf`, M3) is measured by the same program, apart from the workloads because no instruction reaches it yet: a term is encoded from an arena and decoded into one with an atom table that holds only the pre-registered atoms, in slices of 2,000 reductions. Two charges were set from it. Charged one reduction for each term, a reduction cost 23 to 42 ns in Wasm, above everything else, so a term is charged **two**. An atom the table does not hold costs about 1.1 µs in Wasm (it is noted by name when read, and added to the table when the document is accepted), so it is charged **24 when first read and 24 when added**. With these:
+
+| Term | Bytes | Direction | Reductions | Native, ns per reduction | Wasm, ns per reduction |
+|---|---:|---|---:|---:|---:|
+| A list of 20,000 integers | 98,921 | encode | 41,253 | 10.9 | 20.4 |
+| | | decode | 60,002 | 11.9 | 17.8 |
+| A binary of 1 MiB | 1,048,581 | encode | 32,787 | 11.7 | 26.3 |
+| | | decode | 34,824 | 12.5 | 25.8 |
+| A list of 4,000 short binaries | 38,894 | encode | 12,253 | 12.8 | 23.7 |
+| | | decode | 16,002 | 16.5 | 26.6 |
+| A list of 4,000 atoms, four different ones | 40,004 | encode | 8,253 | 13.8 | 23.5 |
+| | | decode | 12,113 | 20.4 | 26.4 |
+| A list of 4,000 atoms, all different and new | 70,894 | encode | 8,253 | 13.3 | 23.4 |
+| | | decode | 204,253 | 12.3 | 23.9 |
+| A list of 5,000 tuples of three | 94,940 | encode | 40,315 | 13.3 | 23.8 |
+| | | decode | 50,724 | 20.3 | 29.4 |
+| A map of 2,000 such tuples | 43,876 | encode | 20,002 | 13.1 | 22.5 |
+| | | decode | 24,661 | 19.2 | 29.1 |
+
+That is inside the range of the workloads of §2 (this table is from a later run than §2, on the same machine).
+
+Not measured, because nothing implements it yet: sending (M3). `SPAWN` exists since M3 and is charged from parts that exist here: a list walk for counting its arguments and the words of a frame for the child's first, which were measured, and for each argument the copy of a term at the charge of `CONST`, which was not measured on its own (below). `SPAWN` has no workload of its own yet: it gets one with the other actor instructions at the end of M3. The copy of a constant (`CONST`) and the allocation charge of a large tuple (1 + words ÷ 16) are exercised by tests but have no workload of their own here.
 
 ## 4. The cost table
 
