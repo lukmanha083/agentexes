@@ -1518,17 +1518,31 @@ fn the_same_events_at_the_same_times_give_the_same_run() {
 
 #[test]
 fn an_actor_that_still_looks_takes_a_message_that_came_after_its_time() {
-    // Only an actor that waits has a timeout to fire: this one has not
-    // run since its receive, so it does not wait yet.
-    let mut shard = shard_with(Config {
-        actor_slice: 1,
-        shard_slice: 1,
-        ..Config::default()
-    });
-    let waiter = spawn(&mut shard, "wait", &[int(100)]);
-    assert_eq!(shard.run(), Progress::More);
+    // Only an actor that waits has a timeout to fire. After two slices of
+    // one reduction this one has committed at its receive, at time 0, and
+    // has not looked into its mailbox yet.
+    let at_its_receive = || {
+        let mut shard = shard_with(Config {
+            actor_slice: 1,
+            shard_slice: 1,
+            ..Config::default()
+        });
+        let waiter = spawn(&mut shard, "wait", &[int(100)]);
+        assert_eq!(shard.run(), Progress::More);
+        assert_eq!(shard.run(), Progress::More);
+        assert_eq!(shard.next_timer(), None);
+        assert_eq!(shard.advance(100), 0);
+        (shard, waiter)
+    };
+    // Its time has passed: with nothing to take it times out, without
+    // being told the time again.
+    let (mut shard, waiter) = at_its_receive();
+    let records = settle(&mut shard);
+    assert_eq!(end_of(&shard, &records, waiter), timed_out());
     assert_eq!(shard.next_timer(), None);
-    assert_eq!(shard.advance(100), 0);
+    // A message that comes after that time and before the search is
+    // taken.
+    let (mut shard, waiter) = at_its_receive();
     assert_eq!(shard.send(waiter, &int(7)), Ok(()));
     let records = settle(&mut shard);
     assert_eq!(end_of(&shard, &records, waiter), End::Exit(int(7)));
