@@ -557,3 +557,119 @@ impl Shard {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use ravm_format::module::DEFAULT_MAX_MODULE_BYTES;
+    use ravm_format::rasm::assemble;
+
+    use super::*;
+    use crate::code::LoadedModule;
+
+    const SHARD: u32 = 1;
+
+    const SOURCE: &str = "
+module a abi 1
+const #{}
+func child/3 export locals 3 stack 1
+    ATOM ok
+    RETURN
+end
+func parent/0 export locals 0 stack 6
+    ATOM a
+    ATOM child
+    INT 1
+    INT 2
+    INT 3
+    NIL
+    CONS
+    CONS
+    CONS
+    CONST 0
+    SPAWN
+    RETURN
+end
+";
+
+    /// Whether `a:child/3` starts on three small integers in `words` words,
+    /// its arguments put there directly.
+    fn starts(release: &Release, module: usize, function: u32, words: usize) -> bool {
+        let mut child = Process::new(SHARD, words);
+        let arguments: Vec<Word> = (1..=3)
+            .map(|value| child.arena_mut().integer(value).expect("an immediate"))
+            .collect();
+        child.start(release, module, function, &arguments).is_ok()
+    }
+
+    /// Whether `SPAWN` of the same child succeeds when a child may hold
+    /// `words` words. The spawner has all the room it wants.
+    fn spawns(release: &Release, atoms: &AtomTable, module: usize, words: usize) -> bool {
+        let parent = atoms.lookup("parent").expect("atom");
+        let parent = release
+            .module(module)
+            .and_then(|module| module.exported(parent, 0))
+            .expect("exported");
+        let mut process = Process::new(SHARD, 1 << 12);
+        process.start(release, module, parent, &[]).expect("starts");
+        let mut serials = Serials {
+            pids: Counter::new(2, MAX_PAYLOAD),
+            references: Counter::new(1, u64::MAX),
+        };
+        let mut effects = Vec::new();
+        let mut free = 1;
+        let mut turn = Turn {
+            pid: Word::local_pid(1).expect("a Pid"),
+            serials: &mut serials,
+            effects: &mut effects,
+            free: &mut free,
+            child_words: words,
+        };
+        let outcome = process.run_in(release, atoms, &mut Budget::new(1 << 20), &mut turn);
+        match outcome {
+            Outcome::Returned(_) => {
+                assert_eq!((effects.len(), free), (1, 0));
+                true
+            }
+            Outcome::Raised {
+                class: Class::Error,
+                ..
+            } => {
+                assert_eq!((effects.len(), free), (0, 1));
+                false
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The cells of the argument list are not copied into the child: a
+    /// child that starts when its arguments are put into its memory
+    /// directly also starts when it is spawned, down to the last word.
+    #[test]
+    fn spawn_needs_no_more_of_the_child_than_its_arguments_and_frame() {
+        let mut atoms = AtomTable::default();
+        let module = assemble(SOURCE, DEFAULT_MAX_MODULE_BYTES).expect("assembles");
+        let loaded = LoadedModule::load(&module, SHARD, &mut atoms).expect("loads");
+        let mut release = Release::new();
+        release.add(loaded).expect("a new name");
+        let index = release
+            .by_name(atoms.lookup("a").expect("atom"))
+            .expect("module");
+        let child = atoms.lookup("child").expect("atom");
+        let child = release
+            .module(index)
+            .and_then(|module| module.exported(child, 3))
+            .expect("exported");
+        let mut fits = 0;
+        for words in 0..64 {
+            let expected = starts(&release, index, child, words);
+            assert_eq!(
+                spawns(&release, &atoms, index, words),
+                expected,
+                "{words} words"
+            );
+            fits += usize::from(expected);
+        }
+        // Both happen: some sizes are too small for the frame.
+        assert!(0 < fits && fits < 64, "{fits}");
+    }
+}

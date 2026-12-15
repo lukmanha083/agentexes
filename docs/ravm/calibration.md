@@ -71,7 +71,7 @@ The last row made simple instructions about 1.6 times faster in Wasm (27 ns to 1
 
 Charges that were measured and left as they were: one reduction per simple instruction, per call and per return; one per pair of terms compared; one per 16 list cells walked; and the collector's (one per 16 roots or scanned words, per 64 words of one object copied, per 256 words put back). A reduction spent collecting costs about the same as any other natively and about 1.3 times a simple instruction in Wasm.
 
-Not measured, because nothing implements them yet: sending, spawning, RTF inside an actor (M3). The copy of a constant (`CONST`) and the allocation charge of a large tuple (1 + words ÷ 16) are exercised by tests but have no workload of their own here.
+Not measured, because nothing implements them yet: sending and RTF inside an actor (M3). `SPAWN` exists since M3 and is charged from parts that were measured here (a list walk for counting its arguments, the copy of a term for each argument, the words of a frame for the child's first), but it has no workload of its own yet: it gets one with the other actor instructions at the end of M3. The copy of a constant (`CONST`) and the allocation charge of a large tuple (1 + words ÷ 16) are exercised by tests but have no workload of their own here.
 
 ## 4. The cost table
 
