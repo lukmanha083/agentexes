@@ -1380,6 +1380,10 @@ impl Process {
                 let View::Pid(target) = self.arena.view(self.one()?) else {
                     return Err(error(known::BADARG));
                 };
+                // An actor holds only so many monitors (contract 05 §4.5).
+                if *turn.monitored >= turn.max_monitored {
+                    return Err(error(known::SYSTEM_LIMIT));
+                }
                 turn.effects
                     .try_reserve(1)
                     .map_err(|_| error(known::SYSTEM_LIMIT))?;
@@ -1391,6 +1395,7 @@ impl Process {
                 };
                 let word = self.arena.reference(reference).map_err(built)?;
                 turn.effects.push(Effect::Monitor { reference, target });
+                *turn.monitored += 1;
                 self.replace(1, word)
             }
             Opcode::Demonitor => {

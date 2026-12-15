@@ -441,6 +441,63 @@ none:
     RAISE exit
 end
 
+; Monitors Pid N times in one turn, then N times more in a second.
+func monitor_many/2 export locals 3 stack 2
+    INT 0
+    STORE_LOCAL 2
+again:
+    LOAD_LOCAL 1
+    STORE_LOCAL 2
+loop:
+    LOAD_LOCAL 2
+    INT 0
+    EQ
+    JUMP_IF_TRUE @turn
+    LOAD_LOCAL 0
+    MONITOR
+    POP
+    LOAD_LOCAL 2
+    INT 1
+    SUB
+    STORE_LOCAL 2
+    JUMP @loop
+turn:
+    INT 0
+    RECEIVE @second
+    RAISE exit
+second:
+    LOAD_LOCAL 1
+    STORE_LOCAL 2
+last:
+    LOAD_LOCAL 2
+    INT 0
+    EQ
+    JUMP_IF_TRUE @done
+    LOAD_LOCAL 0
+    MONITOR
+    POP
+    LOAD_LOCAL 2
+    INT 1
+    SUB
+    STORE_LOCAL 2
+    JUMP @last
+done:
+    NIL
+    RETURN
+end
+
+; Monitors Pid, sends itself a message, and returns.
+func monitor_send_self/1 export locals 1 stack 2
+    LOAD_LOCAL 0
+    MONITOR
+    POP
+    SELF
+    ATOM later
+    SEND
+    NIL
+    RETURN
+end
+
 ; Monitors Pid and takes the message with the monitor's reference.
 func monitor_ref/1 export locals 2 stack 2
     LOAD_LOCAL 0
@@ -1096,6 +1153,38 @@ fn a_monitor_on_nobody_gets_its_down_at_once() {
     let records = settle(&mut shard);
     let (reference, message) = pair(end_of(&shard, &records, watcher));
     assert_eq!(message, down(reference, nobody(), atom("noproc")));
+}
+
+#[test]
+fn an_actor_holds_only_so_many_monitors() {
+    // Those of earlier turns count with those of the turn.
+    for (limit, expected) in [(6, End::Normal), (5, End::Error(atom("system_limit")))] {
+        let mut shard = shard_with(Config {
+            max_monitors: limit,
+            ..Config::default()
+        });
+        let target = spawn(&mut shard, "idle", &[]);
+        let watcher = spawn(&mut shard, "monitor_many", &[pid(target), int(3)]);
+        let records = settle(&mut shard);
+        assert_eq!(end_of(&shard, &records, watcher), expected, "{limit}");
+    }
+}
+
+#[test]
+fn the_down_of_a_monitor_on_nobody_counts_for_what_the_turn_sends_itself() {
+    for (limit, expected) in [(2, End::Normal), (1, End::Other(Exit::MailboxFull))] {
+        let mut shard = shard_with(Config {
+            max_mailbox_messages: limit,
+            ..Config::default()
+        });
+        let target = spawn(&mut shard, "idle", &[]);
+        let alive = spawn(&mut shard, "monitor_send_self", &[pid(target)]);
+        let actor = spawn(&mut shard, "monitor_send_self", &[pid(nobody())]);
+        let records = settle(&mut shard);
+        assert_eq!(end_of(&shard, &records, actor), expected, "{limit}");
+        // A monitor on an actor that is alive puts nothing there.
+        assert_eq!(end_of(&shard, &records, alive), End::Normal);
+    }
 }
 
 #[test]

@@ -146,6 +146,8 @@ pub struct Config {
     pub max_turn_messages: usize,
     /// The most bytes the messages one turn sends encode to together.
     pub max_turn_message_bytes: usize,
+    /// The most monitors one actor holds (contract 05 §4.5).
+    pub max_monitors: usize,
 }
 
 impl Default for Config {
@@ -163,6 +165,7 @@ impl Default for Config {
             max_mailbox_bytes: 8 << 20,
             max_turn_messages: 100_000,
             max_turn_message_bytes: 8 << 20,
+            max_monitors: 10_000,
         }
     }
 }
@@ -377,6 +380,10 @@ pub(crate) struct Turn<'a> {
     /// together, and the most it may.
     pub(crate) sent: &'a mut (usize, usize),
     pub(crate) max_sent: (usize, usize),
+    /// How many monitors the turn has made, and how many it may: those
+    /// the actor may hold, less those it held when the slice began.
+    pub(crate) monitored: &'a mut usize,
+    pub(crate) max_monitored: usize,
 }
 
 /// A message in a mailbox.
@@ -521,6 +528,8 @@ struct Actor {
     watchers: BTreeMap<u64, NonZeroU64>,
     /// Whether it traps exits, as its last commit left it (§4.6).
     trap_exit: bool,
+    /// The monitors the turn in progress has made.
+    monitored: usize,
 }
 
 impl Actor {
@@ -892,6 +901,7 @@ impl Shard {
                 monitors: BTreeMap::new(),
                 watchers: BTreeMap::new(),
                 trap_exit: false,
+                monitored: 0,
             },
         );
         self.queues[priority.queue()].push_back(serial);
@@ -1013,6 +1023,11 @@ impl Shard {
                     self.config.max_turn_messages,
                     self.config.max_turn_message_bytes,
                 ),
+                monitored: &mut actor.monitored,
+                max_monitored: self
+                    .config
+                    .max_monitors
+                    .saturating_sub(actor.monitors.len()),
             };
             let outcome = if runs {
                 Some(
@@ -1100,7 +1115,7 @@ impl Shard {
             actor.mailbox_bytes = actor.mailbox_bytes.saturating_sub(taken);
         }
         let effects = core::mem::take(&mut actor.effects);
-        if !self.fits(&effects) {
+        if !self.fits(serial, &effects) {
             self.abort(effects);
             self.end(serial, Exit::MailboxFull);
             return;
@@ -1112,6 +1127,7 @@ impl Shard {
         actor.turn += 1;
         actor.turn_reductions = 0;
         actor.sent = (0, 0);
+        actor.monitored = 0;
         // A timeout is measured from this commit (contract 05 §3.4).
         let until = match timeout {
             Timeout::After(0) => Until::Now,
@@ -1130,13 +1146,18 @@ impl Shard {
     /// the mailbox will be when that effect is applied (contract 05 §2.4):
     /// with the earlier messages of the same turn in it. A message to an
     /// actor that is not alive is dropped and fits.
-    fn fits(&self, effects: &[Effect]) -> bool {
+    ///
+    /// A monitor on nobody puts its `'DOWN'` into the mailbox of `serial`,
+    /// the actor whose turn it is, where it counts for the messages that
+    /// the turn sends to itself after it (§3.5). What the turn's exit
+    /// signals will do is not foreseen (§2.4).
+    fn fits(&self, serial: NonZeroU64, effects: &[Effect]) -> bool {
         let mut added: BTreeMap<NonZeroU64, (usize, usize)> = BTreeMap::new();
         let mut born = BTreeSet::new();
         for effect in effects {
             match effect {
-                Effect::Spawn { serial, .. } => {
-                    born.insert(*serial);
+                Effect::Spawn { serial: child, .. } => {
+                    born.insert(*child);
                 }
                 Effect::Send { to, bytes, .. } if to.shard == self.id => {
                     let (messages, held) = match self.actors.get(&to.serial) {
@@ -1152,6 +1173,17 @@ impl Shard {
                     {
                         return false;
                     }
+                }
+                Effect::Monitor { reference, target }
+                    if target.shard == self.id
+                        && !self.actors.contains_key(&target.serial)
+                        && !born.contains(&target.serial) =>
+                {
+                    let identities = [Term::Reference(*reference), Term::Pid(*target)];
+                    let document = notice("DOWN", &identities, &Reason::atom("noproc"));
+                    let (more, larger) = added.entry(serial).or_default();
+                    *more += 1;
+                    *larger = larger.saturating_add(size(&document));
                 }
                 // Other shards are reached over channels: M7.
                 _ => {}
@@ -1189,7 +1221,7 @@ impl Shard {
         // From here on a signal finds nobody (§4.8).
         actor.phase = Phase::Ending;
         let effects = core::mem::take(&mut actor.effects);
-        let exit = if exit.committed() && !self.fits(&effects) {
+        let exit = if exit.committed() && !self.fits(serial, &effects) {
             Exit::MailboxFull
         } else {
             exit
@@ -1711,6 +1743,8 @@ end
             max_message_bytes: 1 << 20,
             sent: &mut (0, 0),
             max_sent: (usize::MAX, usize::MAX),
+            monitored: &mut 0,
+            max_monitored: usize::MAX,
         };
         let outcome = process.run_in(release, atoms, &mut Budget::new(1 << 20), &mut turn);
         match outcome {

@@ -41,6 +41,7 @@ The specification left these open. Each is the simplest rule that gives one outc
 | C22 | The reason of an `EXIT_SIGNAL` counts for what one turn may send (C15), like a message | §4.3 |
 | C23 | `'EXIT'` and `'DOWN'` messages are never refused (C5) and **do count** for the mailbox they are in: a mailbox they have filled refuses the ordinary messages that follow | §3.5 |
 | C24 | The commit-time checks **do not foresee what the turn's own exit signals do**: a receiver counts as alive, and its mailbox as it is, although an earlier `EXIT_SIGNAL` of the same turn will end it or put `'EXIT'` or `'DOWN'` messages into a mailbox | §2.4 |
+| C25 | **An actor holds at most `max_monitors` monitors.** `MONITOR` raises `system_limit` beyond that. Links need no such limit: there is one between two actors | §4.5 |
 
 ---
 
@@ -181,6 +182,8 @@ Checked in this order; the first failure decides the exit reason. Each effect is
 
 Every other effect always succeeds at commit (a link to a dead Pid, for example, succeeds and produces a `noproc` signal; §4.4).
 
+A `'DOWN'` that the turn's own `MONITOR` of an actor that does not exist will put into the turn's own mailbox (§4.5) is known beforehand and is counted there, for the messages the turn sends to itself after it.
+
 One thing the checks do not take into account: what an exit signal of the same turn will do when it is applied. Which actors a signal ends, through any number of links, and which mailboxes get an `'EXIT'` or `'DOWN'` message from that, is only known by applying it, and a check must not apply anything. So for the checks every actor that is alive before the commit is alive, and its mailbox holds what it holds then and what this turn sends it. Two things follow. A turn that sends an exit signal to an actor and, after it, a message to the same actor or to one that the signal will end, is checked as if that actor still took the message: with a full mailbox there, the turn is aborted with `mailbox_full`, although the message would have been dropped. And a message that passed the check is delivered even if a signal of the same turn has meanwhile put an `'EXIT'` or `'DOWN'` message into that mailbox, which can then hold more than its limit by those messages, as it can whenever they arrive (§3.5).
 
 ### 2.5 The final turn
@@ -228,7 +231,7 @@ Each actor has one mailbox: a queue of terms in arrival order. A message **arriv
 
 ### 3.2 Order
 
-For any two actors A and B, the messages and exit signals A addresses to B arrive in the order A's instructions buffered them: in instruction order within a turn, and in commit order across turns. Nothing is promised about the interleaving of arrivals from different senders.
+For any two actors A and B, the messages and exit signals A addresses to B arrive in the order A's instructions buffered them: in instruction order within a turn, and in commit order across turns. The one exception is A itself as B: an exit signal an actor sends to itself is handled after its commit is complete (§4.8), and so after the messages the same turn sent to itself, also those buffered after the signal. Nothing is promised about the interleaving of arrivals from different senders.
 
 A message an actor sends to itself arrives at that turn's commit and can be received in a later turn.
 
@@ -272,6 +275,7 @@ Per-namespace parameters, defaults **Proposed** until M6:
 | `max_outbox_messages`, per destination shard | 10,000 |
 | `max_turn_messages`: messages one turn sends | 100,000 |
 | `max_turn_message_bytes` (sum of encoded sizes of the messages one turn sends) | 8 MiB |
+| `max_monitors`: monitors one actor holds (§4.5) | 10,000 |
 
 What happens at a limit (decision D10, made precise):
 
@@ -324,6 +328,8 @@ Signals to actors in other shards travel over the shard channel and take effect 
 | The observer is in another shard and the reason cannot be sent there (it contains a Capability; contract 02 §5.1) | The atom `invalid_reason` |
 | The observer is in another shard and its decoder rejects the reason (§8.1) | The atom `invalid_reason` |
 
+The reasons the runtime itself gives are never replaced, whatever `max_message_bytes` is: `normal`, the atoms of §1.4, `noproc`, and the substitutes of this table.
+
 The substitution applies to the reason only. The signal or `'DOWN'` message itself is always delivered, and whether it terminates the receiver is decided on the substituted reason.
 
 ### 4.2 Receiving an exit signal over a link
@@ -353,7 +359,7 @@ The target may be the caller itself; the same table applies, with no special cas
 
 `reason` is copied out of the caller at the instruction, like a message (§3.6): `system_limit` if its encoding exceeds `max_message_bytes`, `badarg` if the target is in another shard and the reason may not be sent there. It counts for what the turn may send (§3.5), like a message.
 
-The signal takes its place among the effects of its turn: what it does to its target, and everything that follows from the target's exit, is done before the turn's next effect is applied.
+The signal takes its place among the effects of its turn: what it does to its target, and everything that follows from the target's exit, is done before the turn's next effect is applied. The exception is an exit signal for the committing actor itself, sent by it or coming back to it over a link: that one waits for the end of the commit (§4.8), so it comes after every later effect of the turn.
 
 Because the target of `kill` exits with `killed`, not `kill`, actors linked to it see `killed` and the kill does not cascade as an untrappable signal.
 
@@ -380,6 +386,8 @@ A monitor is one-directional and identified by its Reference. An actor may hold 
 | `DEMONITOR(ref)` | At commit: the monitor is removed if `ref` is a monitor held by the caller; otherwise nothing. A `'DOWN'` message already in the mailbox stays there |
 
 A monitor delivers exactly one `'DOWN'` message in its lifetime, or none if it is removed first.
+
+An actor holds at most `max_monitors` monitors (§3.5). `MONITOR` raises `system_limit` when the monitors the actor held when its turn began and those the turn has made are that many; a monitor the turn has removed is not given back before the commit. This is what bounds the `'DOWN'` messages one exit delivers: at most `max_monitors` for each actor that monitors it. An actor is linked at most once with each other actor, so links are bounded by the number of actors.
 
 ### 4.6 `trap_exit`
 
