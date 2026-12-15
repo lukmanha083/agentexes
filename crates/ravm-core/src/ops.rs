@@ -15,7 +15,7 @@ use core::cmp::Ordering;
 use ravm_format::term::integer_against_float;
 
 use crate::arena::{Arena, BuildError, Partial, View};
-use crate::atoms::AtomTable;
+use crate::atoms::Names;
 use crate::budget::{Budget, Step};
 use crate::word::{Kind, Word};
 
@@ -45,7 +45,7 @@ fn charge_block(budget: &mut Budget, words: usize) {
 }
 
 /// `Corrupt` if `view` is not a term, or is an atom the shard does not have.
-fn checked<'a>(view: View<'a>, atoms: &AtomTable) -> Result<View<'a>, Corrupt> {
+fn checked<'a>(view: View<'a>, atoms: &(impl Names + ?Sized)) -> Result<View<'a>, Corrupt> {
     match view {
         View::Invalid => Err(Corrupt),
         View::Atom(index) if atoms.name(index).is_none() => Err(Corrupt),
@@ -111,7 +111,7 @@ impl Compare {
         &mut self,
         left: &Arena,
         right: &Arena,
-        atoms: &AtomTable,
+        atoms: &(impl Names + ?Sized),
         budget: &mut Budget,
     ) -> Result<Step<Ordering>, Corrupt> {
         // In one arena the same word is the same term, whatever its size.
@@ -233,7 +233,7 @@ impl Compare {
         &mut self,
         left: &Arena,
         right: &Arena,
-        atoms: &AtomTable,
+        atoms: &(impl Names + ?Sized),
         x: Word,
         y: Word,
     ) -> Result<Ordering, Corrupt> {
@@ -390,7 +390,7 @@ impl Copy {
         &mut self,
         source: &Arena,
         destination: &mut Arena,
-        atoms: &AtomTable,
+        atoms: &(impl Names + ?Sized),
         budget: &mut Budget,
     ) -> Result<Step<Word>, BuildError> {
         loop {
@@ -579,6 +579,7 @@ impl Copy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::atoms::AtomTable;
     use ravm_format::term::{Float, Id};
 
     fn arena() -> Arena {

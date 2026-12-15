@@ -8,7 +8,8 @@
 //! This is the toolchain's decoder: it produces an owned [`Term`] in one
 //! call. Charging reductions and resuming mid-document (contract 02 §7.3)
 //! concern the scheduler and are implemented by the arena decoder of
-//! `ravm-core` (M2), which must accept and reject exactly what this one does.
+//! `ravm-core` (`ravm_core::rtf`), which must accept and reject exactly what
+//! this one does; both are tested against [`conformance`].
 
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
@@ -472,34 +473,24 @@ fn decode_checked(input: &[u8], options: &DecodeOptions<'_>) -> Result<Term, Dec
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// What every implementation of RTF is tested against: this module's
+/// codec, and the arena codec of `ravm-core`, which must accept and reject
+/// exactly the same documents (contract 02 §7.3).
+pub mod conformance {
+    use alloc::vec::Vec;
 
-    const ANY: usize = usize::MAX;
+    use super::DecodeError;
+    use crate::term::{Id, Term};
 
-    fn storage() -> DecodeOptions<'static> {
-        DecodeOptions::new(Context::Storage, ANY)
-    }
-
-    fn atom(name: &str) -> Term {
-        Term::atom(name).expect("valid atom")
-    }
-
-    fn binary(bytes: Vec<u8>) -> Term {
-        Term::binary(bytes).expect("short binary")
-    }
-
-    fn pid(shard: u32, serial: u64) -> Term {
-        Term::Pid(Id::new(shard, serial).expect("serial"))
-    }
-
-    fn decode(bytes: &[u8]) -> Result<Term, DecodeError> {
-        decode_document(bytes, &storage())
-    }
-
-    /// The conformance vectors of contract 02 §3.2.
-    fn vectors() -> Vec<(Term, Vec<u8>)> {
+    /// The conformance vectors of contract 02 §3.2: a term and its
+    /// document.
+    ///
+    /// # Panics
+    ///
+    /// Never: the terms are valid.
+    #[must_use]
+    pub fn vectors() -> Vec<(Term, Vec<u8>)> {
+        let atom = |name: &str| Term::atom(name).expect("valid atom");
         alloc::vec![
             (Term::Integer(0), alloc::vec![0x01, 0x01, 0x00]),
             (Term::Integer(1), alloc::vec![0x01, 0x01, 0x02]),
@@ -528,11 +519,62 @@ mod tests {
                 alloc::vec![0x01, 0x0B, 0x01, 0x03, 0x01, 0x61, 0x01, 0x02],
             ),
             (
-                binary(b"hi".to_vec()),
+                Term::binary(b"hi".to_vec()).expect("short binary"),
                 alloc::vec![0x01, 0x0C, 0x02, 0x68, 0x69]
             ),
-            (pid(3, 300), alloc::vec![0x01, 0x05, 0x03, 0xAC, 0x02]),
+            (
+                Term::Pid(Id::new(3, 300).expect("serial")),
+                alloc::vec![0x01, 0x05, 0x03, 0xAC, 0x02]
+            ),
         ]
+    }
+
+    /// A document for each error a decoder gives in the Storage context
+    /// (contract 02 §8), with that error.
+    pub const REJECTED: &[(&[u8], DecodeError)] = {
+        use DecodeError as E;
+        &[
+            (&[0x02, 0x09], E::BadVersion),
+            (&[0x01, 0x00], E::BadTag),
+            (&[0x01, 0x0D], E::BadTag),
+            (&[0x01, 0x01, 0x80, 0x00], E::NonCanonical),
+            (&[0x01, 0x0A, 0x00], E::NonCanonical),
+            (&[0x01, 0x08, 0x80, 0x80, 0x04], E::OutOfRange),
+            (&[0x01, 0x02, 0, 0, 0, 0, 0, 0, 0xF8, 0x7F], E::BadFloat),
+            (&[0x01, 0x02, 0, 0, 0, 0, 0, 0, 0xF0, 0x7F], E::BadFloat),
+            (&[0x01, 0x02, 0, 0, 0, 0, 0, 0, 0, 0x80], E::BadFloat),
+            (&[0x01, 0x03, 0x00], E::BadAtom),
+            (&[0x01, 0x03, 0x01, 0xFF], E::BadAtom),
+            (&[0x01, 0x05, 0x03, 0x00], E::BadSerial),
+            (&[0x01, 0x09, 0x09], E::TrailingBytes),
+            (&[0x01, 0x08, 0x05, 0x09], E::Truncated),
+            (&[0x01, 0x0B, 0x02, 0x09, 0x09, 0x09], E::Truncated),
+            (&[0x01, 0x0C, 0x05, 0x00], E::Truncated),
+        ]
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::conformance::vectors;
+    use super::*;
+
+    const ANY: usize = usize::MAX;
+
+    fn storage() -> DecodeOptions<'static> {
+        DecodeOptions::new(Context::Storage, ANY)
+    }
+
+    fn atom(name: &str) -> Term {
+        Term::atom(name).expect("valid atom")
+    }
+
+    fn binary(bytes: Vec<u8>) -> Term {
+        Term::binary(bytes).expect("short binary")
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Term, DecodeError> {
+        decode_document(bytes, &storage())
     }
 
     #[test]
@@ -558,26 +600,7 @@ mod tests {
 
     #[test]
     fn each_error_has_a_witness() {
-        use DecodeError as E;
-        let cases: &[(&[u8], E)] = &[
-            (&[0x02, 0x09], E::BadVersion),
-            (&[0x01, 0x00], E::BadTag),
-            (&[0x01, 0x0D], E::BadTag),
-            (&[0x01, 0x01, 0x80, 0x00], E::NonCanonical),
-            (&[0x01, 0x0A, 0x00], E::NonCanonical),
-            (&[0x01, 0x08, 0x80, 0x80, 0x04], E::OutOfRange),
-            (&[0x01, 0x02, 0, 0, 0, 0, 0, 0, 0xF8, 0x7F], E::BadFloat),
-            (&[0x01, 0x02, 0, 0, 0, 0, 0, 0, 0xF0, 0x7F], E::BadFloat),
-            (&[0x01, 0x02, 0, 0, 0, 0, 0, 0, 0, 0x80], E::BadFloat),
-            (&[0x01, 0x03, 0x00], E::BadAtom),
-            (&[0x01, 0x03, 0x01, 0xFF], E::BadAtom),
-            (&[0x01, 0x05, 0x03, 0x00], E::BadSerial),
-            (&[0x01, 0x09, 0x09], E::TrailingBytes),
-            (&[0x01, 0x08, 0x05, 0x09], E::Truncated),
-            (&[0x01, 0x0B, 0x02, 0x09, 0x09, 0x09], E::Truncated),
-            (&[0x01, 0x0C, 0x05, 0x00], E::Truncated),
-        ];
-        for (bytes, error) in cases {
+        for (bytes, error) in conformance::REJECTED {
             assert_eq!(decode(bytes), Err(*error), "{bytes:02X?}");
         }
     }

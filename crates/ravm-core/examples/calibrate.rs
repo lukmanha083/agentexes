@@ -12,6 +12,12 @@ mod workloads;
 
 use std::time::{Duration, Instant};
 
+use ravm_core::arena::Arena;
+use ravm_core::atoms::AtomTable;
+use ravm_core::budget::{Budget, Step};
+use ravm_core::rtf::{Decode, Encode};
+use ravm_format::rtf::{Context, encode_document};
+use ravm_format::term::Term;
 use workloads::{Machine, WORKLOADS};
 
 /// The actor slice of specification §9.1.
@@ -80,4 +86,100 @@ fn main() {
         least * SLICE as f64 / 1e3,
         most * SLICE as f64 / 1e3
     );
+    println!();
+    rtf();
+}
+
+/// Terms for the RTF codec, each made mostly of one kind of thing.
+fn documents() -> Vec<(&'static str, Term)> {
+    let atom = |name: &str| Term::atom(name).expect("atom");
+    let integers = |count: i64| Term::list((0..count).map(|n| Term::Integer(n * 977)).collect());
+    let record =
+        |n: i64| Term::tuple(vec![atom("user"), Term::Integer(n), atom("active")]).expect("tuple");
+    let pairs = (0..2_000)
+        .map(|n| (Term::Integer(n), record(n)))
+        .collect::<Vec<_>>();
+    let words = (0..4_000)
+        .map(|n| Term::binary(format!("word{n}").into_bytes()).expect("binary"))
+        .collect::<Vec<_>>();
+    let atoms = (0..4_000)
+        .map(|n| atom(["ok", "error", "timeout", "a_longer_atom_name"][n % 4]))
+        .collect::<Vec<_>>();
+    let fresh = (0..4_000)
+        .map(|n| atom(&format!("atom_number_{n}")))
+        .collect::<Vec<_>>();
+    vec![
+        ("integers", integers(20_000)),
+        ("binary", Term::binary(vec![7; 1 << 20]).expect("binary")),
+        ("small binaries", Term::list(words)),
+        ("atoms", Term::list(atoms)),
+        ("new atoms", Term::list(fresh)),
+        ("records", Term::list((0..5_000).map(record).collect())),
+        ("map", Term::map(pairs).expect("map")),
+    ]
+}
+
+/// What a reduction costs in the RTF codec, which no instruction reaches
+/// yet: each term is encoded from an arena and decoded into one, in
+/// slices.
+fn rtf() {
+    const LIMIT: usize = 1 << 24;
+    const ROOM: usize = 1 << 22;
+    println!("| Term | Bytes | Direction | Reductions | Time | ns per reduction |");
+    println!("|---|---:|---|---:|---:|---:|");
+    for (name, term) in documents() {
+        let document = encode_document(&term, Context::Storage, LIMIT).expect("fits");
+        let mut atoms = AtomTable::default();
+        let mut arena = Arena::new(1, ROOM);
+        let word = arena.import(&term, &mut atoms).expect("room");
+        // Each run times itself: what it sets up first is not the codec's.
+        let encode = || {
+            let mut state = Encode::document(word, Context::Storage, LIMIT);
+            let mut reductions = 0;
+            let start = Instant::now();
+            loop {
+                let mut budget = Budget::new(SLICE);
+                let step = state.run(&arena, &atoms, &mut budget).expect("encodes");
+                reductions += SLICE - budget.left() + budget.overdrawn();
+                if let Step::Done(bytes) = step {
+                    let elapsed = start.elapsed().as_secs_f64();
+                    assert_eq!(bytes.len(), document.len());
+                    return (reductions, elapsed);
+                }
+            }
+        };
+        let decode = || {
+            // A table of its own, so that atoms that are new stay new.
+            let mut atoms = AtomTable::default();
+            let mut arena = Arena::new(1, ROOM);
+            let mut state = Decode::document(Context::Storage, LIMIT);
+            let mut reductions = 0;
+            let start = Instant::now();
+            loop {
+                let mut budget = Budget::new(SLICE);
+                let step = state
+                    .run(&document, &mut arena, &mut atoms, &mut budget)
+                    .expect("decodes");
+                reductions += SLICE - budget.left() + budget.overdrawn();
+                if matches!(step, Step::Done(_)) {
+                    return (reductions, start.elapsed().as_secs_f64());
+                }
+            }
+        };
+        let measure = |direction: &str, run: &dyn Fn() -> (u64, f64)| {
+            let (reductions, mut best) = run();
+            let begun = Instant::now();
+            while begun.elapsed() < MEASURE {
+                best = best.min(run().1);
+            }
+            println!(
+                "| {name} | {} | {direction} | {reductions} | {:.2} ms | {:.1} |",
+                document.len(),
+                best * 1e3,
+                best * 1e9 / reductions as f64
+            );
+        };
+        measure("encode", &encode);
+        measure("decode", &decode);
+    }
 }
