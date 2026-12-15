@@ -45,9 +45,39 @@ done:
     RETURN
 end
 
+; Calls a function with a large frame N times, not as a tail call.
+func calls/1 export locals 1 stack 2
+loop:
+    LOAD_LOCAL 0
+    INT 0
+    EQ
+    JUMP_IF_TRUE @done
+    CALL wide/0
+    POP
+    LOAD_LOCAL 0
+    INT 1
+    SUB
+    STORE_LOCAL 0
+    JUMP @loop
+done:
+    ATOM ok
+    RETURN
+end
+func wide/0 locals 60 stack 4
+    ATOM ok
+    RETURN
+end
+
 ; Never yields and never ends.
 func forever/0 export locals 0 stack 0
 loop:
+    JUMP @loop
+end
+
+; Yields and never ends.
+func yield_forever/0 export locals 0 stack 0
+loop:
+    YIELD
     JUMP @loop
 end
 
@@ -104,6 +134,19 @@ func spawn_then_fail/0 export locals 0 stack 4
     CONST 0
     SPAWN
     RAISE error
+end
+
+; Spawns a:me/0, works for a while, then returns.
+func spawn_then_count/0 export locals 0 stack 4
+    ATOM a
+    ATOM me
+    NIL
+    CONST 0
+    SPAWN
+    POP
+    INT 3000
+    CALL count/1
+    RETURN
 end
 
 ; Spawns a:me/0 twice, then returns.
@@ -238,6 +281,7 @@ fn settle(shard: &mut Shard, slices: usize) -> Vec<Record> {
 enum End {
     Normal,
     Raised(Class, Term),
+    TurnLimit,
     Unsupported(Opcode),
     Other(String),
 }
@@ -262,6 +306,7 @@ fn end(shard: &Shard, exit: Exit, remains: &Process) -> End {
                 .export(reason, shard.atoms())
                 .expect("a term"),
         ),
+        Exit::TurnLimit => End::TurnLimit,
         Exit::Unsupported(opcode) => End::Unsupported(opcode),
         other => End::Other(format!("{other:?}")),
     }
@@ -658,6 +703,152 @@ fn max_goes_before_everything() {
     expected.extend([high; 4]);
     expected.extend([normal; 4]);
     assert_eq!(order, expected);
+}
+
+#[test]
+fn nothing_a_turn_does_is_seen_before_it_commits() {
+    let mut shard = shard_with(Config {
+        shard_slice: 500,
+        ..Config::default()
+    });
+    let parent = spawn(&mut shard, "spawn_then_count", &[], Priority::Normal);
+    shard.take_records();
+    // The spawn is the first thing the parent does, and it works for many
+    // shard slices after it. Until it ends there is no child.
+    let mut waited = 0;
+    let records = loop {
+        shard.run();
+        let records = shard.take_records();
+        if !records.is_empty() {
+            break records;
+        }
+        assert_eq!(shard.actors(), 1);
+        waited += 1;
+    };
+    assert!(waited > 10, "{waited}");
+    assert!(
+        matches!(records[..], [Record::Exited { pid, .. }, Record::Spawned { parent: Some(from), .. }, ..] if pid == parent && from == parent),
+        "{records:?}"
+    );
+}
+
+#[test]
+fn a_turn_stopped_at_any_reduction_leaves_only_the_exit() {
+    let config = |ceiling: u64| Config {
+        actor_slice: 7,
+        max_actors: 3,
+        max_turn_reductions: ceiling,
+        ..Config::default()
+    };
+    let outcome = |ceiling: u64| {
+        let mut shard = shard_with(config(ceiling));
+        let parent = spawn(&mut shard, "spawn_two", &[], Priority::Normal);
+        let records = settle(&mut shard, 1);
+        (end_of(&shard, &records, parent), spawned(&records).len())
+    };
+    // What the turn needs: the least ceiling under which it commits.
+    let needed = (1..1_000)
+        .find(|ceiling| outcome(*ceiling).0 == End::Normal)
+        .expect("the turn is short");
+    assert!(needed > 10, "{needed}");
+
+    for ceiling in 1..needed {
+        let mut shard = shard_with(config(ceiling));
+        let parent = spawn(&mut shard, "spawn_two", &[], Priority::Normal);
+        let records = settle(&mut shard, 1);
+        assert_eq!(
+            end_of(&shard, &records, parent),
+            End::TurnLimit,
+            "{ceiling}"
+        );
+        // No child, and nothing else happened.
+        assert_eq!(spawned(&records).len(), 0, "{ceiling}");
+        assert_eq!(ends(&shard, &records).len(), 1, "{ceiling}");
+        assert_eq!(shard.actors(), 0, "{ceiling}");
+        // Every place in the shard is free again, and no Pid comes back.
+        let after: Vec<Id> = (0..3)
+            .map(|_| spawn(&mut shard, "forever", &[], Priority::Normal))
+            .collect();
+        assert!(
+            after.iter().all(|pid| pid.serial > parent.serial),
+            "{ceiling}"
+        );
+    }
+
+    // With what it needs or more, the turn commits, whatever the slices.
+    for ceiling in [needed, needed + 1, needed + 100, u64::MAX] {
+        assert_eq!(outcome(ceiling), (End::Normal, 2), "{ceiling}");
+    }
+}
+
+#[test]
+fn the_ceiling_of_a_turn_does_not_depend_on_its_slices() {
+    // The least ceiling under which a turn commits is the same however
+    // the turn is cut into slices, though its calls cost more than one
+    // reduction and so go over a short slice.
+    let needed = |actor_slice: u64| {
+        (1..100_000u64)
+            .find(|ceiling| {
+                let mut shard = shard_with(Config {
+                    actor_slice,
+                    max_turn_reductions: *ceiling,
+                    ..Config::default()
+                });
+                let pid = spawn(&mut shard, "calls", &[int(40)], Priority::Normal);
+                let records = settle(&mut shard, 10);
+                end_of(&shard, &records, pid) == End::Normal
+            })
+            .expect("the turn is short")
+    };
+    let whole = needed(1_000_000);
+    for actor_slice in [1, 2, 3, 7, 50] {
+        assert_eq!(needed(actor_slice), whole, "slices of {actor_slice}");
+    }
+}
+
+#[test]
+fn a_turn_that_never_ends_is_stopped_at_the_ceiling() {
+    let mut shard = shard_with(Config {
+        actor_slice: 300,
+        max_turn_reductions: 10_000,
+        ..Config::default()
+    });
+    shard.trace_slices(true);
+    let stuck = spawn(&mut shard, "forever", &[], Priority::Normal);
+    // Yielding does not end a turn, so it does not escape the ceiling.
+    let polite = spawn(&mut shard, "yield_forever", &[], Priority::Normal);
+    let records = settle(&mut shard, 1);
+    assert_eq!(end_of(&shard, &records, stuck), End::TurnLimit);
+    assert_eq!(end_of(&shard, &records, polite), End::TurnLimit);
+    for pid in [stuck, polite] {
+        let spent: u64 = slices(&records)
+            .iter()
+            .filter_map(|(actor, reductions)| (*actor == pid).then_some(reductions))
+            .sum();
+        assert_eq!(spent, 10_000, "{pid:?}");
+    }
+}
+
+#[test]
+fn what_an_actor_was_given_can_be_collected_in_its_first_turn() {
+    // No turn mark lies above the arguments of a spawn.
+    let mut shard = shard();
+    let argument = tuple(vec![int(1), int(2), int(3)]);
+    let pid = spawn(
+        &mut shard,
+        "echo",
+        std::slice::from_ref(&argument),
+        Priority::Normal,
+    );
+    let records = settle(&mut shard, 1);
+    let Some(Record::Exited { remains, .. }) = records
+        .iter()
+        .find(|record| matches!(record, Record::Exited { .. }))
+    else {
+        panic!("no exit");
+    };
+    assert_eq!(remains.floor(), 0);
+    assert_eq!(end_of(&shard, &records, pid), exit_reason(argument));
 }
 
 /// Everything a run of the shard shows, by Pid.

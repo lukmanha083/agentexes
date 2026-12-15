@@ -14,11 +14,25 @@
 //! [`HIGH_RUN`] slices in a row given to `high` while `normal` waited, one
 //! goes to `normal`. Within a queue actors take turns.
 //!
-//! What exists so far of contract 05: an actor's whole life is one turn,
-//! because there is no receive yet. Its spawns are buffered and happen
-//! when it ends by returning or by an `exit` it does not catch; if it
-//! fails they never happen (§2.5). Messages, signals, names and the rest
-//! of the turn rules come with the following parts of M3.
+//! # Turns
+//!
+//! An actor runs in **turns** (contract 05 §2). What a turn does to
+//! anything but the actor's own memory is not done: it is put in the
+//! turn's effect buffer, and done when the turn **commits**, all of it,
+//! in the order it was buffered. A turn that **aborts** leaves nothing
+//! but the actor's exit: its buffer is dropped, and the actor is gone
+//! with all its memory, because an aborted turn is always an actor's
+//! last (§2.6). A turn may take many slices; one that has spent
+//! [`Config::max_turn_reductions`] without ending is aborted with
+//! `turn_limit` (§2.7).
+//!
+//! What exists so far: a turn ends only where the actor ends, because
+//! there is no receive yet, so an actor's whole life is one turn. It
+//! commits if the actor returns or ends with an `exit` it does not
+//! catch, and aborts otherwise (§2.5). The only effect is a spawn, which
+//! cannot fail at commit, so there is no commit-time check yet (§2.4):
+//! each comes with the effect it checks. Messages, signals and names
+//! come with the following parts of M3.
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
@@ -73,16 +87,22 @@ pub struct Config {
     pub max_actors: usize,
     /// Words an actor's terms and frames may hold together.
     pub actor_words: usize,
+    /// Reductions one turn may spend (contract 05 §2.7). A turn that has
+    /// spent them and has not ended is aborted, and its actor exits with
+    /// `turn_limit`. At least 1.
+    pub max_turn_reductions: u64,
 }
 
 impl Default for Config {
-    /// The slices of specification §9.1; 16,384 actors of at most 1 MiB.
+    /// The slices of specification §9.1 and the turn ceiling of contract
+    /// 05 §2.7; 16,384 actors of at most 1 MiB.
     fn default() -> Self {
         Self {
             actor_slice: 2_000,
             shard_slice: 150_000,
             max_actors: 1 << 14,
             actor_words: 1 << 17,
+            max_turn_reductions: 20_000_000,
         }
     }
 }
@@ -176,6 +196,8 @@ struct Actor {
     priority: Priority,
     /// The effects of the turn in progress.
     effects: Vec<Effect>,
+    /// Reductions the turn in progress has spent, over all its slices.
+    turn_reductions: u64,
 }
 
 /// How an actor ended (contract 05 §1.3, §1.4).
@@ -194,6 +216,9 @@ pub enum Exit {
     },
     /// Its memory limit was reached. The exit reason is `heap_limit`.
     HeapLimit,
+    /// Its turn spent [`Config::max_turn_reductions`] without ending. The
+    /// exit reason is `turn_limit`.
+    TurnLimit,
     /// It reached an instruction the shard does not run yet.
     Unsupported(Opcode),
     /// A defect in the runtime.
@@ -426,6 +451,9 @@ impl Shard {
         durable: bool,
         parent: Option<NonZeroU64>,
     ) {
+        // No mark is set for the first turn (specification §7.4): what the
+        // actor was given would lie below it and could never be collected,
+        // and nothing reads the region below a mark again.
         self.actors.insert(
             serial,
             Actor {
@@ -433,6 +461,7 @@ impl Shard {
                 process,
                 priority,
                 effects: Vec::new(),
+                turn_reductions: 0,
             },
         );
         self.queues[priority.queue()].push_back(serial);
@@ -476,7 +505,14 @@ impl Shard {
                 // A queue names only live actors.
                 continue;
             };
-            let slice = self.config.actor_slice.clamp(1, left);
+            // A turn is not given more than is left of its ceiling, so it
+            // is stopped there and not at the end of a slice beyond it.
+            let ceiling = self.config.max_turn_reductions.max(1);
+            let slice = self
+                .config
+                .actor_slice
+                .clamp(1, left)
+                .min(ceiling.saturating_sub(actor.turn_reductions).max(1));
             let mut budget = Budget::new(slice);
             let mut turn = Turn {
                 pid: actor.pid,
@@ -493,6 +529,14 @@ impl Shard {
             // reduction, so a shard slice always ends.
             let spent = (slice - budget.left()).max(1);
             left = left.saturating_sub(spent);
+            // The turn is charged in full, also for what its last
+            // instruction cost beyond the slice, so that its count does
+            // not depend on where its slices end.
+            actor.turn_reductions = actor
+                .turn_reductions
+                .saturating_add(spent)
+                .saturating_add(budget.overdrawn());
+            let turn_reductions = actor.turn_reductions;
             if self.trace {
                 self.records.push(Record::Slice {
                     pid: self.pid(serial),
@@ -500,6 +544,9 @@ impl Shard {
                 });
             }
             let exit = match outcome {
+                // The turn goes on in another slice, unless it has had all
+                // it may have.
+                Outcome::Paused | Outcome::Yielded if turn_reductions >= ceiling => Exit::TurnLimit,
                 Outcome::Paused | Outcome::Yielded => {
                     self.queues[priority.queue()].push_back(serial);
                     continue;
@@ -509,6 +556,14 @@ impl Shard {
                 Outcome::HeapLimit => Exit::HeapLimit,
                 Outcome::Unsupported(opcode) => Exit::Unsupported(opcode),
                 Outcome::Fault(what) => Exit::Fault(what),
+            };
+            // A turn that ended, but only by going over its ceiling, did
+            // not end in time. A defect of the runtime is reported as what
+            // it is.
+            let exit = match exit {
+                Exit::Unsupported(_) | Exit::Fault(_) => exit,
+                _ if turn_reductions > ceiling => Exit::TurnLimit,
+                _ => exit,
             };
             self.exit(serial, exit);
         }
@@ -536,6 +591,16 @@ impl Shard {
             remains: Box::new(process),
         });
         self.free += 1;
+        if exit.committed() {
+            self.commit(serial, effects);
+        } else {
+            self.abort(effects);
+        }
+    }
+
+    /// Does what a turn of actor `serial` buffered, in the order it was
+    /// buffered (contract 05 §2.3).
+    fn commit(&mut self, serial: NonZeroU64, effects: Vec<Effect>) {
         for effect in effects {
             match effect {
                 Effect::Spawn {
@@ -544,15 +609,18 @@ impl Shard {
                     child: process,
                     priority,
                     durable,
-                } => {
-                    if exit.committed() {
-                        self.admit(child, pid, *process, priority, durable, Some(serial));
-                    } else {
-                        // The child never exists; its Pid names nothing,
-                        // forever.
-                        self.free += 1;
-                    }
-                }
+                } => self.admit(child, pid, *process, priority, durable, Some(serial)),
+            }
+        }
+    }
+
+    /// Drops what a turn buffered (contract 05 §2.6): none of it happens.
+    fn abort(&mut self, effects: Vec<Effect>) {
+        for effect in effects {
+            match effect {
+                // The child never exists; its Pid names nothing, forever.
+                // The place it held in the shard is free again.
+                Effect::Spawn { .. } => self.free += 1,
             }
         }
     }

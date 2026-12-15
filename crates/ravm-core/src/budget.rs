@@ -8,19 +8,27 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Budget {
     left: u64,
+    /// What has been charged beyond what there was.
+    over: u64,
 }
 
 impl Budget {
     /// A budget of `reductions`.
     #[must_use]
     pub fn new(reductions: u64) -> Self {
-        Self { left: reductions }
+        Self {
+            left: reductions,
+            over: 0,
+        }
     }
 
     /// A budget that does not run out in practice. For tools and tests.
     #[must_use]
     pub fn unlimited() -> Self {
-        Self { left: u64::MAX }
+        Self {
+            left: u64::MAX,
+            over: 0,
+        }
     }
 
     /// Reductions not yet spent.
@@ -35,11 +43,25 @@ impl Budget {
         self.left == 0
     }
 
+    /// What was charged beyond the budget. The work it stands for was
+    /// done; who keeps a count over several budgets, as a shard does of a
+    /// turn, adds it.
+    #[must_use]
+    pub fn overdrawn(self) -> u64 {
+        self.over
+    }
+
     /// Spends `reductions`. Work already started is finished and charged in
     /// full, so the last charge may be for more than was left; the budget
-    /// then stands at zero.
+    /// then stands at zero, and the rest is kept as overdrawn.
     pub fn charge(&mut self, reductions: u64) {
-        self.left = self.left.saturating_sub(reductions);
+        match self.left.checked_sub(reductions) {
+            Some(left) => self.left = left,
+            None => {
+                self.over = self.over.saturating_add(reductions - self.left);
+                self.left = 0;
+            }
+        }
     }
 }
 
