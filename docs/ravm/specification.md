@@ -622,10 +622,10 @@ Volatile senders use the same channel but their outbox rows live only in memory.
 ### 10.3 Routing
 
 - Shard id is derived from the PID, and the DO is addressed by name. No directory lookup on the message path.
-- Inside a namespace a name belongs to one shard: an actor registers and finds names in its own shard's registry only, and an Atom never addresses an actor in another shard (`contracts/05-execution.md` §3.6, §6). What follows is for a name that arrives **from outside**, in a request to the gateway, which has to choose the shard whose registry it asks.
+- Inside a namespace every registration of a name belongs to one shard: an actor registers and finds names in its own shard's registry only, and an Atom never addresses an actor in another shard (`contracts/05-execution.md` §3.6, §6). The same name can therefore be registered in two shards, by two actors that do not see each other; nothing makes a name unique in a namespace. What follows is for a name that arrives **from outside**, in a request to the gateway, which has to choose the shard whose registry it asks.
 - **Proposed:** that shard comes from the name in two steps. The name hashes to one of a fixed number of **slots** (4,096), the same for the whole life of a namespace; a **slot table** of the namespace says which shard holds each slot. The hash is never taken modulo the number of shards: that would send nearly every name to another shard when the number changes (§10.6).
 - The slot table is small, has a version, and is cached by the gateway and by every shard. It is read for names only. A PID never needs it, so the first rule stands. In v0.x the table is fixed when a namespace is deployed.
-- An actor is found from outside under a name only if it is registered in the shard that holds the slot of that name. Nothing puts it there or checks it in v0.x: a deployment starts its named root actors in the right shards. An instruction that registers or finds a name across shards does not exist; whether one is needed is open (§10.6).
+- A request from outside is sent to the shard that holds the slot of its name, and to no other. So an actor is found from outside under a name only if it is registered in that shard; a registration of the same name in another shard is not found. Nothing puts it there or checks it in v0.x: a deployment starts its named root actors in the right shards. An instruction that registers or finds a name across shards does not exist; whether one is needed is open (§10.6).
 - D1 holds only administrative data: namespaces, shard counts, slot tables, module registry, deployments.
 
 ### 10.4 Remote links and monitors
@@ -797,7 +797,7 @@ Five crates, split further only when a boundary proves real. `ravm-format` is im
 | No source language | Nobody can write actors comfortably | RASM and builder first; the language is decided (D16) and designed when M3 closes |
 | Wasm memory cannot shrink | Shard degrades after a spike | Per-actor limits; isolate recycling |
 | Continuation format locks in runtime internals | Painful runtime upgrades | Version it from M5; keep frames simple; prefer server-loop actors |
-| A namespace outgrows its shards | A shard at its limits cannot be relieved | Shards can be added and names are routed through slots (§10.6); how much one shard carries is measured in M6 |
+| A namespace outgrows its shards | A shard at its limits cannot be relieved | None in v0.x: a deployed namespace does not grow, and a full shard refuses spawns, sends and requests (§7.6, §10.5). Kept possible for later: shards can be added and names are routed through slots (§10.6). That will keep further load off a full shard by placing new actors elsewhere; it does not empty one, since running actors are not moved and giving a slot away is not designed. How much one shard carries is measured in M6 |
 | Scope | Never finishing | Milestone exit criteria; `Defer` list is binding |
 | Cloudflare behaviour differs from assumptions | A design change at M6, after M5 is built | Accepted (D15). Limited by design: the core is platform-neutral, storage chunks assume the smaller 1 MB bound, and the affected parts (pump, alarms, commit ordering, isolate recycling) all sit in the adapter, not the core |
 
