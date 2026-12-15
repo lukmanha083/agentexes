@@ -158,7 +158,7 @@ impl Vm {
             let export =
                 |process: &Process, word| process.arena().export(word, &atoms).expect("a term");
             let result = match process.run(&self.release, &atoms, &mut Budget::new(slice)) {
-                Outcome::Paused => continue,
+                Outcome::Paused | Outcome::Yielded => continue,
                 Outcome::Returned(word) => Res::Value(export(&process, word)),
                 Outcome::Raised { class, reason } => Res::Raised(class, export(&process, reason)),
                 Outcome::HeapLimit => Res::HeapLimit,

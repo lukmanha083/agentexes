@@ -130,7 +130,7 @@ impl Run<'_> {
             assert!(held <= self.limit, "{held} words held under {}", self.limit);
             let export = |word| digest(process.arena(), word);
             return match outcome {
-                Outcome::Paused => continue,
+                Outcome::Paused | Outcome::Yielded => continue,
                 Outcome::Returned(word) => Res::Value(export(word)),
                 Outcome::Raised { class, reason } => Res::Raised(class, export(reason)),
                 Outcome::HeapLimit => Res::HeapLimit,

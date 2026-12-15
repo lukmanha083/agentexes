@@ -1,0 +1,641 @@
+//! The shard: its actors, its scheduler and the actor instructions it runs
+//! (`SELF`, `MAKE_REF`, `YIELD`, `SPAWN`).
+
+mod common;
+
+use common::vm::*;
+use ravm_core::interp::{Class, Process};
+use ravm_core::shard::{Config, Exit, HIGH_RUN, Priority, Progress, Record, Shard, SpawnError};
+use ravm_format::instr::Opcode;
+use ravm_format::term::{Id, Term};
+
+const SOURCE: &str = r"
+module a abi 1
+const #{}
+const #{priority => high, durable => true}
+const #{colour => red}
+const #{priority => max}
+
+; Ends with its own Pid as the reason.
+func me/0 export locals 0 stack 1
+    SELF
+    RAISE exit
+end
+
+; Ends with its argument as the reason.
+func echo/1 export locals 1 stack 1
+    LOAD_LOCAL 0
+    RAISE exit
+end
+
+; Counts down from N, then returns.
+func count/1 export locals 1 stack 2
+loop:
+    LOAD_LOCAL 0
+    INT 0
+    EQ
+    JUMP_IF_TRUE @done
+    LOAD_LOCAL 0
+    INT 1
+    SUB
+    STORE_LOCAL 0
+    JUMP @loop
+done:
+    ATOM ok
+    RETURN
+end
+
+; Never yields and never ends.
+func forever/0 export locals 0 stack 0
+loop:
+    JUMP @loop
+end
+
+; Yields three times.
+func yielder/0 export locals 0 stack 1
+    YIELD
+    YIELD
+    YIELD
+    ATOM ok
+    RETURN
+end
+
+; Two references, as the reason.
+func refs/0 export locals 0 stack 2
+    MAKE_REF
+    MAKE_REF
+    MAKE_TUPLE 2
+    RAISE exit
+end
+
+; Spawns a:me/0 and ends with the child's Pid as the reason.
+func spawn_me/0 export locals 0 stack 4
+    ATOM a
+    ATOM me
+    NIL
+    CONST 0
+    SPAWN
+    RAISE exit
+end
+
+; Spawns a:echo/1 on {1, [x]} with options, and returns.
+func spawn_echo/0 export locals 0 stack 6
+    ATOM a
+    ATOM echo
+    INT 1
+    ATOM x
+    NIL
+    CONS
+    MAKE_TUPLE 2
+    NIL
+    CONS
+    CONST 1
+    SPAWN
+    POP
+    ATOM ok
+    RETURN
+end
+
+; Spawns a:me/0, then fails: the turn aborts.
+func spawn_then_fail/0 export locals 0 stack 4
+    ATOM a
+    ATOM me
+    NIL
+    CONST 0
+    SPAWN
+    RAISE error
+end
+
+; Spawns a:me/0 twice, then returns.
+func spawn_two/0 export locals 0 stack 4
+    ATOM a
+    ATOM me
+    NIL
+    CONST 0
+    SPAWN
+    POP
+    ATOM a
+    ATOM me
+    NIL
+    CONST 0
+    SPAWN
+    POP
+    ATOM ok
+    RETURN
+end
+
+func spawn_bad_module/0 export locals 0 stack 4
+    INT 1
+    ATOM me
+    NIL
+    CONST 0
+    SPAWN
+    RETURN
+end
+func spawn_improper_args/0 export locals 0 stack 4
+    ATOM a
+    ATOM me
+    ATOM nope
+    CONST 0
+    SPAWN
+    RETURN
+end
+func spawn_unknown_option/0 export locals 0 stack 4
+    ATOM a
+    ATOM me
+    NIL
+    CONST 2
+    SPAWN
+    RETURN
+end
+func spawn_max_priority/0 export locals 0 stack 4
+    ATOM a
+    ATOM me
+    NIL
+    CONST 3
+    SPAWN
+    RETURN
+end
+func spawn_options_not_a_map/0 export locals 0 stack 4
+    ATOM a
+    ATOM me
+    NIL
+    NIL
+    SPAWN
+    RETURN
+end
+func spawn_unknown_module/0 export locals 0 stack 4
+    ATOM nowhere
+    ATOM me
+    NIL
+    CONST 0
+    SPAWN
+    RETURN
+end
+func spawn_wrong_arity/0 export locals 0 stack 4
+    ATOM a
+    ATOM echo
+    NIL
+    CONST 0
+    SPAWN
+    RETURN
+end
+func spawn_unexported/0 export locals 0 stack 4
+    ATOM a
+    ATOM hidden
+    NIL
+    CONST 0
+    SPAWN
+    RETURN
+end
+func hidden/0 locals 0 stack 1
+    ATOM ok
+    RETURN
+end
+";
+
+fn shard_with(config: Config) -> Shard {
+    let Vm { atoms, release } = vm(&[SOURCE]);
+    Shard::new(SHARD, config, atoms, release)
+}
+
+fn shard() -> Shard {
+    shard_with(Config::default())
+}
+
+fn spawn(shard: &mut Shard, function: &str, arguments: &[Term], priority: Priority) -> Id {
+    let module = shard.atoms().lookup("a").expect("module atom");
+    let function = shard.atoms().lookup(function).expect("function atom");
+    shard
+        .spawn(module, function, arguments, priority)
+        .expect("spawns")
+}
+
+/// Runs shard slices until nothing is runnable, at most `slices` of them.
+fn settle(shard: &mut Shard, slices: usize) -> Vec<Record> {
+    let mut records = Vec::new();
+    for _ in 0..slices {
+        let progress = shard.run();
+        records.extend(shard.take_records());
+        if progress == Progress::Idle {
+            return records;
+        }
+    }
+    panic!("still runnable after {slices} shard slices");
+}
+
+/// How an actor ended, with its exit reason as a term.
+#[derive(Debug, Clone, PartialEq)]
+enum End {
+    Normal,
+    Raised(Class, Term),
+    Unsupported(Opcode),
+    Other(String),
+}
+
+fn ends(shard: &Shard, records: &[Record]) -> Vec<(Id, End)> {
+    records
+        .iter()
+        .filter_map(|record| match record {
+            Record::Exited { pid, exit, remains } => Some((*pid, end(shard, *exit, remains))),
+            _ => None,
+        })
+        .collect()
+}
+
+fn end(shard: &Shard, exit: Exit, remains: &Process) -> End {
+    match exit {
+        Exit::Normal => End::Normal,
+        Exit::Raised { class, reason } => End::Raised(
+            class,
+            remains
+                .arena()
+                .export(reason, shard.atoms())
+                .expect("a term"),
+        ),
+        Exit::Unsupported(opcode) => End::Unsupported(opcode),
+        other => End::Other(format!("{other:?}")),
+    }
+}
+
+fn end_of(shard: &Shard, records: &[Record], pid: Id) -> End {
+    ends(shard, records)
+        .into_iter()
+        .find_map(|(exited, end)| (exited == pid).then_some(end))
+        .unwrap_or_else(|| panic!("{pid:?} did not exit"))
+}
+
+/// The actors that other actors spawned.
+fn spawned(records: &[Record]) -> Vec<(Id, Id, Priority, bool)> {
+    records
+        .iter()
+        .filter_map(|record| match record {
+            Record::Spawned {
+                pid,
+                parent: Some(parent),
+                priority,
+                durable,
+            } => Some((*pid, *parent, *priority, *durable)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn slices(records: &[Record]) -> Vec<(Id, u64)> {
+    records
+        .iter()
+        .filter_map(|record| match record {
+            Record::Slice { pid, reductions } => Some((*pid, *reductions)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn exit_reason(term: Term) -> End {
+    End::Raised(Class::Exit, term)
+}
+
+fn error_reason(reason: &str) -> End {
+    End::Raised(Class::Error, atom(reason))
+}
+
+#[test]
+fn self_is_the_actors_pid() {
+    let mut shard = shard();
+    let pid = spawn(&mut shard, "me", &[], Priority::Normal);
+    let records = settle(&mut shard, 1);
+    assert_eq!(end_of(&shard, &records, pid), exit_reason(Term::Pid(pid)));
+    assert_eq!(shard.actors(), 0);
+}
+
+#[test]
+fn spawned_actors_get_new_pids() {
+    let mut shard = shard();
+    let a = spawn(&mut shard, "me", &[], Priority::Normal);
+    let b = spawn(&mut shard, "me", &[], Priority::Normal);
+    assert_ne!(a, b);
+    assert_eq!((a.shard, b.shard), (SHARD, SHARD));
+    assert_eq!(shard.actors(), 2);
+}
+
+#[test]
+fn make_ref_gives_a_new_reference_each_time() {
+    let mut shard = shard();
+    let a = spawn(&mut shard, "refs", &[], Priority::Normal);
+    let b = spawn(&mut shard, "refs", &[], Priority::Normal);
+    let records = settle(&mut shard, 1);
+    let mut seen = Vec::new();
+    for pid in [a, b] {
+        let End::Raised(Class::Exit, Term::Tuple(ref refs)) = end_of(&shard, &records, pid) else {
+            panic!("not a pair");
+        };
+        for reference in refs.elements() {
+            let Term::Reference(id) = reference else {
+                panic!("not a reference: {reference:?}");
+            };
+            assert_eq!(id.shard, SHARD);
+            seen.push(id.serial.get());
+        }
+    }
+    let mut unique = seen.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), seen.len(), "{seen:?}");
+}
+
+#[test]
+fn spawn_starts_a_child_when_the_turn_commits() {
+    let mut shard = shard();
+    let parent = spawn(&mut shard, "spawn_me", &[], Priority::Normal);
+    let records = settle(&mut shard, 1);
+    let End::Raised(Class::Exit, Term::Pid(child)) = end_of(&shard, &records, parent) else {
+        panic!("the parent did not end with a Pid");
+    };
+    assert_eq!(
+        spawned(&records),
+        [(child, parent, Priority::Normal, false)]
+    );
+    // The child knows itself by the Pid its parent was given.
+    assert_eq!(
+        end_of(&shard, &records, child),
+        exit_reason(Term::Pid(child))
+    );
+    // The parent's exit comes first: the child exists from the commit on.
+    let order: Vec<_> = records
+        .iter()
+        .filter_map(|record| match record {
+            Record::Spawned { pid, .. } => Some(("spawned", *pid)),
+            Record::Exited { pid, .. } => Some(("exited", *pid)),
+            Record::Slice { .. } => None,
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [
+            ("spawned", parent),
+            ("exited", parent),
+            ("spawned", child),
+            ("exited", child)
+        ]
+    );
+}
+
+#[test]
+fn spawn_copies_the_arguments_and_takes_the_options() {
+    let mut shard = shard();
+    let parent = spawn(&mut shard, "spawn_echo", &[], Priority::Normal);
+    let records = settle(&mut shard, 1);
+    assert_eq!(end_of(&shard, &records, parent), End::Normal);
+    let [(child, from, Priority::High, true)] = spawned(&records)[..] else {
+        panic!("{:?}", spawned(&records));
+    };
+    assert_eq!(from, parent);
+    assert_eq!(
+        end_of(&shard, &records, child),
+        exit_reason(tuple(vec![int(1), list(vec![atom("x")])]))
+    );
+}
+
+#[test]
+fn a_turn_that_fails_spawns_nothing() {
+    let mut shard = shard();
+    let parent = spawn(&mut shard, "spawn_then_fail", &[], Priority::Normal);
+    let records = settle(&mut shard, 1);
+    assert_eq!(spawned(&records).len(), 0);
+    assert_eq!(ends(&shard, &records).len(), 1);
+    assert!(matches!(
+        end_of(&shard, &records, parent),
+        End::Raised(Class::Error, _)
+    ));
+    // The Pid the failed spawn took is not given again.
+    let next = spawn(&mut shard, "me", &[], Priority::Normal);
+    assert!(next.serial.get() > parent.serial.get() + 1, "{next:?}");
+}
+
+#[test]
+fn spawn_checks_its_operands() {
+    for (function, reason) in [
+        ("spawn_bad_module", "badarg"),
+        ("spawn_improper_args", "badarg"),
+        ("spawn_unknown_option", "badarg"),
+        ("spawn_max_priority", "badarg"),
+        ("spawn_options_not_a_map", "badarg"),
+        ("spawn_unknown_module", "undef"),
+        ("spawn_wrong_arity", "undef"),
+        ("spawn_unexported", "undef"),
+    ] {
+        let mut shard = shard();
+        let pid = spawn(&mut shard, function, &[], Priority::Normal);
+        let records = settle(&mut shard, 1);
+        assert_eq!(
+            end_of(&shard, &records, pid),
+            error_reason(reason),
+            "{function}"
+        );
+        assert_eq!(spawned(&records).len(), 0, "{function}");
+    }
+}
+
+#[test]
+fn spawn_counts_the_children_of_the_turn_against_the_limit() {
+    let mut shard = shard_with(Config {
+        max_actors: 2,
+        ..Config::default()
+    });
+    let parent = spawn(&mut shard, "spawn_two", &[], Priority::Normal);
+    let records = settle(&mut shard, 1);
+    assert_eq!(
+        end_of(&shard, &records, parent),
+        error_reason("system_limit")
+    );
+    assert_eq!(spawned(&records).len(), 0);
+    // What the aborted turn held is free again.
+    spawn(&mut shard, "me", &[], Priority::Normal);
+    spawn(&mut shard, "me", &[], Priority::Normal);
+    let module = shard.atoms().lookup("a").expect("atom");
+    let me = shard.atoms().lookup("me").expect("atom");
+    assert_eq!(
+        shard.spawn(module, me, &[], Priority::Normal),
+        Err(SpawnError::SystemLimit)
+    );
+}
+
+#[test]
+fn spawn_from_outside_checks_the_function() {
+    let mut shard = shard();
+    let module = shard.atoms().lookup("a").expect("atom");
+    let echo = shard.atoms().lookup("echo").expect("atom");
+    let hidden = shard.atoms().lookup("hidden").expect("atom");
+    assert_eq!(
+        shard.spawn(module, echo, &[], Priority::Normal),
+        Err(SpawnError::Undefined)
+    );
+    assert_eq!(
+        shard.spawn(module, hidden, &[], Priority::Normal),
+        Err(SpawnError::Undefined)
+    );
+    assert_eq!(
+        shard.spawn(echo, echo, &[int(1)], Priority::Normal),
+        Err(SpawnError::Undefined)
+    );
+    let many = vec![int(0); 256];
+    assert_eq!(
+        shard.spawn(module, echo, &many, Priority::Normal),
+        Err(SpawnError::BadArg)
+    );
+    assert_eq!(shard.actors(), 0);
+}
+
+#[test]
+fn yield_ends_the_slice() {
+    let mut shard = shard();
+    shard.trace_slices(true);
+    let a = spawn(&mut shard, "yielder", &[], Priority::Normal);
+    let b = spawn(&mut shard, "yielder", &[], Priority::Normal);
+    let records = settle(&mut shard, 1);
+    let order: Vec<Id> = slices(&records).into_iter().map(|(pid, _)| pid).collect();
+    assert_eq!(order, [a, b, a, b, a, b, a, b]);
+    assert_eq!(end_of(&shard, &records, a), End::Normal);
+    assert_eq!(end_of(&shard, &records, b), End::Normal);
+}
+
+#[test]
+fn actors_take_turns_and_all_finish() {
+    let mut shard = shard();
+    shard.trace_slices(true);
+    let pids: Vec<Id> = (0..4)
+        .map(|_| spawn(&mut shard, "count", &[int(3_000)], Priority::Normal))
+        .collect();
+    let records = settle(&mut shard, 10);
+    for pid in &pids {
+        assert_eq!(end_of(&shard, &records, *pid), End::Normal);
+    }
+    // Each needs several actor slices, and they are given round-robin.
+    let order: Vec<Id> = slices(&records).into_iter().map(|(pid, _)| pid).collect();
+    assert!(order.len() > 2 * pids.len());
+    assert_eq!(order[..pids.len()], pids[..]);
+    assert_eq!(order[pids.len()..2 * pids.len()], pids[..]);
+    for (_, reductions) in slices(&records) {
+        assert!(reductions <= Config::default().actor_slice);
+    }
+}
+
+#[test]
+fn an_actor_that_never_yields_does_not_stop_the_others() {
+    let mut shard = shard();
+    let stuck = spawn(&mut shard, "forever", &[], Priority::Normal);
+    let counter = spawn(&mut shard, "count", &[int(20_000)], Priority::Normal);
+    let mut records = Vec::new();
+    for _ in 0..10 {
+        assert_eq!(shard.run(), Progress::More);
+        records.extend(shard.take_records());
+    }
+    assert_eq!(end_of(&shard, &records, counter), End::Normal);
+    assert!(ends(&shard, &records).iter().all(|(pid, _)| *pid != stuck));
+    assert_eq!(shard.actors(), 1);
+}
+
+#[test]
+fn a_shard_slice_ends_when_its_reductions_are_spent() {
+    let config = Config {
+        actor_slice: 100,
+        shard_slice: 1_000,
+        ..Config::default()
+    };
+    let mut shard = shard_with(config);
+    shard.trace_slices(true);
+    spawn(&mut shard, "forever", &[], Priority::Normal);
+    spawn(&mut shard, "forever", &[], Priority::Normal);
+    assert_eq!(shard.run(), Progress::More);
+    let spent: u64 = slices(&shard.take_records()).iter().map(|(_, r)| r).sum();
+    assert_eq!(spent, config.shard_slice);
+}
+
+#[test]
+fn high_goes_first_but_normal_is_not_starved() {
+    let config = Config {
+        actor_slice: 100,
+        ..Config::default()
+    };
+    let mut shard = shard_with(config);
+    shard.trace_slices(true);
+    let high = spawn(&mut shard, "forever", &[], Priority::High);
+    let normal = spawn(&mut shard, "forever", &[], Priority::Normal);
+    shard.run();
+    let order: Vec<Id> = slices(&shard.take_records())
+        .into_iter()
+        .map(|(pid, _)| pid)
+        .collect();
+    let run = usize::try_from(HIGH_RUN).expect("small");
+    let mut expected = vec![high; run];
+    expected.push(normal);
+    for (index, pid) in order.iter().enumerate() {
+        assert_eq!(*pid, expected[index % (run + 1)], "slice {index}");
+    }
+}
+
+#[test]
+fn max_goes_before_everything() {
+    let mut shard = shard();
+    shard.trace_slices(true);
+    let normal = spawn(&mut shard, "yielder", &[], Priority::Normal);
+    let high = spawn(&mut shard, "yielder", &[], Priority::High);
+    let max = spawn(&mut shard, "yielder", &[], Priority::Max);
+    let records = settle(&mut shard, 1);
+    let order: Vec<Id> = slices(&records).into_iter().map(|(pid, _)| pid).collect();
+    let mut expected = vec![max; 4];
+    expected.extend([high; 4]);
+    expected.extend([normal; 4]);
+    assert_eq!(order, expected);
+}
+
+/// Everything a run of the shard shows, by Pid.
+fn history(config: Config) -> Vec<String> {
+    let mut shard = shard_with(config);
+    shard.trace_slices(true);
+    spawn(&mut shard, "spawn_two", &[], Priority::High);
+    spawn(&mut shard, "count", &[int(5_000)], Priority::Normal);
+    spawn(&mut shard, "forever", &[], Priority::Normal);
+    spawn(&mut shard, "yielder", &[], Priority::High);
+    spawn(&mut shard, "refs", &[], Priority::Normal);
+    spawn(&mut shard, "spawn_echo", &[], Priority::Normal);
+    let mut history = Vec::new();
+    for _ in 0..8 {
+        shard.run();
+        for record in shard.take_records() {
+            history.push(match &record {
+                Record::Exited { pid, exit, remains } => {
+                    format!("{pid:?} {:?}", end(&shard, *exit, remains))
+                }
+                other => format!("{other:?}"),
+            });
+        }
+    }
+    history
+}
+
+#[test]
+fn the_same_input_gives_the_same_schedule() {
+    let config = Config {
+        actor_slice: 300,
+        shard_slice: 2_000,
+        ..Config::default()
+    };
+    let first = history(config);
+    assert!(first.len() > 20, "{first:?}");
+    assert_eq!(first, history(config));
+}
+
+#[test]
+fn a_process_run_alone_has_no_actor_instructions() {
+    let vm = vm(&[SOURCE]);
+    for (function, opcode) in [
+        ("me", Opcode::SelfPid),
+        ("refs", Opcode::MakeRef),
+        ("yielder", Opcode::Yield),
+        ("spawn_me", Opcode::Spawn),
+    ] {
+        let (res, _) = vm.sliced("a", function, &[], ROOM, 1_000);
+        assert_eq!(res, Res::Unsupported(opcode), "{function}");
+    }
+}
