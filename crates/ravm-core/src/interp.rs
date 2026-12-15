@@ -1323,18 +1323,23 @@ impl Process {
                     return Err(badarg());
                 };
                 // At most 255 arguments: the walk is short whatever the
-                // list, so it is not cut. It is charged as a list walk.
+                // list, so it is not cut. It is charged as a list walk,
+                // also when the list turns out not to be one.
                 let mut count = 0;
                 let mut rest = arguments;
-                loop {
+                let proper = loop {
                     match self.arena.view(rest) {
-                        View::Nil => break,
+                        View::Nil => break true,
                         View::List { tail, .. } if count < MAX_ARGUMENTS => {
                             count += 1;
                             rest = tail;
                         }
-                        _ => return Err(badarg()),
+                        _ => break false,
                     }
+                };
+                budget.charge(u64::try_from(count / CELLS_PER_REDUCTION).unwrap_or(u64::MAX));
+                if !proper {
+                    return Err(badarg());
                 }
                 let View::Map(map) = self.arena.view(options) else {
                     return Err(badarg());
@@ -1359,7 +1364,6 @@ impl Process {
                     }
                 }
                 let arity = u8::try_from(count).map_err(|_| badarg())?;
-                budget.charge(u64::from(arity) / CELLS_PER_REDUCTION as u64);
                 let index = release.by_name(module).ok_or(error(known::UNDEF))?;
                 let function = release
                     .module(index)

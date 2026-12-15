@@ -188,6 +188,15 @@ func spawn_unexported/0 export locals 0 stack 4
     SPAWN
     RETURN
 end
+; Spawns a function that does not exist on the given arguments.
+func spawn_list/1 export locals 1 stack 4
+    ATOM a
+    ATOM nothing
+    LOAD_LOCAL 0
+    CONST 0
+    SPAWN
+    RETURN
+end
 func hidden/0 locals 0 stack 1
     ATOM ok
     RETURN
@@ -458,6 +467,30 @@ fn spawn_checks_its_operands() {
         );
         assert_eq!(spawned(&records).len(), 0, "{function}");
     }
+}
+
+#[test]
+fn spawn_charges_the_walk_of_its_arguments_whatever_it_finds() {
+    // What an actor spends that spawns on a list of `length` elements, and
+    // the error it ends with.
+    let spent = |length: usize| {
+        let mut shard = shard();
+        shard.trace_slices(true);
+        let arguments = [list(vec![int(0); length])];
+        let pid = spawn(&mut shard, "spawn_list", &arguments, Priority::Normal);
+        let records = settle(&mut shard, 1);
+        let [(_, reductions)] = slices(&records)[..] else {
+            panic!("more than one slice");
+        };
+        (reductions, end_of(&shard, &records, pid))
+    };
+    let (none, end) = spent(0);
+    assert_eq!(end, error_reason("undef"));
+    // 255 cells are 15 reductions, at 1 per 16.
+    assert_eq!(spent(255), (none + 15, error_reason("undef")));
+    // A longer list is refused, and what was walked of it is paid for.
+    assert_eq!(spent(256), (none + 15, error_reason("badarg")));
+    assert_eq!(spent(1_000), (none + 15, error_reason("badarg")));
 }
 
 #[test]

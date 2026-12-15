@@ -550,7 +550,7 @@ Measured in M2 (`calibration.md`): with these charges a reduction cost between 1
 | `MAP_TO_LIST` | 1 per 3 entries |
 | `SWITCH_ATOM`, `SWITCH_INT` | + log₂(entries) ÷ 4 |
 | Collection | 1 per 16 roots or words scanned, per 64 words of one object copied, per 256 words put back |
-| `SPAWN` | 1 per 16 arguments counted, + the copy of each argument as for a constant, + words of the child's first frame ÷ 16. Not measured yet (M3) |
+| `SPAWN` | 1 per 16 cells of the argument list walked to count it (at most 255; charged also when the walk ends in `badarg`), + the copy of each argument as for a constant, + words of the child's first frame ÷ 16. Not measured yet (M3) |
 | Send, RTF inside an actor | Not implemented yet; set when they are (M3) |
 
 The charges are constants of the implementation, not of the module format: a module does not depend on them. Changing one changes where an actor's slices end, and so the order in which actors run, and it can move a turn that was close to `max_turn_reductions` across that limit (contract 05). A shard therefore keeps one set of charges for as long as its recorded history has to replay identically.
