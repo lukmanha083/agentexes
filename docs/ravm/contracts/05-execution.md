@@ -31,6 +31,10 @@ The specification left these open. Each is the simplest rule that gives one outc
 | C12 | An asynchronous host call does **not** end the turn. It returns a Reference; the request starts after the turn commits; the reply is the message `{host_reply, Ref, Result}` | §9 |
 | C13 | Stored state that cannot be decoded makes that actor exit with `state_corrupt`; the shard keeps running | §8.3 |
 | C14 | `EXIT_SIGNAL` with reason `normal` sent to oneself is treated like any other target (Erlang has a special case) | §4.3 |
+| C15 | **One turn may send only so much**: `SEND` raises `system_limit` once the turn has sent `max_turn_messages` messages or `max_turn_message_bytes` bytes, wherever they are addressed. A turn holds what it sends until it commits, and the mailbox limits (C3) are checked only then | §3.5 |
+| C16 | `RECEIVE_REF` may skip every message that arrived **before the shard issued the reference**, whoever made it: such a message cannot contain it. Only for a reference this shard did not issue is the whole mailbox examined | §3.3 |
+| C17 | Finding and taking a message is **the beginning of the turn it starts**: it is charged to the receiver and counts for that turn's ceiling, like the rest of the turn | §3.3, §2.7 |
+| C18 | A final turn that commits is checked **while the actor still exists**: what it sent to itself must fit its own mailbox like any other message, although that mailbox is then discarded | §2.5 |
 
 ---
 
@@ -184,7 +188,7 @@ When an actor exits, its last turn either commits or aborts:
 
 Rule of thumb: an actor that **chose** to stop keeps what it did in its last turn; an actor that **failed** leaves nothing behind but its exit.
 
-If the commit-time checks fail on a final turn that would have committed, it aborts and the exit reason is the check's reason.
+If the commit-time checks fail on a final turn that would have committed, it aborts and the exit reason is the check's reason. The checks are made while the actor still exists (§4.1 step 1 comes before step 2): a message the turn sent to its own actor is checked against that actor's mailbox, with the message the turn consumed removed, and is discarded with the mailbox afterwards.
 
 ### 2.6 Abort
 
@@ -235,7 +239,9 @@ Reaching either instruction ends the turn (§2.1). After the commit:
 
 Taking a message copies it into the actor's arena. If that exceeds the arena limit, the actor exits with `heap_limit`.
 
-`RECEIVE_REF` semantics are "the oldest matching message". An implementation should avoid rescanning: a message containing a Reference cannot have arrived before that Reference was created, so messages that were already in the mailbox when the actor obtained the reference from `MAKE_REF`, `MONITOR`, `SPAWN_MONITOR` or `HOST_CALL` need not be examined; and while an actor waits, only new arrivals need to be examined. Whatever is examined is charged in reductions.
+`RECEIVE_REF` semantics are "the oldest matching message". An implementation should avoid rescanning: a message containing a Reference cannot have arrived before that Reference was created, so messages that were already in the mailbox when the shard issued the reference (to `MAKE_REF`, `MONITOR`, `SPAWN_MONITOR` or `HOST_CALL`, of this actor or of another) need not be examined; and while an actor waits, only new arrivals need to be examined. A Reference of another shard, or one that names this shard without having been issued by it, gives no such knowledge: the whole mailbox is examined. Whatever is examined is charged in reductions.
+
+Finding the message and taking it are the first things of the turn that the message starts (§2.1): they are charged to the receiver and count for that turn's ceiling (§2.7). An arrival that a waiting actor does not take is charged to it when it next runs.
 
 ### 3.4 Timeouts
 
@@ -252,11 +258,14 @@ Per-namespace parameters, defaults **Proposed** until M6:
 | `max_mailbox_messages` | 10,000 |
 | `max_mailbox_bytes` (sum of encoded sizes) | 8 MiB |
 | `max_outbox_messages`, per destination shard | 10,000 |
+| `max_turn_messages`: messages one turn sends | 100,000 |
+| `max_turn_message_bytes` (sum of encoded sizes of the messages one turn sends) | 8 MiB |
 
 What happens at a limit (decision D10, made precise):
 
 | Situation | Outcome |
 |---|---|
+| A `SEND` would take the messages its turn has sent beyond `max_turn_messages` or `max_turn_message_bytes`, wherever they are addressed | `SEND` raises `system_limit`. A turn holds what it sends until it commits (§2.2), so this is what bounds the memory one turn can hold in messages; the mailbox limits below are checked only at commit, and not at all for a destination that does not exist |
 | A turn's `SEND` to an actor **in the same shard** would exceed that actor's limits when the effect is applied (§2.4) | The sending turn is aborted; the sender exits with `mailbox_full` (§2.4). Nothing is raised at `SEND` |
 | A turn's messages to **another shard** would exceed that shard's outbox limit at commit | The sending turn is aborted; the sender exits with `outbox_full` |
 | A message from another shard arrives and the receiver's mailbox is full | The message is dropped and counted. The sender, whose turn committed long ago, is not told |

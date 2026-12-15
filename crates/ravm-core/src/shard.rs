@@ -26,26 +26,41 @@
 //! [`Config::max_turn_reductions`] without ending is aborted with
 //! `turn_limit` (§2.7).
 //!
-//! What exists so far: a turn ends only where the actor ends, because
-//! there is no receive yet, so an actor's whole life is one turn. It
-//! commits if the actor returns or ends with an `exit` it does not
-//! catch, and aborts otherwise (§2.5). The only effect is a spawn, which
-//! cannot fail at commit, so there is no commit-time check yet (§2.4):
-//! each comes with the effect it checks. Messages, signals and names
-//! come with the following parts of M3.
+//! A turn ends where the actor ends, and at every receive (§2.1). The
+//! last turn of an actor commits if the actor returns or ends with an
+//! `exit` it does not catch, and aborts otherwise (§2.5).
+//!
+//! # Messages
+//!
+//! `SEND` encodes its message as an RTF document at the sender's cost and
+//! buffers it; at commit it is put in the receiver's mailbox, if it fits
+//! there (§3.5): a turn whose messages do not all fit is aborted, and its
+//! actor ends with `mailbox_full`. An actor in front of a receive searches
+//! its mailbox at its own cost, as the first thing of its next turn, and
+//! decodes the message it takes into its own memory. With nothing to
+//! take it leaves the run queues until a message arrives that it takes.
+//!
+//! What does not exist yet: a timeout that is neither zero nor infinite
+//! waits like an infinite one, because the shard has no timers; a message
+//! to another shard is encoded under the rules for leaving the shard and
+//! then dropped, because there are no channels; names are given from
+//! outside only ([`Shard::register`]). Signals come with the following
+//! parts of M3.
 
 use alloc::boxed::Box;
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::vec::Vec;
 use core::num::NonZeroU64;
 
 use ravm_format::instr::Opcode;
+use ravm_format::rtf::{Context, encode_document};
 use ravm_format::term::{Id, Term};
 
-use crate::atoms::AtomTable;
+use crate::arena::Arena;
+use crate::atoms::{AtomTable, known};
 use crate::budget::Budget;
 use crate::code::Release;
-use crate::interp::{Class, Outcome, Process};
+use crate::interp::{Class, Outcome, Process, Timeout};
 use crate::word::{MAX_PAYLOAD, Word};
 
 /// Slices in a row that `high` may take while `normal` waits.
@@ -91,6 +106,16 @@ pub struct Config {
     /// spent them and has not ended is aborted, and its actor exits with
     /// `turn_limit`. At least 1.
     pub max_turn_reductions: u64,
+    /// The most bytes one message encodes to (contract 02 §6.2).
+    pub max_message_bytes: usize,
+    /// The most messages a mailbox holds (contract 05 §3.5).
+    pub max_mailbox_messages: usize,
+    /// The most bytes the messages of a mailbox encode to together.
+    pub max_mailbox_bytes: usize,
+    /// The most messages one turn sends (contract 05 §3.5).
+    pub max_turn_messages: usize,
+    /// The most bytes the messages one turn sends encode to together.
+    pub max_turn_message_bytes: usize,
 }
 
 impl Default for Config {
@@ -103,6 +128,11 @@ impl Default for Config {
             max_actors: 1 << 14,
             actor_words: 1 << 17,
             max_turn_reductions: 20_000_000,
+            max_message_bytes: 1 << 20,
+            max_mailbox_messages: 10_000,
+            max_mailbox_bytes: 8 << 20,
+            max_turn_messages: 100_000,
+            max_turn_message_bytes: 8 << 20,
         }
     }
 }
@@ -158,6 +188,12 @@ impl Serials {
     pub(crate) fn reference(&mut self) -> Option<NonZeroU64> {
         self.references.issue()
     }
+
+    /// The serial the next reference gets. Every reference that exists has
+    /// a smaller one.
+    fn next_reference(&self) -> u64 {
+        self.references.next
+    }
 }
 
 /// Something a turn does to the shard, held until the turn commits
@@ -173,6 +209,14 @@ pub(crate) enum Effect {
         priority: Priority,
         durable: bool,
     },
+    /// Deliver a message.
+    Send {
+        to: Id,
+        /// Its RTF document.
+        bytes: Vec<u8>,
+        /// The reference a `RECEIVE_REF` finds it by, if it has one.
+        key: Option<Id>,
+    },
 }
 
 /// What the actor instructions of a running process act on.
@@ -186,6 +230,79 @@ pub(crate) struct Turn<'a> {
     pub(crate) free: &'a mut usize,
     /// The memory limit of a new actor.
     pub(crate) child_words: usize,
+    /// The registry of names, as the actor sees it (contract 05 §6).
+    pub(crate) names: &'a BTreeMap<u32, NonZeroU64>,
+    pub(crate) max_message_bytes: usize,
+    /// How many messages the turn has sent and what they encode to
+    /// together, and the most it may.
+    pub(crate) sent: &'a mut (usize, usize),
+    pub(crate) max_sent: (usize, usize),
+}
+
+/// A message in a mailbox.
+#[derive(Debug)]
+struct Message {
+    /// Its RTF document.
+    bytes: Vec<u8>,
+    /// The reference that is its element at index 1, if it is a tuple with
+    /// one there: what `RECEIVE_REF` looks for (contract 05 §3.3).
+    key: Option<Id>,
+    /// The serial the shard's next reference would get when the message
+    /// arrived. A message cannot contain a reference of this shard with
+    /// that serial or a greater one: it did not exist yet.
+    stamp: u64,
+}
+
+/// The size a document counts as (contract 02 §6.1): without its version
+/// byte.
+fn size(document: &[u8]) -> usize {
+    document.len().saturating_sub(1)
+}
+
+/// The reference a `RECEIVE_REF` finds `message` by.
+fn key(message: &Term) -> Option<Id> {
+    match message {
+        Term::Tuple(tuple) => match tuple.elements().get(1) {
+            Some(Term::Reference(id)) => Some(*id),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether a receive for `reference` takes a message with `key`.
+fn takes(reference: Option<Id>, key: Option<Id>) -> bool {
+    reference.is_none_or(|reference| key == Some(reference))
+}
+
+/// Messages looked at for one reduction while a mailbox is searched.
+const MESSAGES_PER_REDUCTION: usize = 16;
+/// Messages moved for one reduction when one is taken from the middle.
+const MOVED_PER_REDUCTION: usize = 64;
+
+/// Where an actor is between its turns.
+#[derive(Debug, Clone, Copy)]
+enum Phase {
+    /// In a turn.
+    Running,
+    /// In front of a receive, its turn committed: the mailbox is being
+    /// searched from message `next` on.
+    Looking {
+        reference: Option<Id>,
+        timeout: Timeout,
+        next: usize,
+    },
+    /// In front of a receive, with nothing in the mailbox that it takes.
+    /// Not in a run queue.
+    Waiting { reference: Option<Id> },
+}
+
+/// What a search of the mailbox came to.
+enum Looked {
+    Found(usize),
+    Nothing,
+    /// The budget is spent; the search goes on from here.
+    Cut(usize),
 }
 
 #[derive(Debug)]
@@ -198,6 +315,76 @@ struct Actor {
     effects: Vec<Effect>,
     /// Reductions the turn in progress has spent, over all its slices.
     turn_reductions: u64,
+    /// How many turns have committed (contract 05 §2.1).
+    turn: u64,
+    phase: Phase,
+    mailbox: VecDeque<Message>,
+    /// The sizes of the messages in the mailbox, and of the one the current
+    /// turn took: that one counts until the turn commits (contract 05
+    /// §2.3).
+    mailbox_bytes: usize,
+    /// The size of the message the current turn took.
+    taken: Option<usize>,
+    /// The name it is registered under.
+    name: Option<u32>,
+    /// Messages that arrived while the actor waited and were looked at and
+    /// left: the actor pays for them when it next runs.
+    unpaid: usize,
+    /// The messages the turn in progress has sent: how many, and their
+    /// sizes together.
+    sent: (usize, usize),
+}
+
+impl Actor {
+    /// How many messages count against the mailbox's limit.
+    fn messages(&self) -> usize {
+        self.mailbox.len() + usize::from(self.taken.is_some())
+    }
+
+    /// Searches the mailbox from message `next` on for the oldest one a
+    /// receive for `reference` takes, as far as `budget` goes.
+    fn look(&self, reference: Option<Id>, mut next: usize, budget: &mut Budget) -> Looked {
+        loop {
+            if next >= self.mailbox.len() {
+                return Looked::Nothing;
+            }
+            if budget.is_spent() {
+                return Looked::Cut(next);
+            }
+            budget.charge(1);
+            let afforded = usize::try_from(budget.left())
+                .unwrap_or(usize::MAX)
+                .saturating_add(1)
+                .saturating_mul(MESSAGES_PER_REDUCTION);
+            let end = self.mailbox.len().min(next.saturating_add(afforded));
+            let found = self
+                .mailbox
+                .range(next..end)
+                .position(|message| takes(reference, message.key));
+            let looked = found.map_or(end - next, |found| found + 1);
+            budget.charge(u64::try_from(looked / MESSAGES_PER_REDUCTION).unwrap_or(u64::MAX));
+            match found {
+                Some(found) => return Looked::Found(next + found),
+                None => next = end,
+            }
+        }
+    }
+
+    /// Where a search for `reference` begins: a message that arrived before
+    /// a reference of this shard existed cannot contain it (contract 05
+    /// §3.3). Arrivals are in the order of their stamps.
+    ///
+    /// `issued` is the serial the shard's next reference gets. A reference
+    /// with that serial or a greater one was not made by this shard, though
+    /// it names it: it came from outside, and nothing is known about it.
+    fn first_candidate(&self, reference: Option<Id>, shard: u32, issued: u64) -> usize {
+        match reference {
+            Some(reference) if reference.shard == shard && reference.serial.get() < issued => self
+                .mailbox
+                .partition_point(|message| message.stamp <= reference.serial.get()),
+            _ => 0,
+        }
+    }
 }
 
 /// How an actor ended (contract 05 §1.3, §1.4).
@@ -219,6 +406,10 @@ pub enum Exit {
     /// Its turn spent [`Config::max_turn_reductions`] without ending. The
     /// exit reason is `turn_limit`.
     TurnLimit,
+    /// A message of the turn did not fit its receiver's mailbox when the
+    /// turn was to commit (contract 05 §3.5). The exit reason is
+    /// `mailbox_full`.
+    MailboxFull,
     /// It reached an instruction the shard does not run yet.
     Unsupported(Opcode),
     /// A defect in the runtime.
@@ -291,6 +482,22 @@ pub enum SpawnError {
     SystemLimit,
 }
 
+/// Why [`Shard::send`] delivered nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SendError {
+    /// The message is larger than `max_message_bytes`, or holds an atom
+    /// the full atom table has no place for.
+    #[error("system_limit")]
+    SystemLimit,
+    /// The receiver's mailbox is full: the message is dropped (contract 05
+    /// §3.5).
+    #[error("mailbox_full")]
+    MailboxFull,
+    /// No such actor is alive: the message is dropped (contract 05 §3.6).
+    #[error("noproc")]
+    NoActor,
+}
+
 /// What is left to do after a shard slice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Progress {
@@ -311,6 +518,8 @@ pub struct Shard {
     actors: BTreeMap<NonZeroU64, Actor>,
     /// Runnable actors: `max`, `high`, `normal`.
     queues: [VecDeque<NonZeroU64>; 3],
+    /// The registry of names (contract 05 §6): atom to actor.
+    names: BTreeMap<u32, NonZeroU64>,
     serials: Serials,
     /// Actors the shard can still admit.
     free: usize,
@@ -338,6 +547,7 @@ impl Shard {
             release,
             actors: BTreeMap::new(),
             queues: [VecDeque::new(), VecDeque::new(), VecDeque::new()],
+            names: BTreeMap::new(),
             serials,
             free: config.max_actors,
             high_run: 0,
@@ -462,6 +672,14 @@ impl Shard {
                 priority,
                 effects: Vec::new(),
                 turn_reductions: 0,
+                turn: 0,
+                phase: Phase::Running,
+                mailbox: VecDeque::new(),
+                mailbox_bytes: 0,
+                taken: None,
+                name: None,
+                unpaid: 0,
+                sent: (0, 0),
             },
         );
         self.queues[priority.queue()].push_back(serial);
@@ -514,17 +732,73 @@ impl Shard {
                 .clamp(1, left)
                 .min(ceiling.saturating_sub(actor.turn_reductions).max(1));
             let mut budget = Budget::new(slice);
+            // An actor in front of a receive first finds its message, at
+            // its own cost, and runs only once it has one or has timed out.
+            let mut runs = true;
+            if let Phase::Looking {
+                reference,
+                timeout,
+                next,
+            } = actor.phase
+            {
+                let unpaid = core::mem::take(&mut actor.unpaid);
+                budget.charge(u64::try_from(unpaid / MESSAGES_PER_REDUCTION).unwrap_or(u64::MAX));
+                match actor.look(reference, next, &mut budget) {
+                    Looked::Found(index) => {
+                        let moved = index.min(actor.mailbox.len() - index);
+                        budget
+                            .charge(u64::try_from(moved / MOVED_PER_REDUCTION).unwrap_or(u64::MAX));
+                        if let Some(message) = actor.mailbox.remove(index) {
+                            actor.taken = Some(size(&message.bytes));
+                            actor.process.deliver(message.bytes);
+                        }
+                        actor.phase = Phase::Running;
+                    }
+                    Looked::Nothing if timeout == Timeout::After(0) => {
+                        actor.process.time_out();
+                        actor.phase = Phase::Running;
+                    }
+                    // A timeout that is neither zero nor infinite waits
+                    // like an infinite one until the shard has timers.
+                    Looked::Nothing => {
+                        actor.phase = Phase::Waiting { reference };
+                        runs = false;
+                    }
+                    Looked::Cut(next) => {
+                        actor.phase = Phase::Looking {
+                            reference,
+                            timeout,
+                            next,
+                        };
+                        runs = false;
+                    }
+                }
+            }
             let mut turn = Turn {
                 pid: actor.pid,
                 serials: &mut self.serials,
                 effects: &mut actor.effects,
                 free: &mut self.free,
                 child_words: self.config.actor_words,
+                names: &self.names,
+                max_message_bytes: self.config.max_message_bytes,
+                sent: &mut actor.sent,
+                max_sent: (
+                    self.config.max_turn_messages,
+                    self.config.max_turn_message_bytes,
+                ),
             };
-            let outcome = actor
-                .process
-                .run_in(&self.release, &self.atoms, &mut budget, &mut turn);
+            let outcome = if runs {
+                Some(
+                    actor
+                        .process
+                        .run_in(&self.release, &self.atoms, &mut budget, &mut turn),
+                )
+            } else {
+                None
+            };
             let priority = actor.priority;
+            let phase = actor.phase;
             // An actor that is given a slice pays for at least one
             // reduction, so a shard slice always ends.
             let spent = (slice - budget.left()).max(1);
@@ -543,7 +817,22 @@ impl Shard {
                     reductions: spent,
                 });
             }
+            let Some(outcome) = outcome else {
+                // Still searching, or waiting for a message to arrive. The
+                // search is part of the turn and of what it may spend.
+                if turn_reductions >= ceiling {
+                    self.exit(serial, Exit::TurnLimit);
+                } else if let Phase::Looking { .. } = phase {
+                    self.queues[priority.queue()].push_back(serial);
+                }
+                continue;
+            };
             let exit = match outcome {
+                Outcome::Receive { .. } if turn_reductions > ceiling => Exit::TurnLimit,
+                Outcome::Receive { reference, timeout } => {
+                    self.end_turn(serial, reference, timeout);
+                    continue;
+                }
                 // The turn goes on in another slice, unless it has had all
                 // it may have.
                 Outcome::Paused | Outcome::Yielded if turn_reductions >= ceiling => Exit::TurnLimit,
@@ -574,23 +863,103 @@ impl Shard {
         }
     }
 
-    /// Ends an actor: its last turn commits or aborts (contract 05 §2.5),
-    /// and it is gone.
+    /// The turn of `serial` has ended at a receive: it commits, and the
+    /// actor goes on to look for its message (contract 05 §2.3).
+    fn end_turn(&mut self, serial: NonZeroU64, reference: Option<Id>, timeout: Timeout) {
+        let Some(actor) = self.actors.get_mut(&serial) else {
+            return;
+        };
+        // The message the turn took is gone from the mailbox for good.
+        if let Some(taken) = actor.taken.take() {
+            actor.mailbox_bytes = actor.mailbox_bytes.saturating_sub(taken);
+        }
+        let effects = core::mem::take(&mut actor.effects);
+        if !self.fits(&effects) {
+            self.abort(effects);
+            self.exit(serial, Exit::MailboxFull);
+            return;
+        }
+        self.commit(serial, effects);
+        let Some(actor) = self.actors.get_mut(&serial) else {
+            return;
+        };
+        actor.turn += 1;
+        actor.turn_reductions = 0;
+        actor.sent = (0, 0);
+        actor.phase = Phase::Looking {
+            reference,
+            timeout,
+            next: actor.first_candidate(reference, self.id, self.serials.next_reference()),
+        };
+        self.queues[actor.priority.queue()].push_back(serial);
+    }
+
+    /// Whether every message of `effects` fits its receiver's mailbox, as
+    /// the mailbox will be when that effect is applied (contract 05 §2.4):
+    /// with the earlier messages of the same turn in it. A message to an
+    /// actor that is not alive is dropped and fits.
+    fn fits(&self, effects: &[Effect]) -> bool {
+        let mut added: BTreeMap<NonZeroU64, (usize, usize)> = BTreeMap::new();
+        let mut born = BTreeSet::new();
+        for effect in effects {
+            match effect {
+                Effect::Spawn { serial, .. } => {
+                    born.insert(*serial);
+                }
+                Effect::Send { to, bytes, .. } if to.shard == self.id => {
+                    let (messages, held) = match self.actors.get(&to.serial) {
+                        Some(actor) => (actor.messages(), actor.mailbox_bytes),
+                        None if born.contains(&to.serial) => (0, 0),
+                        None => continue,
+                    };
+                    let (more, larger) = added.entry(to.serial).or_default();
+                    *more += 1;
+                    *larger = larger.saturating_add(size(bytes));
+                    if messages.saturating_add(*more) > self.config.max_mailbox_messages
+                        || held.saturating_add(*larger) > self.config.max_mailbox_bytes
+                    {
+                        return false;
+                    }
+                }
+                // Other shards are reached over channels: M7.
+                Effect::Send { .. } => {}
+            }
+        }
+        true
+    }
+
+    /// Ends the actor `serial`. The last turn of an actor that chose to
+    /// stop commits, if its messages fit; any other is aborted (contract 05
+    /// §2.5).
     fn exit(&mut self, serial: NonZeroU64, exit: Exit) {
+        // The last turn commits before the actor is gone (contract 05
+        // §4.1), so what it sent to itself is checked like the rest, with
+        // the message it took out of its mailbox.
+        let Some(actor) = self.actors.get_mut(&serial) else {
+            return;
+        };
+        if let Some(taken) = actor.taken.take() {
+            actor.mailbox_bytes = actor.mailbox_bytes.saturating_sub(taken);
+        }
+        let effects = core::mem::take(&mut actor.effects);
+        let exit = if exit.committed() && !self.fits(&effects) {
+            Exit::MailboxFull
+        } else {
+            exit
+        };
         let Some(actor) = self.actors.remove(&serial) else {
             return;
         };
-        let Actor {
-            process, effects, ..
-        } = actor;
-        // The record of the exit comes before those of what the last turn
-        // did: the turn ended, then its effects happened.
+        let Actor { process, name, .. } = actor;
+        if let Some(name) = name {
+            self.names.remove(&name);
+        }
+        self.free += 1;
         self.records.push(Record::Exited {
             pid: self.pid(serial),
             exit,
             remains: Box::new(process),
         });
-        self.free += 1;
         if exit.committed() {
             self.commit(serial, effects);
         } else {
@@ -598,7 +967,7 @@ impl Shard {
         }
     }
 
-    /// Does what a turn of actor `serial` buffered, in the order it was
+    /// Applies the effects of a turn of `serial`, in the order they were
     /// buffered (contract 05 §2.3).
     fn commit(&mut self, serial: NonZeroU64, effects: Vec<Effect>) {
         for effect in effects {
@@ -610,18 +979,119 @@ impl Shard {
                     priority,
                     durable,
                 } => self.admit(child, pid, *process, priority, durable, Some(serial)),
+                Effect::Send { to, bytes, key } => {
+                    // Other shards are reached over channels: M7.
+                    if to.shard == self.id {
+                        self.arrive(to.serial, bytes, key);
+                    }
+                }
             }
         }
     }
 
-    /// Drops what a turn buffered (contract 05 §2.6): none of it happens.
+    /// Puts a message in the mailbox of `serial`, if that actor is alive,
+    /// and wakes it if it waits for such a message.
+    fn arrive(&mut self, serial: NonZeroU64, bytes: Vec<u8>, key: Option<Id>) {
+        let mut stamp = self.serials.next_reference();
+        let Some(actor) = self.actors.get_mut(&serial) else {
+            return;
+        };
+        // A message from outside may hold a reference that names this shard
+        // and that the shard has not made. It is stamped as if it had, and
+        // stamps never go down, so that the search for it is not misled.
+        if let Some(key) = key
+            && key.shard == self.id
+        {
+            stamp = stamp.max(key.serial.get().saturating_add(1));
+        }
+        if let Some(last) = actor.mailbox.back() {
+            stamp = stamp.max(last.stamp);
+        }
+        actor.mailbox_bytes = actor.mailbox_bytes.saturating_add(size(&bytes));
+        actor.mailbox.push_back(Message { bytes, key, stamp });
+        // Only what arrives is looked at while an actor waits (contract 05
+        // §3.3).
+        if let Phase::Waiting { reference } = actor.phase {
+            if takes(reference, key) {
+                actor.phase = Phase::Looking {
+                    reference,
+                    timeout: Timeout::Infinity,
+                    next: actor.mailbox.len() - 1,
+                };
+                self.queues[actor.priority.queue()].push_back(serial);
+            } else {
+                actor.unpaid += 1;
+            }
+        }
+    }
+
+    /// Gives up the effects of a turn that does not commit (contract 05
+    /// §2.6).
     fn abort(&mut self, effects: Vec<Effect>) {
         for effect in effects {
             match effect {
-                // The child never exists; its Pid names nothing, forever.
-                // The place it held in the shard is free again.
                 Effect::Spawn { .. } => self.free += 1,
+                Effect::Send { .. } => {}
             }
+        }
+    }
+
+    /// Sends `message` to the actor `to` of this shard from outside any
+    /// actor, as a host or a test does. It arrives at once.
+    pub fn send(&mut self, to: Id, message: &Term) -> Result<(), SendError> {
+        let bytes = encode_document(message, Context::Storage, self.config.max_message_bytes)
+            .map_err(|_| SendError::SystemLimit)?;
+        let actor = match self.actors.get(&to.serial) {
+            Some(actor) if to.shard == self.id => actor,
+            _ => return Err(SendError::NoActor),
+        };
+        if actor.messages() >= self.config.max_mailbox_messages
+            || actor.mailbox_bytes.saturating_add(size(&bytes)) > self.config.max_mailbox_bytes
+        {
+            return Err(SendError::MailboxFull);
+        }
+        // The receiver reads the message with the shard's atoms: they must
+        // all be in the table. Only a message that is delivered adds any.
+        Arena::new(self.id, usize::MAX)
+            .import(message, &mut self.atoms)
+            .map_err(|_| SendError::SystemLimit)?;
+        self.arrive(to.serial, bytes, key(message));
+        Ok(())
+    }
+
+    /// Gives the live actor `pid` of this shard the name `name`, from
+    /// outside any actor. `false`, and nothing changes, if the name is
+    /// taken, the actor has a name, or there is no such actor. The
+    /// instructions for names come with contract 05 §6.
+    pub fn register(&mut self, name: &str, pid: Id) -> bool {
+        // Only a name that is given is added to the atom table.
+        let free = matches!(
+            self.actors.get(&pid.serial),
+            Some(actor) if pid.shard == self.id && actor.name.is_none()
+        );
+        let taken = self
+            .atoms
+            .lookup(name)
+            .is_some_and(|name| name == known::UNDEFINED || self.names.contains_key(&name));
+        if !free || taken {
+            return false;
+        }
+        let (Ok(name), Some(actor)) = (self.atoms.intern(name), self.actors.get_mut(&pid.serial))
+        else {
+            return false;
+        };
+        actor.name = Some(name);
+        self.names.insert(name, pid.serial);
+        true
+    }
+
+    /// How many messages the mailbox of `pid` holds; `None` if no such
+    /// actor is alive.
+    #[must_use]
+    pub fn mailbox(&self, pid: Id) -> Option<usize> {
+        match self.actors.get(&pid.serial) {
+            Some(actor) if pid.shard == self.id => Some(actor.mailbox.len()),
+            _ => None,
         }
     }
 }
@@ -691,6 +1161,10 @@ end
             effects: &mut effects,
             free: &mut free,
             child_words: words,
+            names: &BTreeMap::new(),
+            max_message_bytes: 1 << 20,
+            sent: &mut (0, 0),
+            max_sent: (usize::MAX, usize::MAX),
         };
         let outcome = process.run_in(release, atoms, &mut Budget::new(1 << 20), &mut turn);
         match outcome {

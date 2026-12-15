@@ -265,8 +265,8 @@ Operand types checked at the instruction (`badarg` otherwise):
 
 - `SEND`, `SPAWN*` and `EXIT_SIGNAL` copy a term that will leave the actor, so the size and type rules of contract 02 §5.1 and §6.3 apply at the instruction: `system_limit` if it is too large, `badarg` if it contains a type that cannot be sent to that destination.
 - A receive that finds a message pushes it and continues with the next instruction. On timeout it pushes nothing and control goes to `L`.
-- `RECEIVE_REF` accepts **any** Reference, whoever created it, and takes the oldest message in the whole mailbox that matches it (contract 05 §3.3). An implementation may skip messages that arrived before the actor itself created the reference, since they cannot contain it. It has no such shortcut for a reference received from another actor and must then examine the whole mailbox. The shortcut never changes which message is taken.
-- `SEND` to an Atom raises `badarg` if no actor is registered under that name in the sender's shard.
+- `RECEIVE_REF` accepts **any** Reference, whoever created it, and takes the oldest message in the whole mailbox that matches it (contract 05 §3.3). An implementation may skip messages that arrived before the shard issued the reference, to this actor or to another, since they cannot contain it (contract 05 C16). It has no such shortcut for a reference of another shard and must then examine the whole mailbox. The shortcut never changes which message is taken.
+- `SEND` to an Atom raises `badarg` if no actor is registered under that name in the sender's shard. `SEND` raises `system_limit` when its turn has sent as much as one turn may (contract 05 §3.5).
 - `SPAWN*` raise `undef` if the module is not in the spawner's release or does not export `function` with arity `length(args)`. `args` has at most 255 elements, otherwise `badarg`.
 - `HOST_CALL` names entry `h` of the module's Host calls table and passes `n` arguments, `n` 0–255. It always pushes exactly one term. What that term is, and which errors a host function raises, are defined by the host ABI.
 

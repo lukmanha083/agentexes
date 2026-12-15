@@ -135,6 +135,8 @@ impl Run<'_> {
                 Outcome::Raised { class, reason } => Res::Raised(class, export(reason)),
                 Outcome::HeapLimit => Res::HeapLimit,
                 Outcome::Unsupported(opcode) => Res::Unsupported(opcode),
+                // Only a process that a shard runs reaches a receive.
+                Outcome::Receive { .. } => panic!("a receive outside a shard"),
                 Outcome::Fault(what) => panic!("the runtime reports a fault: {what}"),
             };
         }

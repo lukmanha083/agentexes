@@ -511,6 +511,24 @@ enum Task {
     },
 }
 
+/// The table a decoder works with: one it may add to, or one that already
+/// holds every atom of the document.
+enum Table<'a> {
+    Open(&'a mut AtomTable),
+    Shut(&'a AtomTable),
+}
+
+impl core::ops::Deref for Table<'_> {
+    type Target = AtomTable;
+
+    fn deref(&self) -> &AtomTable {
+        match self {
+            Self::Open(table) => table,
+            Self::Shut(table) => table,
+        }
+    }
+}
+
 /// The names of the atoms a decoder sees: those of the table, and those of
 /// its document that the table does not hold yet.
 struct Overlay<'a> {
@@ -637,10 +655,33 @@ impl Decode {
         atoms: &mut AtomTable,
         budget: &mut Budget,
     ) -> Result<Step<Word>, DecodeFailure> {
+        self.run_on(input, arena, Table::Open(atoms), budget)
+    }
+
+    /// [`Decode::run`] for a document made in this shard, such as a message
+    /// between two of its actors: the table holds every atom of it and is
+    /// not changed. An atom it does not hold is a [`DecodeFailure::Fault`].
+    pub(crate) fn run_known(
+        &mut self,
+        input: &[u8],
+        arena: &mut Arena,
+        atoms: &AtomTable,
+        budget: &mut Budget,
+    ) -> Result<Step<Word>, DecodeFailure> {
+        self.run_on(input, arena, Table::Shut(atoms), budget)
+    }
+
+    fn run_on(
+        &mut self,
+        input: &[u8],
+        arena: &mut Arena,
+        mut atoms: Table<'_>,
+        budget: &mut Budget,
+    ) -> Result<Step<Word>, DecodeFailure> {
         if self.ended {
             return Err(DecodeFailure::Fault);
         }
-        let result = self.advance(input, arena, atoms, budget);
+        let result = self.advance(input, arena, &mut atoms, budget);
         match result {
             Ok(Step::Paused) => {}
             Ok(Step::Done(_)) => self.ended = true,
@@ -658,7 +699,7 @@ impl Decode {
         &mut self,
         input: &[u8],
         arena: &mut Arena,
-        atoms: &mut AtomTable,
+        atoms: &mut Table<'_>,
         budget: &mut Budget,
     ) -> Result<Step<Word>, DecodeFailure> {
         if !self.started {
@@ -841,7 +882,10 @@ impl Decode {
                         // There was room for every one of them when it was
                         // read. If others have filled the table since, the
                         // atoms added so far stay (contract 02 §7).
-                        real.push(atoms.intern(name).map_err(|_| DecodeError::AtomLimit)?);
+                        let Table::Open(table) = atoms else {
+                            return Err(DecodeFailure::Fault);
+                        };
+                        real.push(table.intern(name).map_err(|_| DecodeError::AtomLimit)?);
                     }
                     self.task = Some(Task::Atoms { real, term });
                 }
@@ -882,7 +926,7 @@ impl Decode {
         &mut self,
         input: &[u8],
         arena: &mut Arena,
-        atoms: &AtomTable,
+        atoms: &Table<'_>,
         budget: &mut Budget,
     ) -> Result<(), DecodeFailure> {
         let mut reader = Reader::new(input.get(self.position..).ok_or(DecodeFailure::Fault)?);
@@ -1004,11 +1048,14 @@ impl Decode {
     fn atom(
         &mut self,
         name: &str,
-        atoms: &AtomTable,
+        atoms: &Table<'_>,
         budget: &mut Budget,
     ) -> Result<Option<u32>, DecodeFailure> {
         if let Some(index) = atoms.lookup(name) {
             return Ok(Some(index));
+        }
+        if let Table::Shut(_) = atoms {
+            return Err(DecodeFailure::Fault);
         }
         // Outside input can never introduce an atom.
         if self.context == Context::External {
