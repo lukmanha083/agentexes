@@ -796,8 +796,11 @@ pub enum Record {
     Slice {
         /// The actor.
         pid: Id,
-        /// Reductions it spent.
+        /// Reductions it spent of its slice.
         reductions: u64,
+        /// What its last instruction cost beyond the slice: charged to
+        /// the turn, and not to the shard slice.
+        beyond: u64,
     },
 }
 
@@ -1197,15 +1200,17 @@ impl Shard {
             // The turn is charged in full, also for what its last
             // instruction cost beyond the slice: no work is free because
             // a slice ended in it.
+            let beyond = budget.overdrawn();
             actor.turn_reductions = actor
                 .turn_reductions
                 .saturating_add(spent)
-                .saturating_add(budget.overdrawn());
+                .saturating_add(beyond);
             let turn_reductions = actor.turn_reductions;
             if self.trace {
                 self.records.push(Record::Slice {
                     pid: self.pid(serial),
                     reductions: spent,
+                    beyond,
                 });
             }
             let Some(outcome) = outcome else {

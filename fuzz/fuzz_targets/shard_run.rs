@@ -109,8 +109,12 @@ impl World<'_> {
                         };
                         sequence.extend([2, pid.serial.get(), kind]);
                     }
-                    Record::Slice { pid, reductions } => {
-                        sequence.extend([3, pid.serial.get(), reductions]);
+                    Record::Slice {
+                        pid,
+                        reductions,
+                        beyond,
+                    } => {
+                        sequence.extend([3, pid.serial.get(), reductions, beyond]);
                     }
                 }
             }

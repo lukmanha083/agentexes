@@ -4,8 +4,9 @@
 //! compares between the native run and the Wasm run.
 
 mod common;
+#[path = "common/sim.rs"]
+mod sim;
 
-use common::sim;
 use proptest::collection::vec;
 use proptest::prelude::*;
 use ravm_core::interp::Class;
@@ -76,12 +77,15 @@ struct Left {
 }
 
 fn left(shard: &mut Shard, mut records: Vec<Record>) -> Left {
-    for _ in 0..1_000_000 {
+    let mut slices = 0;
+    loop {
         let progress = shard.run();
         records.extend(shard.take_records());
         if progress == Progress::Idle {
             break;
         }
+        slices += 1;
+        assert!(slices < 1_000_000, "the shard does not come to rest");
     }
     shard.check().expect("consistent");
     let mut spawned = 0;

@@ -13,15 +13,37 @@
 #[path = "../tests/common/sim.rs"]
 mod sim;
 
-fn main() {
+use std::process::ExitCode;
+
+/// The first seed and the last, or `None` for no seeds at all.
+fn seeds() -> Result<Option<(u64, u64)>, String> {
     let mut arguments = std::env::args().skip(1).map(|text| {
         text.parse::<u64>()
-            .unwrap_or_else(|_| panic!("not a number: {text}"))
+            .map_err(|_| format!("not a number from 0 up: {text}"))
     });
-    let first = arguments.next().unwrap_or(0);
-    let count = arguments.next().unwrap_or(100);
-    for seed in first..first.saturating_add(count) {
+    let first = arguments.next().transpose()?.unwrap_or(0);
+    let count = arguments.next().transpose()?.unwrap_or(100);
+    let Some(more) = count.checked_sub(1) else {
+        return Ok(None);
+    };
+    let last = first
+        .checked_add(more)
+        .ok_or("there are no seeds beyond 18446744073709551615")?;
+    Ok(Some((first, last)))
+}
+
+fn main() -> ExitCode {
+    let (first, last) = match seeds() {
+        Ok(Some(seeds)) => seeds,
+        Ok(None) => return ExitCode::SUCCESS,
+        Err(what) => {
+            eprintln!("simulate: {what}");
+            return ExitCode::from(2);
+        }
+    };
+    for seed in first..=last {
         let sequence = sim::replay(&sim::generate(seed));
         println!("{seed} {:016x} {}", sim::digest(&sequence), sequence.len());
     }
+    ExitCode::SUCCESS
 }

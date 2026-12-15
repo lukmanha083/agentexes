@@ -812,21 +812,34 @@ impl Replay {
                         _ => {}
                     }
                 }
-                Record::Slice { pid, reductions } => {
+                Record::Slice {
+                    pid,
+                    reductions,
+                    beyond,
+                } => {
                     self.sequence.push(3);
                     self.number(pid.serial.get());
                     self.number(reductions);
+                    self.number(beyond);
                 }
             }
         }
         if let Err(what) = self.shard.check() {
             panic!("the shard does not agree with itself: {what}");
         }
+        // The actors are those that began and did not end: as many, and
+        // each of them is there.
         assert_eq!(
             self.shard.actors(),
             self.spawned.len() - self.exited.len(),
-            "the actors are not those that began and did not end"
+            "the actors are not as many as began and did not end"
         );
+        for pid in self.spawned.difference(&self.exited) {
+            assert!(
+                self.shard.mailbox(*pid).is_some(),
+                "{pid:?} is gone and did not end"
+            );
+        }
     }
 
     /// Does `event` to the shard.
@@ -875,22 +888,19 @@ impl Replay {
     /// [`SETTLE`] shard slices have been run. Returns whether it came to
     /// rest.
     pub fn settle(&mut self) -> bool {
-        let mut slices = 0;
-        loop {
-            while self.shard.run() == Progress::More {
-                self.record();
-                slices += 1;
-                if slices >= SETTLE {
-                    return false;
-                }
-            }
+        for _ in 0..SETTLE {
+            let progress = self.shard.run();
             self.record();
+            if progress == Progress::More {
+                continue;
+            }
             let Some(time) = self.shard.next_timer() else {
                 return true;
             };
             self.shard.advance(time);
             self.record();
         }
+        false
     }
 }
 
