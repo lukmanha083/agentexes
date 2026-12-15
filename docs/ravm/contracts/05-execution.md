@@ -387,7 +387,7 @@ A monitor is one-directional and identified by its Reference. An actor may hold 
 
 A monitor delivers exactly one `'DOWN'` message in its lifetime, or none if it is removed first.
 
-An actor holds at most `max_monitors` monitors (§3.5). `MONITOR` raises `system_limit` when the monitors the actor held when its turn began and those the turn has made are that many; a monitor the turn has removed is not given back before the commit. This is what bounds the `'DOWN'` messages one exit delivers: at most `max_monitors` for each actor that monitors it. An actor is linked at most once with each other actor, so links are bounded by the number of actors.
+An actor holds at most `max_monitors` monitors (§3.5). `MONITOR` raises `system_limit` when the monitors the actor holds and those its unfinished turn has made are that many. A monitor the turn has removed is not given back before the commit; one that ended because its target exited while the turn was under way is, since the actor no longer holds it. This is what bounds the `'DOWN'` messages one exit delivers: at most `max_monitors` for each actor that monitors it. An actor is linked at most once with each other actor, so links are bounded by the number of actors.
 
 ### 4.6 `trap_exit`
 

@@ -61,9 +61,10 @@
 //! `EXIT_SIGNAL` are effects: they take hold when their turn commits.
 //!
 //! A reason travels as the RTF encoding of its term ([`Reason`]): made
-//! once when an actor exits that somebody is told of, and put into the
-//! message of each one that gets it as a message, who decodes it at its
-//! own cost like any message. Signals are handled from a queue, one after
+//! once when an actor exits that somebody is told of, and shared by the
+//! messages of all that get it as a message. It is joined to the rest of
+//! such a message when its receiver takes it, who decodes it at its own
+//! cost like any message. Signals are handled from a queue, one after
 //! another: the exit of one actor can end any number of others, and none
 //! of that is done inside the handling of another signal.
 //!
@@ -326,9 +327,11 @@ fn tuple_head(count: u8) -> Vec<u8> {
     alloc::vec![TermType::Tuple.tag(), count]
 }
 
-/// The document of the message a signal or a monitor becomes: a tuple of
-/// `tag`, the identities, and the reason.
-fn notice(tag: &str, identities: &[Term], reason: &Reason) -> Vec<u8> {
+/// The beginning of the document of the message a signal or a monitor
+/// becomes: a tuple of `tag`, the identities, and the reason, without the
+/// reason, which is its last element and is put there when the message is
+/// taken.
+fn notice(tag: &str, identities: &[Term]) -> Vec<u8> {
     let mut document = alloc::vec![VERSION];
     document.extend_from_slice(&tuple_head(
         u8::try_from(identities.len() + 2).unwrap_or(u8::MAX),
@@ -338,7 +341,6 @@ fn notice(tag: &str, identities: &[Term], reason: &Reason) -> Vec<u8> {
         // An identity always encodes for storage.
         let _ = encode_term(identity, Context::Storage, usize::MAX, &mut document);
     }
-    document.extend_from_slice(&reason.0);
     document
 }
 
@@ -389,8 +391,13 @@ pub(crate) struct Turn<'a> {
 /// A message in a mailbox.
 #[derive(Debug)]
 struct Message {
-    /// Its RTF document.
+    /// Its RTF document, or the beginning of it if `reason` ends it.
     bytes: Vec<u8>,
+    /// The reason that is the last element of an `'EXIT'` or a `'DOWN'`.
+    /// It is shared by all that are told of one exit, and joined to the
+    /// rest only when the message is taken: however many are told, the
+    /// reason is in memory once.
+    reason: Option<Reason>,
     /// The reference that is its element at index 1, if it is a tuple with
     /// one there: what `RECEIVE_REF` looks for (contract 05 §3.3).
     key: Option<Id>,
@@ -398,6 +405,13 @@ struct Message {
     /// arrived. A message cannot contain a reference of this shard with
     /// that serial or a greater one: it did not exist yet.
     stamp: u64,
+}
+
+impl Message {
+    /// The size the message counts as in its mailbox.
+    fn size(&self) -> usize {
+        size(&self.bytes).saturating_add(self.reason.as_ref().map_or(0, |reason| reason.0.len()))
+    }
 }
 
 /// The size a document counts as (contract 02 §6.1): without its version
@@ -972,8 +986,12 @@ impl Shard {
                         budget
                             .charge(u64::try_from(moved / MOVED_PER_REDUCTION).unwrap_or(u64::MAX));
                         if let Some(message) = actor.mailbox.remove(index) {
-                            actor.taken = Some(size(&message.bytes));
-                            actor.process.deliver(message.bytes);
+                            actor.taken = Some(message.size());
+                            let mut document = message.bytes;
+                            if let Some(reason) = message.reason {
+                                document.extend_from_slice(&reason.0);
+                            }
+                            actor.process.deliver(document);
                         }
                         actor.phase = Phase::Running;
                     }
@@ -1180,10 +1198,12 @@ impl Shard {
                         && !born.contains(&target.serial) =>
                 {
                     let identities = [Term::Reference(*reference), Term::Pid(*target)];
-                    let document = notice("DOWN", &identities, &Reason::atom("noproc"));
+                    let reason = Reason::atom("noproc");
                     let (more, larger) = added.entry(serial).or_default();
                     *more += 1;
-                    *larger = larger.saturating_add(size(&document));
+                    *larger = larger
+                        .saturating_add(size(&notice("DOWN", &identities)))
+                        .saturating_add(reason.0.len());
                 }
                 // Other shards are reached over channels: M7.
                 _ => {}
@@ -1361,8 +1381,8 @@ impl Shard {
                     reason,
                 } => {
                     let identities = [Term::Reference(reference), Term::Pid(pid)];
-                    let document = notice("DOWN", &identities, &reason);
-                    self.arrive(to, document, Some(reference));
+                    let document = notice("DOWN", &identities);
+                    self.arrive(to, document, Some(reason), Some(reference));
                 }
             }
         }
@@ -1381,8 +1401,8 @@ impl Shard {
             // reason, and the kill goes no further.
             self.exit(to, Exit::Signal(Reason::atom("killed")));
         } else if traps {
-            let document = notice("EXIT", &[Term::Pid(from)], &reason);
-            self.arrive(to, document, None);
+            let document = notice("EXIT", &[Term::Pid(from)]);
+            self.arrive(to, document, Some(reason), None);
         } else if !reason.is("normal") {
             // The turn it is in, if it is in one, is aborted.
             self.exit(to, Exit::Signal(reason));
@@ -1408,7 +1428,7 @@ impl Shard {
                 Effect::Send { to, bytes, key } => {
                     // Other shards are reached over channels: M7.
                     if to.shard == self.id {
-                        self.arrive(to.serial, bytes, key);
+                        self.arrive(to.serial, bytes, None, key);
                     }
                 }
                 Effect::Link(peer) => self.link(serial, pid, peer),
@@ -1514,7 +1534,14 @@ impl Shard {
 
     /// Puts a message in the mailbox of `serial`, if that actor is alive,
     /// and wakes it if it waits for such a message.
-    fn arrive(&mut self, serial: NonZeroU64, bytes: Vec<u8>, key: Option<Id>) {
+    /// `reason` ends the document of an `'EXIT'` or a `'DOWN'`.
+    fn arrive(
+        &mut self,
+        serial: NonZeroU64,
+        bytes: Vec<u8>,
+        reason: Option<Reason>,
+        key: Option<Id>,
+    ) {
         let mut stamp = self.serials.next_reference();
         let Some(actor) = self.actors.get_mut(&serial) else {
             return;
@@ -1530,8 +1557,14 @@ impl Shard {
         if let Some(last) = actor.mailbox.back() {
             stamp = stamp.max(last.stamp);
         }
-        actor.mailbox_bytes = actor.mailbox_bytes.saturating_add(size(&bytes));
-        actor.mailbox.push_back(Message { bytes, key, stamp });
+        let message = Message {
+            bytes,
+            reason,
+            key,
+            stamp,
+        };
+        actor.mailbox_bytes = actor.mailbox_bytes.saturating_add(message.size());
+        actor.mailbox.push_back(message);
         // Only what arrives is looked at while an actor waits (contract 05
         // §3.3).
         if let Phase::Waiting { reference, timer } = actor.phase {
@@ -1585,7 +1618,7 @@ impl Shard {
         Arena::new(self.id, usize::MAX)
             .import(message, &mut self.atoms)
             .map_err(|_| SendError::SystemLimit)?;
-        self.arrive(to.serial, bytes, key(message));
+        self.arrive(to.serial, bytes, None, key(message));
         Ok(())
     }
 
