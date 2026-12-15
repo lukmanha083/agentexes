@@ -24,7 +24,7 @@ use crate::ops::{Compare, Corrupt};
 use crate::word::{Kind, Word};
 
 /// List cells passed for one reduction.
-const CELLS_PER_REDUCTION: usize = 16;
+pub(crate) const CELLS_PER_REDUCTION: usize = 16;
 /// Words put into an object for one reduction. Measured: writing a word
 /// costs about a quarter of what a simple instruction does
 /// (`docs/ravm/calibration.md`).

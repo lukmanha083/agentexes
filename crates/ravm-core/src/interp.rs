@@ -17,14 +17,17 @@
 //! the slots and operand stacks of all frames. A collection is charged and
 //! can be cut like everything else.
 //!
-//! Not yet run by this module: the actor instructions of contract 04 §2.8.
-//! Reaching one gives [`Outcome::Unsupported`].
+//! The actor instructions of contract 04 §2.8 need a shard. A process run
+//! by one ([`crate::shard::Shard`]) has `SELF`, `MAKE_REF`, `YIELD` and
+//! `SPAWN`; the others, and all of them in a process run on its own with
+//! [`Process::run`], give [`Outcome::Unsupported`].
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 
 use ravm_format::instr::Opcode;
-use ravm_format::term::Float;
+use ravm_format::term::{Float, Id};
 
 use crate::arena::{Arena, BuildError, View};
 use crate::atoms::{AtomTable, known};
@@ -32,7 +35,10 @@ use crate::budget::{Budget, Step};
 use crate::code::{Function, LoadedModule, Op, Operands, Release};
 use crate::gc::Collection;
 use crate::ops::{Compare, Copy};
-use crate::walk::{Bytes, FromList, Length, MakeMap, MapEdit, MapToList, Search, WalkError};
+use crate::shard::{Effect, Priority, Turn};
+use crate::walk::{
+    Bytes, CELLS_PER_REDUCTION, FromList, Length, MakeMap, MapEdit, MapToList, Search, WalkError,
+};
 use crate::word::Word;
 
 /// Words a frame is counted as, besides its slots and operand stack.
@@ -41,6 +47,8 @@ const FRAME_WORDS: usize = 4;
 const MIN_YOUNG_WORDS: usize = 4096;
 /// Words allocated for one reduction, beyond an instruction's own.
 const WORDS_PER_REDUCTION: usize = 16;
+/// The most arguments a function takes, and so a spawn passes.
+const MAX_ARGUMENTS: usize = 255;
 
 /// The class of an exception (contract 05 §1.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +87,9 @@ impl Class {
 pub enum Outcome {
     /// The budget is spent. Run again to continue.
     Paused,
+    /// The process ran `YIELD`: it gives up the rest of its slice. Run
+    /// again to continue. Only from a process run by a shard.
+    Yielded,
     /// The starting function returned this term.
     Returned(Word),
     /// An exception was not caught.
@@ -133,6 +144,8 @@ enum Next {
     Goto(u32),
     /// The instruction has set the position itself.
     Stay,
+    /// To the next instruction, and out of the slice.
+    Yield,
 }
 
 fn error(reason: u32) -> Stop {
@@ -181,7 +194,7 @@ struct Frame {
 }
 
 /// An instruction that walks a term and has not finished.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 enum Walk {
     Compare(Compare),
     Copy(Copy),
@@ -192,6 +205,23 @@ enum Walk {
     MapToList(MapToList),
     Bytes(Bytes),
     FromList(FromList),
+    Spawn(Box<Spawning>),
+}
+
+/// A `SPAWN` whose arguments are being copied to the child, one by one.
+#[derive(Debug)]
+struct Spawning {
+    child: Process,
+    /// What is left of the argument list, in the spawner's memory.
+    rest: Word,
+    /// The argument being copied, if a copy was cut.
+    copy: Option<Copy>,
+    /// The arguments copied so far, in the child's memory.
+    copied: Vec<Word>,
+    module: usize,
+    function: u32,
+    priority: Priority,
+    durable: bool,
 }
 
 /// The operation an instruction was cut in, or a new one.
@@ -367,6 +397,28 @@ impl Process {
     /// Runs until the process finishes or `budget` is spent. `release` and
     /// `atoms` must be the same on every call.
     pub fn run(&mut self, release: &Release, atoms: &AtomTable, budget: &mut Budget) -> Outcome {
+        self.run_with(release, atoms, budget, None)
+    }
+
+    /// [`Process::run`] for an actor of a shard: `turn` is what the actor
+    /// instructions act on.
+    pub(crate) fn run_in(
+        &mut self,
+        release: &Release,
+        atoms: &AtomTable,
+        budget: &mut Budget,
+        turn: &mut Turn<'_>,
+    ) -> Outcome {
+        self.run_with(release, atoms, budget, Some(turn))
+    }
+
+    fn run_with(
+        &mut self,
+        release: &Release,
+        atoms: &AtomTable,
+        budget: &mut Budget,
+        mut turn: Option<&mut Turn<'_>>,
+    ) -> Outcome {
         loop {
             if let Some(outcome) = self.finished {
                 return outcome;
@@ -434,7 +486,7 @@ impl Process {
             let Some((module, op)) = fetched else {
                 return self.finish(Outcome::Fault("no instruction at the current position"));
             };
-            let next = self.exec(release, atoms, budget, module, op);
+            let next = self.exec(release, atoms, budget, module, op, turn.as_deref_mut());
             if next.is_ok() {
                 self.collected = false;
             }
@@ -463,6 +515,12 @@ impl Process {
                     }
                 }
                 Ok(Next::Stay) => {}
+                Ok(Next::Yield) => {
+                    if let Some(frame) = self.frames.last_mut() {
+                        frame.pc += 1;
+                    }
+                    return Outcome::Yielded;
+                }
                 Err(Stop::Paused) => return Outcome::Paused,
                 Err(Stop::Raise(class, reason)) => {
                     self.walk = None;
@@ -706,6 +764,7 @@ impl Process {
         budget: &mut Budget,
         module: &LoadedModule,
         op: &Op,
+        turn: Option<&mut Turn<'_>>,
     ) -> Result<Next, Stop> {
         use Opcode as O;
         let opcode = op.opcode;
@@ -1187,11 +1246,14 @@ impl Process {
             | O::BinarySlice
             | O::BinaryFromList => self.exec_walking(atoms, budget, op, module),
 
-            // Actor instructions: with the shard, in M3.
-            O::SelfPid
-            | O::MakeRef
-            | O::Spawn
-            | O::SpawnLink
+            // Actor instructions a shard gives a process.
+            O::SelfPid | O::MakeRef | O::Spawn | O::Yield => match turn {
+                Some(turn) => self.exec_actor(release, atoms, budget, opcode, turn),
+                None => Err(Stop::Unsupported(opcode)),
+            },
+
+            // The other actor instructions: later in M3.
+            O::SpawnLink
             | O::SpawnMonitor
             | O::Send
             | O::Receive
@@ -1205,9 +1267,194 @@ impl Process {
             | O::Register
             | O::Unregister
             | O::Whereis
-            | O::Yield
             | O::HostCall => Err(Stop::Unsupported(opcode)),
         }
+    }
+
+    /// The actor instructions (contract 04 §2.8, contract 05).
+    #[inline(never)]
+    fn exec_actor(
+        &mut self,
+        release: &Release,
+        atoms: &AtomTable,
+        budget: &mut Budget,
+        opcode: Opcode,
+        turn: &mut Turn<'_>,
+    ) -> Result<Next, Stop> {
+        match opcode {
+            Opcode::SelfPid => self.push(turn.pid),
+            Opcode::Yield => Ok(Next::Yield),
+            Opcode::MakeRef => {
+                // If there is no room the instruction runs again after a
+                // collection and takes another serial: one is wasted, which
+                // contract 05 §7 allows.
+                let id = Id {
+                    shard: self.arena.shard(),
+                    serial: turn.serials.reference().ok_or(error(known::SYSTEM_LIMIT))?,
+                };
+                let reference = self.arena.reference(id).map_err(built)?;
+                self.push(reference)
+            }
+            Opcode::Spawn => self.spawn(release, atoms, budget, turn),
+            _ => Err(Stop::Unsupported(opcode)),
+        }
+    }
+
+    /// `SPAWN` (contract 05 §5.2). The child is made here, with its
+    /// arguments copied into its own memory and its first frame entered; it
+    /// joins the shard when the turn commits.
+    fn spawn(
+        &mut self,
+        release: &Release,
+        atoms: &AtomTable,
+        budget: &mut Budget,
+        turn: &mut Turn<'_>,
+    ) -> Result<Next, Stop> {
+        let badarg = || error(known::BADARG);
+        let [module, function, arguments, options] = *self.top(4)? else {
+            return Err(UNDERFLOW);
+        };
+        let mut spawning = match self.walk.take() {
+            Some(Walk::Spawn(spawning)) => spawning,
+            _ => {
+                let (View::Atom(module), View::Atom(function)) =
+                    (self.arena.view(module), self.arena.view(function))
+                else {
+                    return Err(badarg());
+                };
+                // At most 255 arguments: the walk is short whatever the
+                // list, so it is not cut. It is charged as a list walk,
+                // also when the list turns out not to be one.
+                let mut count = 0;
+                let mut rest = arguments;
+                let proper = loop {
+                    match self.arena.view(rest) {
+                        View::Nil => break true,
+                        View::List { tail, .. } if count < MAX_ARGUMENTS => {
+                            count += 1;
+                            rest = tail;
+                        }
+                        _ => break false,
+                    }
+                };
+                budget.charge(u64::try_from(count / CELLS_PER_REDUCTION).unwrap_or(u64::MAX));
+                if !proper {
+                    return Err(badarg());
+                }
+                let View::Map(map) = self.arena.view(options) else {
+                    return Err(badarg());
+                };
+                // Two keys exist, so a longer map has one that does not.
+                if map.keys.len() > 2 {
+                    return Err(badarg());
+                }
+                let mut priority = Priority::Normal;
+                let mut durable = false;
+                for (key, value) in map.keys.iter().zip(map.values) {
+                    match (self.arena.view(*key), self.arena.view(*value)) {
+                        (View::Atom(known::DURABLE), View::Atom(known::TRUE)) => durable = true,
+                        (View::Atom(known::DURABLE), View::Atom(known::FALSE)) => durable = false,
+                        (View::Atom(known::PRIORITY), View::Atom(known::NORMAL)) => {
+                            priority = Priority::Normal;
+                        }
+                        (View::Atom(known::PRIORITY), View::Atom(known::HIGH)) => {
+                            priority = Priority::High;
+                        }
+                        _ => return Err(badarg()),
+                    }
+                }
+                let arity = u8::try_from(count).map_err(|_| badarg())?;
+                let index = release.by_name(module).ok_or(error(known::UNDEF))?;
+                let function = release
+                    .module(index)
+                    .and_then(|module| module.exported(function, arity))
+                    .ok_or(error(known::UNDEF))?;
+                if *turn.free == 0 {
+                    return Err(error(known::SYSTEM_LIMIT));
+                }
+                let mut copied = Vec::new();
+                copied.try_reserve(count).map_err(|_| Stop::HeapLimit)?;
+                Box::new(Spawning {
+                    child: Process::new(self.arena.shard(), turn.child_words),
+                    rest: arguments,
+                    copy: None,
+                    copied,
+                    module: index,
+                    function,
+                    priority,
+                    durable,
+                })
+            }
+        };
+        // Each argument is copied on its own: the cells of the list stay
+        // with the spawner, and the child's memory holds only what it
+        // will use. What does not fit there is too large to be sent to it.
+        loop {
+            let mut copy = match spawning.copy.take() {
+                Some(copy) => copy,
+                None => match self.arena.view(spawning.rest) {
+                    View::List { head, tail } => {
+                        spawning.rest = tail;
+                        Copy::new(head)
+                    }
+                    _ => break,
+                },
+            };
+            match copy.run(&self.arena, &mut spawning.child.arena, atoms, budget) {
+                Ok(Step::Done(word)) => spawning.copied.push(word),
+                Ok(Step::Paused) => {
+                    spawning.copy = Some(copy);
+                    self.walk = Some(Walk::Spawn(spawning));
+                    return Err(Stop::Paused);
+                }
+                Err(BuildError::HeapLimit | BuildError::SystemLimit) => {
+                    return Err(error(known::SYSTEM_LIMIT));
+                }
+                Err(BuildError::BadArg | BuildError::AtomLimit) => {
+                    return Err(Stop::Fault("an operand is not a term"));
+                }
+            }
+        }
+        let Spawning {
+            mut child,
+            copied,
+            module,
+            function,
+            priority,
+            durable,
+            ..
+        } = *spawning;
+        match child.start(release, module, function, &copied) {
+            Ok(()) => {}
+            Err(StartError::HeapLimit) => return Err(error(known::SYSTEM_LIMIT)),
+            Err(_) => return Err(Stop::Fault("a child could not be started")),
+        }
+        // The first frame is part of what the spawn costs, as for a call.
+        let words = child
+            .frames
+            .last()
+            .map_or(0, |frame| frame.extent - child.under(true));
+        budget.charge(u64::try_from(words / WORDS_PER_REDUCTION).unwrap_or(u64::MAX));
+        // Checked again: the copy may have been cut, and other actors
+        // spawned in between.
+        if *turn.free == 0 {
+            return Err(error(known::SYSTEM_LIMIT));
+        }
+        turn.effects
+            .try_reserve(1)
+            .map_err(|_| error(known::SYSTEM_LIMIT))?;
+        // Nothing fails after the serial is taken, so none is wasted here.
+        let serial = turn.serials.pid().ok_or(error(known::SYSTEM_LIMIT))?;
+        let pid = Word::local_pid(serial.get()).ok_or(error(known::SYSTEM_LIMIT))?;
+        *turn.free -= 1;
+        turn.effects.push(Effect::Spawn {
+            serial,
+            pid,
+            child: Box::new(child),
+            priority,
+            durable,
+        });
+        self.replace(4, pid)
     }
 
     /// The order of two terms that are not both small integers, by a walk
