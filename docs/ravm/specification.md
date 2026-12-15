@@ -333,7 +333,7 @@ The design is written, as a document of its own, when M3 closes and before any c
 
 Why the second form is required: a synchronous call is "send a request tagged with a fresh reference, then wait for the reply carrying that reference". With FIFO-only receive, any unrelated message arriving in between breaks the caller. BEAM optimises exactly this case; RAVM supports only this case. General selective receive (arbitrary patterns over the mailbox) stays out: it makes mailbox cost unbounded.
 
-`RECEIVE_REF` takes the oldest matching message in the whole mailbox. For a reference the actor created itself, no message already in the mailbox can contain it, so the VM records the mailbox position at creation and scans only from there; this is BEAM's receive-marker optimisation. For a reference the actor received from elsewhere there is no such position, and the whole mailbox is scanned. The shortcut must never change which message is taken.
+`RECEIVE_REF` takes the oldest matching message in the whole mailbox. No message that was in a mailbox before this shard issued a reference can contain that reference, whichever actor it was issued to. So the VM knows for every message whether it arrived before a given reference of this shard was issued, and scans only from the first that did not (`contracts/05-execution.md`, C16); this is BEAM's receive-marker optimisation, extended to references received from other actors of the shard. For a reference this shard did not issue there is no such position, and the whole mailbox is scanned. The shortcut must never change which message is taken.
 
 ### 6.4 Turns
 
@@ -414,7 +414,7 @@ Rule 2 of §5.3 gives two free optimisations:
 
 Collection happens only between instructions, is charged in reductions, and is resumable for large heaps (it must not blow the shard slice).
 
-As implemented in M2 (`ravm-core`, module `gc`): a collection copies the live terms of the current turn (everything above the turn's mark; the whole arena when no turn has been marked) and puts them back in place, packed. The mailbox becomes a root in M3.
+As implemented in M2 (`ravm-core`, module `gc`): a collection copies the live terms of the current turn (everything above the turn's mark; the whole arena when no turn has been marked) and puts them back in place, packed. The mailbox is not a root: messages wait outside the arena as RTF documents and are decoded into it when they are taken (§7.5).
 
 - **When.** A collection begins between instructions when the turn's terms have grown to twice what the last collection left (at least 4,096 words), when an instruction finds no room, or when the embedder asks. None begins while an exception is looking for its handler; it waits until the handler is found or the frames are gone.
 - **No room.** An instruction that finds no room has changed nothing, and runs again from its beginning after a collection. The actor ends with `heap_limit` when an instruction finds no room and a collection has finished with no instruction completed and no exception unwound since: then nothing more can be freed.
@@ -429,11 +429,11 @@ A minor collection during a turn must keep the pre-turn region intact. That cons
 
 As implemented in M3 (`ravm-core`, module `shard`): nothing is reset when a turn aborts, because an aborted turn is always the actor's last (contract 05 §2.6): the effect buffer is dropped and the actor is gone with its whole arena and all its frames, which undoes more than a reset would. The term that says why it exited was built in the aborted turn, and it is copied out to whoever is told before the arena is given back. So no copy of the frame stack is kept in memory. What an actor was at its last commit matters again after an eviction, and there it is read from storage (§8), not from a copy.
 
-The mark is therefore only what makes a collection during a turn cheap: the region below it is not scanned, and not collected either. An actor's first turn has no mark, so that what it was given at its spawn can be collected once it is dropped. A later turn's mark is set where the turn before it ended, after the collection at the end of that turn (§7.3); that arrives with receive.
+The mark is therefore only what makes a collection during a turn cheap: the region below it is not scanned, and not collected either. An actor's first turn has no mark, so that what it was given at its spawn can be collected once it is dropped. A later turn's mark is set where the turn before it ended, after the collection at the end of that turn (§7.3). As implemented in M3, a turn that ends at a receive sets no mark either: a mark without a collection at the end of the turn would keep everything the earlier turns left, live or not, for the actor's whole life. Every collection is therefore of the whole arena. Marks and the turn-end collection arrive together with persistence (M5), where the same pass writes the continuation (§8.2).
 
 ### 7.5 Messages and large binaries
 
-- Sending copies the term into the effect buffer, in RTF or a direct heap-to-heap copy for local targets; at commit it is copied into the receiver's arena. Copy cost is charged to the sender in reductions.
+- Sending encodes the term as an RTF document into the effect buffer, charged to the sender in reductions. At commit the document is put in the receiver's mailbox, and it is decoded into the receiver's arena when the receiver takes it, charged to the receiver (contract 05 §3.3). **Later:** a direct heap-to-heap copy for local targets.
 - **Later:** binaries above a threshold live off-heap in a shard-level store with reference counts, and are shared rather than copied. BEAM's known problem with this (a long-lived actor holding a small slice of a huge binary) is avoided by copying small slices.
 - Payloads above a configured size do not travel in messages; they go to R2 and the message carries a reference.
 
@@ -568,7 +568,8 @@ Measured in M2 (`calibration.md`): with these charges a reduction cost between 1
 | `SPAWN` | 1 per 16 cells of the argument list walked to count it (at most 255; charged also when the walk ends in `badarg`), + the copy of each argument as for a constant, + words of the child's first frame ÷ 16. Not measured yet (M3) |
 | RTF, encoding a term | 2 for each term (a term with sub-terms pays 1 when it is met and 1 after its last sub-term), + 1 per 32 bytes of an atom's name or a binary; a list besides 1 and 1 per 16 cells, to count it first |
 | RTF, decoding a term | 2 for each term, + 1 per 32 bytes of an atom's name or a binary; 1 for each block of up to 64 words moved into a tuple, map, closure or binary, and for a tuple, map or closure 1 per 16 words besides; 1 for each list element; the comparisons of a map's keys; for an atom the table does not hold 24 when it is first read and 24 when it is added, and 1 per 16 places where such an atom stands in the term; when the table looks full for a new atom, 1 for each name others have added to the table since the decoder last looked, each name at most once, and the atom is then read again for another 2. In both directions each step that moves a block (the bytes of a binary, the count of a list, the places of new atoms) costs 1 besides, and a step is at most what is left of the slice, so the total grows a little with the number of cuts |
-| Send | Not implemented yet; set when it is (M3) |
+| `SEND` | The encoding of the message as RTF (above). Not measured yet (M3) |
+| `RECEIVE`, `RECEIVE_REF` | 1 when the instruction is reached, which ends the turn, and 1 when it goes on. In between, charged to the turn that begins: 1 per 16 messages of the mailbox looked at, and 1 for each step of the search; 1 per 64 messages moved when one is taken from the middle; the decoding of the message taken as RTF (above). A message that arrives while the actor waits and is not the one it waits for is looked at once, 1 per 16 of them charged when the actor next runs. Not measured yet (M3) |
 
 The charges are constants of the implementation, not of the module format: a module does not depend on them. Changing one changes where an actor's slices end, and so the order in which actors run, and it can move a turn that was close to `max_turn_reductions` across that limit (contract 05). A shard therefore keeps one set of charges for as long as its recorded history has to replay identically.
 

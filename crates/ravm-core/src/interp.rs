@@ -27,6 +27,7 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 
 use ravm_format::instr::Opcode;
+use ravm_format::rtf::Context;
 use ravm_format::term::{Float, Id};
 
 use crate::arena::{Arena, BuildError, View};
@@ -35,6 +36,7 @@ use crate::budget::{Budget, Step};
 use crate::code::{Function, LoadedModule, Op, Operands, Release};
 use crate::gc::Collection;
 use crate::ops::{Compare, Copy};
+use crate::rtf::{Decode, DecodeFailure, Encode, EncodeError};
 use crate::shard::{Effect, Priority, Turn};
 use crate::walk::{
     Bytes, CELLS_PER_REDUCTION, FromList, Length, MakeMap, MapEdit, MapToList, Search, WalkError,
@@ -82,6 +84,23 @@ impl Class {
     }
 }
 
+/// How long a receive waits (contract 05 §3.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Timeout {
+    /// For ever.
+    Infinity,
+    /// This many milliseconds. With 0, not at all.
+    After(u32),
+}
+
+/// What a process in front of a receive is given to go on with.
+#[derive(Debug)]
+enum Incoming {
+    /// A message, as its RTF document.
+    Message(Vec<u8>),
+    Timeout,
+}
+
 /// Why [`Process::run`] returned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
@@ -98,6 +117,16 @@ pub enum Outcome {
         class: Class,
         /// Its reason, a term of the process's arena.
         reason: Word,
+    },
+    /// The process reached `RECEIVE` or `RECEIVE_REF`, which ends its turn
+    /// (contract 05 §2.1). It stays in front of the instruction until it is
+    /// given a message or told that the timeout has passed. Only from a
+    /// process run by a shard.
+    Receive {
+        /// For `RECEIVE_REF`, the reference a message must contain.
+        reference: Option<Id>,
+        /// How long the process waits.
+        timeout: Timeout,
     },
     /// The memory limit was reached. Not an exception: no handler runs
     /// (contract 05 §1.4).
@@ -146,6 +175,8 @@ enum Next {
     Stay,
     /// To the next instruction, and out of the slice.
     Yield,
+    /// The turn ends at a receive; the process stays in front of it.
+    Receive(Option<Id>, Timeout),
 }
 
 fn error(reason: u32) -> Stop {
@@ -206,6 +237,18 @@ enum Walk {
     Bytes(Bytes),
     FromList(FromList),
     Spawn(Box<Spawning>),
+    Send(Box<Sending>),
+    Take(Box<Decode>),
+}
+
+/// A `SEND` whose message is being encoded.
+#[derive(Debug)]
+struct Sending {
+    encode: Encode,
+    /// The destination, as it was when the instruction began.
+    to: Id,
+    /// The reference a `RECEIVE_REF` finds the message by, if it has one.
+    key: Option<Id>,
 }
 
 /// A `SPAWN` whose arguments are being copied to the child, one by one.
@@ -263,6 +306,7 @@ pub struct Process {
     /// An exception looking for its handler.
     raising: Option<(Class, Word)>,
     walk: Option<Walk>,
+    incoming: Option<Incoming>,
     scratch: Vec<Word>,
     finished: Option<Outcome>,
     /// Where the current turn's terms begin. A collection leaves the words
@@ -290,6 +334,7 @@ impl Process {
             frames: Vec::new(),
             raising: None,
             walk: None,
+            incoming: None,
             scratch: Vec::new(),
             finished: None,
             floor: 0,
@@ -326,6 +371,18 @@ impl Process {
         self.floor = self.arena.used();
         self.collect_at = self.floor.saturating_add(MIN_YOUNG_WORDS);
         true
+    }
+
+    /// Gives a process that is in front of a receive the message it takes,
+    /// as its RTF document. The next run decodes it.
+    pub(crate) fn deliver(&mut self, message: Vec<u8>) {
+        self.incoming = Some(Incoming::Message(message));
+    }
+
+    /// Tells a process that is in front of a receive that its timeout has
+    /// passed. The next run continues at the timeout target.
+    pub(crate) fn time_out(&mut self) {
+        self.incoming = Some(Incoming::Timeout);
     }
 
     /// Where the current turn's terms begin in the arena.
@@ -515,6 +572,9 @@ impl Process {
                     }
                 }
                 Ok(Next::Stay) => {}
+                Ok(Next::Receive(reference, timeout)) => {
+                    return Outcome::Receive { reference, timeout };
+                }
                 Ok(Next::Yield) => {
                     if let Some(frame) = self.frames.last_mut() {
                         frame.pc += 1;
@@ -1247,17 +1307,20 @@ impl Process {
             | O::BinaryFromList => self.exec_walking(atoms, budget, op, module),
 
             // Actor instructions a shard gives a process.
-            O::SelfPid | O::MakeRef | O::Spawn | O::Yield => match turn {
-                Some(turn) => self.exec_actor(release, atoms, budget, opcode, turn),
+            O::SelfPid
+            | O::MakeRef
+            | O::Spawn
+            | O::Yield
+            | O::Send
+            | O::Receive
+            | O::ReceiveRef => match turn {
+                Some(turn) => self.exec_actor(release, atoms, budget, op, turn),
                 None => Err(Stop::Unsupported(opcode)),
             },
 
             // The other actor instructions: later in M3.
             O::SpawnLink
             | O::SpawnMonitor
-            | O::Send
-            | O::Receive
-            | O::ReceiveRef
             | O::Link
             | O::Unlink
             | O::Monitor
@@ -1278,9 +1341,10 @@ impl Process {
         release: &Release,
         atoms: &AtomTable,
         budget: &mut Budget,
-        opcode: Opcode,
+        op: &Op,
         turn: &mut Turn<'_>,
     ) -> Result<Next, Stop> {
+        let opcode = op.opcode;
         match opcode {
             Opcode::SelfPid => self.push(turn.pid),
             Opcode::Yield => Ok(Next::Yield),
@@ -1296,7 +1360,153 @@ impl Process {
                 self.push(reference)
             }
             Opcode::Spawn => self.spawn(release, atoms, budget, turn),
+            Opcode::Send => self.send(atoms, budget, turn),
+            Opcode::Receive | Opcode::ReceiveRef => {
+                let Operands::One(label) = op.operands else {
+                    return Err(OPERANDS);
+                };
+                self.receive(atoms, budget, label, opcode == Opcode::ReceiveRef)
+            }
             _ => Err(Stop::Unsupported(opcode)),
+        }
+    }
+
+    /// `SEND` (contract 05 §3). The message is encoded here, at the
+    /// sender's cost; it is delivered when the turn commits.
+    fn send(
+        &mut self,
+        atoms: &AtomTable,
+        budget: &mut Budget,
+        turn: &mut Turn<'_>,
+    ) -> Result<Next, Stop> {
+        let (destination, message) = self.two()?;
+        let mut sending = match self.walk.take() {
+            Some(Walk::Send(sending)) => sending,
+            _ => {
+                let shard = self.arena.shard();
+                let to = match self.arena.view(destination) {
+                    View::Pid(id) => id,
+                    // A name is resolved here and now (contract 05 §3.6).
+                    View::Atom(name) => match turn.names.get(&name) {
+                        Some(serial) => Id {
+                            shard,
+                            serial: *serial,
+                        },
+                        None => return Err(error(known::BADARG)),
+                    },
+                    _ => return Err(error(known::BADARG)),
+                };
+                let key = match self.arena.view(message) {
+                    View::Tuple([_, second, ..]) => match self.arena.view(*second) {
+                        View::Reference(id) => Some(id),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                // Inside the shard any term may be sent; what leaves it
+                // follows the rules of the channel (contract 02 §5.1).
+                let context = if to.shard == shard {
+                    Context::Storage
+                } else {
+                    Context::Channel
+                };
+                // A turn holds what it sends until it commits, so there is
+                // a most it may send (contract 05 §3.5).
+                let (sent, bytes) = *turn.sent;
+                let (most, most_bytes) = turn.max_sent;
+                if sent >= most {
+                    return Err(error(known::SYSTEM_LIMIT));
+                }
+                let room = most_bytes.saturating_sub(bytes);
+                let limit = turn.max_message_bytes.min(room);
+                let encode = Encode::document(message, context, limit);
+                Box::new(Sending { encode, to, key })
+            }
+        };
+        match sending.encode.run(&self.arena, atoms, budget) {
+            Ok(Step::Done(bytes)) => {
+                turn.effects
+                    .try_reserve(1)
+                    .map_err(|_| error(known::SYSTEM_LIMIT))?;
+                turn.sent.0 += 1;
+                turn.sent.1 = turn.sent.1.saturating_add(bytes.len().saturating_sub(1));
+                turn.effects.push(Effect::Send {
+                    to: sending.to,
+                    bytes,
+                    key: sending.key,
+                });
+                let rest = self.stack.len().checked_sub(2).ok_or(UNDERFLOW)?;
+                self.stack.truncate(rest);
+                Ok(Next::Advance)
+            }
+            Ok(Step::Paused) => {
+                self.walk = Some(Walk::Send(sending));
+                Err(Stop::Paused)
+            }
+            Err(EncodeError::ForbiddenType) => Err(error(known::BADARG)),
+            Err(EncodeError::TooLarge) => Err(error(known::SYSTEM_LIMIT)),
+            Err(EncodeError::NotATerm) => Err(Stop::Fault("an operand is not a term")),
+        }
+    }
+
+    /// `RECEIVE` and `RECEIVE_REF` (contract 05 §3.3). Reached, the
+    /// instruction ends the turn and the process stays in front of it; run
+    /// again with a message or a timeout, it takes that and goes on.
+    fn receive(
+        &mut self,
+        atoms: &AtomTable,
+        budget: &mut Budget,
+        label: u32,
+        by_reference: bool,
+    ) -> Result<Next, Stop> {
+        let operands = if by_reference { 2 } else { 1 };
+        match self.incoming.take() {
+            Some(Incoming::Timeout) => {
+                let rest = self.stack.len().checked_sub(operands).ok_or(UNDERFLOW)?;
+                self.stack.truncate(rest);
+                Ok(Next::Goto(label))
+            }
+            Some(Incoming::Message(bytes)) => {
+                let mut decode = resume!(
+                    self,
+                    Take,
+                    Box::new(Decode::document(Context::Storage, usize::MAX))
+                );
+                match decode.run_known(&bytes, &mut self.arena, atoms, budget) {
+                    Ok(Step::Done(message)) => self.replace(operands, message),
+                    Ok(Step::Paused) => {
+                        self.incoming = Some(Incoming::Message(bytes));
+                        self.walk = Some(Walk::Take(decode));
+                        Err(Stop::Paused)
+                    }
+                    // The instruction runs again after a collection, with
+                    // the message still to take.
+                    Err(DecodeFailure::HeapLimit) => {
+                        self.incoming = Some(Incoming::Message(bytes));
+                        Err(Stop::HeapLimit)
+                    }
+                    Err(_) => Err(Stop::Fault("a message of this shard does not decode")),
+                }
+            }
+            None => {
+                let timeout = match self.arena.view(self.one()?) {
+                    View::Atom(known::INFINITY) => Timeout::Infinity,
+                    View::Integer(milliseconds) => match u32::try_from(milliseconds) {
+                        Ok(milliseconds) => Timeout::After(milliseconds),
+                        Err(_) => return Err(error(known::BADARG)),
+                    },
+                    _ => return Err(error(known::BADARG)),
+                };
+                let reference = if by_reference {
+                    match self.arena.view(self.two()?.0) {
+                        View::Reference(id) => Some(id),
+                        _ => return Err(error(known::BADARG)),
+                    }
+                } else {
+                    None
+                };
+                Ok(Next::Receive(reference, timeout))
+            }
         }
     }
 

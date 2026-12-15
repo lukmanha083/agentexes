@@ -163,6 +163,8 @@ impl Vm {
                 Outcome::Raised { class, reason } => Res::Raised(class, export(&process, reason)),
                 Outcome::HeapLimit => Res::HeapLimit,
                 Outcome::Unsupported(opcode) => Res::Unsupported(opcode),
+                // Only a process that a shard runs reaches a receive.
+                Outcome::Receive { .. } => Res::Fault("a receive outside a shard"),
                 Outcome::Fault(what) => Res::Fault(what),
             };
             return (
