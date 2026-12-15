@@ -36,7 +36,9 @@ use crate::code::{Function, LoadedModule, Op, Operands, Release};
 use crate::gc::Collection;
 use crate::ops::{Compare, Copy};
 use crate::shard::{Effect, Priority, Turn};
-use crate::walk::{Bytes, FromList, Length, MakeMap, MapEdit, MapToList, Search, WalkError};
+use crate::walk::{
+    Bytes, CELLS_PER_REDUCTION, FromList, Length, MakeMap, MapEdit, MapToList, Search, WalkError,
+};
 use crate::word::Word;
 
 /// Words a frame is counted as, besides its slots and operand stack.
@@ -206,14 +208,18 @@ enum Walk {
     Spawn(Box<Spawning>),
 }
 
-/// A `SPAWN` whose arguments are being copied to the child.
+/// A `SPAWN` whose arguments are being copied to the child, one by one.
 #[derive(Debug)]
 struct Spawning {
     child: Process,
-    copy: Copy,
+    /// What is left of the argument list, in the spawner's memory.
+    rest: Word,
+    /// The argument being copied, if a copy was cut.
+    copy: Option<Copy>,
+    /// The arguments copied so far, in the child's memory.
+    copied: Vec<Word>,
     module: usize,
     function: u32,
-    arguments: usize,
     priority: Priority,
     durable: bool,
 }
@@ -1317,7 +1323,7 @@ impl Process {
                     return Err(badarg());
                 };
                 // At most 255 arguments: the walk is short whatever the
-                // list.
+                // list, so it is not cut. It is charged as a list walk.
                 let mut count = 0;
                 let mut rest = arguments;
                 loop {
@@ -1353,6 +1359,7 @@ impl Process {
                     }
                 }
                 let arity = u8::try_from(count).map_err(|_| badarg())?;
+                budget.charge(u64::from(arity) / CELLS_PER_REDUCTION as u64);
                 let index = release.by_name(module).ok_or(error(known::UNDEF))?;
                 let function = release
                     .module(index)
@@ -1361,72 +1368,84 @@ impl Process {
                 if *turn.free == 0 {
                     return Err(error(known::SYSTEM_LIMIT));
                 }
+                let mut copied = Vec::new();
+                copied.try_reserve(count).map_err(|_| Stop::HeapLimit)?;
                 Box::new(Spawning {
                     child: Process::new(self.arena.shard(), turn.child_words),
-                    copy: Copy::new(arguments),
+                    rest: arguments,
+                    copy: None,
+                    copied,
                     module: index,
                     function,
-                    arguments: count,
                     priority,
                     durable,
                 })
             }
         };
-        // What does not fit the child's memory is too large to be sent to
-        // it.
-        let step = spawning
-            .copy
-            .run(&self.arena, &mut spawning.child.arena, atoms, budget);
-        let list = match step {
-            Ok(Step::Done(list)) => list,
-            Ok(Step::Paused) => {
-                self.walk = Some(Walk::Spawn(spawning));
-                return Err(Stop::Paused);
+        // Each argument is copied on its own: the cells of the list stay
+        // with the spawner, and the child's memory holds only what it
+        // will use. What does not fit there is too large to be sent to it.
+        loop {
+            let mut copy = match spawning.copy.take() {
+                Some(copy) => copy,
+                None => match self.arena.view(spawning.rest) {
+                    View::List { head, tail } => {
+                        spawning.rest = tail;
+                        Copy::new(head)
+                    }
+                    _ => break,
+                },
+            };
+            match copy.run(&self.arena, &mut spawning.child.arena, atoms, budget) {
+                Ok(Step::Done(word)) => spawning.copied.push(word),
+                Ok(Step::Paused) => {
+                    spawning.copy = Some(copy);
+                    self.walk = Some(Walk::Spawn(spawning));
+                    return Err(Stop::Paused);
+                }
+                Err(BuildError::HeapLimit | BuildError::SystemLimit) => {
+                    return Err(error(known::SYSTEM_LIMIT));
+                }
+                Err(BuildError::BadArg | BuildError::AtomLimit) => {
+                    return Err(Stop::Fault("an operand is not a term"));
+                }
             }
-            Err(BuildError::HeapLimit | BuildError::SystemLimit) => {
-                return Err(error(known::SYSTEM_LIMIT));
-            }
-            Err(BuildError::BadArg | BuildError::AtomLimit) => {
-                return Err(Stop::Fault("an operand is not a term"));
-            }
-        };
+        }
         let Spawning {
             mut child,
+            copied,
             module,
             function,
-            arguments,
             priority,
             durable,
             ..
         } = *spawning;
-        self.scratch.clear();
-        self.scratch
-            .try_reserve(arguments)
-            .map_err(|_| Stop::HeapLimit)?;
-        let mut rest = list;
-        while let View::List { head, tail } = child.arena.view(rest) {
-            self.scratch.push(head);
-            rest = tail;
-        }
-        match child.start(release, module, function, &self.scratch) {
+        match child.start(release, module, function, &copied) {
             Ok(()) => {}
             Err(StartError::HeapLimit) => return Err(error(known::SYSTEM_LIMIT)),
             Err(_) => return Err(Stop::Fault("a child could not be started")),
         }
         // The first frame is part of what the spawn costs, as for a call.
-        let words = child.stack.capacity();
+        let words = child
+            .frames
+            .last()
+            .map_or(0, |frame| frame.extent - child.under(true));
         budget.charge(u64::try_from(words / WORDS_PER_REDUCTION).unwrap_or(u64::MAX));
+        // Checked again: the copy may have been cut, and other actors
+        // spawned in between.
         if *turn.free == 0 {
             return Err(error(known::SYSTEM_LIMIT));
         }
-        let serial = turn.serials.pid().ok_or(error(known::SYSTEM_LIMIT))?;
-        let pid = Word::local_pid(serial.get()).ok_or(error(known::SYSTEM_LIMIT))?;
         turn.effects
             .try_reserve(1)
             .map_err(|_| error(known::SYSTEM_LIMIT))?;
+        // Nothing fails after the serial is taken, so none is wasted here.
+        let serial = turn.serials.pid().ok_or(error(known::SYSTEM_LIMIT))?;
+        let pid = Word::local_pid(serial.get()).ok_or(error(known::SYSTEM_LIMIT))?;
         *turn.free -= 1;
         turn.effects.push(Effect::Spawn {
             serial,
+            pid,
             child: Box::new(child),
             priority,
             durable,

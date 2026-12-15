@@ -65,7 +65,8 @@ impl Priority {
 pub struct Config {
     /// Reductions an actor runs for before the next one has its turn.
     pub actor_slice: u64,
-    /// Reductions one call of [`Shard::run`] spends.
+    /// Reductions one call of [`Shard::run`] spends. At least one actor
+    /// slice is given whatever this is, so 0 does not stall the shard.
     pub shard_slice: u64,
     /// Actors the shard admits, counting those a running turn has spawned
     /// and not yet committed.
@@ -146,6 +147,8 @@ pub(crate) enum Effect {
     /// Create an actor. Its first frame is entered already.
     Spawn {
         serial: NonZeroU64,
+        /// The child's Pid, as a word.
+        pid: Word,
         child: Box<Process>,
         priority: Priority,
         durable: bool,
@@ -167,6 +170,8 @@ pub(crate) struct Turn<'a> {
 
 #[derive(Debug)]
 struct Actor {
+    /// Its Pid, as a word.
+    pid: Word,
     process: Process,
     priority: Priority,
     /// The effects of the turn in progress.
@@ -278,9 +283,9 @@ pub struct Shard {
     atoms: AtomTable,
     release: Release,
     /// Live actors by Pid serial.
-    actors: BTreeMap<u64, Actor>,
+    actors: BTreeMap<NonZeroU64, Actor>,
     /// Runnable actors: `max`, `high`, `normal`.
-    queues: [VecDeque<u64>; 3],
+    queues: [VecDeque<NonZeroU64>; 3],
     serials: Serials,
     /// Actors the shard can still admit.
     free: usize,
@@ -357,8 +362,11 @@ impl Shard {
         core::mem::take(&mut self.records)
     }
 
-    fn pid(&self, serial: u64) -> Option<Id> {
-        Id::new(self.id, serial)
+    fn pid(&self, serial: NonZeroU64) -> Id {
+        Id {
+            shard: self.id,
+            serial,
+        }
     }
 
     /// Creates an actor from outside: it will run the exported function
@@ -402,42 +410,42 @@ impl Shard {
             .start(&self.release, index, function, &words)
             .map_err(|_| SpawnError::SystemLimit)?;
         let serial = self.serials.pid().ok_or(SpawnError::SystemLimit)?;
-        let pid = self.pid(serial.get()).ok_or(SpawnError::SystemLimit)?;
+        let pid = Word::local_pid(serial.get()).ok_or(SpawnError::SystemLimit)?;
         self.free -= 1;
-        self.admit(serial.get(), process, priority, false, None);
-        Ok(pid)
+        self.admit(serial, pid, process, priority, false, None);
+        Ok(self.pid(serial))
     }
 
     /// Makes an actor part of the shard and runnable.
     fn admit(
         &mut self,
-        serial: u64,
+        serial: NonZeroU64,
+        pid: Word,
         process: Process,
         priority: Priority,
         durable: bool,
-        parent: Option<u64>,
+        parent: Option<NonZeroU64>,
     ) {
         self.actors.insert(
             serial,
             Actor {
+                pid,
                 process,
                 priority,
                 effects: Vec::new(),
             },
         );
         self.queues[priority.queue()].push_back(serial);
-        if let Some(pid) = self.pid(serial) {
-            self.records.push(Record::Spawned {
-                pid,
-                parent: parent.and_then(|parent| self.pid(parent)),
-                priority,
-                durable,
-            });
-        }
+        self.records.push(Record::Spawned {
+            pid: self.pid(serial),
+            parent: parent.map(|parent| self.pid(parent)),
+            priority,
+            durable,
+        });
     }
 
     /// The actor that runs next, taken out of its queue.
-    fn pick(&mut self) -> Option<u64> {
+    fn pick(&mut self) -> Option<NonZeroU64> {
         let [max, high, normal] = &mut self.queues;
         if let Some(serial) = max.pop_front() {
             return Some(serial);
@@ -459,7 +467,7 @@ impl Shard {
     /// One shard slice: runs actors until the slice's reductions are spent
     /// or none is runnable.
     pub fn run(&mut self) -> Progress {
-        let mut left = self.config.shard_slice;
+        let mut left = self.config.shard_slice.max(1);
         while left > 0 {
             let Some(serial) = self.pick() else {
                 return Progress::Idle;
@@ -468,13 +476,10 @@ impl Shard {
                 // A queue names only live actors.
                 continue;
             };
-            let Some(pid) = Word::local_pid(serial) else {
-                continue;
-            };
             let slice = self.config.actor_slice.clamp(1, left);
             let mut budget = Budget::new(slice);
             let mut turn = Turn {
-                pid,
+                pid: actor.pid,
                 serials: &mut self.serials,
                 effects: &mut actor.effects,
                 free: &mut self.free,
@@ -488,11 +493,9 @@ impl Shard {
             // reduction, so a shard slice always ends.
             let spent = (slice - budget.left()).max(1);
             left = left.saturating_sub(spent);
-            if self.trace
-                && let Some(pid) = self.pid(serial)
-            {
+            if self.trace {
                 self.records.push(Record::Slice {
-                    pid,
+                    pid: self.pid(serial),
                     reductions: spent,
                 });
             }
@@ -518,7 +521,7 @@ impl Shard {
 
     /// Ends an actor: its last turn commits or aborts (contract 05 §2.5),
     /// and it is gone.
-    fn exit(&mut self, serial: u64, exit: Exit) {
+    fn exit(&mut self, serial: NonZeroU64, exit: Exit) {
         let Some(actor) = self.actors.remove(&serial) else {
             return;
         };
@@ -527,24 +530,23 @@ impl Shard {
         } = actor;
         // The record of the exit comes before those of what the last turn
         // did: the turn ended, then its effects happened.
-        if let Some(pid) = self.pid(serial) {
-            self.records.push(Record::Exited {
-                pid,
-                exit,
-                remains: Box::new(process),
-            });
-        }
+        self.records.push(Record::Exited {
+            pid: self.pid(serial),
+            exit,
+            remains: Box::new(process),
+        });
         self.free += 1;
         for effect in effects {
             match effect {
                 Effect::Spawn {
                     serial: child,
+                    pid,
                     child: process,
                     priority,
                     durable,
                 } => {
                     if exit.committed() {
-                        self.admit(child.get(), *process, priority, durable, Some(serial));
+                        self.admit(child, pid, *process, priority, durable, Some(serial));
                     } else {
                         // The child never exists; its Pid names nothing,
                         // forever.

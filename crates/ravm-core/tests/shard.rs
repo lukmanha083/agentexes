@@ -397,6 +397,30 @@ fn spawn_copies_the_arguments_and_takes_the_options() {
 }
 
 #[test]
+fn a_spawn_cut_in_the_middle_gives_the_same_child() {
+    // One reduction at a time: the copy of the arguments is cut and taken
+    // up again, with other actors running in between.
+    let mut shard = shard_with(Config {
+        actor_slice: 1,
+        ..Config::default()
+    });
+    let parent = spawn(&mut shard, "spawn_echo", &[], Priority::Normal);
+    let other = spawn(&mut shard, "spawn_echo", &[], Priority::Normal);
+    let records = settle(&mut shard, 1);
+    assert_eq!(end_of(&shard, &records, parent), End::Normal);
+    assert_eq!(end_of(&shard, &records, other), End::Normal);
+    let children = spawned(&records);
+    assert_eq!(children.len(), 2);
+    for (child, _, priority, durable) in children {
+        assert_eq!((priority, durable), (Priority::High, true));
+        assert_eq!(
+            end_of(&shard, &records, child),
+            exit_reason(tuple(vec![int(1), list(vec![atom("x")])]))
+        );
+    }
+}
+
+#[test]
 fn a_turn_that_fails_spawns_nothing() {
     let mut shard = shard();
     let parent = spawn(&mut shard, "spawn_then_fail", &[], Priority::Normal);
@@ -566,12 +590,26 @@ fn high_goes_first_but_normal_is_not_starved() {
         .into_iter()
         .map(|(pid, _)| pid)
         .collect();
-    let run = usize::try_from(HIGH_RUN).expect("small");
-    let mut expected = vec![high; run];
+    // Eight to `high`, then one to `normal`. The number is written out:
+    // changing it changes every schedule, so it must not pass unnoticed.
+    assert_eq!(HIGH_RUN, 8);
+    let mut expected = vec![high; 8];
     expected.push(normal);
+    assert!(order.len() >= 2 * expected.len());
     for (index, pid) in order.iter().enumerate() {
-        assert_eq!(*pid, expected[index % (run + 1)], "slice {index}");
+        assert_eq!(*pid, expected[index % expected.len()], "slice {index}");
     }
+}
+
+#[test]
+fn a_shard_slice_of_nothing_still_runs_an_actor() {
+    let mut shard = shard_with(Config {
+        shard_slice: 0,
+        ..Config::default()
+    });
+    let pid = spawn(&mut shard, "me", &[], Priority::Normal);
+    let records = settle(&mut shard, 10);
+    assert_eq!(end_of(&shard, &records, pid), exit_reason(Term::Pid(pid)));
 }
 
 #[test]
