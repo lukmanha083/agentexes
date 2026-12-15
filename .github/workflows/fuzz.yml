@@ -39,7 +39,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [rtf_decode, rtf_arena, module_decode, code_validate, rasm_assemble, interp_run]
+        target: [rtf_decode, rtf_arena, module_decode, code_validate, rasm_assemble, interp_run, shard_run]
     steps:
       - uses: actions/checkout@v7
         with:

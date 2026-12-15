@@ -1,6 +1,7 @@
 //! Strategies shared by the property tests.
 #![allow(dead_code)] // Each test file uses a part of this.
 
+pub mod sim;
 pub mod vm;
 
 use proptest::collection::vec;

@@ -121,6 +121,7 @@ The **wasm** job is the important one. It runs the same test suite in WebAssembl
 | `module_decode` | A module file | An accepted module is rebuilt byte for byte from its tables, and from its disassembly |
 | `code_validate` | One function body and its handler table, inside a fixed module | An accepted body survives disassembly; the validator copes with unchecked handler bounds |
 | `rasm_assemble` | RASM text | An assembled module decodes again and survives disassembly |
+| `shard_run` | Four bytes that choose a shard's configuration, a count, that many events of two bytes, then a module file | The exported functions of an accepted module run as actors under the events (spawn, send, kill, collect, name, time, run). After every event and every slice the shard agrees with itself (`Shard::check`), no actor ends with a fault of the runtime, and a second replay of the same log gives the same actors beginning and ending and the same reductions in every slice |
 | `interp_run` | Three bytes that choose a slice size, a memory limit and whether to collect, then a module file | Every function of an accepted module, given small integers as arguments, runs without a runtime fault and inside its memory limit. Run in one piece and in slices with collections it ends the same way; a result term is compared by a bounded digest (its first 4,096 parts, 64 bytes of each binary), and runs that need more than 20,000 reductions are not compared |
 
 Run one locally, from `fuzz/`:
@@ -132,13 +133,21 @@ cargo +nightly fuzz run rtf_decode corpus/rtf_decode seeds/rtf_decode -- -max_to
 
 Without `-max_total_time` a run continues until it finds a failure or is interrupted.
 
-`fuzz/seeds/` is committed: a few valid inputs per target to start from. The seeds of `interp_run` are the modules of the semantic suite (`crates/ravm-core/tests/suite/`); after changing the suite, write them again with `RAVM_WRITE_SEEDS=$PWD/fuzz/seeds/interp_run cargo test -p ravm-core --test semantic -- --ignored`. `fuzz/corpus/` (what the fuzzer has learned) and `fuzz/artifacts/` (failing inputs) are not.
+`fuzz/seeds/` is committed: a few valid inputs per target to start from. The seeds of `interp_run` are the modules of the semantic suite (`crates/ravm-core/tests/suite/`); after changing the suite, write them again with `RAVM_WRITE_SEEDS=$PWD/fuzz/seeds/interp_run cargo test -p ravm-core --test semantic -- --ignored`. The seeds of `shard_run` are the world of the simulation and the actors of the suite, each under a short log: `RAVM_WRITE_SEEDS=$PWD/fuzz/seeds/shard_run cargo test -p ravm-core --test simulation -- --ignored`. `fuzz/corpus/` (what the fuzzer has learned) and `fuzz/artifacts/` (failing inputs) are not.
 
 `fuzz.yml` runs every target for **300 seconds each night**, starting from the corpus the previous night saved. A failure uploads the failing input as an artefact; the fix goes in with that input turned into a unit test. The workflow also runs for 30 seconds per target on a pull request that changes `fuzz/` or the workflow itself, to show that the targets still build. It is not a required check.
 
 "The fuzzer runs clean for a fixed period" in a milestone's exit criteria means: every target, 300 seconds, no failure.
 
-### 6.3 Benchmarks, and what later milestones add
+### 6.3 Simulation, benchmarks, and what later milestones add
+
+**Deterministic simulation** (since M3; specification §9.7). A seed gives a shard configuration and an event log: spawns, messages, kills, requests to collect, names, time, and runs of shard slices, over a world of some twenty kinds of actor (`crates/ravm-core/tests/common/sim.rs`). The configuration is drawn so that faults happen: slices of one reduction, turns that reach their ceiling, mailboxes that fill, memory that runs out. Replaying a log gives its **commit sequence**: every actor that began or ended and how, every actor slice with its reductions, and what each event came to. After every event and every slice the replay checks that the shard agrees with itself.
+
+- `cargo test -p ravm-core --test simulation` replays 60 logs twice and compares, kills and aborts a turn at each of its reductions and checks that it left nothing, and runs programs whose result does not depend on the schedule under any slices and collections. It is part of `cargo test --workspace` and of `cargo wasm-test`.
+- `cargo run --release -p ravm-core --example simulate -- FIRST COUNT` prints one line per seed: the seed, a digest of its commit sequence, and the sequence's length. The output is the same on every platform.
+- The job **Simulation** in `ci.yml` runs that program natively and in Wasm and compares the two outputs byte for byte: 2,000 seeds on every pull request, and each night 100,000 seeds that no earlier night had. It is not a required check yet.
+
+What the simulation does not have yet: a crash between the steps of a commit (there is no storage before M5), and messages duplicated or reordered between shards (M7).
 
 `crates/ravm-core/benches/vm.rs` measures the interpreter with Criterion on eight workloads, one per kind of work. Run it with `cargo bench -p ravm-core`. The same workloads, timed by a plain clock so that they also run in Wasm, give the cost of a reduction: `cargo run --release -p ravm-core --example calibrate`, with `--target wasm32-wasip1` for Wasm. The results and what follows from them are in `ravm/calibration.md`.
 
@@ -146,7 +155,7 @@ Without `-max_total_time` a run continues until it finds a failure or is interru
 
 | Workflow | Trigger | Content | From |
 |---|---|---|---|
-| Simulation job in `ci.yml` | Every pull request (short), nightly (long, many seeds) | Deterministic simulation with crash and message-fault injection | M3 |
+| Simulation job in `ci.yml`, extended | As above | Crashes at every step of a commit (M5); duplicated and reordered messages between shards (M7) | M5, M7 |
 | Wasm size job in `ci.yml` | Every pull request | Compressed size of the runtime artefact against a budget | M6 |
 | Coverage | Every pull request | `cargo-llvm-cov`, reported, not gating | Later |
 

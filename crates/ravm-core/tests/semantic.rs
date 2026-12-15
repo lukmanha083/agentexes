@@ -11,10 +11,11 @@ use proptest::collection::vec;
 use proptest::prelude::*;
 use ravm_core::budget::Budget;
 use ravm_core::interp::{Class, Outcome};
+use ravm_core::shard::{Config, Exit, Priority, Progress, Record, Shard};
 use ravm_format::instr::{Instr, Opcode};
 use ravm_format::module::DEFAULT_MAX_MODULE_BYTES;
 use ravm_format::rasm::assemble;
-use ravm_format::term::Term;
+use ravm_format::term::{Id, Term};
 use ravm_format::wire::Reader;
 
 /// Words a process of the suite may hold.
@@ -31,7 +32,11 @@ const SOURCES: &[(&str, &str)] = &[
     ("binaries", include_str!("suite/binaries.rasm")),
     ("types", include_str!("suite/types.rasm")),
     ("control", include_str!("suite/control.rasm")),
+    ("actors", include_str!("suite/actors.rasm")),
 ];
+
+/// The module whose cases are actors: they run in a shard.
+const ACTORS: &str = "actors";
 
 struct Case {
     module: &'static str,
@@ -58,6 +63,12 @@ fn expectation(comment: &str) -> Res {
         .trim();
     if raised == "heap_limit" {
         return Res::HeapLimit;
+    }
+    if raised == "mailbox_full" {
+        return Res::Ended("mailbox_full");
+    }
+    if let Some(reason) = raised.strip_prefix("signal ") {
+        return Res::Signal(term(reason.trim()));
     }
     let (class, reason) = raised.split_once(' ').expect("a class and a reason");
     let class = match class {
@@ -111,11 +122,93 @@ fn suite() -> &'static (Vm, Vec<Case>) {
     })
 }
 
+/// How the actor that runs `function` of the actors' module ends, in a
+/// shard of its own with slices of `actor_slice` reductions. With
+/// `collect`, every actor is asked to collect before every shard slice.
+fn actor(vm: &Vm, function: &str, actor_slice: u64, collect: bool) -> Res {
+    let config = Config {
+        actor_slice,
+        // One actor slice in a shard slice, so that what is asked between
+        // shard slices is asked between actor slices.
+        shard_slice: actor_slice,
+        actor_words: LIMIT,
+        ..Config::default()
+    };
+    let mut shard = Shard::new(SHARD, config, vm.atoms.clone(), vm.release.clone());
+    let module = shard.atoms().lookup(ACTORS).expect("module atom");
+    let name = shard.atoms().lookup(function).expect("function atom");
+    let root = shard
+        .spawn(module, name, &[], Priority::Normal)
+        .expect("spawns");
+    let mut records = Vec::new();
+    // Until nothing is runnable and no timeout is left.
+    loop {
+        if collect {
+            // A case has few actors, and they have the first serials.
+            for serial in 1..=8 {
+                shard.request_collection(Id::new(SHARD, serial).expect("a serial"));
+            }
+        }
+        let progress = shard.run();
+        records.extend(shard.take_records());
+        if progress == Progress::More {
+            continue;
+        }
+        // Whenever it comes to rest; the simulation checks every slice.
+        if let Err(what) = shard.check() {
+            panic!("{function}: {what}");
+        }
+        match shard.next_timer() {
+            Some(time) => shard.advance(time),
+            None => break,
+        };
+    }
+    let ended = records.iter().find_map(|record| match record {
+        Record::Exited { pid, exit, remains } if *pid == root => Some((exit, remains)),
+        _ => None,
+    });
+    let Some((exit, remains)) = ended else {
+        panic!("{function} does not end");
+    };
+    match exit {
+        Exit::Raised { class, reason } => Res::Raised(
+            *class,
+            remains
+                .arena()
+                .export(*reason, shard.atoms())
+                .expect("a term"),
+        ),
+        Exit::Signal(reason) => Res::Signal(reason.term().expect("a term")),
+        Exit::HeapLimit => Res::HeapLimit,
+        Exit::Normal => Res::Ended("normal"),
+        Exit::TurnLimit => Res::Ended("turn_limit"),
+        Exit::MailboxFull => Res::Ended("mailbox_full"),
+        Exit::NameConflict => Res::Ended("name_conflict"),
+        Exit::Unsupported(opcode) => Res::Unsupported(*opcode),
+        Exit::Fault(what) => Res::Fault(what),
+    }
+}
+
 #[test]
 fn every_case_does_what_its_line_says() {
     let (vm, cases) = suite();
-    assert!(cases.len() >= 170, "{} cases", cases.len());
+    assert!(cases.len() >= 210, "{} cases", cases.len());
     for case in cases {
+        if case.module == ACTORS {
+            // An actor of its own shard: in whole slices, cut at every
+            // reduction, cut every seven, and with collections between.
+            for (actor_slice, collect) in
+                [(2_000, false), (1, false), (7, false), (1, true), (3, true)]
+            {
+                let result = actor(vm, &case.function, actor_slice, collect);
+                assert_eq!(
+                    result, case.expected,
+                    "{}:{} in slices of {actor_slice}, collecting: {collect}",
+                    case.module, case.function
+                );
+            }
+            continue;
+        }
         // In one piece, cut at every reduction, cut every seven, and with
         // collections between: `limited` requires them to agree.
         let result = vm.limited(case.module, &case.function, &[], LIMIT);
@@ -136,23 +229,28 @@ fn the_suite_has_every_instruction_and_every_error() {
             }
         }
     }
-    // Contract 04 §2.8, the actor instructions, begins at 0x70.
+    // `HOST_CALL` has no host to call until M8.
     let missing: Vec<&str> = Opcode::ALL
         .iter()
-        .filter(|opcode| opcode.byte() < 0x70 && !present.contains(&opcode.byte()))
+        .filter(|opcode| **opcode != Opcode::HostCall && !present.contains(&opcode.byte()))
         .map(|opcode| opcode.name())
         .collect();
     assert!(missing.is_empty(), "not in the suite: {missing:?}");
 
-    // `system_limit` is left out: no instruction outside §2.8 can reach a
-    // limit of contract 01 §5 in a process of this size.
     let (_, cases) = suite();
     let raised = |class: Class, reason: &str| {
         cases
             .iter()
             .any(|case| case.expected == Res::Raised(class, atom(reason)))
     };
-    for reason in ["badarith", "badarg", "badfun", "badarity", "undef"] {
+    for reason in [
+        "badarith",
+        "badarg",
+        "badfun",
+        "badarity",
+        "undef",
+        "system_limit",
+    ] {
         assert!(raised(Class::Error, reason), "no case raises {reason}");
     }
     let class = |class: Class| {
@@ -162,6 +260,17 @@ fn the_suite_has_every_instruction_and_every_error() {
     };
     assert!(class(Class::Exit) && class(Class::Throw));
     assert!(cases.iter().any(|case| case.expected == Res::HeapLimit));
+    // And the ways only an actor ends.
+    assert!(
+        cases
+            .iter()
+            .any(|case| matches!(case.expected, Res::Signal(_)))
+    );
+    assert!(
+        cases
+            .iter()
+            .any(|case| case.expected == Res::Ended("mailbox_full"))
+    );
 }
 
 proptest! {
@@ -176,7 +285,10 @@ proptest! {
         collect in vec(any::<bool>(), 1..8),
     ) {
         let (vm, cases) = suite();
-        let case = pick.get(cases);
+        // A process alone: the cases that are actors are cut in the test
+        // above and in `tests/simulation.rs`.
+        let alone: Vec<&Case> = cases.iter().filter(|case| case.module != ACTORS).collect();
+        let case = *pick.get(&alone);
         let (mut process, atoms) = vm.start(case.module, &case.function, &[], LIMIT);
         let mut step = 0;
         let outcome = loop {

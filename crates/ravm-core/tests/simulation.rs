@@ -1,0 +1,343 @@
+//! Deterministic simulation (specification §9.7, §15.2): event logs from
+//! seeds, replayed, with faults. `tests/common/sim.rs` has the world, the
+//! logs and the replay; `examples/simulate.rs` prints the digests that CI
+//! compares between the native run and the Wasm run.
+
+mod common;
+
+use common::sim;
+use proptest::collection::vec;
+use proptest::prelude::*;
+use ravm_core::interp::Class;
+use ravm_core::shard::{Config, Exit, Progress, Record, Shard};
+use ravm_format::term::{Id, Term};
+
+/// Seeds the tests replay. CI replays many more with the example.
+const SEEDS: u64 = 60;
+
+#[test]
+fn the_same_log_gives_the_same_commit_sequence() {
+    let mut ends = [0u64; 9];
+    for seed in 0..SEEDS {
+        let log = sim::generate(seed);
+        // The replay checks the shard after every event and every slice.
+        let first = sim::run(&log);
+        let second = sim::replay(&log);
+        assert!(
+            first.sequence == second,
+            "seed {seed} differs between two runs"
+        );
+        for (total, count) in ends.iter_mut().zip(first.ends) {
+            *total += count;
+        }
+    }
+    // The logs reach the ways an actor can end, so the faults are real.
+    // `name_conflict` needs two turns that overlap in the right way and is
+    // rare: `tests/names.rs` has it.
+    let reached = ends
+        .iter()
+        .enumerate()
+        .all(|(kind, count)| kind == 7 || *count > 0);
+    assert!(reached, "{ends:?}");
+}
+
+fn atom(name: &str) -> Term {
+    Term::atom(name).expect("an atom")
+}
+
+/// A configuration in which a shard slice is one reduction.
+fn step_by_step() -> Config {
+    Config {
+        actor_slice: 1,
+        shard_slice: 1,
+        ..Config::default()
+    }
+}
+
+/// How an actor ended, as far as these tests tell ends apart.
+#[derive(Debug, PartialEq)]
+enum How {
+    /// It raised `exit` with this reason.
+    Exit(Term),
+    /// An exit signal with this reason ended it.
+    Signal(Term),
+    TurnLimit,
+    Other,
+}
+
+/// What is left when everything has come to rest: how each actor that
+/// ended did so, how many are alive, and whether the name is given.
+#[derive(Debug, PartialEq)]
+struct Left {
+    ends: Vec<(Id, How)>,
+    spawned: usize,
+    alive: usize,
+    named: bool,
+}
+
+fn left(shard: &mut Shard, mut records: Vec<Record>) -> Left {
+    for _ in 0..1_000_000 {
+        let progress = shard.run();
+        records.extend(shard.take_records());
+        if progress == Progress::Idle {
+            break;
+        }
+    }
+    shard.check().expect("consistent");
+    let mut spawned = 0;
+    let mut ends = Vec::new();
+    for record in &records {
+        match record {
+            Record::Spawned { .. } => spawned += 1,
+            Record::Exited { pid, exit, remains } => {
+                let how = match exit {
+                    Exit::Raised {
+                        class: Class::Exit,
+                        reason,
+                    } => How::Exit(
+                        remains
+                            .arena()
+                            .export(*reason, shard.atoms())
+                            .expect("a term"),
+                    ),
+                    Exit::Signal(reason) => How::Signal(reason.term().expect("a term")),
+                    Exit::TurnLimit => How::TurnLimit,
+                    _ => How::Other,
+                };
+                ends.push((*pid, how));
+            }
+            Record::Slice { .. } => {}
+        }
+    }
+    Left {
+        ends,
+        spawned,
+        alive: shard.actors(),
+        named: shard.whereis("busy").is_some(),
+    }
+}
+
+/// The observer and the busy actor of a new shard. A third actor is
+/// there for the busy one to name; it never ends.
+fn busy(config: Config) -> (Shard, Id, Id) {
+    let mut shard = sim::shard(config);
+    let observer = sim::spawn(&mut shard, "first", &[]).expect("spawns");
+    let third = sim::spawn(&mut shard, "sink", &[]).expect("spawns");
+    let arguments = [Term::Pid(observer), Term::Pid(third)];
+    let actor = sim::spawn(&mut shard, "busy", &arguments).expect("spawns");
+    (shard, observer, actor)
+}
+
+/// What the observer was told when the busy actor ended with `reason`.
+fn told(actor: Id, reason: &str) -> Term {
+    Term::tuple(vec![atom("EXIT"), Term::Pid(actor), atom(reason)]).expect("a tuple")
+}
+
+#[test]
+fn a_turn_that_is_killed_leaves_no_trace_wherever_it_is_killed() {
+    // How long the second turn of the busy actor takes, undisturbed: it
+    // has committed when the name is given.
+    let (mut shard, ..) = busy(step_by_step());
+    let mut slices = 0;
+    while shard.whereis("busy").is_none() {
+        assert_eq!(shard.run(), Progress::More);
+        slices += 1;
+    }
+    assert!(slices > 200, "{slices}");
+    let records = shard.take_records();
+    let undisturbed = left(&mut shard, records);
+    // It did what it did: its three children are there, and its message
+    // was the first thing the observer got.
+    assert_eq!((undisturbed.spawned, undisturbed.alive), (6, 4));
+    assert!(undisturbed.named);
+    assert_eq!(undisturbed.ends[0].1, How::Exit(atom("hello")));
+
+    let mut in_first_turn = 0;
+    let mut in_second_turn = 0;
+    for kill_after in 0..slices {
+        let (mut shard, observer, actor) = busy(step_by_step());
+        for _ in 0..kill_after {
+            shard.run();
+        }
+        let records = shard.take_records();
+        assert!(shard.kill(actor));
+        let left = left(&mut shard, records);
+        // Only the three actors that were spawned from outside ever were,
+        // and the third, which is alive, has no name.
+        assert_eq!((left.spawned, left.named), (3, false), "{kill_after}");
+        let killed = (actor, How::Signal(atom("killed")));
+        if left.alive == 2 {
+            // The link was not there yet: the observer knows nothing.
+            assert_eq!(left.ends, [killed], "{kill_after}");
+            assert_eq!(shard.mailbox(observer), Some(0));
+            assert_eq!(in_second_turn, 0, "{kill_after}");
+            in_first_turn += 1;
+        } else {
+            // The link of the first turn is there, and nothing of the
+            // second: not its message, its signal, or its unlink.
+            let observed = (observer, How::Exit(told(actor, "killed")));
+            assert_eq!(left.ends, [killed, observed], "{kill_after}");
+            assert_eq!(left.alive, 1);
+            in_second_turn += 1;
+        }
+    }
+    assert!(
+        in_first_turn > 0 && in_second_turn > 150,
+        "{in_second_turn}"
+    );
+}
+
+#[test]
+fn a_turn_that_is_aborted_leaves_no_trace_wherever_it_is_aborted() {
+    let mut aborted = 0;
+    let mut committed = 0;
+    // The ceiling is for every actor: below this the observer does not
+    // get through its own turns.
+    for ceiling in 40..700 {
+        let (mut shard, observer, actor) = busy(Config {
+            max_turn_reductions: ceiling,
+            ..Config::default()
+        });
+        let left = left(&mut shard, Vec::new());
+        if left.spawned == 6 {
+            // The ceiling was high enough for the second turn.
+            assert_eq!((left.alive, left.named), (4, true), "{ceiling}");
+            committed += 1;
+            continue;
+        }
+        assert_eq!(committed, 0, "{ceiling}");
+        assert_eq!((left.spawned, left.named), (3, false), "{ceiling}");
+        let limit = (actor, How::TurnLimit);
+        if left.alive == 2 {
+            // The first turn did not commit.
+            assert_eq!(left.ends, [limit], "{ceiling}");
+            assert_eq!(shard.mailbox(observer), Some(0));
+        } else {
+            let observed = (observer, How::Exit(told(actor, "turn_limit")));
+            assert_eq!(left.ends, [limit, observed], "{ceiling}");
+            aborted += 1;
+        }
+    }
+    assert!(aborted > 100 && committed > 0, "{aborted} {committed}");
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 64, ..common::config() })]
+
+    /// A program whose result does not depend on the order in which its
+    /// actors run gives that result however the slices are cut and
+    /// wherever a collection is asked for.
+    #[test]
+    fn slices_and_collections_do_not_change_a_result(
+        actor_slice in 1u64..300,
+        shard_slice in 1u64..3_000,
+        count in 1i64..30,
+        collect in vec(any::<bool>(), 1..12),
+    ) {
+        let programs = [
+            ("sum", Term::Integer((1..=count).map(|n| n * n).sum())),
+            (
+                "keeper",
+                Term::tuple(vec![atom("restarts"), Term::Integer(count)]).expect("a tuple"),
+            ),
+            (
+                "pingpong",
+                Term::tuple(vec![atom("pong"), Term::Integer(0)]).expect("a tuple"),
+            ),
+        ];
+        for (function, expected) in programs {
+            let mut shard = sim::shard(Config { actor_slice, shard_slice, ..Config::default() });
+            let root = sim::spawn(&mut shard, function, &[Term::Integer(count)]).expect("spawns");
+            let mut records = Vec::new();
+            let mut step = 0;
+            loop {
+                if collect[step % collect.len()] {
+                    // Whoever is there: the root and what it spawned.
+                    for serial in 1..=4 {
+                        shard.request_collection(Id::new(sim::SHARD, serial).expect("a serial"));
+                    }
+                }
+                step += 1;
+                let progress = shard.run();
+                records.extend(shard.take_records());
+                prop_assert_eq!(shard.check(), Ok(()));
+                if progress == Progress::Idle {
+                    break;
+                }
+                prop_assert!(step < 1_000_000, "{} does not end", function);
+            }
+            let reason = records.iter().find_map(|record| match record {
+                Record::Exited {
+                    pid,
+                    exit: Exit::Raised { class: Class::Exit, reason },
+                    remains,
+                } if *pid == root => remains.arena().export(*reason, shard.atoms()),
+                _ => None,
+            });
+            prop_assert_eq!(reason, Some(expected), "{}", function);
+        }
+    }
+}
+
+#[test]
+fn a_kill_from_outside_cannot_be_trapped_and_tells_killed() {
+    let mut shard = sim::shard(Config::default());
+    let trapping = sim::spawn(&mut shard, "first", &[]).expect("spawns");
+    let linked = sim::spawn(&mut shard, "linker", &[Term::Pid(trapping)]).expect("spawns");
+    let other = sim::spawn(&mut shard, "first", &[]).expect("spawns");
+    assert_eq!(shard.run(), Progress::Idle);
+    let records = shard.take_records();
+    assert!(shard.kill(linked));
+    // The first actor traps exits: the kill ends it all the same.
+    assert!(shard.kill(other));
+    let left = left(&mut shard, records);
+    assert_eq!(
+        left.ends,
+        [
+            (linked, How::Signal(atom("killed"))),
+            (other, How::Signal(atom("killed"))),
+            // Its partner is told `killed`, and not `kill`.
+            (trapping, How::Exit(told(linked, "killed"))),
+        ]
+    );
+    assert_eq!(left.alive, 0);
+    // Nobody is there any more, and another shard's actors are not here.
+    assert!(!shard.kill(other));
+    assert!(!shard.kill(Id::new(sim::SHARD + 1, 1).expect("a serial")));
+    assert!(!shard.request_collection(other));
+}
+
+/// Writes seeds for the `shard_run` fuzz target: `RAVM_WRITE_SEEDS=<directory>
+/// cargo test -p ravm-core --test simulation -- --ignored`. A seed is four
+/// bytes that choose the configuration, the number of events, the events
+/// (two bytes each), and a module file: the world of the simulation, and
+/// the actors of the semantic suite.
+#[test]
+#[ignore = "writes files; run it to refresh the fuzz seeds"]
+#[cfg(not(target_family = "wasm"))]
+fn write_fuzz_seeds() {
+    use ravm_format::module::DEFAULT_MAX_MODULE_BYTES;
+    use ravm_format::rasm::assemble;
+
+    let directory = std::env::var("RAVM_WRITE_SEEDS").expect("RAVM_WRITE_SEEDS names a directory");
+    let sources = [
+        ("world", sim::WORLD),
+        ("actors", include_str!("suite/actors.rasm")),
+    ];
+    for (name, source) in sources {
+        let module = assemble(source, DEFAULT_MAX_MODULE_BYTES).expect("assembles");
+        // Spawn a function, send its actor a message, run: for the first
+        // functions of the module, with different arguments.
+        let events: Vec<u8> = (0u8..80).flat_map(|n| [0, n, 1, n, 6, 7]).collect();
+        let mut seed = vec![
+            31,
+            6,
+            5,
+            0,
+            u8::try_from(events.len() / 2).expect("few events"),
+        ];
+        seed.extend_from_slice(&events);
+        seed.extend_from_slice(module.as_bytes());
+        std::fs::write(format!("{directory}/{name}.seed"), seed).expect("writes");
+    }
+}

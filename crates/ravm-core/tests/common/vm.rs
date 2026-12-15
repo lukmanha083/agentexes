@@ -39,6 +39,10 @@ pub enum Res {
     Value(Term),
     Raised(Class, Term),
     HeapLimit,
+    /// An exit signal with this reason ended an actor.
+    Signal(Term),
+    /// An actor ended in another way a shard knows, by its name.
+    Ended(&'static str),
     Unsupported(Opcode),
     Fault(&'static str),
 }

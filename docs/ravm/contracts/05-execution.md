@@ -45,6 +45,7 @@ The specification left these open. Each is the simplest rule that gives one outc
 | C26 | The monitor of a `SPAWN_MONITOR` is **one of the monitors its actor may hold** (C25): the instruction raises `system_limit` when the actor holds `max_monitors` | §5.2 |
 | C27 | As for messages (C24), the commit-time check of a `REGISTER` **does not foresee what the turn's own exit signals do**. If an earlier `EXIT_SIGNAL` of the same turn has ended the actor to name, the name is not given and the turn commits: it is what giving the name and removing it at the exit would leave | §6 |
 | C28 | `UNREGISTER` at commit removes the name **from whichever actor holds it then**, also one that got it after the instruction ran | §6 |
+| C29 | **The host can end an actor**: an exit signal with the reason `kill` that comes from outside any actor. It is an input event of the shard, takes effect at once, and does what a `kill` from an actor does | §4.3 |
 
 ---
 
@@ -359,6 +360,8 @@ Sends an exit signal from the calling actor `From` without `From` exiting. It is
 A target that does not exist: nothing happens. `pid` not a Pid: raises `badarg` at the instruction.
 
 The target may be the caller itself; the same table applies, with no special case. When it takes effect is fixed in §4.8.
+
+The host can send the signal `kill` to an actor of the shard from outside any actor. It is an input event like a message from outside (specification §9.7): it takes effect when the host sends it, between two shard slices, and the second row of the table applies. The turn the target is in is aborted (§4.8).
 
 `reason` is copied out of the caller at the instruction, like a message (§3.6): `system_limit` if its encoding exceeds `max_message_bytes`, `badarg` if the target is in another shard and the reason may not be sent there. It counts for what the turn may send (§3.5), like a message.
 

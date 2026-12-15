@@ -1,0 +1,215 @@
+//! Any bytes that are a valid module, run as actors of a shard under an
+//! event log (specification §9.7).
+//!
+//! The first four bytes choose the shard's configuration. The fifth says
+//! how many events follow, two bytes each: what is done, and to what. The
+//! rest is a module file. An event spawns an exported function with small
+//! integers and Pids as arguments, sends a message, kills an actor, asks
+//! one to collect, gives one a name, lets time pass, or runs shard slices.
+//!
+//! Nothing may panic. After every event and every slice the shard must
+//! agree with itself ([`Shard::check`]), no actor may end with a fault of
+//! the runtime, and the same log replayed must give the same sequence of
+//! actors beginning and ending and the same reductions in every slice.
+#![no_main]
+
+use libfuzzer_sys::fuzz_target;
+use ravm_core::atoms::AtomTable;
+use ravm_core::code::{LoadedModule, Release};
+use ravm_core::shard::{Config, Exit, Priority, Progress, Record, Shard};
+use ravm_format::module::Module;
+use ravm_format::term::{Id, Term};
+
+const MODULE_LIMIT: usize = 1 << 16;
+const SHARD: u32 = 1;
+/// Shard slices one replay runs, at most.
+const SLICES: usize = 400;
+/// The serials events are about.
+const SERIALS: u64 = 12;
+
+/// A function a log can spawn: its name and how many arguments it takes.
+struct Entry {
+    name: u32,
+    arity: u8,
+}
+
+struct World<'a> {
+    module: &'a Module,
+    config: Config,
+    events: &'a [[u8; 2]],
+}
+
+fn pid(serial: u64) -> Id {
+    Id::new(SHARD, serial).expect("a serial that is not 0")
+}
+
+fn message(choice: u8) -> Term {
+    match choice % 5 {
+        0 => Term::atom("hello").expect("an atom"),
+        1 => Term::Integer(i64::from(choice)),
+        2 => Term::Pid(pid(1 + u64::from(choice) % SERIALS)),
+        3 => Term::tuple(vec![
+            Term::Pid(pid(1 + u64::from(choice) % SERIALS)),
+            Term::Integer(i64::from(choice)),
+        ])
+        .expect("a tuple"),
+        _ => Term::binary(vec![choice; usize::from(choice)]).expect("a binary"),
+    }
+}
+
+impl World<'_> {
+    /// Replays the log. `None` if the module does not load.
+    fn replay(&self) -> Option<Vec<u64>> {
+        let mut atoms = AtomTable::default();
+        let loaded = LoadedModule::load(self.module, SHARD, &mut atoms).ok()?;
+        let mut release = Release::new();
+        release.add(loaded).expect("the first module of a release");
+        let parts = self.module.parts();
+        let atom = |index: u32| {
+            let name = parts.atoms.get(usize::try_from(index).ok()?)?;
+            atoms.lookup(name.as_str())
+        };
+        let module = atom(parts.name)?;
+        let entries: Vec<Entry> = parts
+            .functions
+            .iter()
+            .filter(|function| function.exported)
+            .filter_map(|function| {
+                Some(Entry {
+                    name: atom(function.name)?,
+                    arity: function.arity,
+                })
+            })
+            .collect();
+
+        let mut shard = Shard::new(SHARD, self.config, atoms, release);
+        shard.trace_slices(true);
+        let mut sequence = Vec::new();
+        let mut slices = 0;
+        let note = |shard: &mut Shard, sequence: &mut Vec<u64>| {
+            for record in shard.take_records() {
+                match record {
+                    Record::Spawned { pid, parent, .. } => sequence.extend([
+                        1,
+                        pid.serial.get(),
+                        parent.map_or(0, |parent| parent.serial.get()),
+                    ]),
+                    Record::Exited { pid, exit, .. } => {
+                        let kind = match exit {
+                            Exit::Normal => 0,
+                            Exit::Raised { class, .. } => 1 + class as u64,
+                            Exit::HeapLimit => 4,
+                            Exit::TurnLimit => 5,
+                            Exit::MailboxFull => 6,
+                            Exit::NameConflict => 7,
+                            Exit::Signal(_) => 8,
+                            // `HOST_CALL` has no host yet.
+                            Exit::Unsupported(_) => 9,
+                            Exit::Fault(what) => panic!("the runtime reports a fault: {what}"),
+                        };
+                        sequence.extend([2, pid.serial.get(), kind]);
+                    }
+                    Record::Slice { pid, reductions } => {
+                        sequence.extend([3, pid.serial.get(), reductions]);
+                    }
+                }
+            }
+            if let Err(what) = shard.check() {
+                panic!("the shard does not agree with itself: {what}");
+            }
+        };
+        for [kind, to] in self.events {
+            let serial = 1 + u64::from(*to) % SERIALS;
+            let came_to = match kind % 7 {
+                0 if !entries.is_empty() => {
+                    let entry = &entries[usize::from(*to) % entries.len()];
+                    let arguments: Vec<Term> = (0..entry.arity)
+                        .map(|n| {
+                            if (to >> (n % 8)) & 1 == 0 {
+                                Term::Integer(i64::from(n))
+                            } else {
+                                Term::Pid(pid(1 + u64::from(n) % SERIALS))
+                            }
+                        })
+                        .collect();
+                    let spawned = shard.spawn(module, entry.name, &arguments, Priority::Normal);
+                    spawned.map_or(0, |pid| pid.serial.get())
+                }
+                1 => u64::from(shard.send(pid(serial), &message(*to)).is_ok()),
+                2 => u64::from(shard.kill(pid(serial))),
+                3 => u64::from(shard.request_collection(pid(serial))),
+                4 => u64::from(shard.register("name", pid(serial))),
+                5 => {
+                    let now = shard.now() + u64::from(*to);
+                    shard.advance(now) as u64
+                }
+                _ => {
+                    for _ in 0..=to % 8 {
+                        if slices >= SLICES {
+                            break;
+                        }
+                        slices += 1;
+                        let progress = shard.run();
+                        note(&mut shard, &mut sequence);
+                        if progress == Progress::Idle {
+                            break;
+                        }
+                    }
+                    0
+                }
+            };
+            sequence.extend([0, came_to]);
+            note(&mut shard, &mut sequence);
+        }
+        // To rest, or as far as the slices allowed go.
+        while slices < SLICES {
+            slices += 1;
+            let progress = shard.run();
+            note(&mut shard, &mut sequence);
+            if progress == Progress::More {
+                continue;
+            }
+            match shard.next_timer() {
+                Some(time) => shard.advance(time),
+                None => break,
+            };
+        }
+        Some(sequence)
+    }
+}
+
+fuzz_target!(|data: &[u8]| {
+    let Some((&[slice, words, ceiling, limits, count], rest)) = data.split_first_chunk() else {
+        return;
+    };
+    let Some((events, bytes)) = rest.split_at_checked(2 * usize::from(count)) else {
+        return;
+    };
+    let Ok(module) = Module::decode(bytes, MODULE_LIMIT) else {
+        return;
+    };
+    let small = |bit: u8| limits >> bit & 1 == 1;
+    let world = World {
+        module: &module,
+        config: Config {
+            actor_slice: u64::from(slice % 64) + 1,
+            shard_slice: 2_000,
+            max_actors: if small(0) { 4 } else { 32 },
+            // 64 to 16,384 words.
+            actor_words: 64 << (words % 9),
+            max_turn_reductions: 50 << (ceiling % 8),
+            max_message_bytes: if small(1) { 32 } else { 1 << 16 },
+            max_mailbox_messages: if small(2) { 2 } else { 1_000 },
+            max_mailbox_bytes: if small(3) { 128 } else { 1 << 20 },
+            max_turn_messages: if small(4) { 2 } else { 1_000 },
+            max_turn_message_bytes: if small(5) { 64 } else { 1 << 20 },
+            max_monitors: if small(6) { 1 } else { 1_000 },
+        },
+        events: events.as_chunks().0,
+    };
+    let Some(first) = world.replay() else {
+        return;
+    };
+    let second = world.replay().expect("it loaded before");
+    assert!(first == second, "two replays of one log differ");
+});
