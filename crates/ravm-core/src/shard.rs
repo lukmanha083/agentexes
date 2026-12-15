@@ -530,8 +530,8 @@ impl Shard {
             let spent = (slice - budget.left()).max(1);
             left = left.saturating_sub(spent);
             // The turn is charged in full, also for what its last
-            // instruction cost beyond the slice, so that its count does
-            // not depend on where its slices end.
+            // instruction cost beyond the slice: no work is free because
+            // a slice ended in it.
             actor.turn_reductions = actor
                 .turn_reductions
                 .saturating_add(spent)

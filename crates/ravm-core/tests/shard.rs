@@ -785,7 +785,8 @@ fn a_turn_stopped_at_any_reduction_leaves_only_the_exit() {
 fn the_ceiling_of_a_turn_does_not_depend_on_its_slices() {
     // The least ceiling under which a turn commits is the same however
     // the turn is cut into slices, though its calls cost more than one
-    // reduction and so go over a short slice.
+    // reduction and so go over a short slice. (This turn has no operation
+    // that is cut and taken up again: such a one pays for each time.)
     let needed = |actor_slice: u64| {
         (1..100_000u64)
             .find(|ceiling| {
@@ -837,7 +838,7 @@ fn what_an_actor_was_given_can_be_collected_in_its_first_turn() {
     let pid = spawn(
         &mut shard,
         "echo",
-        std::slice::from_ref(&argument),
+        core::slice::from_ref(&argument),
         Priority::Normal,
     );
     let records = settle(&mut shard, 1);
