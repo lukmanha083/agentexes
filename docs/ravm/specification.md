@@ -144,7 +144,7 @@ Verdicts: **Adopt** (same semantics), **Adapt** (same purpose, different mechani
 | Monitors and `DOWN` messages | Adopt | Cross-shard form in §10.4 |
 | `spawn_link`, `spawn_monitor` (atomic) | Adopt | Separate spawn-then-link has a race; the atomic forms are instructions |
 | Local registered names | Adopt | Per-shard registry |
-| Global registry (`global`, `pg`) | Adapt | A named actor hashes to a shard, so the name is the route; no registry service needed |
+| Global registry (`global`, `pg`) | Adapt | A name hashes to a slot and a slot belongs to a shard, so the name is the route; no registry service on the message path (§10.3) |
 | `hibernate` | Adapt | Becomes passivation to SQLite (§8.5) |
 | Priorities (max, high, normal, low) | Adopt in stages | `normal` and `high` for user actors; `max` for system actors |
 | `process_info`, tracing | Adopt in stages | Introspection host API; trace hooks behind a flag |
@@ -155,7 +155,7 @@ Verdicts: **Adopt** (same semantics), **Adapt** (same purpose, different mechani
 | BEAM feature | Verdict | RAVM |
 |---|---|---|
 | Reductions, about 4,000 per slice | Adopt | §9 |
-| One scheduler per core, work stealing | Adapt | One scheduler per shard; balancing is shard placement, deferred |
+| One scheduler per core, work stealing | Adapt | One scheduler per shard; balancing is where new actors are placed, deferred (§10.6) |
 | Dirty schedulers | Adapt | Asynchronous host calls; Containers |
 | Garbage collection charged in reductions | Adopt | |
 | Timer wheel | Adapt | In-memory wheel, SQLite table, single DO alarm |
@@ -622,8 +622,11 @@ Volatile senders use the same channel but their outbox rows live only in memory.
 ### 10.3 Routing
 
 - Shard id is derived from the PID, and the DO is addressed by name. No directory lookup on the message path.
-- A named actor's shard is a hash of the name (**Proposed**; static shard count per namespace in v0.x).
-- D1 holds only administrative data: namespaces, shard counts, module registry, deployments.
+- Inside a namespace every registration of a name belongs to one shard: an actor registers and finds names in its own shard's registry only, and an Atom never addresses an actor in another shard (`contracts/05-execution.md` §3.6, §6). The same name can therefore be registered in two shards, by two actors that do not see each other; nothing makes a name unique in a namespace. What follows is for a name that arrives **from outside**, in a request to the gateway, which has to choose the shard whose registry it asks.
+- **Proposed:** that shard comes from the name in two steps. The name hashes to one of a fixed number of **slots** (4,096), the same for the whole life of a namespace; a **slot table** of the namespace says which shard holds each slot. The hash is never taken modulo the number of shards: that would send nearly every name to another shard when the number changes (§10.6).
+- The slot table is small, has a version, and is cached by the gateway and by every shard. It is read for names only. A PID never needs it, so the first rule stands. In v0.x the table is fixed when a namespace is deployed.
+- A request from outside is sent to the shard that holds the slot of its name, and to no other. So an actor is found from outside under a name only if it is registered in that shard; a registration of the same name in another shard is not found. Nothing puts it there or checks it in v0.x: a deployment starts its named root actors in the right shards. An instruction that registers or finds a name across shards does not exist; whether one is needed is open (§10.6).
+- D1 holds only administrative data: namespaces, shard counts, slot tables, module registry, deployments.
 
 ### 10.4 Remote links and monitors
 
@@ -637,6 +640,16 @@ This is stronger than BEAM in one respect: a `DOWN` is never lost to a network p
 - Outbox depth per peer shard is limited; a turn whose sends would exceed it is aborted in the same way, with `outbox_full`.
 - A message from another shard that arrives at a full mailbox is dropped and counted; its sender's turn committed earlier and cannot be failed. Exit signals, monitor messages and host replies are never refused.
 - The gateway Worker refuses external requests when the shard reports overload.
+
+### 10.6 Growing a namespace
+
+A shard is one thread and one SQLite database, with at most the memory of one isolate, 128 MB, which it may have to share with other Durable Objects of its class (§3; whether shards of one namespace share an isolate is a platform fact to test, §18). So a namespace grows by having more shards. v0.x does not grow a deployed namespace. What is fixed here is only what keeps that possible:
+
+- **Shards can be added.** A new shard is a new index and a new Durable Object name. A PID or a Reference holds the index of the shard that made it (`contracts/01-terms.md` §1.3), so every existing one still names what it named, and is routed as before.
+- **A running actor is not moved.** A PID names one shard for the actor's whole life. BEAM does not move a process between nodes either: a cluster grows by starting processes elsewhere and by finding them through names.
+- **Growth is by placement.** New actors are started on new shards. Later a slot (§10.3) may be given to another shard, so that the names in it are served there; the name is then the identity that lasts, not the PID. What that does to the actors that held those names is not designed (below).
+
+**Open, decided with distribution (M7), after the measurements of M6:** how an actor is started on another shard (today a spawn is always in the spawner's shard: `contracts/05-execution.md`, C8); whether names are registered or found across shards (§10.3); how a slot is given to another shard, what becomes of the actors that held its names, of their PIDs and of their stored state and mailboxes, so that two actors never answer for one name; and what a link or a monitor on such an actor sees.
 
 ---
 
@@ -784,6 +797,7 @@ Five crates, split further only when a boundary proves real. `ravm-format` is im
 | No source language | Nobody can write actors comfortably | RASM and builder first; the language is decided (D16) and designed when M3 closes |
 | Wasm memory cannot shrink | Shard degrades after a spike | Per-actor limits; isolate recycling |
 | Continuation format locks in runtime internals | Painful runtime upgrades | Version it from M5; keep frames simple; prefer server-loop actors |
+| A namespace outgrows its shards | A shard at its limits cannot be relieved | None in v0.x: a deployed namespace does not grow, and a full shard refuses spawns, sends and requests (§7.6, §10.5). Kept possible for later: shards can be added and names are routed through slots (§10.6). That will keep further load off a full shard by placing new actors elsewhere; it does not empty one, since running actors are not moved and giving a slot away is not designed. How much one shard carries is measured in M6 |
 | Scope | Never finishing | Milestone exit criteria; `Defer` list is binding |
 | Cloudflare behaviour differs from assumptions | A design change at M6, after M5 is built | Accepted (D15). Limited by design: the core is platform-neutral, storage chunks assume the smaller 1 MB bound, and the affected parts (pump, alarms, commit ordering, isolate recycling) all sit in the adapter, not the core |
 
@@ -800,6 +814,7 @@ Still open, each with a milestone:
 | Tag layout of the 64-bit term word | Decided in M2: the layout of contract 01 §6 is kept (`calibration.md` §6). The alternatives were not built |
 | Reduction budgets and cost table | Measured in M2 (§9.3, `calibration.md`); the charges for send, spawn and RTF in M3; the shard slice measured again in a Durable Object in M6 |
 | Shard memory budget | M6 measurement |
+| Starting actors on another shard, giving a slot to another shard (§10.6) | M7 |
 | Source language | Decided (D16, D17). Its design, and whether built-in functions are added (§14), after M3 |
 
 ---
@@ -819,6 +834,7 @@ These are deferred by decision D15. Until then the design uses the conservative 
 9. Wasm memory behaviour near 128 MB: what the failure looks like.
 10. How a deploy rolls across live DOs, and whether two runtime versions coexist.
 11. Storage billing per commit (rows written) for the schema in §8.6.
+12. Whether several shards of one namespace run in one isolate and share its 128 MB, and whether that can be chosen (§10.6).
 
 ---
 
