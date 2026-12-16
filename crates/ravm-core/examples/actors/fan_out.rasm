@@ -1,0 +1,75 @@
+; Fan-out: one actor gives a piece of work to each of many and gathers
+; what they send back.
+;
+; The workers are spawned with a link, so a worker that fails takes the
+; parent with it, and a parent that fails leaves no worker behind. The
+; results come in whatever order the workers finish; the parent takes
+; them as they come.
+module fan_out abi 1
+const #{}
+
+; Spawns a worker for each of N down to 1, takes their N results, and
+; ends with {sum, S}, S being the sum of the squares of 1 to N.
+func fan_out/1 export locals 3 stack 6
+    LOAD_LOCAL 0
+    STORE_LOCAL 1               ; workers still to spawn
+spawn:
+    LOAD_LOCAL 1
+    INT 0
+    EQ
+    JUMP_IF_TRUE @gather
+    ATOM fan_out
+    ATOM square
+    SELF
+    LOAD_LOCAL 1
+    NIL
+    CONS
+    CONS                        ; [Self, I]
+    CONST 0
+    SPAWN_LINK
+    POP
+    LOAD_LOCAL 1
+    INT 1
+    SUB
+    STORE_LOCAL 1
+    JUMP @spawn
+gather:
+    INT 0
+    STORE_LOCAL 2               ; the sum so far
+    LOAD_LOCAL 0
+    STORE_LOCAL 1               ; results still to come
+next:
+    LOAD_LOCAL 1
+    INT 0
+    EQ
+    JUMP_IF_TRUE @done
+    ATOM infinity
+    RECEIVE @done               ; the workers begin when this turn ends
+    GET_ELEMENT 1
+    LOAD_LOCAL 2
+    ADD
+    STORE_LOCAL 2
+    LOAD_LOCAL 1
+    INT 1
+    SUB
+    STORE_LOCAL 1
+    JUMP @next
+done:
+    ATOM sum
+    LOAD_LOCAL 2
+    MAKE_TUPLE 2
+    RAISE exit
+end
+
+; Sends Parent {I, I * I} and returns.
+func square/2 export locals 2 stack 4
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    LOAD_LOCAL 1
+    LOAD_LOCAL 1
+    MUL
+    MAKE_TUPLE 2
+    SEND
+    NIL
+    RETURN
+end

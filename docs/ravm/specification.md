@@ -565,16 +565,16 @@ Measured in M2 (`calibration.md`): with these charges a reduction cost between 1
 | `MAP_TO_LIST` | 1 per 3 entries |
 | `SWITCH_ATOM`, `SWITCH_INT` | + log₂(entries) ÷ 4 |
 | Collection | 1 per 16 roots or words scanned, per 64 words of one object copied, per 256 words put back |
-| `SPAWN` | 1 per 16 cells of the argument list walked to count it (at most 255; charged also when the walk ends in `badarg`), + the copy of each argument as for a constant, + words of the child's first frame ÷ 16. Not measured yet (M3) |
+| `SPAWN` | 1 per 16 cells of the argument list walked to count it (at most 255; charged also when the walk ends in `badarg`), + the copy of each argument as for a constant, + words of the child's first frame ÷ 16, + 64 for the actor itself: its memory and its place in the shard, and taking them away when it ends, which is charged to nobody |
 | RTF, encoding a term | 2 for each term (a term with sub-terms pays 1 when it is met and 1 after its last sub-term), + 1 per 32 bytes of an atom's name or a binary; a list besides 1 and 1 per 16 cells, to count it first |
 | RTF, decoding a term | 2 for each term, + 1 per 32 bytes of an atom's name or a binary; 1 for each block of up to 64 words moved into a tuple, map, closure or binary, and for a tuple, map or closure 1 per 16 words besides; 1 for each list element; the comparisons of a map's keys; for an atom the table does not hold 24 when it is first read and 24 when it is added, and 1 per 16 places where such an atom stands in the term; when the table looks full for a new atom, 1 for each name others have added to the table since the decoder last looked, each name at most once, and the atom is then read again for another 2. In both directions each step that moves a block (the bytes of a binary, the count of a list, the places of new atoms) costs 1 besides, and a step is at most what is left of the slice, so the total grows a little with the number of cuts |
-| `SEND` | The encoding of the message as RTF (above). Not measured yet (M3) |
-| `EXIT_SIGNAL` | The encoding of the reason as RTF (above). Not measured yet (M3) |
-| `SPAWN_LINK`, `SPAWN_MONITOR` | As `SPAWN`. The link or the monitor is made with the child at commit and is not charged apart |
+| `SEND` | The encoding of the message as RTF (above), + 10 for keeping it until the turn commits and placing it in a mailbox |
+| `EXIT_SIGNAL` | The encoding of the reason as RTF (above), + 10 as for `SEND` |
+| `SPAWN_LINK`, `SPAWN_MONITOR` | As `SPAWN`. The link or the monitor is made with the child at commit and is not charged apart. `SPAWN_MONITOR` makes sure of the room for its result once its operands are checked and before it copies anything, so that the copies are not paid for twice for lack of that room |
 | `REGISTER`, `UNREGISTER`, `WHEREIS` | 1: each is a few lookups in ordered maps at the instruction. `REGISTER` and `UNREGISTER` do the same again at commit, which is not charged apart; `WHEREIS` does nothing there |
 | `LINK`, `UNLINK`, `MONITOR`, `DEMONITOR`, `SET_TRAP_EXIT` | 1. What they do at commit is not charged apart: each is a few steps in ordered sets of the two actors |
-| An exit | Not charged: the actor is gone. If a link or a monitor is told, the reason is encoded once as RTF, at most `max_message_bytes`, and is in memory once, shared by the messages of all the actors that get it as a message. Each of them is given its own copy when it takes the message, in its own slice, and pays to decode it. What an exit does for each actor that is told is a few steps, and their number is bounded: an actor is linked once with each other actor, and holds at most `max_monitors` monitors (`contracts/05-execution.md` §4.5) |
-| `RECEIVE`, `RECEIVE_REF` | Setting, cancelling and firing a timeout are not charged apart. 1 when the instruction is reached, which ends the turn, and 1 when it goes on. In between, charged to the turn that begins: 1 per 16 messages of the mailbox looked at, and 1 for each step of the search; 1 per 64 messages moved when one is taken from the middle; the decoding of the message taken as RTF (above). A message that arrives while the actor waits and is not the one it waits for is looked at once, 1 per 16 of them charged when the actor next runs. Not measured yet (M3) |
+| An exit | Not charged: the actor is gone. If a link or a monitor is told, the reason is encoded once as RTF, at most `max_message_bytes`, and is in memory once, shared by the messages of all the actors that get it as a message. Each of them is given its own copy when it takes the message, in its own slice, and pays to decode it. What an exit does for each actor that is told is a few steps: measured, 0.3 to 0.5 µs. They are done in one step that is not cut. An actor is linked once with each other actor, so its links are at most `max_actors` − 1; the monitors held on it are bounded only by those of the whole shard, since `max_monitors` limits what one actor holds, not what is held on one (`contracts/05-execution.md` §4.5). At the default limits the links alone can make the step 5 to 8 ms, more than a shard slice, so it is to be cut (§17; `calibration.md` §8.4) |
+| `RECEIVE`, `RECEIVE_REF` | Setting, cancelling and firing a timeout are not charged apart. 1 when the instruction is reached, which ends the turn, and 1 when it goes on. In between, charged to the turn that begins: 1 per 16 messages of the mailbox looked at, and 1 for each step of the search; 10 for the message taken, and 1 per 16 messages moved when it is taken from the middle (those on the shorter side of it); the decoding of the message taken as RTF (above). A message that arrives while the actor waits and is not the one it waits for is looked at once, 1 per 16 of them charged when the actor next runs |
 
 The charges are constants of the implementation, not of the module format: a module does not depend on them. Changing one changes where an actor's slices end, and so the order in which actors run, and it can move a turn that was close to `max_turn_reductions` across that limit (contract 05). A shard therefore keeps one set of charges for as long as its recorded history has to replay identically.
 
@@ -775,6 +775,15 @@ Native first. Nothing touches Cloudflare until M6. Each milestone ends with test
 
 The first demonstrable product (a durable workflow engine) can start on top of M8.
 
+Where the exit criteria of M3 are shown, all in `crates/ravm-core`:
+
+| Criterion | Shown by |
+|---|---|
+| Ping-pong and fan-out examples | `examples/actors/ping_pong.rasm` and `fan_out.rasm`, run by `tests/examples.rs` in slices of several sizes |
+| A busy actor cannot starve others | `tests/examples.rs`: an actor with a message runs after at most one actor slice of each actor that never yields. Measured in time in `calibration.md` §8.3 |
+| A killed turn leaves no trace | `tests/simulation.rs`: a turn killed, or aborted by its ceiling, at every point leaves the shard as if it had not begun |
+| The same event log gives the same commit sequence on every run | `tests/simulation.rs`, and the CI check "Simulation", which compares native and Wasm (§9.7) |
+
 ### 15.1 Crate layout
 
 Five crates, split further only when a boundary proves real. `ravm-format` is implemented (M1) and `ravm-core` holds the sequential VM (M2), to which M3 adds actors and the scheduler; the other three are empty until the milestone that first needs them.
@@ -825,8 +834,9 @@ Still open, each with a milestone:
 | Question | Decided in |
 |---|---|
 | Tag layout of the 64-bit term word | Decided in M2: the layout of contract 01 §6 is kept (`calibration.md` §6). The alternatives were not built |
-| Reduction budgets and cost table | Measured in M2 (§9.3, `calibration.md`); the charges for spawn and RTF set in M3, for send still to come; the shard slice measured again in a Durable Object in M6 |
+| Reduction budgets and cost table | Measured in M2 (§9.3, `calibration.md`); the charges for sending, receiving, spawning and RTF set in M3 (`calibration.md` §8); the shard slice measured again in a Durable Object in M6 |
 | Shard memory budget | M6 measurement |
+| Cutting an exit that many are told of. Today it is one step: 5 to 8 ms when every actor of a default shard is linked with the one that ends, and without a useful bound when many monitors are held on it (`calibration.md` §8.4) | Before M5, where a commit becomes a storage transaction |
 | Placing root actors on shards with room, starting an actor on another shard from inside a group, giving a slot to another shard (§10.6) | M7 |
 | Source language | Decided (D16, D17). Its design, and whether built-in functions are added (§14), after M3 |
 

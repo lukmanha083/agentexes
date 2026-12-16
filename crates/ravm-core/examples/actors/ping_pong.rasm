@@ -1,0 +1,73 @@
+; Ping-pong: one actor calls another and waits for each answer.
+;
+; A call is a message {ping, Ref, From} with a new reference. The answer
+; {pong, Ref} carries the same reference, and the caller takes it with
+; RECEIVE_REF, which leaves every other message where it is.
+module ping_pong abi 1
+const #{}
+
+; Starts a pong, calls it Rounds times, tells it to stop, and ends with
+; {rounds, N}, N being the calls that were answered.
+func ping/1 export locals 4 stack 4
+    ATOM ping_pong
+    ATOM pong
+    NIL
+    CONST 0
+    SPAWN
+    STORE_LOCAL 1               ; the pong
+    LOAD_LOCAL 0
+    STORE_LOCAL 2               ; calls still to make
+next:
+    LOAD_LOCAL 2
+    INT 0
+    EQ
+    JUMP_IF_TRUE @done
+    MAKE_REF
+    STORE_LOCAL 3
+    LOAD_LOCAL 1
+    ATOM ping
+    LOAD_LOCAL 3
+    SELF
+    MAKE_TUPLE 3
+    SEND
+    LOAD_LOCAL 3
+    ATOM infinity
+    RECEIVE_REF @done           ; the turn ends here; the call is sent
+    POP
+    LOAD_LOCAL 2
+    INT 1
+    SUB
+    STORE_LOCAL 2
+    JUMP @next
+done:
+    LOAD_LOCAL 1
+    ATOM stop
+    SEND
+    ATOM rounds
+    LOAD_LOCAL 0
+    LOAD_LOCAL 2
+    SUB
+    MAKE_TUPLE 2
+    RAISE exit
+end
+
+; Answers every {ping, Ref, From} with {pong, Ref}. Any other message
+; stops it.
+func pong/0 export locals 1 stack 3
+    ATOM infinity
+    RECEIVE @stop
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    TEST_ARITY 3 @stop
+    LOAD_LOCAL 0
+    GET_ELEMENT 2               ; From
+    ATOM pong
+    LOAD_LOCAL 0
+    GET_ELEMENT 1               ; Ref
+    MAKE_TUPLE 2
+    SEND
+    TAIL_CALL pong/0
+stop:
+    NIL
+    RETURN
+end

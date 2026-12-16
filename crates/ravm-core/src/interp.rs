@@ -49,6 +49,16 @@ const FRAME_WORDS: usize = 4;
 const MIN_YOUNG_WORDS: usize = 4096;
 /// Words allocated for one reduction, beyond an instruction's own.
 const WORDS_PER_REDUCTION: usize = 16;
+/// What making an actor costs besides its arguments and its first frame:
+/// its memory, its place in the shard, and taking both away when it ends
+/// (specification §9.3).
+const SPAWN_REDUCTIONS: u64 = 64;
+/// What a message or an exit signal costs its sender besides encoding it:
+/// keeping it until the turn commits and bringing it to its mailbox.
+const SEND_REDUCTIONS: u64 = 10;
+/// Words `SPAWN_MONITOR` leaves with the spawner: a reference, and the
+/// pair of the child's Pid and it.
+const MONITOR_PAIR_WORDS: usize = 6;
 /// The most arguments a function takes, and so a spawn passes.
 const MAX_ARGUMENTS: usize = 255;
 
@@ -1568,6 +1578,7 @@ impl Process {
                         key: sending.key,
                     }
                 });
+                budget.charge(SEND_REDUCTIONS);
                 let rest = self.stack.len().checked_sub(2).ok_or(UNDERFLOW)?;
                 self.stack.truncate(rest);
                 Ok(Next::Advance)
@@ -1723,6 +1734,16 @@ impl Process {
                 if full(turn) {
                     return Err(error(known::SYSTEM_LIMIT));
                 }
+                // Room for the result is found before anything is copied:
+                // found missing at the end, the instruction would run
+                // again from its beginning and pay for the copies twice.
+                // They go to the child's memory, so the room is still
+                // there at the end.
+                if monitors
+                    && self.arena.limit().saturating_sub(self.arena.used()) < MONITOR_PAIR_WORDS
+                {
+                    return Err(Stop::HeapLimit);
+                }
                 let mut copied = Vec::new();
                 copied.try_reserve(count).map_err(|_| Stop::HeapLimit)?;
                 Box::new(Spawning {
@@ -1785,7 +1806,10 @@ impl Process {
             .frames
             .last()
             .map_or(0, |frame| frame.extent - child.under(true));
-        budget.charge(u64::try_from(words / WORDS_PER_REDUCTION).unwrap_or(u64::MAX));
+        budget.charge(
+            SPAWN_REDUCTIONS
+                .saturating_add(u64::try_from(words / WORDS_PER_REDUCTION).unwrap_or(u64::MAX)),
+        );
         // Checked again: the copy may have been cut, and other actors
         // spawned in between.
         if full(turn) {
