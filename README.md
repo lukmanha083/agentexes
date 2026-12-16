@@ -4,7 +4,7 @@ An open-source platform for running long-lived, supervised software agents on Cl
 
 | Component | What it is | Status |
 |---|---|---|
-| **RAVM** — Rust Actor Virtual Machine | A bytecode VM for lightweight, immutable, supervised actors, inspired by the Erlang BEAM; runs inside Cloudflare Durable Objects | Actors and the scheduler released as `ravm-v0.3.0` (milestone RAVM M3): many actors run in one shard, in memory; the standard library comes next (M4) |
+| **RAVM** — Rust Actor Virtual Machine | A bytecode VM for lightweight, immutable, supervised actors, inspired by the Erlang BEAM; runs inside Cloudflare Durable Objects | The standard library released as `ravm-v0.4.0` (milestone RAVM M4): many actors run in one shard, in memory, with servers and supervisors; persistence comes next (M5) |
 | Durable workflow engine | Timers, retries and recovery on top of RAVM actors | Planned, not started |
 | Agent harness | Persistent, supervised AI agents and tool orchestration on top of workflows | Planned, not started |
 
@@ -44,4 +44,4 @@ Fuzzing is described in [docs/engineering_setup.md](docs/engineering_setup.md) �
 
 ## Releases
 
-Each component is released on its own, with tags of the form `<component>-v<version>`. The latest is [`ravm-v0.3.0`](https://github.com/lukmanha083/agentexes/releases/tag/ravm-v0.3.0): actors and the scheduler. On top of the sequential VM of `ravm-v0.2.0` it has a shard that runs many actors in turns: messages and both receive forms, timeouts, links, monitors and names, with every turn committed or undone as a whole. The same sequence of events gives the same result on every run, natively and in Wasm, which a deterministic simulation checks. Everything is in memory: there is no storage, no standard library and no Cloudflare adapter yet.
+Each component is released on its own, with tags of the form `<component>-v<version>`. The latest is [`ravm-v0.4.0`](https://github.com/lukmanha083/agentexes/releases/tag/ravm-v0.4.0): the standard library. On top of the shard of `ravm-v0.3.0`, which runs many actors in turns with messages, timeouts, links, monitors and names, it has a library written in the VM's assembly: calls with a reply, servers, supervisors with three strategies and three restart types, tasks, timers, and functions on lists, maps and binaries. Faults are injected into supervision trees by seed, and each tree is checked after them, natively and in Wasm. Everything is in memory: there is no storage, no source language and no Cloudflare adapter yet.
