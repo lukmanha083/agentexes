@@ -1,0 +1,642 @@
+; lists: functions over lists.
+;
+; Types are those of docs/ravm/library-conventions.md §2. A function that
+; is given the wrong kind of term raises `badarg`, as an instruction would;
+; a closure that raises ends the call with what it raised. A closure that
+; is not called is not looked at: with an empty list, and for sort/2 with
+; a list of one element, any term may stand in its place.
+;
+;   reverse(List<T>) -> List<T>
+;   append(List<T>, List<T>) -> List<T>
+;   concat(List<List<T>>) -> List<T>
+;   map(List<T>, fn(T) -> U) -> List<U>
+;   filter(List<T>, fn(T) -> bool) -> List<T>
+;   fold(List<T>, A, fn(A, T) -> A) -> A               first element first
+;   fold_right(List<T>, A, fn(A, T) -> A) -> A         last element first
+;   each(List<T>, fn(T) -> U) -> ()
+;   any(List<T>, fn(T) -> bool) -> bool
+;   all(List<T>, fn(T) -> bool) -> bool
+;   find(List<T>, fn(T) -> bool) -> Option<T>          the first that holds
+;   contains(List<T>, T) -> bool
+;   get(List<T>, i64) -> Option<T>                     the first is at 0
+;   take(List<T>, i64) -> List<T>                      at most that many
+;   drop(List<T>, i64) -> List<T>
+;   zip(List<T>, List<U>) -> List<(T, U)>              as long as the shorter
+;   range(i64, i64) -> List<i64>                       from the first, below the second
+;   sort(List<T>) -> List<T>                           in the order of terms
+;   sort(List<T>, fn(T, T) -> bool) -> List<T>         stable
+;
+; The closure of sort/2 says whether its first argument may stand before
+; its second. Elements of which that holds both ways keep their order, so
+; it is "less or equal" and not "less" that sorts stably.
+;
+; Every loop is a tail call. sort/2 alone goes deeper, by one frame for
+; each halving of the list.
+
+module lists abi 1
+
+func reverse/1 export locals 0 stack 2
+    slots list
+    LOAD_LOCAL list
+    NIL
+    TAIL_CALL reverse_onto/2
+end
+
+; The elements of List, last first, in front of Acc.
+func reverse_onto/2 locals 0 stack 3
+    slots list acc
+    LOAD_LOCAL list
+    IS_NIL @more
+    LOAD_LOCAL acc
+    RETURN
+more:
+    LOAD_LOCAL list
+    TAIL
+    LOAD_LOCAL list
+    HEAD
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL reverse_onto/2
+end
+
+func append/2 export locals 0 stack 2
+    slots first second
+    ; The second is a list also when the first has nothing to put before
+    ; it.
+    LOAD_LOCAL second
+    IS_NIL @check
+    JUMP @go
+check:
+    LOAD_LOCAL second
+    IS_LIST @bad
+go:
+    LOAD_LOCAL first
+    CALL reverse/1
+    LOAD_LOCAL second
+    TAIL_CALL reverse_onto/2
+bad:
+    ATOM badarg
+    RAISE error
+end
+
+func concat/1 export locals 0 stack 2
+    slots lists
+    LOAD_LOCAL lists
+    CALL reverse/1
+    NIL
+    TAIL_CALL concat_onto/2
+end
+
+; The lists of Lists, which is last first, joined in front of Acc.
+func concat_onto/2 locals 0 stack 3
+    slots lists acc
+    LOAD_LOCAL lists
+    IS_NIL @more
+    LOAD_LOCAL acc
+    RETURN
+more:
+    LOAD_LOCAL lists
+    TAIL
+    LOAD_LOCAL lists
+    HEAD
+    LOAD_LOCAL acc
+    CALL append/2
+    TAIL_CALL concat_onto/2
+end
+
+func map/2 export locals 0 stack 3
+    slots list f
+    LOAD_LOCAL list
+    LOAD_LOCAL f
+    NIL
+    TAIL_CALL map_onto/3
+end
+
+func map_onto/3 locals 0 stack 4
+    slots list f acc
+    LOAD_LOCAL list
+    IS_NIL @more
+    LOAD_LOCAL acc
+    TAIL_CALL reverse/1
+more:
+    LOAD_LOCAL list
+    TAIL
+    LOAD_LOCAL f
+    LOAD_LOCAL list
+    HEAD
+    LOAD_LOCAL f
+    CALL_CLOSURE 1
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL map_onto/3
+end
+
+func filter/2 export locals 0 stack 3
+    slots list f
+    LOAD_LOCAL list
+    LOAD_LOCAL f
+    NIL
+    TAIL_CALL filter_onto/3
+end
+
+func filter_onto/3 locals 0 stack 4
+    slots list f acc
+    LOAD_LOCAL list
+    IS_NIL @more
+    LOAD_LOCAL acc
+    TAIL_CALL reverse/1
+more:
+    LOAD_LOCAL list
+    HEAD
+    LOAD_LOCAL f
+    CALL_CLOSURE 1
+    JUMP_IF_TRUE @keep
+    LOAD_LOCAL list
+    TAIL
+    LOAD_LOCAL f
+    LOAD_LOCAL acc
+    TAIL_CALL filter_onto/3
+keep:
+    LOAD_LOCAL list
+    TAIL
+    LOAD_LOCAL f
+    LOAD_LOCAL list
+    HEAD
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL filter_onto/3
+end
+
+func fold/3 export locals 0 stack 4
+    slots list acc f
+    LOAD_LOCAL list
+    IS_NIL @more
+    LOAD_LOCAL acc
+    RETURN
+more:
+    LOAD_LOCAL list
+    TAIL
+    LOAD_LOCAL acc
+    LOAD_LOCAL list
+    HEAD
+    LOAD_LOCAL f
+    CALL_CLOSURE 2
+    LOAD_LOCAL f
+    TAIL_CALL fold/3
+end
+
+func fold_right/3 export locals 0 stack 3
+    slots list acc f
+    LOAD_LOCAL list
+    CALL reverse/1
+    LOAD_LOCAL acc
+    LOAD_LOCAL f
+    TAIL_CALL fold/3
+end
+
+func each/2 export locals 0 stack 2
+    slots list f
+    LOAD_LOCAL list
+    IS_NIL @more
+    ATOM ok
+    RETURN
+more:
+    LOAD_LOCAL list
+    HEAD
+    LOAD_LOCAL f
+    CALL_CLOSURE 1
+    POP
+    LOAD_LOCAL list
+    TAIL
+    LOAD_LOCAL f
+    TAIL_CALL each/2
+end
+
+func any/2 export locals 0 stack 2
+    slots list f
+    LOAD_LOCAL list
+    IS_NIL @more
+    ATOM false
+    RETURN
+more:
+    LOAD_LOCAL list
+    HEAD
+    LOAD_LOCAL f
+    CALL_CLOSURE 1
+    JUMP_IF_TRUE @yes
+    LOAD_LOCAL list
+    TAIL
+    LOAD_LOCAL f
+    TAIL_CALL any/2
+yes:
+    ATOM true
+    RETURN
+end
+
+func all/2 export locals 0 stack 2
+    slots list f
+    LOAD_LOCAL list
+    IS_NIL @more
+    ATOM true
+    RETURN
+more:
+    LOAD_LOCAL list
+    HEAD
+    LOAD_LOCAL f
+    CALL_CLOSURE 1
+    JUMP_IF_FALSE @no
+    LOAD_LOCAL list
+    TAIL
+    LOAD_LOCAL f
+    TAIL_CALL all/2
+no:
+    ATOM false
+    RETURN
+end
+
+func find/2 export locals 0 stack 2
+    slots list f
+    LOAD_LOCAL list
+    IS_NIL @more
+    ATOM none
+    RETURN
+more:
+    LOAD_LOCAL list
+    HEAD
+    LOAD_LOCAL f
+    CALL_CLOSURE 1
+    JUMP_IF_TRUE @found
+    LOAD_LOCAL list
+    TAIL
+    LOAD_LOCAL f
+    TAIL_CALL find/2
+found:
+    ATOM some
+    LOAD_LOCAL list
+    HEAD
+    MAKE_TUPLE 2
+    RETURN
+end
+
+func contains/2 export locals 0 stack 2
+    slots list term
+    LOAD_LOCAL list
+    IS_NIL @more
+    ATOM false
+    RETURN
+more:
+    LOAD_LOCAL list
+    HEAD
+    LOAD_LOCAL term
+    EQ
+    JUMP_IF_TRUE @yes
+    LOAD_LOCAL list
+    TAIL
+    LOAD_LOCAL term
+    TAIL_CALL contains/2
+yes:
+    ATOM true
+    RETURN
+end
+
+func get/2 export locals 0 stack 2
+    slots list index
+    LOAD_LOCAL index
+    IS_INT @bad
+    LOAD_LOCAL list
+    IS_NIL @some
+    JUMP @list
+some:
+    LOAD_LOCAL list
+    IS_LIST @bad
+list:
+    LOAD_LOCAL index
+    INT 0
+    LT
+    JUMP_IF_TRUE @none
+    LOAD_LOCAL list
+    LOAD_LOCAL index
+    TAIL_CALL get_at/2
+none:
+    ATOM none
+    RETURN
+bad:
+    ATOM badarg
+    RAISE error
+end
+
+; Index is an Integer and not below zero.
+func get_at/2 locals 0 stack 3
+    slots list index
+    LOAD_LOCAL list
+    IS_NIL @more
+    ATOM none
+    RETURN
+more:
+    LOAD_LOCAL index
+    INT 0
+    EQ
+    JUMP_IF_TRUE @found
+    LOAD_LOCAL list
+    TAIL
+    LOAD_LOCAL index
+    INT 1
+    SUB
+    TAIL_CALL get_at/2
+found:
+    ATOM some
+    LOAD_LOCAL list
+    HEAD
+    MAKE_TUPLE 2
+    RETURN
+end
+
+func take/2 export locals 0 stack 3
+    slots list count
+    LOAD_LOCAL count
+    IS_INT @bad
+    LOAD_LOCAL list
+    IS_NIL @some
+    JUMP @list
+some:
+    LOAD_LOCAL list
+    IS_LIST @bad
+list:
+    LOAD_LOCAL list
+    LOAD_LOCAL count
+    NIL
+    TAIL_CALL take_onto/3
+bad:
+    ATOM badarg
+    RAISE error
+end
+
+func take_onto/3 locals 0 stack 4
+    slots list count acc
+    LOAD_LOCAL count
+    INT 0
+    LE
+    JUMP_IF_TRUE @done
+    LOAD_LOCAL list
+    IS_NIL @more
+done:
+    LOAD_LOCAL acc
+    TAIL_CALL reverse/1
+more:
+    LOAD_LOCAL list
+    TAIL
+    LOAD_LOCAL count
+    INT 1
+    SUB
+    LOAD_LOCAL list
+    HEAD
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL take_onto/3
+end
+
+func drop/2 export locals 0 stack 2
+    slots list count
+    LOAD_LOCAL count
+    IS_INT @bad
+    LOAD_LOCAL list
+    IS_NIL @some
+    JUMP @list
+some:
+    LOAD_LOCAL list
+    IS_LIST @bad
+list:
+    LOAD_LOCAL list
+    LOAD_LOCAL count
+    TAIL_CALL drop_some/2
+bad:
+    ATOM badarg
+    RAISE error
+end
+
+func drop_some/2 locals 0 stack 3
+    slots list count
+    LOAD_LOCAL count
+    INT 0
+    LE
+    JUMP_IF_TRUE @done
+    LOAD_LOCAL list
+    IS_NIL @more
+done:
+    LOAD_LOCAL list
+    RETURN
+more:
+    LOAD_LOCAL list
+    TAIL
+    LOAD_LOCAL count
+    INT 1
+    SUB
+    TAIL_CALL drop_some/2
+end
+
+func zip/2 export locals 0 stack 3
+    slots first second
+    LOAD_LOCAL first
+    IS_NIL @some1
+    JUMP @list1
+some1:
+    LOAD_LOCAL first
+    IS_LIST @bad
+list1:
+    LOAD_LOCAL second
+    IS_NIL @some2
+    JUMP @list2
+some2:
+    LOAD_LOCAL second
+    IS_LIST @bad
+list2:
+    LOAD_LOCAL first
+    LOAD_LOCAL second
+    NIL
+    TAIL_CALL zip_onto/3
+bad:
+    ATOM badarg
+    RAISE error
+end
+
+func zip_onto/3 locals 0 stack 4
+    slots first second acc
+    LOAD_LOCAL first
+    IS_NIL @one
+done:
+    LOAD_LOCAL acc
+    TAIL_CALL reverse/1
+one:
+    LOAD_LOCAL second
+    IS_NIL @both
+    JUMP @done
+both:
+    LOAD_LOCAL first
+    TAIL
+    LOAD_LOCAL second
+    TAIL
+    LOAD_LOCAL first
+    HEAD
+    LOAD_LOCAL second
+    HEAD
+    MAKE_TUPLE 2
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL zip_onto/3
+end
+
+func range/2 export locals 0 stack 3
+    slots from to
+    LOAD_LOCAL from
+    IS_INT @bad
+    LOAD_LOCAL to
+    IS_INT @bad
+    LOAD_LOCAL from
+    LOAD_LOCAL to
+    NIL
+    TAIL_CALL range_onto/3
+bad:
+    ATOM badarg
+    RAISE error
+end
+
+; The Integers from From to below To, in front of Acc.
+func range_onto/3 locals 0 stack 4
+    slots from to acc
+    LOAD_LOCAL to
+    LOAD_LOCAL from
+    LE
+    JUMP_IF_FALSE @more
+    LOAD_LOCAL acc
+    RETURN
+more:
+    LOAD_LOCAL from
+    LOAD_LOCAL to
+    INT 1
+    SUB
+    DUP
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL range_onto/3
+end
+
+func sort/1 export locals 0 stack 2
+    slots list
+    LOAD_LOCAL list
+    MAKE_CLOSURE in_order/2 0
+    TAIL_CALL sort/2
+end
+
+func in_order/2 locals 0 stack 2
+    slots first second
+    LOAD_LOCAL first
+    LOAD_LOCAL second
+    LE
+    RETURN
+end
+
+func sort/2 export locals 0 stack 3
+    slots list before
+    LOAD_LOCAL list
+    IS_NIL @more
+    NIL
+    RETURN
+more:
+    LOAD_LOCAL list
+    LOAD_LOCAL list
+    LENGTH
+    LOAD_LOCAL before
+    CALL sort_first/3
+    GET_ELEMENT 0
+    RETURN
+end
+
+; {Sorted, Rest}: the first Count elements of List, sorted, and the list
+; behind them. Count is at least 1 and at most the length of List.
+func sort_first/3 locals 2 stack 4
+    slots list count before left right
+    LOAD_LOCAL count
+    INT 1
+    EQ
+    JUMP_IF_FALSE @halve
+    LOAD_LOCAL list
+    HEAD
+    NIL
+    CONS
+    LOAD_LOCAL list
+    TAIL
+    MAKE_TUPLE 2
+    RETURN
+halve:
+    LOAD_LOCAL list
+    LOAD_LOCAL count
+    INT 2
+    DIV
+    LOAD_LOCAL before
+    CALL sort_first/3
+    STORE_LOCAL left
+    LOAD_LOCAL left
+    GET_ELEMENT 1
+    LOAD_LOCAL count
+    LOAD_LOCAL count
+    INT 2
+    DIV
+    SUB
+    LOAD_LOCAL before
+    CALL sort_first/3
+    STORE_LOCAL right
+    LOAD_LOCAL left
+    GET_ELEMENT 0
+    LOAD_LOCAL right
+    GET_ELEMENT 0
+    LOAD_LOCAL before
+    NIL
+    CALL merge/4
+    LOAD_LOCAL right
+    GET_ELEMENT 1
+    MAKE_TUPLE 2
+    RETURN
+end
+
+; Two sorted lists as one. Acc holds what is merged, last first.
+func merge/4 locals 0 stack 5
+    slots first second before acc
+    LOAD_LOCAL first
+    IS_NIL @one
+    LOAD_LOCAL acc
+    LOAD_LOCAL second
+    TAIL_CALL reverse_onto/2
+one:
+    LOAD_LOCAL second
+    IS_NIL @both
+    LOAD_LOCAL acc
+    LOAD_LOCAL first
+    TAIL_CALL reverse_onto/2
+both:
+    LOAD_LOCAL first
+    HEAD
+    LOAD_LOCAL second
+    HEAD
+    LOAD_LOCAL before
+    CALL_CLOSURE 2
+    JUMP_IF_TRUE @left
+    LOAD_LOCAL first
+    LOAD_LOCAL second
+    TAIL
+    LOAD_LOCAL before
+    LOAD_LOCAL second
+    HEAD
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL merge/4
+left:
+    LOAD_LOCAL first
+    TAIL
+    LOAD_LOCAL second
+    LOAD_LOCAL before
+    LOAD_LOCAL first
+    HEAD
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL merge/4
+end

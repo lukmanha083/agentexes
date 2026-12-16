@@ -1,0 +1,263 @@
+; maps: functions over maps.
+;
+; Types are those of docs/ravm/library-conventions.md §2. A function that
+; is given the wrong kind of term raises `badarg`, as an instruction would;
+; a closure that raises ends the call with what it raised. A closure that
+; is not called is not looked at: with an empty map any term may stand in
+; its place.
+;
+;   get(Map<K, V>, K) -> Option<V>
+;   get(Map<K, V>, K, V) -> V                          the third if there is none
+;   contains_key(Map<K, V>, K) -> bool
+;   keys(Map<K, V>) -> List<K>                         in the order of the keys
+;   values(Map<K, V>) -> List<V>                       in the order of their keys
+;   from_list(List<(K, V)>) -> Map<K, V>               a later pair wins
+;   map(Map<K, V>, fn(K, V) -> W) -> Map<K, W>
+;   filter(Map<K, V>, fn(K, V) -> bool) -> Map<K, V>
+;   fold(Map<K, V>, A, fn(A, K, V) -> A) -> A          in the order of the keys
+;   merge(Map<K, V>, Map<K, V>) -> Map<K, V>           the second wins
+;
+; A map is put together one entry at a time (MAP_PUT), and each entry
+; costs in proportion to the entries the map has by then. So from_list,
+; map, filter and merge cost in proportion to the square of what they
+; build: about 650,000 reductions for 1,000 entries. They are for maps of
+; hundreds of entries; one of several thousand takes a turn to its
+; ceiling (contract 05 §2.7).
+
+module maps abi 1
+
+func get/2 export locals 0 stack 3
+    slots map key
+    ATOM some
+    LOAD_LOCAL map
+    LOAD_LOCAL key
+    MAP_GET @absent
+    MAKE_TUPLE 2
+    RETURN
+absent:
+    POP
+    ATOM none
+    RETURN
+end
+
+func get/3 export locals 0 stack 2
+    slots map key default
+    LOAD_LOCAL map
+    LOAD_LOCAL key
+    MAP_GET @absent
+    RETURN
+absent:
+    LOAD_LOCAL default
+    RETURN
+end
+
+func contains_key/2 export locals 0 stack 2
+    slots map key
+    LOAD_LOCAL map
+    LOAD_LOCAL key
+    MAP_GET @absent
+    POP
+    ATOM true
+    RETURN
+absent:
+    ATOM false
+    RETURN
+end
+
+func keys/1 export locals 0 stack 3
+    slots map
+    LOAD_LOCAL map
+    MAP_TO_LIST
+    INT 0
+    NIL
+    CALL column/3
+    TAIL_CALL_EXT lists:reverse/1
+end
+
+func values/1 export locals 0 stack 3
+    slots map
+    LOAD_LOCAL map
+    MAP_TO_LIST
+    INT 1
+    NIL
+    CALL column/3
+    TAIL_CALL_EXT lists:reverse/1
+end
+
+; Element Index of every pair of Pairs, last first, in front of Acc.
+func column/3 locals 0 stack 4
+    slots pairs index acc
+    LOAD_LOCAL pairs
+    IS_NIL @more
+    LOAD_LOCAL acc
+    RETURN
+more:
+    LOAD_LOCAL pairs
+    TAIL
+    LOAD_LOCAL index
+    LOAD_LOCAL pairs
+    HEAD
+    LOAD_LOCAL index
+    ELEMENT
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL column/3
+end
+
+func from_list/1 export locals 0 stack 2
+    slots pairs
+    LOAD_LOCAL pairs
+    MAKE_MAP 0
+    TAIL_CALL from_onto/2
+end
+
+func from_onto/2 locals 1 stack 4
+    slots pairs map pair
+    LOAD_LOCAL pairs
+    IS_NIL @more
+    LOAD_LOCAL map
+    RETURN
+more:
+    LOAD_LOCAL pairs
+    HEAD
+    STORE_LOCAL pair
+    LOAD_LOCAL pair
+    TEST_ARITY 2 @bad
+    LOAD_LOCAL pairs
+    TAIL
+    LOAD_LOCAL map
+    LOAD_LOCAL pair
+    GET_ELEMENT 0
+    LOAD_LOCAL pair
+    GET_ELEMENT 1
+    MAP_PUT
+    TAIL_CALL from_onto/2
+bad:
+    ATOM badarg
+    RAISE error
+end
+
+func map/2 export locals 0 stack 3
+    slots map f
+    LOAD_LOCAL map
+    MAP_TO_LIST
+    LOAD_LOCAL f
+    MAKE_MAP 0
+    TAIL_CALL map_onto/3
+end
+
+func map_onto/3 locals 1 stack 7
+    slots pairs f acc pair
+    LOAD_LOCAL pairs
+    IS_NIL @more
+    LOAD_LOCAL acc
+    RETURN
+more:
+    LOAD_LOCAL pairs
+    HEAD
+    STORE_LOCAL pair
+    LOAD_LOCAL pairs
+    TAIL
+    LOAD_LOCAL f
+    LOAD_LOCAL acc
+    LOAD_LOCAL pair
+    GET_ELEMENT 0
+    LOAD_LOCAL pair
+    GET_ELEMENT 0
+    LOAD_LOCAL pair
+    GET_ELEMENT 1
+    LOAD_LOCAL f
+    CALL_CLOSURE 2
+    MAP_PUT
+    TAIL_CALL map_onto/3
+end
+
+func filter/2 export locals 0 stack 3
+    slots map f
+    LOAD_LOCAL map
+    MAP_TO_LIST
+    LOAD_LOCAL f
+    MAKE_MAP 0
+    TAIL_CALL filter_onto/3
+end
+
+func filter_onto/3 locals 1 stack 5
+    slots pairs f acc pair
+    LOAD_LOCAL pairs
+    IS_NIL @more
+    LOAD_LOCAL acc
+    RETURN
+more:
+    LOAD_LOCAL pairs
+    HEAD
+    STORE_LOCAL pair
+    LOAD_LOCAL pair
+    GET_ELEMENT 0
+    LOAD_LOCAL pair
+    GET_ELEMENT 1
+    LOAD_LOCAL f
+    CALL_CLOSURE 2
+    JUMP_IF_TRUE @keep
+    LOAD_LOCAL pairs
+    TAIL
+    LOAD_LOCAL f
+    LOAD_LOCAL acc
+    TAIL_CALL filter_onto/3
+keep:
+    LOAD_LOCAL pairs
+    TAIL
+    LOAD_LOCAL f
+    LOAD_LOCAL acc
+    LOAD_LOCAL pair
+    GET_ELEMENT 0
+    LOAD_LOCAL pair
+    GET_ELEMENT 1
+    MAP_PUT
+    TAIL_CALL filter_onto/3
+end
+
+func fold/3 export locals 0 stack 3
+    slots map acc f
+    LOAD_LOCAL map
+    MAP_TO_LIST
+    LOAD_LOCAL acc
+    LOAD_LOCAL f
+    TAIL_CALL fold_pairs/3
+end
+
+func fold_pairs/3 locals 1 stack 5
+    slots pairs acc f pair
+    LOAD_LOCAL pairs
+    IS_NIL @more
+    LOAD_LOCAL acc
+    RETURN
+more:
+    LOAD_LOCAL pairs
+    HEAD
+    STORE_LOCAL pair
+    LOAD_LOCAL pairs
+    TAIL
+    LOAD_LOCAL acc
+    LOAD_LOCAL pair
+    GET_ELEMENT 0
+    LOAD_LOCAL pair
+    GET_ELEMENT 1
+    LOAD_LOCAL f
+    CALL_CLOSURE 3
+    LOAD_LOCAL f
+    TAIL_CALL fold_pairs/3
+end
+
+func merge/2 export locals 0 stack 2
+    slots first second
+    ; The first is a map also when the second has nothing to put into it.
+    LOAD_LOCAL first
+    IS_MAP @bad
+    LOAD_LOCAL second
+    MAP_TO_LIST
+    LOAD_LOCAL first
+    TAIL_CALL from_onto/2
+bad:
+    ATOM badarg
+    RAISE error
+end

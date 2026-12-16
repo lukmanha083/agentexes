@@ -1,0 +1,154 @@
+; Cases for the module maps. See README.md.
+module t_maps abi 1
+const #{a => 1, b => 2, c => 3}
+const [{b, 2}, {a, 1}, {b, 9}]
+const #{b => 20, d => 40}
+const [{a, 1}, b]
+
+func add/3 locals 0 stack 2             ; captured N, then K and V
+    LOAD_LOCAL 2
+    LOAD_LOCAL 0
+    ADD
+    RETURN
+end
+func value_above/3 locals 0 stack 2     ; captured Limit, then K and V
+    LOAD_LOCAL 2
+    LOAD_LOCAL 0
+    GT
+    RETURN
+end
+func note/3 locals 0 stack 3            ; fn(Acc, K, V): {K, V} in front of Acc
+    LOAD_LOCAL 1
+    LOAD_LOCAL 2
+    MAKE_TUPLE 2
+    LOAD_LOCAL 0
+    CONS
+    RETURN
+end
+
+func get/0 export locals 0 stack 4                  ; = {{some, 2}, none}
+    CONST 0
+    ATOM b
+    CALL_EXT maps:get/2
+    CONST 0
+    ATOM z
+    CALL_EXT maps:get/2
+    MAKE_TUPLE 2
+    RETURN
+end
+func get_from_no_map/0 export locals 0 stack 2      ; ! error badarg
+    NIL
+    ATOM b
+    CALL_EXT maps:get/2
+    RETURN
+end
+func get_or/0 export locals 0 stack 5               ; = {2, none_there}
+    CONST 0
+    ATOM b
+    ATOM none_there
+    CALL_EXT maps:get/3
+    CONST 0
+    ATOM z
+    ATOM none_there
+    CALL_EXT maps:get/3
+    MAKE_TUPLE 2
+    RETURN
+end
+func contains_key/0 export locals 0 stack 4         ; = {true, false}
+    CONST 0
+    ATOM a
+    CALL_EXT maps:contains_key/2
+    CONST 0
+    INT 1
+    CALL_EXT maps:contains_key/2
+    MAKE_TUPLE 2
+    RETURN
+end
+func keys_and_values/0 export locals 0 stack 4      ; = {[a, b, c], [1, 2, 3], [], []}
+    CONST 0
+    CALL_EXT maps:keys/1
+    CONST 0
+    CALL_EXT maps:values/1
+    MAKE_MAP 0
+    CALL_EXT maps:keys/1
+    MAKE_MAP 0
+    CALL_EXT maps:values/1
+    MAKE_TUPLE 4
+    RETURN
+end
+func keys_of_no_map/0 export locals 0 stack 1       ; ! error badarg
+    NIL
+    CALL_EXT maps:keys/1
+    RETURN
+end
+func from_list_takes_the_later_pair/0 export locals 0 stack 2   ; = {#{a => 1, b => 9}, #{}}
+    CONST 1
+    CALL_EXT maps:from_list/1
+    NIL
+    CALL_EXT maps:from_list/1
+    MAKE_TUPLE 2
+    RETURN
+end
+func from_list_with_what_is_no_pair/0 export locals 0 stack 1   ; ! error badarg
+    CONST 3
+    CALL_EXT maps:from_list/1
+    RETURN
+end
+func map/0 export locals 0 stack 3                  ; = #{a => 11, b => 12, c => 13}
+    CONST 0
+    INT 10
+    MAKE_CLOSURE add/3 1
+    CALL_EXT maps:map/2
+    RETURN
+end
+func filter/0 export locals 0 stack 3               ; = #{b => 2, c => 3}
+    CONST 0
+    INT 1
+    MAKE_CLOSURE value_above/3 1
+    CALL_EXT maps:filter/2
+    RETURN
+end
+func fold_goes_by_the_order_of_the_keys/0 export locals 0 stack 3   ; = [{c, 3}, {b, 2}, {a, 1}]
+    CONST 0
+    NIL
+    MAKE_CLOSURE note/3 0
+    CALL_EXT maps:fold/3
+    RETURN
+end
+func merge_takes_the_second/0 export locals 0 stack 4   ; = {#{a => 1, b => 20, c => 3, d => 40}, #{a => 1, b => 2, c => 3}}
+    CONST 0
+    CONST 2
+    CALL_EXT maps:merge/2
+    CONST 0
+    MAKE_MAP 0
+    CALL_EXT maps:merge/2
+    MAKE_TUPLE 2
+    RETURN
+end
+func merge_into_no_map/0 export locals 0 stack 2    ; ! error badarg
+    NIL
+    MAKE_MAP 0
+    CALL_EXT maps:merge/2
+    RETURN
+end
+func merge_with_no_map/0 export locals 0 stack 2    ; ! error badarg
+    MAKE_MAP 0
+    NIL
+    CALL_EXT maps:merge/2
+    RETURN
+end
+; A closure that is not called is not looked at.
+func an_empty_map_asks_for_no_closure/0 export locals 0 stack 5     ; = {#{}, #{}, start}
+    MAKE_MAP 0
+    ATOM x
+    CALL_EXT maps:map/2
+    MAKE_MAP 0
+    ATOM x
+    CALL_EXT maps:filter/2
+    MAKE_MAP 0
+    ATOM start
+    ATOM x
+    CALL_EXT maps:fold/3
+    MAKE_TUPLE 3
+    RETURN
+end

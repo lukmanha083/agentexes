@@ -48,12 +48,14 @@ Inside a function:
 | `LABEL: at N` | The same, with a hint that the label is at offset `N` (see *Label layout*) |
 | `INSTRUCTION operands` | One instruction, by its contract name |
 | `handler @START @END @TARGET` | One handler table entry. Entries keep the order written, so inner handlers come before outer ones |
+| `slots NAME NAME …` | Names the function's slots, from slot 0 on: the parameters first, then the locals. More lines go on where the last ended. A name is used where a slot is expected, after this line |
 
 ## Operands
 
 | Instruction takes | Written as | Example |
 |---|---|---|
 | A slot, count or constant index | A number | `LOAD_LOCAL 0`, `MAKE_TUPLE 3`, `CONST 1` |
+| A slot | Also a name given by `slots` | `LOAD_LOCAL acc` |
 | An integer | A number, possibly negative | `INT -5` |
 | An atom | Its name | `ATOM ok` |
 | A function | `name/arity` | `CALL add1/1` |
@@ -66,6 +68,18 @@ Inside a function:
 | Switch entries | `value @label,` for each, then `_ @label` for the default | `SWITCH_ATOM ok @a, error @b, _ @c` |
 
 Switch entries may be written in any order; the assembler sorts them.
+
+## Slot names
+
+A function of a library has more slots than a reader keeps apart by number. `slots` gives them names for the text of that function:
+
+```
+func fold/3 export locals 0 stack 3
+    slots list acc step
+    LOAD_LOCAL list
+```
+
+The names are not in the module: a slot is its number there, and the disassembler writes numbers. A name starts with a letter or `_`. It is an error to name two slots alike, or to use a name that no `slots` line above it has given.
 
 ## Label layout
 
@@ -124,4 +138,4 @@ end
 
 ## Errors
 
-An error names the line it was found on and what is wrong: a syntax error, an undefined or duplicate name, or an operand that breaks a limit of contract 04. Errors found by validating the assembled module (contract 03 and contract 04 §3) are reported for the module as a whole, with line 0.
+An error names the line it was found on and what is wrong: a syntax error, an undefined or duplicate name, or an operand that breaks a limit of contract 04. An error found by validating the code of the assembled module (contract 04 §3: a stack that is too high or too low, an instruction that cannot be reached) names the line of the instruction it is at, or of its function. A stack that is too high is found at the instruction that is reached with it: the line after the one that pushed too much, or the target of a jump. Other errors of validation (contract 03) are of the module as a whole and have line 0.

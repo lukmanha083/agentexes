@@ -513,6 +513,7 @@ dependencies = [
 name = "ravm-std"
 version = "0.3.0"
 dependencies = [
+ "ravm-core",
  "ravm-format",
 ]
 

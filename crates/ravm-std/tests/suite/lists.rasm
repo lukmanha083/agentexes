@@ -1,0 +1,421 @@
+; Cases for the module lists. See README.md.
+module t_lists abi 1
+const [1, 2, 3]
+const [[1, 2], [], [3], [4, 5]]
+const [3, 1, 2, 3, 1]
+const [{2, b}, {1, a}, {2, a}, {1, b}]
+const [a, b]
+
+; Closures the cases pass.
+func double/1 locals 0 stack 2
+    LOAD_LOCAL 0
+    INT 2
+    MUL
+    RETURN
+end
+func is_odd/1 locals 0 stack 2
+    LOAD_LOCAL 0
+    INT 2
+    REM
+    INT 1
+    EQ
+    RETURN
+end
+func above/2 locals 0 stack 2       ; captured Limit, then the element
+    LOAD_LOCAL 1
+    LOAD_LOCAL 0
+    GT
+    RETURN
+end
+func push/2 locals 0 stack 2        ; fn(Acc, T): T in front of Acc
+    LOAD_LOCAL 1
+    LOAD_LOCAL 0
+    CONS
+    RETURN
+end
+func tell/2 locals 0 stack 2        ; captured Pid, then the element
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    SEND
+    NIL
+    RETURN
+end
+func boom/1 locals 0 stack 1
+    ATOM boom
+    RAISE error
+end
+func first_before/2 locals 0 stack 2    ; by element 0 of two tuples
+    LOAD_LOCAL 0
+    GET_ELEMENT 0
+    LOAD_LOCAL 1
+    GET_ELEMENT 0
+    LE
+    RETURN
+end
+func descending/2 locals 0 stack 2
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    GE
+    RETURN
+end
+
+func reverse/0 export locals 0 stack 1              ; = [3, 2, 1]
+    CONST 0
+    CALL_EXT lists:reverse/1
+    RETURN
+end
+func reverse_of_nothing/0 export locals 0 stack 1   ; = []
+    NIL
+    CALL_EXT lists:reverse/1
+    RETURN
+end
+func reverse_of_no_list/0 export locals 0 stack 1   ; ! error badarg
+    ATOM a
+    CALL_EXT lists:reverse/1
+    RETURN
+end
+func append/0 export locals 0 stack 2               ; = [1, 2, 3, a, b]
+    CONST 0
+    CONST 4
+    CALL_EXT lists:append/2
+    RETURN
+end
+func append_to_nothing/0 export locals 0 stack 2    ; = [1, 2, 3]
+    NIL
+    CONST 0
+    CALL_EXT lists:append/2
+    RETURN
+end
+func append_nothing/0 export locals 0 stack 2       ; = [1, 2, 3]
+    CONST 0
+    NIL
+    CALL_EXT lists:append/2
+    RETURN
+end
+func append_no_list/0 export locals 0 stack 2       ; ! error badarg
+    NIL
+    ATOM a
+    CALL_EXT lists:append/2
+    RETURN
+end
+func concat/0 export locals 0 stack 1               ; = [1, 2, 3, 4, 5]
+    CONST 1
+    CALL_EXT lists:concat/1
+    RETURN
+end
+func concat_of_nothing/0 export locals 0 stack 1    ; = []
+    NIL
+    CALL_EXT lists:concat/1
+    RETURN
+end
+func map/0 export locals 0 stack 2                  ; = [2, 4, 6]
+    CONST 0
+    MAKE_CLOSURE double/1 0
+    CALL_EXT lists:map/2
+    RETURN
+end
+func map_of_nothing/0 export locals 0 stack 2       ; = []
+    NIL
+    MAKE_CLOSURE double/1 0
+    CALL_EXT lists:map/2
+    RETURN
+end
+func map_with_no_closure/0 export locals 0 stack 2  ; ! error badfun
+    CONST 0
+    ATOM double
+    CALL_EXT lists:map/2
+    RETURN
+end
+func map_with_a_closure_that_raises/0 export locals 0 stack 2   ; ! error boom
+    CONST 0
+    MAKE_CLOSURE boom/1 0
+    CALL_EXT lists:map/2
+    RETURN
+end
+func filter/0 export locals 0 stack 2               ; = [3, 3]
+    CONST 2
+    INT 2
+    MAKE_CLOSURE above/2 1
+    CALL_EXT lists:filter/2
+    RETURN
+end
+func fold_takes_the_first_first/0 export locals 0 stack 3       ; = [3, 2, 1]
+    CONST 0
+    NIL
+    MAKE_CLOSURE push/2 0
+    CALL_EXT lists:fold/3
+    RETURN
+end
+func fold_right_takes_the_last_first/0 export locals 0 stack 3  ; = [1, 2, 3]
+    CONST 0
+    NIL
+    MAKE_CLOSURE push/2 0
+    CALL_EXT lists:fold_right/3
+    RETURN
+end
+func fold_of_nothing/0 export locals 0 stack 3      ; = start
+    NIL
+    ATOM start
+    MAKE_CLOSURE push/2 0
+    CALL_EXT lists:fold/3
+    RETURN
+end
+func each/0 export locals 4 stack 4                 ; = {ok, 1, 2, 3}
+    CONST 0
+    SELF
+    MAKE_CLOSURE tell/2 1
+    CALL_EXT lists:each/2
+    STORE_LOCAL 0
+    ; What it sent is there after the turn: first sent, first taken.
+    INT 0
+    RECEIVE @none
+    STORE_LOCAL 1
+    INT 0
+    RECEIVE @none
+    STORE_LOCAL 2
+    INT 0
+    RECEIVE @none
+    STORE_LOCAL 3
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    LOAD_LOCAL 2
+    LOAD_LOCAL 3
+    MAKE_TUPLE 4
+    RETURN
+none:
+    ATOM none
+    RAISE error
+end
+func any/0 export locals 0 stack 4                  ; = {true, false, false}
+    CONST 0
+    MAKE_CLOSURE is_odd/1 0
+    CALL_EXT lists:any/2
+    CONST 0
+    INT 3
+    MAKE_CLOSURE above/2 1
+    CALL_EXT lists:any/2
+    NIL
+    MAKE_CLOSURE is_odd/1 0
+    CALL_EXT lists:any/2
+    MAKE_TUPLE 3
+    RETURN
+end
+func all/0 export locals 0 stack 4                  ; = {false, true, true}
+    CONST 0
+    MAKE_CLOSURE is_odd/1 0
+    CALL_EXT lists:all/2
+    CONST 0
+    INT 0
+    MAKE_CLOSURE above/2 1
+    CALL_EXT lists:all/2
+    NIL
+    MAKE_CLOSURE is_odd/1 0
+    CALL_EXT lists:all/2
+    MAKE_TUPLE 3
+    RETURN
+end
+func find/0 export locals 0 stack 4                 ; = {{some, 2}, none}
+    CONST 0
+    INT 1
+    MAKE_CLOSURE above/2 1
+    CALL_EXT lists:find/2
+    CONST 0
+    INT 3
+    MAKE_CLOSURE above/2 1
+    CALL_EXT lists:find/2
+    MAKE_TUPLE 2
+    RETURN
+end
+func contains/0 export locals 0 stack 4             ; = {true, false, false}
+    CONST 0
+    INT 3
+    CALL_EXT lists:contains/2
+    CONST 0
+    INT 4
+    CALL_EXT lists:contains/2
+    NIL
+    INT 1
+    CALL_EXT lists:contains/2
+    MAKE_TUPLE 3
+    RETURN
+end
+func get/0 export locals 0 stack 6      ; = {{some, 1}, {some, 3}, none, none}
+    CONST 0
+    INT 0
+    CALL_EXT lists:get/2
+    CONST 0
+    INT 2
+    CALL_EXT lists:get/2
+    CONST 0
+    INT 3
+    CALL_EXT lists:get/2
+    CONST 0
+    INT -1
+    CALL_EXT lists:get/2
+    MAKE_TUPLE 4
+    RETURN
+end
+func get_at_no_integer/0 export locals 0 stack 2    ; ! error badarg
+    CONST 0
+    ATOM first
+    CALL_EXT lists:get/2
+    RETURN
+end
+func take/0 export locals 0 stack 6     ; = {[1, 2], [], [1, 2, 3], []}
+    CONST 0
+    INT 2
+    CALL_EXT lists:take/2
+    CONST 0
+    INT 0
+    CALL_EXT lists:take/2
+    CONST 0
+    INT 9
+    CALL_EXT lists:take/2
+    CONST 0
+    INT -1
+    CALL_EXT lists:take/2
+    MAKE_TUPLE 4
+    RETURN
+end
+func take_no_integer/0 export locals 0 stack 2      ; ! error badarg
+    CONST 0
+    ATOM all
+    CALL_EXT lists:take/2
+    RETURN
+end
+func drop/0 export locals 0 stack 6     ; = {[3], [1, 2, 3], [], [1, 2, 3]}
+    CONST 0
+    INT 2
+    CALL_EXT lists:drop/2
+    CONST 0
+    INT 0
+    CALL_EXT lists:drop/2
+    CONST 0
+    INT 9
+    CALL_EXT lists:drop/2
+    CONST 0
+    INT -1
+    CALL_EXT lists:drop/2
+    MAKE_TUPLE 4
+    RETURN
+end
+func drop_no_integer/0 export locals 0 stack 2      ; ! error badarg
+    CONST 0
+    ATOM all
+    CALL_EXT lists:drop/2
+    RETURN
+end
+func zip_is_as_long_as_the_shorter/0 export locals 0 stack 4    ; = {[{1, a}, {2, b}], [{a, 1}, {b, 2}], []}
+    CONST 0
+    CONST 4
+    CALL_EXT lists:zip/2
+    CONST 4
+    CONST 0
+    CALL_EXT lists:zip/2
+    NIL
+    CONST 0
+    CALL_EXT lists:zip/2
+    MAKE_TUPLE 3
+    RETURN
+end
+func range/0 export locals 0 stack 5    ; = {[0, 1, 2], [-2, -1], [], []}
+    INT 0
+    INT 3
+    CALL_EXT lists:range/2
+    INT -2
+    INT 0
+    CALL_EXT lists:range/2
+    INT 5
+    INT 5
+    CALL_EXT lists:range/2
+    INT 5
+    INT 1
+    CALL_EXT lists:range/2
+    MAKE_TUPLE 4
+    RETURN
+end
+func range_of_no_integer/0 export locals 0 stack 2  ; ! error badarg
+    INT 0
+    ATOM many
+    CALL_EXT lists:range/2
+    RETURN
+end
+func sort/0 export locals 0 stack 4     ; = {[1, 1, 2, 3, 3], [], [a, b]}
+    CONST 2
+    CALL_EXT lists:sort/1
+    NIL
+    CALL_EXT lists:sort/1
+    CONST 4
+    CALL_EXT lists:sort/1
+    MAKE_TUPLE 3
+    RETURN
+end
+func sort_by_a_closure/0 export locals 0 stack 2    ; = [3, 3, 2, 1, 1]
+    CONST 2
+    MAKE_CLOSURE descending/2 0
+    CALL_EXT lists:sort/2
+    RETURN
+end
+func sort_keeps_the_order_of_equals/0 export locals 0 stack 2   ; = [{1, a}, {1, b}, {2, b}, {2, a}]
+    CONST 3
+    MAKE_CLOSURE first_before/2 0
+    CALL_EXT lists:sort/2
+    RETURN
+end
+func sort_of_no_list/0 export locals 0 stack 1      ; ! error badarg
+    ATOM a
+    CALL_EXT lists:sort/1
+    RETURN
+end
+func get_far_below_zero/0 export locals 0 stack 2    ; = none
+    CONST 0
+    INT -9223372036854775808
+    CALL_EXT lists:get/2
+    RETURN
+end
+func get_from_no_list/0 export locals 0 stack 2     ; ! error badarg
+    ATOM a
+    INT -1
+    CALL_EXT lists:get/2
+    RETURN
+end
+func take_none_of_no_list/0 export locals 0 stack 2 ; ! error badarg
+    ATOM a
+    INT 0
+    CALL_EXT lists:take/2
+    RETURN
+end
+func drop_none_of_no_list/0 export locals 0 stack 2 ; ! error badarg
+    ATOM a
+    INT 0
+    CALL_EXT lists:drop/2
+    RETURN
+end
+func zip_no_list_with_nothing/0 export locals 0 stack 2         ; ! error badarg
+    ATOM a
+    NIL
+    CALL_EXT lists:zip/2
+    RETURN
+end
+func zip_nothing_with_no_list/0 export locals 0 stack 2         ; ! error badarg
+    NIL
+    ATOM a
+    CALL_EXT lists:zip/2
+    RETURN
+end
+; A closure that is not called is not looked at.
+func an_empty_list_asks_for_no_closure/0 export locals 0 stack 4    ; = {[], [], [1]}
+    NIL
+    ATOM x
+    CALL_EXT lists:map/2
+    NIL
+    ATOM x
+    CALL_EXT lists:filter/2
+    INT 1
+    NIL
+    CONS
+    ATOM x
+    CALL_EXT lists:sort/2
+    MAKE_TUPLE 3
+    RETURN
+end

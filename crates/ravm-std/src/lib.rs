@@ -1,3 +1,30 @@
-//! The RAVM standard library modules and their build.
+//! The RAVM standard library: modules of bytecode, and their build.
 //!
-//! Empty until milestone M4. See docs/ravm/specification.md, section 14.
+//! The library is written in RASM (specification §14, decision D17). Its
+//! sources are in `rasm/`, one file for each module, and are assembled
+//! and validated when this crate is built: [`MODULES`] holds the modules
+//! as the bytes of contract 03, ready to be decoded and loaded into a
+//! release under their names. What the functions take and give follows
+//! `docs/ravm/library-conventions.md`.
+//!
+//! | Module | What it holds |
+//! |---|---|
+//! | `lists` | Functions over lists |
+//! | `maps` | Functions over maps |
+//! | `binary` | Functions over binaries |
+//!
+//! The functions of a module, with their types, are listed at the head of
+//! its source.
+#![no_std]
+
+/// A module of the library.
+#[derive(Debug, Clone, Copy)]
+pub struct Module {
+    /// The name it is loaded and called under.
+    pub name: &'static str,
+    /// The module file (contract 03).
+    pub bytes: &'static [u8],
+}
+
+/// The modules of the library, in the order of their names.
+pub static MODULES: &[Module] = include!(concat!(env!("OUT_DIR"), "/modules.rs"));
