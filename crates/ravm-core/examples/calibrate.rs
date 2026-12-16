@@ -16,7 +16,9 @@ use ravm_core::arena::Arena;
 use ravm_core::atoms::AtomTable;
 use ravm_core::budget::{Budget, Step};
 use ravm_core::rtf::{Decode, Encode};
-use ravm_core::shard::{Config, Priority, Progress, Record, Shard};
+use ravm_core::shard::{
+    Config, Priority, Progress, Record, SIGNAL_REDUCTIONS, Shard, TOLD_REDUCTIONS,
+};
 use ravm_format::rtf::{Context, encode_document};
 use ravm_format::term::Term;
 use workloads::actors::{ACTOR_WORKLOADS, World};
@@ -34,6 +36,11 @@ const PASSES: usize = 3;
 const WARM_UP: Duration = Duration::from_secs(3);
 
 fn main() {
+    // `calibrate exits` measures only what an exit costs.
+    if std::env::args().nth(1).as_deref() == Some("exits") {
+        exits();
+        return;
+    }
     let machine = Machine::new();
     let begun = Instant::now();
     while begun.elapsed() < WARM_UP {
@@ -103,13 +110,24 @@ fn atom(shard: &Shard, name: &str) -> u32 {
     shard.atoms().lookup(name).expect("the name")
 }
 
-/// What one exit costs when many are told of it. It is done in one step
-/// that cannot be cut and is charged to nobody (specification §9.3).
+/// What one exit costs when many are told of it. The shard does it in
+/// pieces that it charges to its slices (specification §9.3): what a
+/// reduction of that work costs. The shard slice is a quarter of the
+/// work, so that the calls measured do nothing else.
 fn exits() {
     const TOLD: i64 = 10_000;
     let world = World::new();
-    println!("| One exit | Actors told | Time | Per actor told |");
-    println!("|---|---:|---:|---:|");
+    println!(
+        "| One exit | Actors told | Reductions | Time | ns per reduction | Calls | Longest call |"
+    );
+    println!("|---|---:|---:|---:|---:|---:|---:|");
+    // Each of the others told, and its signal. The kill itself is done
+    // when it is sent.
+    let reductions = (TOLD as u64) * (TOLD_REDUCTIONS + SIGNAL_REDUCTIONS);
+    let config = Config {
+        shard_slice: reductions / 4,
+        ..Config::default()
+    };
     let cases = [
         ("of an actor that many others monitor", "watch"),
         (
@@ -118,9 +136,9 @@ fn exits() {
         ),
     ];
     for (what, function) in cases {
-        let mut best = f64::INFINITY;
+        let mut best = (f64::INFINITY, 0usize, 0.0f64);
         for _ in 0..20 {
-            let mut shard = world.shard(Config::default());
+            let mut shard = world.shard(config);
             let module = atom(&shard, "bench");
             let target = if function == "watch" {
                 let once = atom(&shard, "once");
@@ -143,14 +161,29 @@ fn exits() {
             };
             while shard.run() == Progress::More {}
             shard.take_records();
-            let begun = Instant::now();
             assert!(shard.kill(target));
-            best = best.min(begun.elapsed().as_secs_f64());
+            // Until the shard is settled no actor runs: this is the exit
+            // and what follows from it, and nothing else.
+            let (mut time, mut calls, mut longest) = (0.0f64, 0usize, 0.0f64);
+            while !shard.is_settled() {
+                let begun = Instant::now();
+                shard.run();
+                let call = begun.elapsed().as_secs_f64();
+                time += call;
+                calls += 1;
+                longest = longest.max(call);
+            }
+            assert_eq!(calls, 4, "the calls did something else as well");
+            if time < best.0 {
+                best = (time, calls, longest);
+            }
         }
         println!(
-            "| {what} | {TOLD} | {:.2} ms | {:.0} ns |",
-            best * 1e3,
-            best * 1e9 / TOLD as f64
+            "| {what} | {TOLD} | {reductions} | {:.2} ms | {:.1} | {} | {:.2} ms |",
+            best.0 * 1e3,
+            best.0 * 1e9 / reductions as f64,
+            best.1,
+            best.2 * 1e3
         );
     }
 }

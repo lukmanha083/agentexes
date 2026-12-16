@@ -827,6 +827,11 @@ impl Replay {
         if let Err(what) = self.shard.check() {
             panic!("the shard does not agree with itself: {what}");
         }
+        // While the last turn of an actor commits, the records of what it
+        // did are kept back, and so is that of its exit.
+        if !self.shard.is_settled() {
+            return;
+        }
         // The actors are those that began and did not end: as many, and
         // each of them is there.
         assert_eq!(

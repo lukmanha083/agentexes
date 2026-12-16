@@ -181,23 +181,33 @@ An actor that never ends its turn is cut after its slice and goes to the back of
 | 100 | 200000 | 1518.3 µs | 1835.5 µs |
 | 1000 | 2000000 | 15021.7 µs | 16907.4 µs |
 
-These are actors of one priority, and no `max` actor is runnable: `max` is for system actors only (no instruction spawns one) and always goes first, so every bound here holds while none of them has work. The wait is one actor slice for each actor in front of it in the queue, and nothing besides: 2000 reductions for one such actor, which is some tens of microseconds. A thousand of them make it wait 15 to 17 ms. Across priorities the interleave of specification §9.2 applies: with `high` actors that never yield, a slice goes to the `normal` queue after at most eight of theirs (`HIGH_RUN`). The `normal` actor at the front of its queue therefore runs after at most eight `high` slices; one with others in front of it waits for one such round for each of them. `crates/ravm-core/tests/examples.rs` holds both bounds in reductions as tests.
+These are actors of one priority, the shard is settled (no exit is being worked off, §8.4), and no `max` actor is runnable: `max` is for system actors only (no instruction spawns one) and always goes first, so every bound here holds while none of them has work. The wait is one actor slice for each actor in front of it in the queue, and nothing besides: 2000 reductions for one such actor, which is some tens of microseconds. A thousand of them make it wait 15 to 17 ms. Across priorities the interleave of specification §9.2 applies: with `high` actors that never yield, a slice goes to the `normal` queue after at most eight of theirs (`HIGH_RUN`). The `normal` actor at the front of its queue therefore runs after at most eight `high` slices; one with others in front of it waits for one such round for each of them. `crates/ravm-core/tests/examples.rs` holds both bounds in reductions as tests.
 
 ### 8.4 An exit that many are told of
 
-What an exit does is not charged, and it is done in one step that is not cut: every actor linked with the one that ends is told, and every actor that monitors it. Measured with 10,000 of them:
+What an exit does is charged to no actor: every actor linked with the one that ends is told, and every actor that monitors it, and those that end because of it tell theirs. Until M4 this was one step that was not cut. Measured then with 10,000 actors told, it took 3.1 to 5.1 ms natively and 3.5 to 4.0 ms in Wasm, 0.3 to 0.5 µs for each. An actor can be linked with all 16,383 others of a default shard, which made the step 5 to 8 ms, more than a shard slice; and the monitors held on one actor are bounded only by `max_actors` × `max_monitors`, so the step had no useful bound.
 
-| One exit | Actors told | Native | Wasm |
+It is now the shard's work, done in pieces that are counted against the shard slice (contract 05 §4.10):
+
+| Piece | Reductions |
+|---|---:|
+| A link or a monitor of the exited actor dealt with: the other side forgets it, and a signal for it is put in the queue | **4** |
+| A signal handled: it becomes a message in a mailbox, or it ends an actor | **12** |
+
+The values were set so that a reduction of this work costs what a reduction of other work does (§8.2). Measured with the same 10,000 actors, and a shard slice of a quarter of the work, so that the four calls timed do next to nothing else:
+
+| One exit | Reductions | Native | Wasm |
 |---|---:|---:|---:|
-| of an actor that many others monitor | 10,000 | 3.10 ms, 310 ns each | 3.54 ms, 354 ns each |
-| of an actor linked with that many, which end with it | 10,000 | 5.14 ms, 514 ns each | 3.99 ms, 399 ns each |
+| of an actor that 10,000 others monitor | 160,000 | 3.86 ms, 24.1 ns per reduction | 3.79 ms, 23.7 ns per reduction |
+| of an actor linked with 10,000, which end with it | 160,000 | 5.10 ms, 31.9 ns per reduction | 4.11 ms, 25.7 ns per reduction |
 
-So an exit costs 0.3 to 0.5 µs for each actor told. What bounds the number:
+In Wasm that is 23.7 to 25.7 ns, inside the 14.7 to 31.6 ns of all other work. Natively the second case is dearer than other native work (an actor's memory is given back when it ends), which does not matter for the target. The piece is not split further: an actor that ends costs more time than a message put in a mailbox, but both stay within the band.
 
-- **Links.** An actor is linked at most once with each other actor of its shard, 16,383 at the default `max_actors`. Telling them all is 5 to 8 ms here. Those that end because of it tell their own links in turn, and the whole cascade is worked off in the same step (the measurement above includes the 10,000 ends), so in a densely linked group the step grows with the links passed over, not with the actors.
-- **Monitors on it.** `max_monitors` limits the monitors an actor holds, not those held on it. Every actor of the shard may monitor the same one, and more than once, so the only bound is the monitors of the whole shard, `max_actors` × `max_monitors`. With one monitor from each actor it is again 5 to 8 ms; an actor that every other monitors many times makes the step as long as that product allows.
+What follows:
 
-The first is above the shard slice of §5 (2.3 to 4.9 ms), which is what one call of the shard is meant to take, and the second has no useful bound. So this step has to be cut and taken up again like any other input-sized work. It is not yet: that is open in specification §17, and until it is done a shard's worst pause is set by the largest cascade one exit can start (the links and monitors it passes over), not by the shard slice.
+- **A call of the shard is bounded by its slice again**, and by one piece besides: a piece that is begun is finished. A piece is one link or monitor, or one signal; the dearest ends an actor and gives up its memory, its mailbox and the effects of its turn, which the limits of one actor bound and which was not measured apart at those limits. A default shard slice spent wholly on such work is 150,000 reductions: 3.6 to 3.9 ms in Wasm here, inside the 2.3 to 4.9 ms of §5. The 10,000 above take two default slices instead of one long step; every actor of a default shard linked with one takes two as well (262,128 reductions).
+- **The work is not shorter, and no actor runs during it.** An exit and all that follows from it is still one step to the actors (contract 05 §4.10), so the longest time an actor waits for others is still set by the largest cascade, as in §8.3 it is set by the actors in front of it. What is bounded now is each call: between two of them the host gets control back and can take incoming events. Whether a slice fits what one event of a Durable Object may use is measured there in M6, like the shard slice itself (§5).
+- **Monitors on one actor** are still bounded only by those of the whole shard. They no longer make one call long; they make the exit take that many more slices.
 
 ### 8.5 The turn ceiling
 
