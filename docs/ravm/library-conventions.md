@@ -269,7 +269,7 @@ A supervisor is a `server` (§5.2), so everything of §4.5 holds for its `start_
 - **A `start` that raises.** The library has no handlers (§4.5): the supervisor ends with that error, and its children with it over their links, without the order and the waits of a stop. A `start` gives its error as `{error, Reason}`.
 - **A `start` that waits.** While a `start` waits, the supervisor handles nothing. So a `start` gives its `start_link` a time: with `infinity` and an `init` that never returns, the supervisor does not stop when its parent ends.
 
-A supervisor that is killed cannot stop its children: they get its exit signal over their links, and one that traps exits and ignores it lives on without a supervisor. A child that traps exits therefore stops on an `'EXIT'` (`server::stop_on_exit`).
+A supervisor that is killed cannot stop its children: they get its exit signal over their links, and one that traps exits and ignores it lives on without a supervisor. A child it was stopping at that moment has no link any more, only the `shutdown` it was sent: if that child ignores it, nothing kills it after its wait. A child that traps exits therefore stops on an `'EXIT'` (`server::stop_on_exit`).
 
 `children` gives each child's id and its actor, in the list's order.
 
