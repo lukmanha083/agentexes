@@ -4,7 +4,9 @@ mod common;
 
 use common::vm::*;
 use ravm_core::interp::{Class, Process};
-use ravm_core::shard::{Config, Exit, Priority, Progress, Record, SendError, Shard};
+use ravm_core::shard::{
+    Config, Exit, Priority, Progress, Record, SIGNAL_REDUCTIONS, SendError, Shard, TOLD_REDUCTIONS,
+};
 use ravm_format::term::{Id, Term};
 
 const SHARD: u32 = 1;
@@ -542,6 +544,86 @@ func demonitor_late/2 export locals 3 stack 2
     LOAD_LOCAL 2
     DEMONITOR
     INT 0
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; Traps exits; then, in one turn, sends Pid the exit signal Reason and
+; links with Pid; and ends with the first message it gets.
+func signal_then_link/2 export locals 2 stack 2
+    ATOM true
+    SET_TRAP_EXIT
+    INT 0
+    RECEIVE @on
+    POP
+on:
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    EXIT_SIGNAL
+    LOAD_LOCAL 0
+    LINK
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; Traps exits, links with Pid, and ends with the first message it gets
+; within 50 milliseconds, or with `none`.
+func trap_link_timed/1 export locals 1 stack 1
+    ATOM true
+    SET_TRAP_EXIT
+    LOAD_LOCAL 0
+    LINK
+    INT 50
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; In one turn, sends Pid the exit signal `boom` and To the message `after`.
+func signal_then_tell/2 export locals 2 stack 2
+    INT 0
+    RECEIVE @on
+    POP
+on:
+    LOAD_LOCAL 0
+    ATOM boom
+    EXIT_SIGNAL
+    LOAD_LOCAL 1
+    ATOM after
+    SEND
+    NIL
+    RETURN
+end
+
+; In one turn, sends Pid the exit signal `boom`, monitors Nobody and sends
+; itself `after`; and ends with the second message it then gets.
+func signal_monitor_tell_self/2 export locals 2 stack 2
+    INT 0
+    RECEIVE @on
+    POP
+on:
+    LOAD_LOCAL 0
+    ATOM boom
+    EXIT_SIGNAL
+    LOAD_LOCAL 1
+    MONITOR
+    POP
+    SELF
+    ATOM after
+    SEND
+    ATOM infinity
+    RECEIVE @none
+    POP
+    ATOM infinity
     RECEIVE @none
     RAISE exit
 none:
@@ -1429,4 +1511,344 @@ fn the_same_signals_give_the_same_run() {
     let first = run();
     assert_eq!(first.len(), 6);
     assert_eq!(first, run());
+}
+
+// §4.10: an exit and what follows from it, done in pieces.
+
+/// A root with `linked` actors that end with it, `trapping` that are told
+/// and `watching` that monitor it.
+fn group(shard: &mut Shard, linked: usize, trapping: usize, watching: usize) -> Id {
+    let root = spawn(shard, "idle", &[]);
+    for _ in 0..linked {
+        spawn(shard, "link_wait", &[pid(root)]);
+    }
+    for _ in 0..trapping {
+        spawn(shard, "trap_link_wait", &[pid(root)]);
+    }
+    for _ in 0..watching {
+        spawn(shard, "monitor", &[pid(root)]);
+    }
+    root
+}
+
+/// Runs shard slices until nothing is runnable, and looks at the shard
+/// after each. Returns the records and how many slices began unsettled.
+fn settle_in_pieces(shard: &mut Shard) -> (Vec<Record>, usize) {
+    let mut records = Vec::new();
+    let mut unsettled = 0;
+    for _ in 0..10_000_000 {
+        unsettled += usize::from(!shard.is_settled());
+        let progress = shard.run();
+        records.extend(shard.take_records());
+        if let Err(what) = shard.check() {
+            panic!("between two slices: {what}");
+        }
+        if progress == Progress::Idle {
+            assert!(shard.is_settled());
+            return (records, unsettled);
+        }
+    }
+    panic!("still runnable");
+}
+
+#[test]
+fn an_exit_that_many_are_told_of_takes_as_many_slices_as_it_costs() {
+    const SLICE: u64 = 160;
+    let mut shard = shard_with(Config {
+        shard_slice: SLICE,
+        ..Config::default()
+    });
+    let root = group(&mut shard, 300, 20, 20);
+    settle(&mut shard);
+    assert_eq!(shard.actors(), 341);
+    // The root is gone at once; the others are told by the slices that
+    // follow.
+    assert!(shard.kill(root));
+    assert!(!shard.is_settled());
+    assert!(shard.is_runnable());
+    assert_eq!(shard.actors(), 340);
+    let (records, unsettled) = settle_in_pieces(&mut shard);
+    assert_eq!(end_of(&shard, &records, root), signalled("killed"));
+    assert_eq!(shard.actors(), 0);
+    // Each of the 340 is told and gets its signal. No slice does more of
+    // that than it has reductions for, give or take the piece it ends in.
+    let cost = 340 * (TOLD_REDUCTIONS + SIGNAL_REDUCTIONS);
+    let piece = TOLD_REDUCTIONS.max(SIGNAL_REDUCTIONS);
+    assert!(
+        unsettled as u64 >= cost / (SLICE + piece),
+        "{unsettled} slices for {cost} reductions"
+    );
+}
+
+/// Actors and how they ended.
+type Ends = Vec<(Id, End)>;
+
+/// How every actor of a world of groups ended, with the shard cut into
+/// slices of `shard_slice`: those that a signal ended, in the order in
+/// which it did; and the others, which ran to their ends side by side in
+/// an order that depends on the slices, by their Pids.
+fn cascades(shard_slice: u64) -> (Ends, Ends) {
+    let mut shard = shard_with(Config {
+        shard_slice,
+        max_actors: 1_000,
+        ..Config::default()
+    });
+    let first = group(&mut shard, 40, 5, 5);
+    spawn(&mut shard, "chain", &[pid(first), int(30)]);
+    let second = group(&mut shard, 40, 5, 5);
+    let third = group(&mut shard, 40, 5, 5);
+    settle(&mut shard);
+    let mut records = Vec::new();
+    // A last turn that commits, with two signals among its effects.
+    spawn(&mut shard, "signal_twice", &[pid(first), atom("boom")]);
+    records.extend(settle_in_pieces(&mut shard).0);
+    // A turn that goes on to a receive, with a link to the actor its
+    // signal has ended by then.
+    let linker = spawn(&mut shard, "signal_then_link", &[pid(second), atom("boom")]);
+    records.extend(settle_in_pieces(&mut shard).0);
+    assert_eq!(
+        end_of(&shard, &records, linker),
+        End::Exit(exit_message(second, atom("noproc")))
+    );
+    // A signal from outside.
+    assert!(shard.kill(third));
+    records.extend(settle_in_pieces(&mut shard).0);
+    assert_eq!(shard.actors(), 0);
+    let (signalled, mut others): (Vec<_>, Vec<_>) = records
+        .iter()
+        .filter_map(|record| match record {
+            Record::Exited { pid, exit, remains } => Some((*pid, end(&shard, exit, remains))),
+            _ => None,
+        })
+        .partition(|(_, end)| matches!(end, End::Signal(_)));
+    others.sort_by_key(|(pid, _)| pid.serial);
+    (signalled, others)
+}
+
+#[test]
+fn what_an_exit_leads_to_is_the_same_wherever_it_is_cut() {
+    let whole = cascades(u64::MAX);
+    assert_eq!(whole.0.len(), 3 * 41 + 31);
+    assert_eq!(whole.1.len(), 3 * 10 + 2);
+    for shard_slice in [1, 5, 16, 17, 100, 1_000] {
+        assert!(cascades(shard_slice) == whole, "slices of {shard_slice}");
+    }
+}
+
+#[test]
+fn no_actor_runs_and_no_name_is_given_while_a_commit_waits_for_its_signals() {
+    let mut shard = shard_with(Config {
+        shard_slice: 1,
+        ..Config::default()
+    });
+    let root = group(&mut shard, 50, 0, 0);
+    let bystander = spawn(&mut shard, "idle", &[]);
+    settle(&mut shard);
+    let linker = spawn(&mut shard, "signal_then_link", &[pid(root), atom("boom")]);
+    shard.trace_slices(true);
+    let mut waited = 0;
+    let mut records = Vec::new();
+    for _ in 0..1_000_000 {
+        let began_unsettled = !shard.is_settled();
+        let progress = shard.run();
+        let taken = shard.take_records();
+        if began_unsettled && !shard.is_settled() {
+            waited += 1;
+            // The commit of the linker is under way: its link is still
+            // to be made.
+            assert!(!shard.register("late", bystander));
+            // The bystander has a message and is runnable from the first
+            // of these slices on, and is not given one.
+            if waited == 1 {
+                assert_eq!(shard.send(bystander, &atom("go")), Ok(()));
+            }
+            assert!(
+                !taken
+                    .iter()
+                    .any(|record| matches!(record, Record::Slice { .. })),
+                "an actor ran"
+            );
+        }
+        records.extend(taken);
+        if progress == Progress::Idle {
+            break;
+        }
+    }
+    assert!(waited > 50, "the commit was cut {waited} times");
+    assert_eq!(end_of(&shard, &records, bystander), End::Exit(atom("go")));
+    assert_eq!(
+        end_of(&shard, &records, linker),
+        End::Exit(exit_message(root, atom("noproc")))
+    );
+    assert_eq!(shard.actors(), 0);
+}
+
+/// How many shard slices of `shard_slice` reductions it takes to end a
+/// root that 100 actors are linked with, and them with it.
+fn slices_for_a_hundred(shard_slice: u64) -> usize {
+    let mut shard = shard_with(Config {
+        shard_slice,
+        ..Config::default()
+    });
+    let root = group(&mut shard, 100, 0, 0);
+    settle(&mut shard);
+    assert!(shard.kill(root));
+    let mut slices = 0;
+    while !shard.is_settled() {
+        shard.run();
+        slices += 1;
+        assert!(slices < 10_000, "the exit is not worked off");
+    }
+    assert_eq!(shard.actors(), 0);
+    slices
+}
+
+#[test]
+fn telling_costs_the_shard_slice_four_and_a_signal_twelve() {
+    // A hundred times 4 to tell and 12 for the signal: 1600, of which the
+    // last piece begins at 1588. The kill itself is done when it is sent.
+    assert_eq!((TOLD_REDUCTIONS, SIGNAL_REDUCTIONS), (4, 12));
+    assert_eq!(slices_for_a_hundred(1_589), 1);
+    assert_eq!(slices_for_a_hundred(1_588), 2);
+    assert_eq!(slices_for_a_hundred(700), 3);
+}
+
+#[test]
+fn a_kill_from_outside_ends_its_target_at_once_on_a_settled_shard() {
+    let mut shard = shard_with(Config {
+        shard_slice: 16,
+        ..Config::default()
+    });
+    let root = group(&mut shard, 0, 3, 0);
+    settle(&mut shard);
+    assert!(shard.register("root", root));
+    assert!(shard.kill(root));
+    // It is gone, with its name; who is linked with it is still to be
+    // told.
+    assert_eq!(shard.actors(), 3);
+    assert_eq!(shard.whereis("root"), None);
+    assert!(!shard.kill(root));
+    assert_eq!(shard.send(root, &atom("late")), Err(SendError::NoActor));
+    assert!(!shard.is_settled());
+    assert_eq!(shard.check(), Ok(()));
+    let (records, _) = settle_in_pieces(&mut shard);
+    assert_eq!(end_of(&shard, &records, root), signalled("killed"));
+    assert_eq!(shard.actors(), 0);
+}
+
+#[test]
+fn no_timeout_fires_while_an_exit_is_under_way() {
+    let mut shard = shard_with(Config {
+        shard_slice: 16,
+        ..Config::default()
+    });
+    let root = spawn(&mut shard, "idle", &[]);
+    let waiting: Vec<Id> = (0..3)
+        .map(|_| spawn(&mut shard, "trap_link_timed", &[pid(root)]))
+        .collect();
+    settle(&mut shard);
+    assert!(shard.kill(root));
+    // One slice tells the first of them and not the last.
+    shard.run();
+    assert!(!shard.is_settled());
+    // Their time comes while the others are still to be told: the exit
+    // came first, for all of them.
+    assert_eq!(shard.advance(50), 0);
+    let (records, _) = settle_in_pieces(&mut shard);
+    for actor in waiting {
+        assert_eq!(
+            end_of(&shard, &records, actor),
+            End::Exit(exit_message(root, atom("killed")))
+        );
+    }
+    // A timeout that expired meanwhile and whose actor got nothing fires
+    // when the shard is settled.
+    let other = spawn(&mut shard, "idle", &[]);
+    let root = group(&mut shard, 20, 0, 0);
+    let alone = spawn(&mut shard, "trap_link_timed", &[pid(other)]);
+    settle(&mut shard);
+    assert!(shard.kill(root));
+    assert_eq!(shard.advance(100), 0);
+    assert_eq!(shard.next_timer(), Some(100));
+    let (records, _) = settle_in_pieces(&mut shard);
+    assert_eq!(end_of(&shard, &records, alone), End::Exit(atom("none")));
+}
+
+#[test]
+fn a_message_that_a_waiting_commit_still_sends_keeps_its_place_in_the_mailbox() {
+    // A mailbox of two, with one message in it. The commit that sends it
+    // the second waits for an exit to be worked off: the place is taken,
+    // and a message from outside does not fit.
+    let mut shard = shard_with(Config {
+        shard_slice: 1,
+        max_mailbox_messages: 2,
+        ..Config::default()
+    });
+    let root = group(&mut shard, 50, 0, 0);
+    let receiver = spawn(&mut shard, "trap_two", &[]);
+    settle(&mut shard);
+    spawn(&mut shard, "signal_then_tell", &[pid(root), pid(receiver)]);
+    let mut refused = 0;
+    let mut records = Vec::new();
+    for _ in 0..1_000_000 {
+        let progress = shard.run();
+        records.extend(shard.take_records());
+        if !shard.is_settled() && shard.mailbox(receiver) == Some(0) {
+            assert_eq!(shard.send(receiver, &atom("first")), Ok(()));
+        } else if !shard.is_settled() {
+            assert_eq!(
+                shard.send(receiver, &atom("more")),
+                Err(SendError::MailboxFull)
+            );
+            assert_eq!(shard.mailbox(receiver), Some(1));
+            refused += 1;
+        }
+        assert_eq!(shard.check(), Ok(()));
+        if progress == Progress::Idle {
+            break;
+        }
+    }
+    assert!(refused > 50, "refused {refused} times");
+    assert_eq!(
+        end_of(&shard, &records, receiver),
+        End::Exit(tuple(vec![atom("after"), atom("first")]))
+    );
+}
+
+#[test]
+fn the_down_a_waiting_commit_still_gets_keeps_its_place_as_well() {
+    // A mailbox of two, for the 'DOWN' of the monitor on nobody and the
+    // message to itself: nothing from outside fits while the commit
+    // waits, although the mailbox is empty.
+    let mut shard = shard_with(Config {
+        shard_slice: 1,
+        max_mailbox_messages: 2,
+        ..Config::default()
+    });
+    let root = group(&mut shard, 50, 0, 0);
+    settle(&mut shard);
+    let actor = spawn(
+        &mut shard,
+        "signal_monitor_tell_self",
+        &[pid(root), pid(nobody())],
+    );
+    let mut refused = 0;
+    let mut records = Vec::new();
+    for _ in 0..1_000_000 {
+        let progress = shard.run();
+        records.extend(shard.take_records());
+        if !shard.is_settled() {
+            assert_eq!(
+                shard.send(actor, &atom("more")),
+                Err(SendError::MailboxFull)
+            );
+            refused += 1;
+        }
+        assert!(shard.mailbox(actor).is_none_or(|messages| messages <= 2));
+        if progress == Progress::Idle {
+            break;
+        }
+    }
+    assert!(refused > 50, "refused {refused} times");
+    assert_eq!(end_of(&shard, &records, actor), End::Exit(atom("after")));
 }

@@ -44,8 +44,9 @@ The specification left these open. Each is the simplest rule that gives one outc
 | C25 | **An actor holds at most `max_monitors` monitors.** `MONITOR` raises `system_limit` beyond that. Links need no such limit: there is one between two actors | §4.5 |
 | C26 | The monitor of a `SPAWN_MONITOR` is **one of the monitors its actor may hold** (C25): the instruction raises `system_limit` when the actor holds `max_monitors` | §5.2 |
 | C27 | As for messages (C24), the commit-time check of a `REGISTER` **does not foresee what the turn's own exit signals do**. If an earlier `EXIT_SIGNAL` of the same turn has ended the actor to name, the name is not given and the turn commits: it is what giving the name and removing it at the exit would leave | §6 |
+| C30 | **What an exit leads to is the shard's work, done in pieces.** Telling the links and monitors of an actor that has exited and handling the signals that follow is charged to nobody's turn; it is counted against the shard slice and taken up again in the next when a slice is spent. Until it is finished **no actor runs**, and a commit whose effect led to it waits with its later effects. So nothing the actors of a shard do to each other depends on where the work was cut. What comes from outside in between is taken as it comes, except that no timeout fires | §4.10 |
 | C28 | `UNREGISTER` at commit removes the name **from whichever actor holds it then**, also one that got it after the instruction ran | §6 |
-| C29 | **The host can end an actor**: an exit signal with the reason `kill` that comes from outside any actor. It is an input event of the shard, takes effect at once, and does what a `kill` from an actor does | §4.3 |
+| C29 | **The host can end an actor**: an exit signal with the reason `kill` that comes from outside any actor. It is an input event of the shard and does what a `kill` from an actor does. Its target is gone at once, unless the shard is not settled (C30): then the signal waits behind those that are there | §4.3 |
 
 ---
 
@@ -159,7 +160,7 @@ In v1 the only timers are receive timeouts (§3.4). There is no separate timer e
 
 ### 2.3 Commit
 
-At commit, as one atomic step with respect to everything else in the shard:
+At commit, as one step that is atomic for every actor of the shard (no actor runs between its first effect and its last; what the host can see of it between two calls is in §4.10):
 
 1. The message the turn consumed, if any, is removed from the mailbox.
 2. The commit-time checks of §2.4 are made. If one fails, the turn is aborted instead (§2.6), step 1 is undone with it, and the actor exits.
@@ -168,6 +169,8 @@ At commit, as one atomic step with respect to everything else in the shard:
 5. Only after a durable actor's commit is durable are its cross-shard messages transmitted and its host calls started (specification §8.3).
 
 A volatile actor's turn commits in exactly the same way, in memory only.
+
+The step is atomic for the actors: none runs between its first effect and its last. It is not always one call of the shard. An effect that is an exit signal can lead to any amount of work, which the shard does in pieces (§4.10), and the later effects wait for it. What the host does between two calls (a lookup of a name, a message from outside) then finds the earlier effects applied and the later ones not.
 
 Several turns may share one storage transaction. The result must be the same as if they had committed one after another in the order the shard completed them.
 
@@ -310,14 +313,14 @@ Names are per shard: an Atom never addresses an actor in another shard.
 
 ### 4.1 What happens when an actor exits
 
-An actor exits exactly once, with one reason term. At that moment, atomically:
+An actor exits exactly once, with one reason term. At that moment, as one step for every actor of the shard (no actor runs before it is complete; the shard may take several calls for it, and what the host can see in between is in §4.10):
 
 1. Its final turn commits or aborts (§2.5).
 2. The actor ceases to exist. Its mailbox is discarded, its receive timeout is cancelled, and its registered name, if any, is removed.
 3. Every actor linked to it is sent an **exit signal** carrying the reason (§4.2). The links are removed.
 4. Every monitor on it delivers one message `{'DOWN', Ref, Pid, Reason}` to the monitoring actor. The monitors are removed.
 
-   Steps 3 and 4 go through the linked actors in the order of their Pids (shard, then serial) and then through the monitors in the order in which their References were issued. Each signal is handled completely, with every exit it causes and the signals of those exits put behind the ones already waiting, before the next is handled: a signal is never handled inside the handling of another.
+   Steps 3 and 4 go through the linked actors in the order of their Pids (shard, then serial) and then through the monitors in the order in which their References were issued. Each signal is handled completely, with every exit it causes and the signals of those exits put behind the ones already waiting, before the next is handled: a signal is never handled inside the handling of another. The shard does this work in pieces, between which no actor runs (§4.10).
 5. Monitors it held on other actors are removed.
 
 Replies to its outstanding host calls are dropped when they arrive.
@@ -361,7 +364,7 @@ A target that does not exist: nothing happens. `pid` not a Pid: raises `badarg` 
 
 The target may be the caller itself; the same table applies, with no special case. When it takes effect is fixed in §4.8.
 
-The host can send the signal `kill` to an actor of the shard from outside any actor. It is an input event like a message from outside (specification §9.7): it takes effect when the host sends it, between two shard slices, and the second row of the table applies. The turn the target is in is aborted (§4.8).
+The host can send the signal `kill` to an actor of the shard from outside any actor. It is an input event like a message from outside (specification §9.7): it is sent between two shard slices, and the second row of the table applies. The turn the target is in is aborted (§4.8). On a settled shard the target is gone when the host has sent it, and those linked with it and monitoring it are told in the shard slices that follow (§4.10); on a shard that is not settled the signal waits behind the signals that are there.
 
 `reason` is copied out of the caller at the instruction, like a message (§3.6): `system_limit` if its encoding exceeds `max_message_bytes`, `badarg` if the target is in another shard and the reason may not be sent there. It counts for what the turn may send (§3.5), like a message.
 
@@ -425,6 +428,26 @@ When a shard's memory is lost:
 
 - A **durable** actor resumes from its last commit. A turn that was in progress never happened.
 - A **volatile** actor is lost. It is treated as having exited with reason `shard_restart`: every surviving actor linked to it (durable actors of the same shard, and actors in other shards) is sent that exit signal, and every surviving monitor on it delivers `{'DOWN', Ref, Pid, shard_restart}`.
+
+### 4.10 An exit is the shard's work, done in pieces
+
+What an exit leads to (§4.1 steps 3 to 5) can be any amount of work. An actor may be linked with every other actor of its shard, and any number of monitors may be held on it (§4.5); those that end because they were told tell their own. None of this belongs to a turn, and no actor is charged for it. It is the shard's work.
+
+The shard does it in pieces and counts each against its shard slice (specification §9.1, §9.3): one piece for each link and each monitor of an exited actor that is dealt with, and one for each signal that is handled. A piece is begun while the slice has reductions left and is always finished, so a slice can go over by less than one piece, as an actor slice can by its last instruction (specification §9.1). A shard slice that is spent ends there, and the next one takes the work up where it stopped. So no shard slice does more of it than its reductions allow and one piece besides, however many actors an exit reaches. A piece is not of a fixed size: the one that ends an actor gives up that actor's memory, its mailbox and the effects of the turn it was in, all of which the limits of one actor bound.
+
+A shard with such work left is **not settled**. Until it is:
+
+- **No actor runs.** The work goes before every run queue (specification §9.2). Among the actors an exit and everything that follows from it still happen as one step between two actor slices: the order of §4.1, the rules of §4.7 and §4.8, and what the actors of the shard put in each other's mailboxes do not depend on where the work was cut, nor on how long a shard slice is. Only what comes from outside in between can fall into the middle of it, as described below.
+- **No timeout fires.** The shard is told the time as always (§3.4), but a timeout that has expired by it fires only when the shard is settled, and not at all if the work gave its actor a message it takes: the exit came first.
+- **A commit waits.** Effects are applied in order (§2.3), and a signal is handled, with all that follows from it, where its effect stands among the others. So a commit whose effect led to signals applies its later effects only when that work is done, possibly several shard slices later. The turn has committed all the same: its checks were made before the first effect (§2.4) and nothing can undo it. Its actor is between two turns for that long. If the turn ended at a receive with a timeout, the timeout is measured from the time the shard knows when the commit is complete: its last effect applied, and the signals for its own actor handled (§4.8).
+- **What comes from outside is taken as it comes**, against the shard as it is then (specification §9.7: the order of the calls is part of the history).
+  - A message is put in its receiver's mailbox, or refused by its limits (§3.5), whether or not that actor is still to be told of an exit. If the signal then ends the actor, the message is discarded with the mailbox.
+  - A mailbox that a waiting commit still sends to was checked for those messages before the commit began (§2.4), and they keep their place: what arrives from outside in between is checked against the mailbox with them in it, and is refused if it does not fit beside them. The same holds for the `'DOWN'` of a monitor on nobody that the commit still puts in its own actor's mailbox (§2.4). So what comes from outside never takes the room that was checked for a waiting commit. `'EXIT'` and `'DOWN'` messages that the work itself produces are never refused, as always (§3.5), and can put a mailbox over its limit as in §2.4.
+  - So messages from outside to two actors can arrive before the one has been told of an exit and after the other has. Each actor still gets what is sent to it by one sender in the order it was sent (§3.2); between messages from outside and what an exit sends there never was an order to keep.
+  - An exit signal from outside is put behind the signals that wait, and is handled in its turn (§4.3).
+- **An actor that is still to be told is alive**: it has its name (§6), its mailbox takes messages, and it counts as an actor of the shard. An actor that has exited is gone, with its name, whoever is still to be told of it. An actor whose last turn commits and waits (above) is gone to every signal (§4.8), and is still there with its name for what comes from outside until its final commit is complete and it is removed: a message for it is accepted and discarded with its mailbox.
+
+A shard that is not settled has work to do without any runnable actor, and its host calls it again as it does for one.
 
 ---
 

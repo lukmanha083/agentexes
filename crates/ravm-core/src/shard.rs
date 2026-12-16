@@ -68,6 +68,16 @@
 //! another: the exit of one actor can end any number of others, and none
 //! of that is done inside the handling of another signal.
 //!
+//! That work is the shard's, and no actor pays for it. It is done by
+//! [`Shard::run`] in pieces, each charged to the shard slice
+//! ([`TOLD_REDUCTIONS`], [`SIGNAL_REDUCTIONS`]), so that no call does
+//! more of it than a slice allows, however many actors an exit reaches.
+//! A commit whose effects led to signals waits with its later effects
+//! until they are handled. While any of this is under way the shard is
+//! not **settled** ([`Shard::is_settled`]) and no actor runs: to the
+//! actors an exit and all that follows from it still happen in one
+//! step, between two actor slices (contract 05 §4.10).
+//!
 //! What does not exist yet: a message or a signal to another shard is
 //! encoded under the rules for leaving the shard and then dropped, and a
 //! link or a monitor with an actor of another shard is kept and tells
@@ -406,6 +416,52 @@ enum Signal {
         pid: Id,
         reason: Reason,
     },
+}
+
+/// What a shard slice is charged for telling one actor of an exit, or
+/// for undoing one monitor that the actor which exited held.
+pub const TOLD_REDUCTIONS: u64 = 4;
+
+/// What a shard slice is charged for a signal it handles: a message put
+/// in a mailbox, or an actor ended.
+pub const SIGNAL_REDUCTIONS: u64 = 12;
+
+/// A commit that is under way: the effects of a turn of `serial` that
+/// are still to be applied, in order.
+#[derive(Debug)]
+struct Commit {
+    serial: NonZeroU64,
+    effects: alloc::vec::IntoIter<Effect>,
+    /// Whether effects are still applied. Until they all are, an exit
+    /// signal for `serial` is held (contract 05 §4.8).
+    open: bool,
+    after: After,
+}
+
+/// What follows a commit.
+#[derive(Debug)]
+enum After {
+    /// The actor goes on to its receive.
+    Receive {
+        reference: Option<Id>,
+        timeout: Timeout,
+    },
+    /// The actor is gone: it was its last turn. `at` is where the record
+    /// of the exit goes, before those of what the turn did.
+    Exit { exit: Exit, at: usize },
+}
+
+/// An actor that has exited, and whom that is still to be told.
+#[derive(Debug)]
+struct Telling {
+    pid: Id,
+    reason: Reason,
+    /// The actors it was linked with that have not been told.
+    links: BTreeSet<Id>,
+    /// The monitors on it that have not been told.
+    watchers: BTreeMap<u64, NonZeroU64>,
+    /// The monitors it held that their targets still know of.
+    monitors: BTreeMap<u64, Id>,
 }
 
 /// What the actor instructions of a running process act on.
@@ -873,10 +929,13 @@ pub struct Shard {
     timers: BTreeSet<(u64, NonZeroU64)>,
     /// Signals that are still to be handled, in order.
     signals: VecDeque<Signal>,
-    /// The actor whose turn is committing, and the signals for it that
-    /// wait until the commit is complete (contract 05 §4.8).
-    committing: Option<NonZeroU64>,
+    /// The commit that is under way, and the signals for its actor that
+    /// wait until its effects are all applied (contract 05 §4.8).
+    commit: Option<Commit>,
     held: Vec<Signal>,
+    /// The actor that has exited and whose links and monitors are being
+    /// told.
+    telling: Option<Telling>,
     serials: Serials,
     /// Actors the shard can still admit.
     free: usize,
@@ -910,8 +969,9 @@ impl Shard {
             now: 0,
             timers: BTreeSet::new(),
             signals: VecDeque::new(),
-            committing: None,
+            commit: None,
             held: Vec::new(),
+            telling: None,
             serials,
             free: config.max_actors,
             high_run: 0,
@@ -944,11 +1004,20 @@ impl Shard {
         self.actors.len()
     }
 
-    /// Whether an actor is runnable. An actor that a signal ended while it
+    /// Whether [`Shard::run`] has something to do: an actor is runnable,
+    /// or the shard is not settled. An actor that a signal ended while it
     /// was runnable counts until the scheduler gets to it.
     #[must_use]
     pub fn is_runnable(&self) -> bool {
-        self.queues.iter().any(|queue| !queue.is_empty())
+        !self.is_settled() || self.queues.iter().any(|queue| !queue.is_empty())
+    }
+
+    /// Whether no commit and no exit is under way: every signal has been
+    /// handled, and everybody who is told of an exit has been (contract 05
+    /// §4.10). [`Shard::run`] settles the shard before it runs an actor.
+    #[must_use]
+    pub fn is_settled(&self) -> bool {
+        self.signals.is_empty() && self.commit.is_none() && self.telling.is_none()
     }
 
     /// Records every actor slice from now on ([`Record::Slice`]), or stops
@@ -958,7 +1027,23 @@ impl Shard {
     }
 
     /// What has happened since the last call, oldest first.
+    ///
+    /// While the last turn of an actor commits, what it has done so far is
+    /// kept back: the record of the exit stands before it.
     pub fn take_records(&mut self) -> Vec<Record> {
+        if let Some(Commit {
+            after: After::Exit { at, .. },
+            ..
+        }) = &mut self.commit
+        {
+            // Nothing stands before the exit: all of it is kept back.
+            if *at == 0 {
+                return Vec::new();
+            }
+            let kept = self.records.split_off((*at).min(self.records.len()));
+            *at = 0;
+            return core::mem::replace(&mut self.records, kept);
+        }
         core::mem::take(&mut self.records)
     }
 
@@ -1086,7 +1171,20 @@ impl Shard {
     /// or none is runnable.
     pub fn run(&mut self) -> Progress {
         let mut left = self.config.shard_slice.max(1);
-        while left > 0 {
+        loop {
+            // What an exit or a commit has begun is finished before an
+            // actor runs. A commit that leads to no signal is complete
+            // before the slice ends, whatever is left of it.
+            left = left.saturating_sub(self.settle(left));
+            if self.is_settled() {
+                // Timeouts whose time came while the shard was not
+                // settled fire now: after the exit, as if it had been
+                // one step.
+                self.fire();
+            }
+            if left == 0 {
+                break;
+            }
             let Some(serial) = self.pick() else {
                 return Progress::Idle;
             };
@@ -1221,7 +1319,7 @@ impl Shard {
                 // Still searching, or waiting for a message to arrive. The
                 // search is part of the turn and of what it may spend.
                 if turn_reductions >= ceiling {
-                    self.end(serial, Exit::TurnLimit);
+                    self.exit(serial, Exit::TurnLimit);
                 } else if let Phase::Looking { .. } = phase {
                     self.queues[priority.queue()].push_back(serial);
                 }
@@ -1254,7 +1352,7 @@ impl Shard {
                 _ if turn_reductions > ceiling => Exit::TurnLimit,
                 _ => exit,
             };
-            self.end(serial, exit);
+            self.exit(serial, exit);
         }
         if self.is_runnable() {
             Progress::More
@@ -1263,8 +1361,8 @@ impl Shard {
         }
     }
 
-    /// The turn of `serial` has ended at a receive: it commits, and the
-    /// actor goes on to look for its message (contract 05 §2.3).
+    /// The turn of `serial` has ended at a receive: it commits (contract 05
+    /// §2.3), and the actor then goes on to look for its message.
     fn end_turn(&mut self, serial: NonZeroU64, reference: Option<Id>, timeout: Timeout) {
         let Some(actor) = self.actors.get_mut(&serial) else {
             return;
@@ -1276,10 +1374,21 @@ impl Shard {
         let effects = core::mem::take(&mut actor.effects);
         if let Some(refused) = self.refused(serial, &effects) {
             self.abort(effects);
-            self.end(serial, refused);
+            self.exit(serial, refused);
             return;
         }
-        self.commit(serial, effects);
+        self.commit = Some(Commit {
+            serial,
+            effects: effects.into_iter(),
+            open: true,
+            after: After::Receive { reference, timeout },
+        });
+    }
+
+    /// The turn of `serial` that ended at a receive has committed: the
+    /// actor looks for its message, if a signal of its own turn has not
+    /// ended it.
+    fn receive(&mut self, serial: NonZeroU64, reference: Option<Id>, timeout: Timeout) {
         let Some(actor) = self.actors.get_mut(&serial) else {
             return;
         };
@@ -1378,16 +1487,9 @@ impl Shard {
         None
     }
 
-    /// Ends the actor `serial` and handles the signals that follow from it.
-    fn end(&mut self, serial: NonZeroU64, exit: Exit) {
-        self.exit(serial, exit);
-        self.drain();
-    }
-
-    /// The actor `serial` exits (contract 05 §4.1). The signals to its
-    /// links and monitors are put in the queue and not handled here: the
-    /// exit of one actor can end many, one after another and not one
-    /// inside another.
+    /// The actor `serial` exits (contract 05 §4.1): its last turn commits
+    /// or is given up, and then it is gone. Nobody is told here: that, and
+    /// a commit, is work for [`Shard::step`].
     fn exit(&mut self, serial: NonZeroU64, exit: Exit) {
         // The last turn commits before the actor is gone, so what it sent
         // to itself is checked like the rest, with the message it took out
@@ -1417,10 +1519,22 @@ impl Shard {
         // turn did.
         let at = self.records.len();
         if exit.committed() {
-            self.commit(serial, effects);
+            self.commit = Some(Commit {
+                serial,
+                effects: effects.into_iter(),
+                open: true,
+                after: After::Exit { exit, at },
+            });
         } else {
             self.abort(effects);
+            self.bury(serial, exit, at);
         }
+    }
+
+    /// The actor `serial`, whose last turn is over, is gone (contract 05
+    /// §4.1). Its links and monitors are told by [`Shard::step`], and not
+    /// here: there can be any number of them.
+    fn bury(&mut self, serial: NonZeroU64, exit: Exit, at: usize) {
         let Some(actor) = self.actors.remove(&serial) else {
             return;
         };
@@ -1438,47 +1552,20 @@ impl Shard {
         self.free += 1;
         let pid = self.pid(serial);
         // The reason is worked out only if somebody is told.
-        if !links.is_empty() || !watchers.is_empty() {
-            let reason = self.reason(&exit, &process);
-            for peer in links {
-                // Other shards are told over channels: M7.
-                if peer.shard != self.id {
-                    continue;
-                }
-                if let Some(peer) = self.actors.get_mut(&peer.serial) {
-                    peer.links.remove(&pid);
-                }
-                self.signals.push_back(Signal::Exit {
-                    to: peer.serial,
-                    from: pid,
-                    reason: reason.clone(),
-                    sent: false,
-                });
-            }
-            for (reference, watcher) in watchers {
-                if let Some(watcher) = self.actors.get_mut(&watcher) {
-                    watcher.monitors.remove(&reference);
-                }
-                let Some(serial) = NonZeroU64::new(reference) else {
-                    continue;
-                };
-                self.signals.push_back(Signal::Down {
-                    to: watcher,
-                    reference: Id {
-                        shard: self.id,
-                        serial,
-                    },
-                    pid,
-                    reason: reason.clone(),
-                });
-            }
-        }
-        for (reference, target) in monitors {
-            if target.shard == self.id
-                && let Some(target) = self.actors.get_mut(&target.serial)
-            {
-                target.watchers.remove(&reference);
-            }
+        let told = !links.is_empty() || !watchers.is_empty();
+        if told || !monitors.is_empty() {
+            let reason = if told {
+                self.reason(&exit, &process)
+            } else {
+                Reason::atom("normal")
+            };
+            self.telling = Some(Telling {
+                pid,
+                reason,
+                links,
+                watchers,
+                monitors,
+            });
         }
         let record = Record::Exited {
             pid,
@@ -1522,18 +1609,88 @@ impl Shard {
         }
     }
 
-    /// Handles the signals in the queue, and those that handling them
-    /// puts there, until there are none.
-    fn drain(&mut self) {
-        while let Some(signal) = self.signals.pop_front() {
+    /// Does what an exit or a commit has begun, until the shard is
+    /// settled or the next piece would cost more than nothing with `left`
+    /// reductions spent. Returns what it spent.
+    fn settle(&mut self, left: u64) -> u64 {
+        let mut spent = 0u64;
+        while !self.is_settled() {
+            let costs = self.telling.is_some() || !self.signals.is_empty();
+            if costs && spent >= left {
+                break;
+            }
+            spent = spent.saturating_add(self.step());
+        }
+        spent
+    }
+
+    /// One piece of the work that is under way, and what it costs the
+    /// shard slice. In this order: somebody is told of the exit that is
+    /// being told; or a signal is handled; or the commit that is under way
+    /// applies its next effect, and when it has none left, lets the
+    /// signals for its own actor through and then ends.
+    ///
+    /// So an exit's signals are all in the queue before the next one is
+    /// handled, and a signal and all that follows from it is handled where
+    /// its effect stands among the others of its turn, before a later
+    /// effect is applied.
+    fn step(&mut self) -> u64 {
+        if let Some(telling) = &mut self.telling {
+            let pid = telling.pid;
+            if let Some(peer) = telling.links.pop_first() {
+                // Other shards are told over channels: M7.
+                if peer.shard == self.id {
+                    if let Some(peer) = self.actors.get_mut(&peer.serial) {
+                        peer.links.remove(&pid);
+                    }
+                    self.signals.push_back(Signal::Exit {
+                        to: peer.serial,
+                        from: pid,
+                        reason: telling.reason.clone(),
+                        sent: false,
+                    });
+                }
+            } else if let Some((reference, watcher)) = telling.watchers.pop_first() {
+                if let Some(watcher) = self.actors.get_mut(&watcher) {
+                    watcher.monitors.remove(&reference);
+                }
+                if let Some(serial) = NonZeroU64::new(reference) {
+                    self.signals.push_back(Signal::Down {
+                        to: watcher,
+                        reference: Id {
+                            shard: self.id,
+                            serial,
+                        },
+                        pid,
+                        reason: telling.reason.clone(),
+                    });
+                }
+            } else if let Some((reference, target)) = telling.monitors.pop_first()
+                && target.shard == self.id
+                && let Some(target) = self.actors.get_mut(&target.serial)
+            {
+                target.watchers.remove(&reference);
+            }
+            if telling.links.is_empty()
+                && telling.watchers.is_empty()
+                && telling.monitors.is_empty()
+            {
+                self.telling = None;
+            }
+            return TOLD_REDUCTIONS;
+        }
+        if let Some(signal) = self.signals.pop_front() {
             // A turn is never undone by what its own effects lead to: an
             // exit signal for the actor that commits waits for the end of
             // the commit (contract 05 §4.8).
             if let Signal::Exit { to, .. } = &signal
-                && self.committing == Some(*to)
+                && self
+                    .commit
+                    .as_ref()
+                    .is_some_and(|commit| commit.open && commit.serial == *to)
             {
                 self.held.push(signal);
-                continue;
+                return 0;
             }
             match signal {
                 Signal::Exit {
@@ -1553,7 +1710,25 @@ impl Shard {
                     self.arrive(to, document, Some(reason), Some(reference));
                 }
             }
+            return SIGNAL_REDUCTIONS;
         }
+        let Some(commit) = &mut self.commit else {
+            return 0;
+        };
+        let serial = commit.serial;
+        if let Some(effect) = commit.effects.next() {
+            self.apply(serial, effect);
+        } else if commit.open {
+            // The effects are all applied: now the actor's own signals.
+            commit.open = false;
+            self.signals.extend(self.held.drain(..));
+        } else if let Some(commit) = self.commit.take() {
+            match commit.after {
+                After::Receive { reference, timeout } => self.receive(serial, reference, timeout),
+                After::Exit { exit, at } => self.bury(serial, exit, at),
+            }
+        }
+        0
     }
 
     /// An exit signal from `from` reaches the actor `to` (contract 05
@@ -1577,102 +1752,90 @@ impl Shard {
         }
     }
 
-    /// Applies the effects of a turn of `serial`, in the order they were
-    /// buffered (contract 05 §2.3).
-    fn commit(&mut self, serial: NonZeroU64, effects: Vec<Effect>) {
+    /// Applies one effect of a turn of `serial` (contract 05 §2.3). A
+    /// commit is not inside another: an actor that a signal ends has no
+    /// turn to commit.
+    fn apply(&mut self, serial: NonZeroU64, effect: Effect) {
         let pid = self.pid(serial);
-        // A commit is not inside another: an actor that a signal ends has
-        // no turn to commit.
-        self.committing = Some(serial);
-        for effect in effects {
-            match effect {
-                Effect::Spawn {
-                    serial: child,
-                    pid,
-                    child: process,
-                    priority,
-                    durable,
-                    bond,
-                } => {
-                    self.admit(child, pid, *process, priority, durable, Some(serial));
-                    self.bind(serial, child, bond);
-                }
-                // What `refused` could not foresee is an exit signal of
-                // this turn that ended the actor: its name would be gone
-                // with it.
-                Effect::Register {
-                    name,
-                    serial: target,
-                } => {
-                    if self.actors.contains_key(&target)
-                        && !self.names.contains_key(&name)
-                        && !self.named.contains_key(&target)
-                    {
-                        self.names.insert(name, target);
-                        self.named.insert(target, name);
-                    }
-                }
-                Effect::Unregister(name) => {
-                    if let Some(holder) = self.names.remove(&name) {
-                        self.named.remove(&holder);
-                    }
-                }
-                Effect::Send { to, bytes, key } => {
-                    // Other shards are reached over channels: M7.
-                    if to.shard == self.id {
-                        self.arrive(to.serial, bytes, None, key);
-                    }
-                }
-                Effect::Link(peer) => self.link(serial, pid, peer),
-                Effect::Unlink(peer) => {
-                    if let Some(actor) = self.actors.get_mut(&serial) {
-                        actor.links.remove(&peer);
-                    }
-                    if peer.shard == self.id
-                        && let Some(peer) = self.actors.get_mut(&peer.serial)
-                    {
-                        peer.links.remove(&pid);
-                    }
-                }
-                Effect::Monitor { reference, target } => {
-                    self.monitor(serial, reference, target);
-                }
-                Effect::Demonitor(reference) => {
-                    if reference.shard == self.id
-                        && let Some(actor) = self.actors.get_mut(&serial)
-                        && let Some(target) = actor.monitors.remove(&reference.serial.get())
-                        && target.shard == self.id
-                        && let Some(target) = self.actors.get_mut(&target.serial)
-                    {
-                        target.watchers.remove(&reference.serial.get());
-                    }
-                }
-                Effect::Signal { to, reason } => {
-                    // Other shards are reached over channels: M7.
-                    if to.shard == self.id {
-                        self.signals.push_back(Signal::Exit {
-                            to: to.serial,
-                            from: pid,
-                            reason,
-                            sent: true,
-                        });
-                    }
-                }
-                Effect::TrapExit(traps) => {
-                    if let Some(actor) = self.actors.get_mut(&serial) {
-                        actor.trap_exit = traps;
-                    }
+        match effect {
+            Effect::Spawn {
+                serial: child,
+                pid,
+                child: process,
+                priority,
+                durable,
+                bond,
+            } => {
+                self.admit(child, pid, *process, priority, durable, Some(serial));
+                self.bind(serial, child, bond);
+            }
+            // What `refused` could not foresee is an exit signal of
+            // this turn that ended the actor: its name would be gone
+            // with it.
+            Effect::Register {
+                name,
+                serial: target,
+            } => {
+                if self.actors.contains_key(&target)
+                    && !self.names.contains_key(&name)
+                    && !self.named.contains_key(&target)
+                {
+                    self.names.insert(name, target);
+                    self.named.insert(target, name);
                 }
             }
-            // A signal is handled where its effect stands among the
-            // others, so that what it leads to comes before what a later
-            // effect does.
-            self.drain();
+            Effect::Unregister(name) => {
+                if let Some(holder) = self.names.remove(&name) {
+                    self.named.remove(&holder);
+                }
+            }
+            Effect::Send { to, bytes, key } => {
+                // Other shards are reached over channels: M7.
+                if to.shard == self.id {
+                    self.arrive(to.serial, bytes, None, key);
+                }
+            }
+            Effect::Link(peer) => self.link(serial, pid, peer),
+            Effect::Unlink(peer) => {
+                if let Some(actor) = self.actors.get_mut(&serial) {
+                    actor.links.remove(&peer);
+                }
+                if peer.shard == self.id
+                    && let Some(peer) = self.actors.get_mut(&peer.serial)
+                {
+                    peer.links.remove(&pid);
+                }
+            }
+            Effect::Monitor { reference, target } => {
+                self.monitor(serial, reference, target);
+            }
+            Effect::Demonitor(reference) => {
+                if reference.shard == self.id
+                    && let Some(actor) = self.actors.get_mut(&serial)
+                    && let Some(target) = actor.monitors.remove(&reference.serial.get())
+                    && target.shard == self.id
+                    && let Some(target) = self.actors.get_mut(&target.serial)
+                {
+                    target.watchers.remove(&reference.serial.get());
+                }
+            }
+            Effect::Signal { to, reason } => {
+                // Other shards are reached over channels: M7.
+                if to.shard == self.id {
+                    self.signals.push_back(Signal::Exit {
+                        to: to.serial,
+                        from: pid,
+                        reason,
+                        sent: true,
+                    });
+                }
+            }
+            Effect::TrapExit(traps) => {
+                if let Some(actor) = self.actors.get_mut(&serial) {
+                    actor.trap_exit = traps;
+                }
+            }
         }
-        // The commit is complete: now the actor's own signals.
-        self.committing = None;
-        self.signals.extend(self.held.drain(..));
-        self.drain();
     }
 
     /// `LINK` at commit (contract 05 §4.4).
@@ -1813,6 +1976,51 @@ impl Shard {
         }
     }
 
+    /// The room in the mailbox of `serial` that is taken by what a commit
+    /// under way still puts there: how many messages, and their sizes
+    /// together. It was checked for them before the commit began
+    /// (contract 05 §2.4, §4.10): the messages the turn sends to that
+    /// actor, and for the turn's own actor the `'DOWN'` of each monitor
+    /// on nobody, also the one that is next in the queue of signals.
+    fn reserved(&self, serial: NonZeroU64) -> (usize, usize) {
+        let Some(commit) = &self.commit else {
+            return (0, 0);
+        };
+        let down = |reference: Id, target: Id| {
+            let identities = [Term::Reference(reference), Term::Pid(target)];
+            size(&notice("DOWN", &identities)).saturating_add(Reason::atom("noproc").0.len())
+        };
+        let mut room = match self.signals.front() {
+            Some(Signal::Down {
+                to, reference, pid, ..
+            }) if *to == serial => (1, down(*reference, *pid)),
+            _ => (0usize, 0usize),
+        };
+        let mut born = BTreeSet::new();
+        for effect in commit.effects.as_slice() {
+            let more = match effect {
+                Effect::Spawn { serial: child, .. } => {
+                    born.insert(*child);
+                    continue;
+                }
+                Effect::Send { to, bytes, .. } if to.shard == self.id && to.serial == serial => {
+                    size(bytes)
+                }
+                Effect::Monitor { reference, target }
+                    if commit.serial == serial
+                        && target.shard == self.id
+                        && !self.actors.contains_key(&target.serial)
+                        && !born.contains(&target.serial) =>
+                {
+                    down(*reference, *target)
+                }
+                _ => continue,
+            };
+            room = (room.0 + 1, room.1.saturating_add(more));
+        }
+        room
+    }
+
     /// Sends `message` to the actor `to` of this shard from outside any
     /// actor, as a host or a test does. It arrives at once.
     pub fn send(&mut self, to: Id, message: &Term) -> Result<(), SendError> {
@@ -1822,8 +2030,13 @@ impl Shard {
             Some(actor) if to.shard == self.id => actor,
             _ => return Err(SendError::NoActor),
         };
-        if actor.messages() >= self.config.max_mailbox_messages
-            || actor.mailbox_bytes.saturating_add(size(&bytes)) > self.config.max_mailbox_bytes
+        let (reserved, reserved_bytes) = self.reserved(to.serial);
+        if actor.messages().saturating_add(reserved) >= self.config.max_mailbox_messages
+            || actor
+                .mailbox_bytes
+                .saturating_add(reserved_bytes)
+                .saturating_add(size(&bytes))
+                > self.config.max_mailbox_bytes
         {
             return Err(SendError::MailboxFull);
         }
@@ -1859,8 +2072,17 @@ impl Shard {
     /// looks through its mailbox takes a message that is there when it
     /// gets to it, also when its time has passed, and times out when it
     /// finds none.
+    ///
+    /// While the shard is not settled ([`Shard::is_settled`]) no timeout
+    /// fires: those that have expired do when [`Shard::run`] has settled
+    /// it, unless what was under way gave their actors a message first.
     pub fn advance(&mut self, now: u64) -> usize {
         self.now = self.now.max(now);
+        if self.is_settled() { self.fire() } else { 0 }
+    }
+
+    /// Fires the timeouts that have expired. Returns how many.
+    fn fire(&mut self) -> usize {
         let mut fired = 0;
         while let Some(&(time, serial)) = self.timers.first()
             && time <= self.now
@@ -1891,10 +2113,13 @@ impl Shard {
     /// Gives the live actor `pid` of this shard the name `name`, from
     /// outside any actor. `false`, and nothing changes, if the name is
     /// taken or is `undefined`, the actor has a name, or there is no such
-    /// actor (contract 05 §6).
+    /// actor (contract 05 §6). Also `false` while a commit is under way
+    /// ([`Shard::is_settled`]): the names its turn gave were checked
+    /// against the registry as it was, and still have to be given.
     pub fn register(&mut self, name: &str, pid: Id) -> bool {
         // Only a name that is given is added to the atom table.
-        let free = pid.shard == self.id
+        let free = self.commit.is_none()
+            && pid.shard == self.id
             && self.actors.contains_key(&pid.serial)
             && !self.named.contains_key(&pid.serial);
         let taken = self
@@ -1925,18 +2150,26 @@ impl Shard {
     /// its links and monitors are told `killed`. `false` if there is no
     /// such actor.
     ///
+    /// On a settled shard the actor is gone when this returns, and those
+    /// that are told of it are told by the [`Shard::run`]s that follow
+    /// (contract 05 §4.10). On one that is not settled the signal waits
+    /// behind those that are there already.
+    ///
     /// This is an input event of the shard.
     pub fn kill(&mut self, pid: Id) -> bool {
         if pid.shard != self.id || !self.actors.contains_key(&pid.serial) {
             return false;
         }
+        let settled = self.is_settled();
         self.signals.push_back(Signal::Exit {
             to: pid.serial,
             from: pid,
             reason: Reason::atom("kill"),
             sent: true,
         });
-        self.drain();
+        if settled {
+            self.step();
+        }
         true
     }
 
@@ -1953,17 +2186,27 @@ impl Shard {
         }
     }
 
-    /// Whether what the shard holds agrees with itself, between two calls:
-    /// names, links, monitors, timers, queues and counts. `Err` names the
-    /// first thing that does not. It looks at everything, so it is for
-    /// tests, the simulation and fuzzing, and not for a host.
+    /// Whether what the shard holds agrees with itself, between two calls,
+    /// settled or not: names, links, monitors, timers, queues and counts.
+    /// `Err` names the first thing that does not. It looks at everything,
+    /// so it is for tests, the simulation and fuzzing, and not for a host.
     pub fn check(&self) -> Result<(), &'static str> {
         let holds =
             |condition: bool, what: &'static str| if condition { Ok(()) } else { Err(what) };
+        let open = self.commit.as_ref().filter(|commit| commit.open);
         holds(
-            self.signals.is_empty() && self.held.is_empty() && self.committing.is_none(),
-            "a signal or a commit is left over",
+            self.held.is_empty() || open.is_some(),
+            "a signal is held and no commit applies effects",
         )?;
+        // The actor whose turn commits is in no queue, and the one that
+        // has exited is still known to those that have not been told.
+        let committing = self.commit.as_ref().map(|commit| commit.serial);
+        let ending = self
+            .commit
+            .as_ref()
+            .filter(|commit| matches!(commit.after, After::Exit { .. }))
+            .map(|commit| commit.serial);
+        let gone = self.telling.as_ref();
         holds(
             self.live.iter().eq(self.actors.keys()),
             "the set of serials is not the actors",
@@ -1975,19 +2218,27 @@ impl Shard {
                 }),
             "the two maps of names differ, or a name has no actor",
         )?;
-        let mut unborn = 0usize;
+        let born = |effects: &[Effect]| {
+            effects
+                .iter()
+                .filter(|effect| matches!(effect, Effect::Spawn { .. }))
+                .count()
+        };
+        let mut unborn = self
+            .commit
+            .as_ref()
+            .map_or(0, |commit| born(commit.effects.as_slice()));
         let mut timers = 0usize;
         for (serial, actor) in &self.actors {
             let pid = self.pid(*serial);
-            unborn += actor
-                .effects
-                .iter()
-                .filter(|effect| matches!(effect, Effect::Spawn { .. }))
-                .count();
+            unborn += born(&actor.effects);
             let local = |id: &Id| (id.shard == self.id).then(|| self.actors.get(&id.serial));
             holds(
                 actor.links.iter().all(|peer| match local(peer) {
-                    Some(peer) => peer.is_some_and(|peer| peer.links.contains(&pid)),
+                    Some(Some(peer)) => peer.links.contains(&pid),
+                    Some(None) => {
+                        gone.is_some_and(|gone| gone.pid == *peer && gone.links.contains(&pid))
+                    }
                     None => true,
                 }) && !actor.links.contains(&pid),
                 "a link has one side",
@@ -1997,14 +2248,20 @@ impl Shard {
                     .monitors
                     .iter()
                     .all(|(reference, target)| match local(target) {
-                        Some(target) => target
-                            .is_some_and(|target| target.watchers.get(reference) == Some(serial)),
+                        Some(Some(target)) => target.watchers.get(reference) == Some(serial),
+                        Some(None) => gone.is_some_and(|gone| {
+                            gone.pid == *target && gone.watchers.get(reference) == Some(serial)
+                        }),
                         None => true,
                     })
                     && actor.watchers.iter().all(|(reference, watcher)| {
-                        self.actors
-                            .get(watcher)
-                            .is_some_and(|watcher| watcher.monitors.get(reference) == Some(&pid))
+                        match self.actors.get(watcher) {
+                            Some(watcher) => watcher.monitors.get(reference) == Some(&pid),
+                            None => gone.is_some_and(|gone| {
+                                gone.pid.serial == *watcher
+                                    && gone.monitors.get(reference) == Some(&pid)
+                            }),
+                        }
                     }),
                 "a monitor has one side",
             )?;
@@ -2025,6 +2282,7 @@ impl Shard {
                 queue.iter().filter(|queued| *queued == serial).count()
             };
             let (runnable, timer) = match actor.phase {
+                Phase::Running if committing == Some(*serial) => (0, None),
                 Phase::Running => (1, None),
                 Phase::Looking { next, .. } => {
                     holds(
@@ -2043,7 +2301,10 @@ impl Shard {
                     )?;
                     (0, timer)
                 }
-                Phase::Ending => return Err("an actor is still ending"),
+                Phase::Ending if ending == Some(*serial) => (0, None),
+                Phase::Ending => {
+                    return Err("an actor is ending and its last turn does not commit");
+                }
             };
             holds(
                 queued(&self.queues[actor.priority.queue()]) == runnable
