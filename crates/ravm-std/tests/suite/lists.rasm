@@ -403,3 +403,19 @@ func zip_nothing_with_no_list/0 export locals 0 stack 2         ; ! error badarg
     CALL_EXT lists:zip/2
     RETURN
 end
+; A closure that is not called is not looked at.
+func an_empty_list_asks_for_no_closure/0 export locals 0 stack 4    ; = {[], [], [1]}
+    NIL
+    ATOM x
+    CALL_EXT lists:map/2
+    NIL
+    ATOM x
+    CALL_EXT lists:filter/2
+    INT 1
+    NIL
+    CONS
+    ATOM x
+    CALL_EXT lists:sort/2
+    MAKE_TUPLE 3
+    RETURN
+end

@@ -27,9 +27,13 @@ const SOURCES: &[(&str, &str)] = &[
 const LARGE: &str = "t_large";
 
 /// The module that runs the cases: for each a function that calls it and
-/// ends with `{returned, Value}`, because a shard does not keep what an
-/// actor returns.
+/// ends with `{run_case_returned, Value}`, because a shard does not keep
+/// what an actor returns.
 const RUNNER: &str = "run_case";
+
+/// The atom that marks what a case returned. No case may name it, so that
+/// what a case raises is never taken for what it returned.
+const RETURNED: &str = "run_case_returned";
 
 /// How a case ended.
 #[derive(Debug, Clone, PartialEq)]
@@ -65,6 +69,7 @@ fn term(text: &str) -> Term {
 
 /// What the comment on a `func` line asks for.
 fn expectation(comment: &str) -> Res {
+    assert!(!comment.contains(RETURNED), "{RETURNED} is the runner's");
     if let Some(text) = comment.strip_prefix("= ") {
         return Res::Value(term(text.trim()));
     }
@@ -150,13 +155,14 @@ fn suite() -> &'static Suite {
         let mut cases = Vec::new();
         let mut run = format!("module {RUNNER} abi 1\n");
         for (_, source) in SOURCES {
+            assert!(!source.contains(RETURNED), "{RETURNED} is the runner's");
             let module = assemble(source, DEFAULT_MAX_MODULE_BYTES)
                 .unwrap_or_else(|error| panic!("line {}: {error} ({:?})", error.line, error.kind));
             add(&module);
             for case in self::cases(source) {
                 writeln!(
                     run,
-                    "func {}/0 export locals 0 stack 2\n    ATOM returned\n    CALL_EXT {}:{}/0\n    MAKE_TUPLE 2\n    RAISE exit\nend",
+                    "func {}/0 export locals 0 stack 2\n    ATOM {RETURNED}\n    CALL_EXT {}:{}/0\n    MAKE_TUPLE 2\n    RAISE exit\nend",
                     runner(&case),
                     case.module,
                     case.function
@@ -238,7 +244,7 @@ fn run(module: &str, function: &str, actor_slice: u64, collect: bool) -> (Res, u
             let reason = export(*reason);
             let returned = match &reason {
                 Term::Tuple(pair) if *class == Class::Exit => match pair.elements() {
-                    [tag, value] if *tag == term("returned") => Some(value.clone()),
+                    [tag, value] if *tag == term(RETURNED) => Some(value.clone()),
                     _ => None,
                 },
                 _ => None,

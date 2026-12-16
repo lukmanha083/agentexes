@@ -89,7 +89,7 @@ func from_list_takes_the_later_pair/0 export locals 0 stack 2   ; = {#{a => 1, b
     MAKE_TUPLE 2
     RETURN
 end
-func from_list_of_no_pairs/0 export locals 0 stack 1            ; ! error badarg
+func from_list_with_what_is_no_pair/0 export locals 0 stack 1   ; ! error badarg
     CONST 3
     CALL_EXT maps:from_list/1
     RETURN
@@ -129,5 +129,26 @@ func merge_into_no_map/0 export locals 0 stack 2    ; ! error badarg
     NIL
     MAKE_MAP 0
     CALL_EXT maps:merge/2
+    RETURN
+end
+func merge_with_no_map/0 export locals 0 stack 2    ; ! error badarg
+    MAKE_MAP 0
+    NIL
+    CALL_EXT maps:merge/2
+    RETURN
+end
+; A closure that is not called is not looked at.
+func an_empty_map_asks_for_no_closure/0 export locals 0 stack 5     ; = {#{}, #{}, start}
+    MAKE_MAP 0
+    ATOM x
+    CALL_EXT maps:map/2
+    MAKE_MAP 0
+    ATOM x
+    CALL_EXT maps:filter/2
+    MAKE_MAP 0
+    ATOM start
+    ATOM x
+    CALL_EXT maps:fold/3
+    MAKE_TUPLE 3
     RETURN
 end
