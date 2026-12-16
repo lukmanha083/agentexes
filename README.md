@@ -4,7 +4,7 @@ An open-source platform for running long-lived, supervised software agents on Cl
 
 | Component | What it is | Status |
 |---|---|---|
-| **RAVM** — Rust Actor Virtual Machine | A bytecode VM for lightweight, immutable, supervised actors, inspired by the Erlang BEAM; runs inside Cloudflare Durable Objects | Sequential VM released as `ravm-v0.2.0` (milestone RAVM M2): one process runs a program; actors and the scheduler come next (M3) |
+| **RAVM** — Rust Actor Virtual Machine | A bytecode VM for lightweight, immutable, supervised actors, inspired by the Erlang BEAM; runs inside Cloudflare Durable Objects | Actors and the scheduler released as `ravm-v0.3.0` (milestone RAVM M3): many actors run in one shard, in memory; the standard library comes next (M4) |
 | Durable workflow engine | Timers, retries and recovery on top of RAVM actors | Planned, not started |
 | Agent harness | Persistent, supervised AI agents and tool orchestration on top of workflows | Planned, not started |
 
@@ -44,4 +44,4 @@ Fuzzing is described in [docs/engineering_setup.md](docs/engineering_setup.md) �
 
 ## Releases
 
-Each component is released on its own, with tags of the form `<component>-v<version>`. The latest is [`ravm-v0.2.0`](https://github.com/lukmanha083/agentexes/releases/tag/ravm-v0.2.0): the sequential VM. On top of the bytecode toolchain of `ravm-v0.1.0` it has an interpreter that runs one process: it can be stopped after any number of reductions and resumed, it collects its own memory, and it has a semantic test suite and a measured cost per reduction. There are no actors, messages or storage yet.
+Each component is released on its own, with tags of the form `<component>-v<version>`. The latest is [`ravm-v0.3.0`](https://github.com/lukmanha083/agentexes/releases/tag/ravm-v0.3.0): actors and the scheduler. On top of the sequential VM of `ravm-v0.2.0` it has a shard that runs many actors in turns: messages and both receive forms, timeouts, links, monitors and names, with every turn committed or undone as a whole. The same sequence of events gives the same result on every run, natively and in Wasm, which a deterministic simulation checks. Everything is in memory: there is no storage, no standard library and no Cloudflare adapter yet.
