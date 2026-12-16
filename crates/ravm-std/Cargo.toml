@@ -12,3 +12,9 @@ workspace = true
 
 [dependencies]
 ravm-format.workspace = true
+
+[build-dependencies]
+ravm-format.workspace = true
+
+[dev-dependencies]
+ravm-core.workspace = true

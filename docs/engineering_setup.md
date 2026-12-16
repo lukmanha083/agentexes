@@ -44,8 +44,10 @@ Everything CI runs can be run locally. What a development machine needs:
 | `ravm-format` | Yes | — | M1 |
 | `ravm-core` | Yes | `ravm-format` | M2 |
 | `ravm-host` | No | `ravm-core`, `ravm-format` | M5 |
-| `ravm-std` | No | `ravm-format` | M4 |
+| `ravm-std` | Yes | `ravm-format`; to build it, `ravm-format` again (its assembler); to test it, `ravm-core` | M4 |
 | `ravm-cf` | No | `ravm-core`, `ravm-host` | M6 |
+
+`ravm-std` holds no Rust besides the list of its modules. Its sources are RASM files in `crates/ravm-std/rasm/`, which its build script assembles and validates into module files: a source that does not assemble fails the build with its file and line. Its tests (`tests/library.rs`) run the cases of `tests/suite/` as actors of a shard and require a case for every exported function.
 
 `ravm-format` holds the formats and the toolchain: its term type is an owned tree and its RTF decoder runs in one call. Since M3 `ravm-core` has its own decoder that writes into an actor's arena, charges reductions and can resume. The two must accept and reject exactly the same inputs; the fuzz target `rtf_arena` compares them (§6.2).
 

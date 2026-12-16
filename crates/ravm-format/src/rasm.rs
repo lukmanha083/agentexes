@@ -379,9 +379,18 @@ struct Source {
     debug: Option<Vec<u8>>,
 }
 
-fn operands(opcode: Opcode, scanner: &mut Scanner<'_>) -> Result<Operands, AsmErrorKind> {
+fn operands(
+    opcode: Opcode,
+    scanner: &mut Scanner<'_>,
+    slots: &BTreeMap<String, u32>,
+) -> Result<Operands, AsmErrorKind> {
     Ok(match opcode.layout() {
         Layout::None => Operands::None,
+        // A slot is a number, or a name the function has given it.
+        Layout::Slot if scanner.peek().is_some_and(|c| !c.is_ascii_digit()) => {
+            let name = scanner.word();
+            Operands::Number(*slots.get(name).ok_or(Undefined("slot"))?)
+        }
         Layout::Slot | Layout::Count | Layout::Const => Operands::Number(scanner.unsigned()?),
         Layout::Int => Operands::Int(scanner.integer()?),
         Layout::Atom => Operands::Atom(scanner.atom()?),
@@ -436,8 +445,12 @@ fn operands(opcode: Opcode, scanner: &mut Scanner<'_>) -> Result<Operands, AsmEr
     })
 }
 
-/// A line inside a function. Returns `None` for `end`.
-fn function_line(scanner: &mut Scanner<'_>) -> Result<Option<Item>, AsmErrorKind> {
+/// A line inside a function. Returns `None` for `end`. A `slots` line
+/// adds its names to `slots` and is no item of the function.
+fn function_line(
+    scanner: &mut Scanner<'_>,
+    slots: &mut BTreeMap<String, u32>,
+) -> Result<Option<Option<Item>>, AsmErrorKind> {
     let word = scanner.word();
     if word.is_empty() {
         return Err(Syntax("expected an instruction, a label, handler or end"));
@@ -448,10 +461,23 @@ fn function_line(scanner: &mut Scanner<'_>) -> Result<Option<Item>, AsmErrorKind
         } else {
             None
         };
-        return Ok(Some(Item::Label(word.into(), hint)));
+        return Ok(Some(Some(Item::Label(word.into(), hint))));
     }
-    Ok(Some(match word {
+    Ok(Some(Some(match word {
         "end" => return Ok(None),
+        "slots" => {
+            while !scanner.at_end() {
+                let name = scanner.word();
+                if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) {
+                    return Err(Syntax("expected the name of a slot"));
+                }
+                let slot = u32::try_from(slots.len()).map_err(|_| Syntax("too many slots"))?;
+                if slots.insert(name.into(), slot).is_some() {
+                    return Err(Duplicate("slot"));
+                }
+            }
+            return Ok(Some(None));
+        }
         "handler" => {
             let start = scanner.label()?;
             let end = scanner.label()?;
@@ -459,9 +485,9 @@ fn function_line(scanner: &mut Scanner<'_>) -> Result<Option<Item>, AsmErrorKind
         }
         name => {
             let opcode = Opcode::from_name(name).ok_or(Undefined("instruction"))?;
-            Item::Instr(opcode, operands(opcode, scanner)?)
+            Item::Instr(opcode, operands(opcode, scanner, slots)?)
         }
-    }))
+    })))
 }
 
 fn hex_bytes(text: &str) -> Result<Vec<u8>, AsmErrorKind> {
@@ -481,6 +507,8 @@ fn parse(text: &str) -> Result<Source, AsmError> {
     let mut source = Source::default();
     // The function whose lines are being read.
     let mut current: Option<((String, u8), FunctionSource)> = None;
+    // The names that function has given its slots.
+    let mut slots: BTreeMap<String, u32> = BTreeMap::new();
     for (index, line) in text.lines().enumerate() {
         let line_number = index + 1;
         let fail = |kind| AsmError {
@@ -492,9 +520,11 @@ fn parse(text: &str) -> Result<Source, AsmError> {
             continue;
         }
         if let Some((_, function)) = &mut current {
-            match function_line(&mut scanner).map_err(fail)? {
-                Some(item) => function.items.push((line_number, item)),
+            match function_line(&mut scanner, &mut slots).map_err(fail)? {
+                Some(Some(item)) => function.items.push((line_number, item)),
+                Some(None) => {}
                 None => {
+                    slots.clear();
                     if let Some((key, function)) = current.take()
                         && source.functions.insert(key, function).is_some()
                     {
@@ -692,6 +722,14 @@ fn build(
     Instr::new(opcode, args).map_err(AsmErrorKind::Code)
 }
 
+/// A function body as it is encoded.
+struct Body {
+    code: Vec<u8>,
+    handlers: Vec<Handler>,
+    /// The offset and the line of each instruction.
+    lines: Vec<(usize, usize)>,
+}
+
 /// How many times a body is laid out before the assembler gives up. A
 /// layout that starts from 0 settles within a few rounds; only misleading
 /// `at` hints can keep it moving.
@@ -707,7 +745,9 @@ const MAX_LAYOUT_ROUNDS: usize = 64;
 /// further away because the operand is wider. An `at` hint starts a label at
 /// a given offset, so that such a layout can be reproduced: a layout that is
 /// consistent stays as it is.
-fn layout(function: &FunctionSource, tables: &Tables) -> Result<(Vec<u8>, Vec<Handler>), AsmError> {
+///
+/// Also gives the line of each instruction, in the order of their offsets.
+fn layout(function: &FunctionSource, tables: &Tables) -> Result<Body, AsmError> {
     let mut labels: BTreeMap<&str, u32> = BTreeMap::new();
     for (line, item) in &function.items {
         if let Item::Label(name, hint) = item
@@ -720,9 +760,11 @@ fn layout(function: &FunctionSource, tables: &Tables) -> Result<(Vec<u8>, Vec<Ha
         }
     }
     let mut code = Vec::new();
+    let mut lines = Vec::new();
     let mut settled = false;
     for _ in 0..MAX_LAYOUT_ROUNDS {
         code.clear();
+        lines.clear();
         let mut moved = false;
         for (line, item) in &function.items {
             let fail = |kind| AsmError { line: *line, kind };
@@ -740,6 +782,7 @@ fn layout(function: &FunctionSource, tables: &Tables) -> Result<(Vec<u8>, Vec<Ha
                 Item::Instr(opcode, operands) => {
                     let offset_of =
                         |label: &str| labels.get(label).copied().ok_or(Undefined("label"));
+                    lines.push((code.len(), *line));
                     build(*opcode, operands, tables, &offset_of)
                         .map_err(fail)?
                         .encode(&mut code);
@@ -774,7 +817,11 @@ fn layout(function: &FunctionSource, tables: &Tables) -> Result<(Vec<u8>, Vec<Ha
             });
         }
     }
-    Ok((code, handlers))
+    Ok(Body {
+        code,
+        handlers,
+        lines,
+    })
 }
 
 /// Assembles RASM text into a module of at most `max_bytes` bytes. The
@@ -794,8 +841,15 @@ pub fn assemble(text: &str, max_bytes: usize) -> Result<Module, AsmError> {
     };
 
     let mut functions = Vec::with_capacity(source.functions.len());
+    // Where the instructions of each function are in the text.
+    let mut lines = Vec::with_capacity(source.functions.len());
     for ((name, arity), function) in &source.functions {
-        let (code, handlers) = layout(function, &tables)?;
+        let Body {
+            code,
+            handlers,
+            lines: body,
+        } = layout(function, &tables)?;
+        lines.push((function.line, body));
         functions.push(Function {
             name: tables.atom(name),
             arity: *arity,
@@ -832,9 +886,27 @@ pub fn assemble(text: &str, max_bytes: usize) -> Result<Module, AsmError> {
         functions,
         debug: source.debug,
     };
-    Module::from_parts(&parts, max_bytes).map_err(|error| AsmError {
-        line: 0,
-        kind: AsmErrorKind::Module(error),
+    Module::from_parts(&parts, max_bytes).map_err(|error| {
+        // A fault in the code is at an instruction, or else in its
+        // function; anything else is of the module as a whole.
+        let line = match &error {
+            ModuleError::BadCode(fault) => usize::try_from(fault.function)
+                .ok()
+                .and_then(|function| lines.get(function))
+                .map_or(0, |(function, body)| {
+                    body.iter()
+                        .rev()
+                        .find(|(offset, _)| {
+                            u32::try_from(*offset).is_ok_and(|offset| offset <= fault.offset)
+                        })
+                        .map_or(*function, |(_, line)| *line)
+                }),
+            _ => 0,
+        };
+        AsmError {
+            line,
+            kind: AsmErrorKind::Module(error),
+        }
     })
 }
 
@@ -1394,6 +1466,58 @@ end
     }
 
     #[test]
+    fn a_slot_has_the_name_its_function_gives_it() {
+        let named = assemble_ok(
+            "module m abi 1
+func swap/2 export locals 1 stack 2
+    slots left right kept     ; the parameters, then the locals
+    LOAD_LOCAL left
+    STORE_LOCAL kept
+    LOAD_LOCAL right
+    LOAD_LOCAL 2
+    MAKE_TUPLE 2
+    RETURN
+end
+func other/1 export locals 0 stack 1
+    slots right
+    LOAD_LOCAL right
+    RETURN
+end
+",
+        );
+        let numbered = assemble_ok(
+            "module m abi 1
+func swap/2 export locals 1 stack 2
+    LOAD_LOCAL 0
+    STORE_LOCAL 2
+    LOAD_LOCAL 1
+    LOAD_LOCAL 2
+    MAKE_TUPLE 2
+    RETURN
+end
+func other/1 export locals 0 stack 1
+    LOAD_LOCAL 0
+    RETURN
+end
+",
+        );
+        // Names are of the text only: the module is the same.
+        assert_eq!(named.as_bytes(), numbered.as_bytes());
+        let function = |body: &str| {
+            format!("module m abi 1\nfunc f/1 export locals 0 stack 1\n{body}\n    RETURN\nend\n")
+        };
+        assert_eq!(error(&function("    LOAD_LOCAL x")), (3, Undefined("slot")));
+        assert_eq!(
+            error(&function("    slots x x\n    LOAD_LOCAL x")),
+            (3, Duplicate("slot"))
+        );
+        assert_eq!(
+            error(&function("    slots 1x\n    LOAD_LOCAL 0")),
+            (3, Syntax("expected the name of a slot"))
+        );
+    }
+
+    #[test]
     fn errors_name_the_line() {
         assert_eq!(error("const 1"), (0, Undefined("module line")));
         assert_eq!(
@@ -1448,10 +1572,10 @@ end
 
     #[test]
     fn the_assembled_module_is_validated() {
-        // POP on an empty stack.
+        // POP on an empty stack: the fault is at that instruction's line.
         let (line, kind) =
             error("module m abi 1\nfunc f/0 locals 0 stack 1\n    POP\n    NIL\n    RETURN\nend");
-        assert_eq!(line, 0);
+        assert_eq!(line, 3);
         assert!(
             matches!(kind, AsmErrorKind::Module(ModuleError::BadCode(_))),
             "{kind:?}"

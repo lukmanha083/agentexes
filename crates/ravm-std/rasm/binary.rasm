@@ -1,0 +1,342 @@
+; binary: functions over binaries.
+;
+; Types are those of docs/ravm/library-conventions.md §2. A function that
+; is given the wrong kind of term raises `badarg`, as an instruction would.
+; A byte is an i64 from 0 to 255, and a place in a binary counts from 0.
+;
+;   to_list(Binary) -> List<i64>                       its bytes
+;   get(Binary, i64) -> Option<i64>                    the byte at a place
+;   concat(List<Binary>) -> Binary
+;   join(List<Binary>, Binary) -> Binary               the second between each two
+;   starts_with(Binary, Binary) -> bool
+;   ends_with(Binary, Binary) -> bool
+;   find(Binary, Binary) -> Option<i64>                where the second first begins
+;   split(Binary, Binary) -> List<Binary>              at every place the second is
+;
+; split raises `badarg` for an empty second binary. The empty binary is
+; found at 0 in every binary.
+;
+; concat and join copy what they have joined so far for every binary they
+; add (BINARY_CONCAT), and find compares at every place: each costs in
+; proportion to its work, which for many small pieces grows with the
+; square of the result.
+
+module binary abi 1
+
+func to_list/1 export locals 0 stack 3
+    slots binary
+    LOAD_LOCAL binary
+    IS_BINARY @bad
+    LOAD_LOCAL binary
+    LOAD_LOCAL binary
+    SIZE
+    NIL
+    TAIL_CALL to_list_onto/3
+bad:
+    ATOM badarg
+    RAISE error
+end
+
+; The bytes of Binary below End, in front of Acc.
+func to_list_onto/3 locals 0 stack 5
+    slots binary end acc
+    LOAD_LOCAL end
+    INT 0
+    EQ
+    JUMP_IF_FALSE @more
+    LOAD_LOCAL acc
+    RETURN
+more:
+    LOAD_LOCAL binary
+    LOAD_LOCAL end
+    INT 1
+    SUB
+    LOAD_LOCAL binary
+    LOAD_LOCAL end
+    INT 1
+    SUB
+    BINARY_AT
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL to_list_onto/3
+end
+
+func get/2 export locals 0 stack 3
+    slots binary index
+    LOAD_LOCAL binary
+    IS_BINARY @bad
+    LOAD_LOCAL index
+    IS_INT @bad
+    LOAD_LOCAL index
+    INT 0
+    LT
+    JUMP_IF_TRUE @none
+    LOAD_LOCAL index
+    LOAD_LOCAL binary
+    SIZE
+    GE
+    JUMP_IF_TRUE @none
+    ATOM some
+    LOAD_LOCAL binary
+    LOAD_LOCAL index
+    BINARY_AT
+    MAKE_TUPLE 2
+    RETURN
+none:
+    ATOM none
+    RETURN
+bad:
+    ATOM badarg
+    RAISE error
+end
+
+func concat/1 export locals 0 stack 2
+    slots binaries
+    LOAD_LOCAL binaries
+    NIL
+    BINARY_FROM_LIST
+    TAIL_CALL concat_onto/2
+end
+
+; Acc and the binaries of Binaries behind it.
+func concat_onto/2 locals 0 stack 3
+    slots binaries acc
+    LOAD_LOCAL binaries
+    IS_NIL @more
+    LOAD_LOCAL acc
+    RETURN
+more:
+    LOAD_LOCAL binaries
+    TAIL
+    LOAD_LOCAL acc
+    LOAD_LOCAL binaries
+    HEAD
+    BINARY_CONCAT
+    TAIL_CALL concat_onto/2
+end
+
+func join/2 export locals 0 stack 3
+    slots binaries between
+    LOAD_LOCAL between
+    IS_BINARY @bad
+    LOAD_LOCAL binaries
+    IS_NIL @some
+    NIL
+    BINARY_FROM_LIST
+    RETURN
+some:
+    LOAD_LOCAL binaries
+    HEAD
+    IS_BINARY @bad
+    LOAD_LOCAL binaries
+    TAIL
+    LOAD_LOCAL between
+    LOAD_LOCAL binaries
+    HEAD
+    TAIL_CALL join_onto/3
+bad:
+    ATOM badarg
+    RAISE error
+end
+
+; Acc and, behind it, Between and a binary for each of Binaries.
+func join_onto/3 locals 0 stack 4
+    slots binaries between acc
+    LOAD_LOCAL binaries
+    IS_NIL @more
+    LOAD_LOCAL acc
+    RETURN
+more:
+    LOAD_LOCAL binaries
+    TAIL
+    LOAD_LOCAL between
+    LOAD_LOCAL acc
+    LOAD_LOCAL between
+    BINARY_CONCAT
+    LOAD_LOCAL binaries
+    HEAD
+    BINARY_CONCAT
+    TAIL_CALL join_onto/3
+end
+
+func starts_with/2 export locals 0 stack 3
+    slots binary prefix
+    LOAD_LOCAL binary
+    IS_BINARY @bad
+    LOAD_LOCAL prefix
+    IS_BINARY @bad
+    LOAD_LOCAL prefix
+    SIZE
+    LOAD_LOCAL binary
+    SIZE
+    GT
+    JUMP_IF_TRUE @no
+    LOAD_LOCAL binary
+    INT 0
+    LOAD_LOCAL prefix
+    SIZE
+    BINARY_SLICE
+    LOAD_LOCAL prefix
+    EQ
+    RETURN
+no:
+    ATOM false
+    RETURN
+bad:
+    ATOM badarg
+    RAISE error
+end
+
+func ends_with/2 export locals 0 stack 3
+    slots binary suffix
+    LOAD_LOCAL binary
+    IS_BINARY @bad
+    LOAD_LOCAL suffix
+    IS_BINARY @bad
+    LOAD_LOCAL suffix
+    SIZE
+    LOAD_LOCAL binary
+    SIZE
+    GT
+    JUMP_IF_TRUE @no
+    LOAD_LOCAL binary
+    LOAD_LOCAL binary
+    SIZE
+    LOAD_LOCAL suffix
+    SIZE
+    SUB
+    LOAD_LOCAL suffix
+    SIZE
+    BINARY_SLICE
+    LOAD_LOCAL suffix
+    EQ
+    RETURN
+no:
+    ATOM false
+    RETURN
+bad:
+    ATOM badarg
+    RAISE error
+end
+
+func find/2 export locals 1 stack 3
+    slots binary pattern at
+    LOAD_LOCAL binary
+    IS_BINARY @bad
+    LOAD_LOCAL pattern
+    IS_BINARY @bad
+    LOAD_LOCAL binary
+    LOAD_LOCAL pattern
+    INT 0
+    CALL place/3
+    STORE_LOCAL at
+    LOAD_LOCAL at
+    INT 0
+    LT
+    JUMP_IF_TRUE @none
+    ATOM some
+    LOAD_LOCAL at
+    MAKE_TUPLE 2
+    RETURN
+none:
+    ATOM none
+    RETURN
+bad:
+    ATOM badarg
+    RAISE error
+end
+
+; Where Pattern first begins in Binary at From or behind it, or -1. Both
+; are binaries, and From is from 0 to the size of Binary.
+func place/3 locals 0 stack 4
+    slots binary pattern from
+    LOAD_LOCAL from
+    LOAD_LOCAL pattern
+    SIZE
+    ADD
+    LOAD_LOCAL binary
+    SIZE
+    GT
+    JUMP_IF_FALSE @look
+    INT -1
+    RETURN
+look:
+    LOAD_LOCAL binary
+    LOAD_LOCAL from
+    LOAD_LOCAL pattern
+    SIZE
+    BINARY_SLICE
+    LOAD_LOCAL pattern
+    EQ
+    JUMP_IF_FALSE @on
+    LOAD_LOCAL from
+    RETURN
+on:
+    LOAD_LOCAL binary
+    LOAD_LOCAL pattern
+    LOAD_LOCAL from
+    INT 1
+    ADD
+    TAIL_CALL place/3
+end
+
+func split/2 export locals 0 stack 4
+    slots binary pattern
+    LOAD_LOCAL binary
+    IS_BINARY @bad
+    LOAD_LOCAL pattern
+    IS_BINARY @bad
+    LOAD_LOCAL pattern
+    SIZE
+    INT 0
+    EQ
+    JUMP_IF_TRUE @bad
+    LOAD_LOCAL binary
+    LOAD_LOCAL pattern
+    INT 0
+    NIL
+    TAIL_CALL split_onto/4
+bad:
+    ATOM badarg
+    RAISE error
+end
+
+; The parts of Binary from From on, in front of Acc, which is last first.
+func split_onto/4 locals 1 stack 7
+    slots binary pattern from acc at
+    LOAD_LOCAL binary
+    LOAD_LOCAL pattern
+    LOAD_LOCAL from
+    CALL place/3
+    STORE_LOCAL at
+    LOAD_LOCAL at
+    INT 0
+    LT
+    JUMP_IF_TRUE @last
+    LOAD_LOCAL binary
+    LOAD_LOCAL pattern
+    LOAD_LOCAL at
+    LOAD_LOCAL pattern
+    SIZE
+    ADD
+    LOAD_LOCAL binary
+    LOAD_LOCAL from
+    LOAD_LOCAL at
+    LOAD_LOCAL from
+    SUB
+    BINARY_SLICE
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL split_onto/4
+last:
+    LOAD_LOCAL binary
+    LOAD_LOCAL from
+    LOAD_LOCAL binary
+    SIZE
+    LOAD_LOCAL from
+    SUB
+    BINARY_SLICE
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL_EXT lists:reverse/1
+end

@@ -1,0 +1,164 @@
+; Cases for the module binary. See README.md.
+module t_binary abi 1
+const <<104,105,33>>
+const [<<1>>, <<>>, <<2,3>>]
+const <<97,44,98,44,44,99>>
+const <<44>>
+const <<104,105>>
+const <<105,33>>
+const <<1,1,2,1,1,2>>
+const <<1,2>>
+const <<44,44>>
+const [<<1>>, a]
+
+func to_list/0 export locals 0 stack 3              ; = {[104, 105, 33], []}
+    CONST 0
+    CALL_EXT binary:to_list/1
+    NIL
+    BINARY_FROM_LIST
+    CALL_EXT binary:to_list/1
+    MAKE_TUPLE 2
+    RETURN
+end
+func to_list_of_a_tuple/0 export locals 0 stack 1   ; ! error badarg
+    MAKE_TUPLE 0
+    CALL_EXT binary:to_list/1
+    RETURN
+end
+func get/0 export locals 0 stack 6      ; = {{some, 104}, {some, 33}, none, none}
+    CONST 0
+    INT 0
+    CALL_EXT binary:get/2
+    CONST 0
+    INT 2
+    CALL_EXT binary:get/2
+    CONST 0
+    INT 3
+    CALL_EXT binary:get/2
+    CONST 0
+    INT -1
+    CALL_EXT binary:get/2
+    MAKE_TUPLE 4
+    RETURN
+end
+func get_from_no_binary/0 export locals 0 stack 2   ; ! error badarg
+    NIL
+    INT 0
+    CALL_EXT binary:get/2
+    RETURN
+end
+func concat/0 export locals 0 stack 3               ; = {<<1,2,3>>, <<>>}
+    CONST 1
+    CALL_EXT binary:concat/1
+    NIL
+    CALL_EXT binary:concat/1
+    MAKE_TUPLE 2
+    RETURN
+end
+func concat_of_no_binaries/0 export locals 0 stack 1            ; ! error badarg
+    CONST 9
+    CALL_EXT binary:concat/1
+    RETURN
+end
+func join/0 export locals 0 stack 4                 ; = {<<1,44,44,2,3>>, <<>>}
+    CONST 1
+    CONST 3
+    CALL_EXT binary:join/2
+    NIL
+    CONST 3
+    CALL_EXT binary:join/2
+    MAKE_TUPLE 2
+    RETURN
+end
+func join_of_no_binaries/0 export locals 0 stack 2  ; ! error badarg
+    CONST 9
+    CONST 3
+    CALL_EXT binary:join/2
+    RETURN
+end
+func starts_with/0 export locals 0 stack 6          ; = {true, false, true, false}
+    CONST 0
+    CONST 4
+    CALL_EXT binary:starts_with/2
+    CONST 0
+    CONST 5
+    CALL_EXT binary:starts_with/2
+    CONST 0
+    NIL
+    BINARY_FROM_LIST
+    CALL_EXT binary:starts_with/2
+    CONST 4
+    CONST 0
+    CALL_EXT binary:starts_with/2
+    MAKE_TUPLE 4
+    RETURN
+end
+func ends_with/0 export locals 0 stack 6            ; = {true, false, true, false}
+    CONST 0
+    CONST 5
+    CALL_EXT binary:ends_with/2
+    CONST 0
+    CONST 4
+    CALL_EXT binary:ends_with/2
+    CONST 0
+    NIL
+    BINARY_FROM_LIST
+    CALL_EXT binary:ends_with/2
+    CONST 5
+    CONST 0
+    CALL_EXT binary:ends_with/2
+    MAKE_TUPLE 4
+    RETURN
+end
+func starts_with_no_binary/0 export locals 0 stack 2            ; ! error badarg
+    CONST 0
+    ATOM h
+    CALL_EXT binary:starts_with/2
+    RETURN
+end
+func find/0 export locals 0 stack 6     ; = {{some, 1}, none, {some, 0}, none}
+    CONST 6
+    CONST 7
+    CALL_EXT binary:find/2
+    CONST 6
+    CONST 3
+    CALL_EXT binary:find/2
+    CONST 6
+    NIL
+    BINARY_FROM_LIST
+    CALL_EXT binary:find/2
+    CONST 7
+    CONST 6
+    CALL_EXT binary:find/2
+    MAKE_TUPLE 4
+    RETURN
+end
+func find_in_no_binary/0 export locals 0 stack 2    ; ! error badarg
+    NIL
+    CONST 3
+    CALL_EXT binary:find/2
+    RETURN
+end
+func split/0 export locals 0 stack 6    ; = {[<<97>>, <<98>>, <<>>, <<99>>], [<<97,44,98>>, <<99>>], [<<104,105,33>>], [<<>>, <<>>]}
+    CONST 2
+    CONST 3
+    CALL_EXT binary:split/2
+    CONST 2
+    CONST 8
+    CALL_EXT binary:split/2
+    CONST 0
+    CONST 3
+    CALL_EXT binary:split/2
+    CONST 3
+    CONST 3
+    CALL_EXT binary:split/2
+    MAKE_TUPLE 4
+    RETURN
+end
+func split_at_nothing/0 export locals 0 stack 2     ; ! error badarg
+    CONST 0
+    NIL
+    BINARY_FROM_LIST
+    CALL_EXT binary:split/2
+    RETURN
+end
