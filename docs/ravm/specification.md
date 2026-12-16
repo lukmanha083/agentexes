@@ -740,7 +740,7 @@ Written in RAVM bytecode, shipped as modules: in RASM at first, and in the sourc
 |---|---|---|
 | `server` | `gen_server`: a state loop over one message type, started with a link and, if wanted, under a name (`library-conventions.md` §4–5); `code_change` with releases in M8 | M4 |
 | `call` | `gen_server:call` and `reply`: a request with a typed reply to any actor, with a monitor and a timeout (`library-conventions.md` §4.2) | M4 |
-| `supervisor` | `supervisor`: three strategies, restart intensity | M4 |
+| `supervisor` | `supervisor`: three strategies, three restart types, restart intensity over a period, ordered start and shutdown; a `server` that traps exits (`library-conventions.md` §5.3) | M4 |
 | `lists`, `maps`, `binary` | Basic collection functions, listed with their types at the head of each source in `crates/ravm-std/rasm/` | M4 |
 | `timer` | Send-after, intervals | M4 |
 | `task` | Spawn, await by reference | M4 |

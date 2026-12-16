@@ -20,8 +20,8 @@
 ;
 ; start_link spawns the actor, links with it, and waits until its Init has
 ; returned: two turns of the caller, and a third after an Init that gave
-; an error, to take away the 'DOWN' of the actor that ended behind it. The actor is ended if Init does not
-; return in time. With a name, the actor holds it from before its Init
+; an error, to take away the 'DOWN' of the actor that ended behind it.
+; The actor is ended if Init does not return in time. With a name, the actor holds it from before its Init
 ; runs; if somebody holds the name already, nothing is started and the
 ; answer is {error, {already_started, Pid}}.
 ;

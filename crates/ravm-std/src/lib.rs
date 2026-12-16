@@ -14,6 +14,7 @@
 //! | `binary` | Functions over binaries |
 //! | `call` | A request to an actor that is answered, and the answer |
 //! | `server` | An actor that keeps a state and handles its messages |
+//! | `supervisor` | An actor that starts others, and starts them again when they end |
 //! | `task` | Work done by an actor of its own, and its result |
 //! | `timer` | A message sent after a time, or again and again |
 //!

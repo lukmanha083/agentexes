@@ -1,0 +1,995 @@
+; supervisor: an actor that starts others, and starts them again when
+; they end.
+;
+; Shapes and rules are those of docs/ravm/library-conventions.md §5.3.
+;
+;   start_link(Supervisor, Timeout) -> Result<Pid<Term>, StartError>
+;   start_link(Atom, Supervisor, Timeout) -> Result<Pid<Term>, StartError>
+;   children(Pid<Term> | Atom, Timeout) -> Result<List<(Atom, Option<Pid<Term>>)>, CallError>
+;
+; Supervisor is {supervisor, Strategy, Intensity, Period, Children}:
+;
+;   Strategy:  one_for_one | one_for_all | rest_for_one
+;   Intensity: restarts allowed ...                       from 0
+;   Period:    ... within this many milliseconds          from 1 to 2^32 - 1
+;   Children:  a list of Child, in the order they are started
+;
+; Child is {child, Id, Start, Restart, Shutdown}:
+;
+;   Id:        an Atom, different for each child of one supervisor
+;   Start:     fn() -> Result<Pid<Term>, Term>, which calls a start_link
+;   Restart:   permanent | transient | temporary
+;   Shutdown:  kill | {wait, Milliseconds}
+;
+; What is none of this raises `badarg` in who calls start_link.
+;
+; A supervisor is a server (server.rasm) that traps exits. It starts its
+; children in their order, each when the one before has started. If one
+; does not start, those before it are stopped and start_link gives
+; {error, {init, {start, Id, Reason}}}.
+;
+; When a child ends, it is started again or not:
+;
+;   permanent   always
+;   transient   unless it ended with `normal` or `shutdown`; it then stays
+;               in the list without an actor
+;   temporary   never; it leaves the list
+;
+; and with it, by the strategy:
+;
+;   one_for_one   no other
+;   one_for_all   all the others: they are stopped, last first, and then
+;                 all are started in their order
+;   rest_for_one  those behind it in the list, in the same way
+;
+; A child that is stopped so is started again whatever its Restart says,
+; unless it is temporary: that one leaves the list. One that has no actor
+; (a transient one that ended normally) is started then too.
+;
+; Every time a child is to be started again counts as a restart, also
+; when the start fails and is tried once more, which is at once and in a
+; turn of its own. A restart ends the supervisor's turn before it starts
+; anything. More than Intensity
+; restarts within Period milliseconds end the supervisor: it stops its
+; children and ends with the reason `too_many_restarts`. The shard's time
+; cannot be read, so each restart is forgotten by a timer of its own
+; (timer.rasm) after Period.
+;
+; A child is stopped with the exit signal `shutdown`, and killed if it
+; has not ended after its {wait, Milliseconds}; with `kill` it is killed
+; at once. The supervisor waits until it has ended. So a child that traps
+; exits and stops on an 'EXIT' has that long for its Terminate.
+;
+; The supervisor stops when the actor that started it ends or sends it an
+; exit signal: it stops its children, last first, and ends with that
+; reason. An 'EXIT' of anybody else it does not know is dropped, and so
+; is every message it does not know.
+;
+; The library has no handlers: a Start that raises ends the supervisor
+; with that error, and its children with it over their links, without
+; the order and the waits of a stop. A Start gives its error.
+;
+; children gives each child's Id and its actor, in the list's order.
+
+module supervisor abi 1
+
+func start_link/2 export locals 0 stack 3
+    slots spec timeout
+    LOAD_LOCAL spec
+    CALL check/1
+    POP
+    CALL record/0
+    SELF
+    LOAD_LOCAL spec
+    MAKE_TUPLE 2
+    LOAD_LOCAL timeout
+    TAIL_CALL_EXT server:start_link/3
+end
+
+func start_link/3 export locals 0 stack 4
+    slots name spec timeout
+    LOAD_LOCAL spec
+    CALL check/1
+    POP
+    LOAD_LOCAL name
+    CALL record/0
+    SELF
+    LOAD_LOCAL spec
+    MAKE_TUPLE 2
+    LOAD_LOCAL timeout
+    TAIL_CALL_EXT server:start_link/4
+end
+
+func children/2 export locals 0 stack 3
+    slots supervisor timeout
+    LOAD_LOCAL supervisor
+    MAKE_CLOSURE children_request/1 0
+    LOAD_LOCAL timeout
+    TAIL_CALL_EXT call:call/3
+end
+
+func children_request/1 locals 0 stack 2
+    slots reply_to
+    ATOM children
+    LOAD_LOCAL reply_to
+    MAKE_TUPLE 2
+    RETURN
+end
+
+; The server a supervisor is.
+func record/0 locals 0 stack 5
+    ATOM server
+    MAKE_CLOSURE init/1 0
+    MAKE_CLOSURE handle/2 0
+    MAKE_CLOSURE other/2 0
+    MAKE_CLOSURE terminate/2 0
+    MAKE_TUPLE 5
+    RETURN
+end
+
+; `ok` for a Supervisor; `badarg` for anything else.
+func check/1 locals 0 stack 2
+    slots spec
+    LOAD_LOCAL spec
+    TEST_ARITY 5 @bad
+    LOAD_LOCAL spec
+    GET_ELEMENT 0
+    ATOM supervisor
+    EQ
+    JUMP_IF_FALSE @bad
+    LOAD_LOCAL spec
+    GET_ELEMENT 1
+    SWITCH_ATOM one_for_one @strategy, one_for_all @strategy, rest_for_one @strategy, _ @bad
+strategy:
+    LOAD_LOCAL spec
+    GET_ELEMENT 2
+    IS_INT @bad
+    LOAD_LOCAL spec
+    GET_ELEMENT 2
+    INT 0
+    LT
+    JUMP_IF_TRUE @bad
+    LOAD_LOCAL spec
+    GET_ELEMENT 3
+    IS_INT @bad
+    LOAD_LOCAL spec
+    GET_ELEMENT 3
+    INT 1
+    LT
+    JUMP_IF_TRUE @bad
+    LOAD_LOCAL spec
+    GET_ELEMENT 3
+    INT 4294967295
+    GT
+    JUMP_IF_TRUE @bad
+    LOAD_LOCAL spec
+    GET_ELEMENT 4
+    TAIL_CALL check_children/1
+bad:
+    ATOM badarg
+    RAISE error
+end
+
+func check_children/1 locals 0 stack 2
+    slots children
+    LOAD_LOCAL children
+    IS_NIL @more
+    ATOM ok
+    RETURN
+more:
+    LOAD_LOCAL children
+    HEAD
+    CALL check_child/1
+    POP
+    LOAD_LOCAL children
+    TAIL
+    LOAD_LOCAL children
+    HEAD
+    GET_ELEMENT 1
+    CALL unlike/2
+    POP
+    LOAD_LOCAL children
+    TAIL
+    TAIL_CALL check_children/1
+end
+
+; `ok` if none of Children has the Id; `badarg` otherwise.
+func unlike/2 locals 0 stack 2
+    slots children id
+    LOAD_LOCAL children
+    IS_NIL @more
+    ATOM ok
+    RETURN
+more:
+    LOAD_LOCAL children
+    HEAD
+    GET_ELEMENT 1
+    LOAD_LOCAL id
+    EQ
+    JUMP_IF_TRUE @bad
+    LOAD_LOCAL children
+    TAIL
+    LOAD_LOCAL id
+    TAIL_CALL unlike/2
+bad:
+    ATOM badarg
+    RAISE error
+end
+
+func check_child/1 locals 0 stack 2
+    slots child
+    LOAD_LOCAL child
+    TEST_ARITY 5 @bad
+    LOAD_LOCAL child
+    GET_ELEMENT 0
+    ATOM child
+    EQ
+    JUMP_IF_FALSE @bad
+    LOAD_LOCAL child
+    GET_ELEMENT 1
+    IS_ATOM @bad
+    LOAD_LOCAL child
+    GET_ELEMENT 2
+    IS_CLOSURE @bad
+    LOAD_LOCAL child
+    GET_ELEMENT 3
+    SWITCH_ATOM permanent @restart, transient @restart, temporary @restart, _ @bad
+restart:
+    LOAD_LOCAL child
+    GET_ELEMENT 4
+    ATOM kill
+    EQ
+    JUMP_IF_TRUE @good
+    LOAD_LOCAL child
+    GET_ELEMENT 4
+    TEST_ARITY 2 @bad
+    LOAD_LOCAL child
+    GET_ELEMENT 4
+    GET_ELEMENT 0
+    ATOM wait
+    EQ
+    JUMP_IF_FALSE @bad
+    LOAD_LOCAL child
+    GET_ELEMENT 4
+    GET_ELEMENT 1
+    IS_INT @bad
+    LOAD_LOCAL child
+    GET_ELEMENT 4
+    GET_ELEMENT 1
+    INT 0
+    LT
+    JUMP_IF_TRUE @bad
+    LOAD_LOCAL child
+    GET_ELEMENT 4
+    GET_ELEMENT 1
+    INT 4294967295
+    GT
+    JUMP_IF_TRUE @bad
+good:
+    ATOM ok
+    RETURN
+bad:
+    ATOM badarg
+    RAISE error
+end
+
+; The state is {sup, Parent, Strategy, Intensity, Period, Entries,
+; Count, Ref}. An entry is {Child, Pid}, with `undefined` for a child that
+; has no actor; Entries are in the order of the children. Count is the
+; restarts that are not yet forgotten, and Ref is what the timers that
+; forget them send: {forget, Ref}.
+
+; Arg is {Parent, Supervisor}.
+func init/1 locals 1 stack 9
+    slots arg result
+    ATOM true
+    SET_TRAP_EXIT
+    LOAD_LOCAL arg
+    GET_ELEMENT 1
+    GET_ELEMENT 4
+    NIL
+    CALL start_list/2
+    STORE_LOCAL result
+    LOAD_LOCAL result
+    GET_ELEMENT 0
+    ATOM ok
+    EQ
+    JUMP_IF_FALSE @failed
+    ATOM ok
+    ATOM sup
+    LOAD_LOCAL arg
+    GET_ELEMENT 0
+    LOAD_LOCAL arg
+    GET_ELEMENT 1
+    GET_ELEMENT 1
+    LOAD_LOCAL arg
+    GET_ELEMENT 1
+    GET_ELEMENT 2
+    LOAD_LOCAL arg
+    GET_ELEMENT 1
+    GET_ELEMENT 3
+    LOAD_LOCAL result
+    GET_ELEMENT 1
+    CALL_EXT lists:reverse/1
+    INT 0
+    MAKE_REF
+    MAKE_TUPLE 8
+    MAKE_TUPLE 2
+    RETURN
+failed:
+    ; Those that did start, last first.
+    LOAD_LOCAL result
+    GET_ELEMENT 2
+    CALL stop_list/1
+    POP
+    ATOM error
+    LOAD_LOCAL result
+    GET_ELEMENT 1
+    MAKE_TUPLE 2
+    RETURN
+end
+
+; Starts Children in their order. {ok, Entries} with the entries last
+; first in front of Acc, or {error, {start, Id, Reason}, Entries, Rest}
+; with the entries of those that started and the children from the one
+; that did not.
+func start_list/2 locals 1 stack 4
+    slots children acc result
+    LOAD_LOCAL children
+    IS_NIL @more
+    ATOM ok
+    LOAD_LOCAL acc
+    MAKE_TUPLE 2
+    RETURN
+more:
+    LOAD_LOCAL children
+    HEAD
+    CALL start_one/1
+    STORE_LOCAL result
+    LOAD_LOCAL result
+    GET_ELEMENT 0
+    ATOM ok
+    EQ
+    JUMP_IF_FALSE @failed
+    LOAD_LOCAL children
+    TAIL
+    LOAD_LOCAL children
+    HEAD
+    LOAD_LOCAL result
+    GET_ELEMENT 1
+    MAKE_TUPLE 2
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL start_list/2
+failed:
+    ATOM error
+    ATOM start
+    LOAD_LOCAL children
+    HEAD
+    GET_ELEMENT 1
+    LOAD_LOCAL result
+    GET_ELEMENT 1
+    MAKE_TUPLE 3
+    LOAD_LOCAL acc
+    LOAD_LOCAL children
+    MAKE_TUPLE 4
+    RETURN
+end
+
+; {ok, Pid} or {error, Reason}, whatever the child's Start gives.
+func start_one/1 locals 1 stack 3
+    slots child result
+    LOAD_LOCAL child
+    GET_ELEMENT 2
+    CALL_CLOSURE 0
+    STORE_LOCAL result
+    LOAD_LOCAL result
+    TEST_ARITY 2 @odd
+    LOAD_LOCAL result
+    GET_ELEMENT 0
+    SWITCH_ATOM ok @started, error @given, _ @odd
+started:
+    LOAD_LOCAL result
+    GET_ELEMENT 1
+    IS_PID @odd
+given:
+    LOAD_LOCAL result
+    RETURN
+odd:
+    ATOM error
+    ATOM bad_return
+    LOAD_LOCAL result
+    MAKE_TUPLE 2
+    MAKE_TUPLE 2
+    RETURN
+end
+
+; Stops the actors of Entries in the order given.
+func stop_list/1 locals 0 stack 1
+    slots entries
+    LOAD_LOCAL entries
+    IS_NIL @more
+    ATOM ok
+    RETURN
+more:
+    LOAD_LOCAL entries
+    HEAD
+    CALL stop_one/1
+    POP
+    LOAD_LOCAL entries
+    TAIL
+    TAIL_CALL stop_list/1
+end
+
+; Stops the actor of an entry and waits until it has ended. The link is
+; given up first, so that no 'EXIT' comes for it.
+func stop_one/1 locals 1 stack 2
+    slots entry ref
+    LOAD_LOCAL entry
+    GET_ELEMENT 1
+    ATOM undefined
+    EQ
+    JUMP_IF_TRUE @done
+    LOAD_LOCAL entry
+    GET_ELEMENT 1
+    MONITOR
+    STORE_LOCAL ref
+    LOAD_LOCAL entry
+    GET_ELEMENT 1
+    UNLINK
+    LOAD_LOCAL entry
+    GET_ELEMENT 0
+    GET_ELEMENT 4
+    ATOM kill
+    EQ
+    JUMP_IF_TRUE @kill
+    LOAD_LOCAL entry
+    GET_ELEMENT 1
+    ATOM shutdown
+    EXIT_SIGNAL
+    LOAD_LOCAL ref
+    LOAD_LOCAL entry
+    GET_ELEMENT 0
+    GET_ELEMENT 4
+    GET_ELEMENT 1
+    RECEIVE_REF @kill
+    POP
+done:
+    ATOM ok
+    RETURN
+kill:
+    LOAD_LOCAL entry
+    GET_ELEMENT 1
+    ATOM kill
+    EXIT_SIGNAL
+    LOAD_LOCAL ref
+    ATOM infinity
+    RECEIVE_REF @done
+    POP
+    JUMP @done
+end
+
+func handle/2 locals 0 stack 4
+    slots message state
+    LOAD_LOCAL message
+    TEST_ARITY 2 @go
+    LOAD_LOCAL message
+    GET_ELEMENT 0
+    SWITCH_ATOM children @ask, forget @forget, _ @go
+forget:
+    ; Only what a timer of this supervisor sends: it has the reference.
+    LOAD_LOCAL message
+    GET_ELEMENT 1
+    LOAD_LOCAL state
+    GET_ELEMENT 7
+    EQ
+    JUMP_IF_FALSE @go
+    ATOM continue
+    LOAD_LOCAL state
+    LOAD_LOCAL state
+    GET_ELEMENT 6
+    INT 1
+    SUB
+    SET_ELEMENT 6
+    MAKE_TUPLE 2
+    RETURN
+ask:
+    ; Only a ReplyTo is answered: anything else would raise here.
+    LOAD_LOCAL message
+    GET_ELEMENT 1
+    TEST_ARITY 3 @go
+    LOAD_LOCAL message
+    GET_ELEMENT 1
+    GET_ELEMENT 0
+    ATOM reply_to
+    EQ
+    JUMP_IF_FALSE @go
+    LOAD_LOCAL message
+    GET_ELEMENT 1
+    GET_ELEMENT 1
+    IS_PID @go
+    LOAD_LOCAL message
+    GET_ELEMENT 1
+    GET_ELEMENT 2
+    IS_REF @go
+    LOAD_LOCAL message
+    GET_ELEMENT 1
+    LOAD_LOCAL state
+    GET_ELEMENT 5
+    NIL
+    CALL listed/2
+    CALL_EXT call:reply/2
+    POP
+go:
+    ATOM continue
+    LOAD_LOCAL state
+    MAKE_TUPLE 2
+    RETURN
+end
+
+; {Id, Option<Pid>} of every entry, in their order, behind Acc reversed.
+func listed/2 locals 0 stack 3
+    slots entries acc
+    LOAD_LOCAL entries
+    IS_NIL @more
+    LOAD_LOCAL acc
+    TAIL_CALL_EXT lists:reverse/1
+more:
+    LOAD_LOCAL entries
+    TAIL
+    LOAD_LOCAL entries
+    HEAD
+    GET_ELEMENT 0
+    GET_ELEMENT 1
+    LOAD_LOCAL entries
+    HEAD
+    GET_ELEMENT 1
+    CALL option/1
+    MAKE_TUPLE 2
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL listed/2
+end
+
+func option/1 locals 0 stack 2
+    slots pid
+    LOAD_LOCAL pid
+    ATOM undefined
+    EQ
+    JUMP_IF_TRUE @none
+    ATOM some
+    LOAD_LOCAL pid
+    MAKE_TUPLE 2
+    RETURN
+none:
+    ATOM none
+    RETURN
+end
+
+func other/2 locals 0 stack 3
+    slots received state
+    LOAD_LOCAL received
+    TEST_ARITY 3 @go
+    LOAD_LOCAL received
+    GET_ELEMENT 0
+    ATOM 'EXIT'
+    EQ
+    JUMP_IF_FALSE @go
+    LOAD_LOCAL received
+    GET_ELEMENT 1
+    LOAD_LOCAL state
+    GET_ELEMENT 1
+    EQ
+    JUMP_IF_FALSE @child
+    ; Who started the supervisor has ended, or tells it to.
+    ATOM stop
+    LOAD_LOCAL received
+    GET_ELEMENT 2
+    LOAD_LOCAL state
+    MAKE_TUPLE 3
+    RETURN
+child:
+    LOAD_LOCAL state
+    LOAD_LOCAL received
+    GET_ELEMENT 1
+    LOAD_LOCAL received
+    GET_ELEMENT 2
+    TAIL_CALL exited/3
+go:
+    ATOM continue
+    LOAD_LOCAL state
+    MAKE_TUPLE 2
+    RETURN
+end
+
+; The actor Pid has ended with Reason.
+func exited/3 locals 1 stack 6
+    slots state pid reason child
+    LOAD_LOCAL state
+    GET_ELEMENT 5
+    LOAD_LOCAL pid
+    CALL find/2
+    STORE_LOCAL child
+    LOAD_LOCAL child
+    ATOM none
+    EQ
+    JUMP_IF_TRUE @go
+    LOAD_LOCAL child
+    GET_ELEMENT 3
+    SWITCH_ATOM permanent @again, transient @transient, _ @temporary
+transient:
+    LOAD_LOCAL reason
+    SWITCH_ATOM normal @rest, shutdown @rest, _ @again
+rest:
+    ATOM continue
+    LOAD_LOCAL state
+    LOAD_LOCAL state
+    GET_ELEMENT 5
+    LOAD_LOCAL pid
+    ATOM clear
+    NIL
+    CALL edit/4
+    SET_ELEMENT 5
+    MAKE_TUPLE 2
+    RETURN
+temporary:
+    ATOM continue
+    LOAD_LOCAL state
+    LOAD_LOCAL state
+    GET_ELEMENT 5
+    LOAD_LOCAL pid
+    ATOM drop
+    NIL
+    CALL edit/4
+    SET_ELEMENT 5
+    MAKE_TUPLE 2
+    RETURN
+again:
+    LOAD_LOCAL state
+    LOAD_LOCAL state
+    GET_ELEMENT 5
+    LOAD_LOCAL pid
+    ATOM clear
+    NIL
+    CALL edit/4
+    SET_ELEMENT 5
+    LOAD_LOCAL child
+    GET_ELEMENT 1
+    TAIL_CALL restart/2
+go:
+    ATOM continue
+    LOAD_LOCAL state
+    MAKE_TUPLE 2
+    RETURN
+end
+
+; The child whose actor is Pid, or `none`.
+func find/2 locals 0 stack 2
+    slots entries pid
+    LOAD_LOCAL entries
+    IS_NIL @more
+    ATOM none
+    RETURN
+more:
+    LOAD_LOCAL entries
+    HEAD
+    GET_ELEMENT 1
+    LOAD_LOCAL pid
+    EQ
+    JUMP_IF_TRUE @found
+    LOAD_LOCAL entries
+    TAIL
+    LOAD_LOCAL pid
+    TAIL_CALL find/2
+found:
+    LOAD_LOCAL entries
+    HEAD
+    GET_ELEMENT 0
+    RETURN
+end
+
+; Entries with the entry of Pid without its actor (`clear`) or left out
+; (`drop`), behind Acc reversed.
+func edit/4 locals 0 stack 5
+    slots entries pid how acc
+    LOAD_LOCAL entries
+    IS_NIL @more
+    LOAD_LOCAL acc
+    TAIL_CALL_EXT lists:reverse/1
+more:
+    LOAD_LOCAL entries
+    HEAD
+    GET_ELEMENT 1
+    LOAD_LOCAL pid
+    EQ
+    JUMP_IF_TRUE @this
+    LOAD_LOCAL entries
+    TAIL
+    LOAD_LOCAL pid
+    LOAD_LOCAL how
+    LOAD_LOCAL entries
+    HEAD
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL edit/4
+this:
+    LOAD_LOCAL how
+    ATOM drop
+    EQ
+    JUMP_IF_TRUE @drop
+    LOAD_LOCAL entries
+    TAIL
+    LOAD_LOCAL pid
+    LOAD_LOCAL how
+    LOAD_LOCAL entries
+    HEAD
+    GET_ELEMENT 0
+    ATOM undefined
+    MAKE_TUPLE 2
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL edit/4
+drop:
+    LOAD_LOCAL entries
+    TAIL
+    LOAD_LOCAL pid
+    LOAD_LOCAL how
+    LOAD_LOCAL acc
+    TAIL_CALL edit/4
+end
+
+; State without the restarts whose timers have sent already: a start
+; that failed may have taken longer than the period. It ends the turn,
+; without a wait, so what a start that failed has done is committed
+; before the next one: an actor it gave up is ended and holds its name
+; no more.
+func forgotten/1 locals 0 stack 4
+    slots state
+    LOAD_LOCAL state
+    GET_ELEMENT 7
+    INT 0
+    RECEIVE_REF @done
+    POP
+    LOAD_LOCAL state
+    LOAD_LOCAL state
+    GET_ELEMENT 6
+    INT 1
+    SUB
+    SET_ELEMENT 6
+    TAIL_CALL forgotten/1
+done:
+    LOAD_LOCAL state
+    RETURN
+end
+
+; The child Id has no actor and is to have one again: with it, those the
+; strategy names. Gives a Next.
+func restart/2 locals 2 stack 5
+    slots state id parts result
+    LOAD_LOCAL state
+    CALL forgotten/1
+    STORE_LOCAL state
+    LOAD_LOCAL state
+    GET_ELEMENT 6
+    LOAD_LOCAL state
+    GET_ELEMENT 3
+    GE
+    JUMP_IF_FALSE @allowed
+    ATOM stop
+    ATOM too_many_restarts
+    LOAD_LOCAL state
+    MAKE_TUPLE 3
+    RETURN
+allowed:
+    ; This restart is forgotten after the period.
+    SELF
+    ATOM forget
+    LOAD_LOCAL state
+    GET_ELEMENT 7
+    MAKE_TUPLE 2
+    LOAD_LOCAL state
+    GET_ELEMENT 4
+    CALL_EXT timer:send_after/3
+    POP
+    LOAD_LOCAL state
+    LOAD_LOCAL state
+    GET_ELEMENT 6
+    INT 1
+    ADD
+    SET_ELEMENT 6
+    STORE_LOCAL state
+    ; {Before, Group, After}: Before last first.
+    LOAD_LOCAL state
+    GET_ELEMENT 5
+    LOAD_LOCAL id
+    LOAD_LOCAL state
+    GET_ELEMENT 2
+    CALL split/3
+    STORE_LOCAL parts
+    LOAD_LOCAL parts
+    GET_ELEMENT 1
+    CALL_EXT lists:reverse/1
+    CALL stop_list/1
+    POP
+    LOAD_LOCAL parts
+    GET_ELEMENT 1
+    NIL
+    CALL lasting/2
+    NIL
+    CALL start_list/2
+    STORE_LOCAL result
+    LOAD_LOCAL result
+    GET_ELEMENT 0
+    ATOM ok
+    EQ
+    JUMP_IF_FALSE @failed
+    ATOM continue
+    LOAD_LOCAL state
+    LOAD_LOCAL parts
+    GET_ELEMENT 0
+    CALL_EXT lists:reverse/1
+    LOAD_LOCAL result
+    GET_ELEMENT 1
+    CALL_EXT lists:reverse/1
+    LOAD_LOCAL parts
+    GET_ELEMENT 2
+    CALL_EXT lists:append/2
+    CALL_EXT lists:append/2
+    SET_ELEMENT 5
+    MAKE_TUPLE 2
+    RETURN
+failed:
+    ; Those that started have their actors, the one that did not and
+    ; those behind it have none: that one is to be started again.
+    LOAD_LOCAL state
+    LOAD_LOCAL parts
+    GET_ELEMENT 0
+    CALL_EXT lists:reverse/1
+    LOAD_LOCAL result
+    GET_ELEMENT 2
+    CALL_EXT lists:reverse/1
+    LOAD_LOCAL result
+    GET_ELEMENT 3
+    NIL
+    CALL without_actors/2
+    LOAD_LOCAL parts
+    GET_ELEMENT 2
+    CALL_EXT lists:append/2
+    CALL_EXT lists:append/2
+    CALL_EXT lists:append/2
+    SET_ELEMENT 5
+    LOAD_LOCAL result
+    GET_ELEMENT 1
+    GET_ELEMENT 1
+    TAIL_CALL restart/2
+end
+
+; Entries in three: {Before, Group, After}, where Group is what is
+; started again with the child Id, and Before is last first.
+func split/3 locals 1 stack 3
+    slots entries id strategy halves
+    LOAD_LOCAL strategy
+    ATOM one_for_all
+    EQ
+    JUMP_IF_FALSE @part
+    NIL
+    LOAD_LOCAL entries
+    NIL
+    MAKE_TUPLE 3
+    RETURN
+part:
+    LOAD_LOCAL entries
+    LOAD_LOCAL id
+    NIL
+    CALL upto/3
+    STORE_LOCAL halves
+    LOAD_LOCAL strategy
+    ATOM rest_for_one
+    EQ
+    JUMP_IF_FALSE @one
+    LOAD_LOCAL halves
+    GET_ELEMENT 0
+    LOAD_LOCAL halves
+    GET_ELEMENT 1
+    NIL
+    MAKE_TUPLE 3
+    RETURN
+one:
+    LOAD_LOCAL halves
+    GET_ELEMENT 0
+    LOAD_LOCAL halves
+    GET_ELEMENT 1
+    HEAD
+    NIL
+    CONS
+    LOAD_LOCAL halves
+    GET_ELEMENT 1
+    TAIL
+    MAKE_TUPLE 3
+    RETURN
+end
+
+; {Before, From}: the entries before the child Id, last first in front
+; of Acc, and those from it on.
+func upto/3 locals 0 stack 4
+    slots entries id acc
+    LOAD_LOCAL entries
+    HEAD
+    GET_ELEMENT 0
+    GET_ELEMENT 1
+    LOAD_LOCAL id
+    EQ
+    JUMP_IF_TRUE @here
+    LOAD_LOCAL entries
+    TAIL
+    LOAD_LOCAL id
+    LOAD_LOCAL entries
+    HEAD
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL upto/3
+here:
+    LOAD_LOCAL acc
+    LOAD_LOCAL entries
+    MAKE_TUPLE 2
+    RETURN
+end
+
+; The children of Entries that are not temporary, in their order, behind
+; Acc reversed.
+func lasting/2 locals 0 stack 3
+    slots entries acc
+    LOAD_LOCAL entries
+    IS_NIL @more
+    LOAD_LOCAL acc
+    TAIL_CALL_EXT lists:reverse/1
+more:
+    LOAD_LOCAL entries
+    HEAD
+    GET_ELEMENT 0
+    GET_ELEMENT 3
+    ATOM temporary
+    EQ
+    JUMP_IF_TRUE @skip
+    LOAD_LOCAL entries
+    TAIL
+    LOAD_LOCAL entries
+    HEAD
+    GET_ELEMENT 0
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL lasting/2
+skip:
+    LOAD_LOCAL entries
+    TAIL
+    LOAD_LOCAL acc
+    TAIL_CALL lasting/2
+end
+
+; An entry without an actor for each of Children, in their order, behind
+; Acc reversed.
+func without_actors/2 locals 0 stack 3
+    slots children acc
+    LOAD_LOCAL children
+    IS_NIL @more
+    LOAD_LOCAL acc
+    TAIL_CALL_EXT lists:reverse/1
+more:
+    LOAD_LOCAL children
+    TAIL
+    LOAD_LOCAL children
+    HEAD
+    ATOM undefined
+    MAKE_TUPLE 2
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL without_actors/2
+end
+
+func terminate/2 locals 0 stack 1
+    slots reason state
+    LOAD_LOCAL state
+    GET_ELEMENT 5
+    CALL_EXT lists:reverse/1
+    TAIL_CALL stop_list/1
+end
