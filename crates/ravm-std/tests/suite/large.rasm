@@ -54,10 +54,10 @@ func a_long_list_is_sorted/0 export locals 0 stack 3                ; = true
     RETURN
 end
 
-; A map of 1000 entries N => N, and its values added up.
-func a_large_map_is_built_and_folded/0 export locals 0 stack 3      ; = 499500
+; A map of 10000 entries N => N, and its values added up.
+func a_large_map_is_built_and_folded/0 export locals 0 stack 3      ; = 49995000
     INT 0
-    INT 1000
+    INT 10000
     CALL_EXT lists:range/2
     MAKE_CLOSURE pair/1 0
     CALL_EXT lists:map/2

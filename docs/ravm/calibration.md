@@ -212,3 +212,18 @@ What follows:
 ### 8.5 The turn ceiling
 
 Contract 05 §2.7 sets `max_turn_reductions` to 20,000,000. With every kind of work measured, a reduction costs 14.7 to 31.6 ns in Wasm, so a turn that reaches the ceiling has used **0.3 to 0.6 s** of CPU here (0.17 to 0.35 s natively). That is what the ceiling was meant to be: far above what any reasonable turn needs (the largest message, 1 MiB, costs about 35,000 reductions to decode, and a full collection of the largest actor about 100,000), and short enough that a loop without a receive is ended within a second. **It stays**, and like the shard slice it is measured again in a Durable Object in M6.
+
+## 9. A map from a list (M4)
+
+`MAP_FROM_LIST` was added in M4 (contract 04 §2.4, issue #74). It has no charge of its own: its pass over the list is charged as the walk of a list (1 per 16 cells), and the map is then made as `MAKE_MAP` makes it (1 per 256 pairs to number them, the comparisons of the sort, 1 per 4 words written). What was to be measured is whether a reduction of it stands for the same time as the others, since its pass also looks at each tuple and lays its key and value aside.
+
+`cargo run --release -p ravm-core --example calibrate -- from_list` makes a map of a list of 1,000 pairs, whose keys are small Integers in no order, 201 times (16 December 2026, the machine of §1):
+
+| | Reductions | Time | ns per reduction |
+|---|---:|---:|---:|
+| Native | 2,515,821 | 34.1 ms | 13.6 |
+| Wasm | 2,515,821 | 71.4 ms | 28.4 |
+
+Both are inside the range of §2 (8.6 to 16.2 ns natively, 15.6 to 32.7 ns in Wasm), so no charge was changed. One map of 1,000 entries is about 12,500 reductions: 63 for the pass, 4 to number the pairs, about 500 to write 2,001 words, and the rest comparisons, about 12 for each pair: those of the sort and those that look for equal keys.
+
+Before, the library made such a map with 1,000 `MAP_PUT`s, at about 650,000 reductions (specification §14).

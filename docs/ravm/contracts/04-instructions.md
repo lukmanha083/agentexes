@@ -129,6 +129,7 @@ Rules:
 | `0x37` | `BINARY_FROM_LIST` | | `list → binary` | `badarg`, `system_limit` | W |
 | `0x38` | `MAKE_CLOSURE` | `func` f, `count` c | `t₀ … t꜀₋₁ → closure` | — | A |
 | `0x39` | `ATOM_TO_BINARY` | | `atom → binary` | `badarg` | A |
+| `0x3A` | `MAP_FROM_LIST` | | `list → map` | `badarg`, `system_limit` | W |
 
 - `MAKE_TUPLE`: n is 0–65,535. Element 0 is the value pushed first.
 - `CONS` raises `badarg` unless `tail` is a List or Nil (contract 01 §1.5).
@@ -137,6 +138,7 @@ Rules:
 - `SET_ELEMENT` returns a tuple equal to the operand except at index `i`. Raises `badarg` if the operand is not a Tuple or `i` is not less than its size.
 - `BINARY_CONCAT` raises `badarg` unless both operands are Binaries.
 - `BINARY_FROM_LIST` takes a list of Integers 0–255 and gives the binary of those bytes, first element first. Any other element raises `badarg`. Nil gives the empty binary.
+- `MAP_FROM_LIST` takes a list of Tuples of two elements, each a key and its value, and gives the map of them. If two keys are equal, the pair later in the list wins. Nil gives the empty map. Anything else raises `badarg`: an operand that is not a list, a list that does not end in Nil, an element that is not a Tuple of two. The pairs may be in any order, and sorting them is charged as for `MAKE_MAP`; there is no limit of 32,767. While it runs it uses at most 40 bytes per pair outside the actor's memory: sixteen to lay the pairs side by side, as much again while that room grows, and the eight of the sort. It is the inverse of `MAP_TO_LIST` (§2.5), and the way to make a map of a size that is not known when the code is written: with `MAP_PUT` alone each entry costs a copy of the map (added in M4, issue #74).
 - `MAKE_CLOSURE` captures `c` terms, the first pushed being the first captured. The validator requires `c ≤ 255` and `c ≤` the arity of function `f` (§3).
 - `ATOM_TO_BINARY` gives the atom's name as UTF-8 bytes. There is no instruction in the other direction (contract 01 §1.2).
 - `system_limit` is raised when the result would exceed a limit of contract 01 §5.
@@ -390,7 +392,7 @@ Calling it with `1.5` raises `badarith`, because `ADD` does not mix a Float with
 
 | BEAM | RAVM |
 |---|---|
-| Register machine, about 180 generic opcodes | Stack machine, 96 opcodes |
+| Register machine, about 180 generic opcodes | Stack machine, 97 opcodes |
 | Arithmetic converts between integer and float | Mixing them raises `badarith` |
 | Tuple elements and `element/2` are 1-based | Everything is 0-based |
 | Tests read a register and leave it | Tests pop their operand |

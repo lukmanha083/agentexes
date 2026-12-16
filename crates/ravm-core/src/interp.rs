@@ -39,7 +39,8 @@ use crate::ops::{Compare, Copy};
 use crate::rtf::{Decode, DecodeFailure, Encode, EncodeError};
 use crate::shard::{Bond, Effect, Priority, Reason, Turn};
 use crate::walk::{
-    Bytes, CELLS_PER_REDUCTION, FromList, Length, MakeMap, MapEdit, MapToList, Search, WalkError,
+    Bytes, CELLS_PER_REDUCTION, FromList, Length, MakeMap, MapEdit, MapFromList, MapToList, Search,
+    WalkError,
 };
 use crate::word::Word;
 
@@ -243,6 +244,7 @@ enum Walk {
     Search(Search),
     MapEdit(MapEdit),
     MakeMap(MakeMap),
+    MapFromList(Box<MapFromList>),
     MapToList(MapToList),
     Bytes(Bytes),
     FromList(FromList),
@@ -1313,6 +1315,7 @@ impl Process {
             | O::MapPut
             | O::MapRemove
             | O::MakeMap
+            | O::MapFromList
             | O::MapToList
             | O::BinaryConcat
             | O::BinarySlice
@@ -1965,6 +1968,16 @@ impl Process {
                 let step = walk.run(&self.stack[start..], &mut self.arena, atoms, budget);
                 let map = done!(self, MakeMap, walk, step);
                 self.replace(words, map)
+            }
+            O::MapFromList => {
+                let mut walk = resume!(self, MapFromList, Box::new(MapFromList::new(self.one()?)));
+                let map = done!(
+                    self,
+                    MapFromList,
+                    walk,
+                    walk.run(&mut self.arena, atoms, budget)
+                );
+                self.replace(1, map)
             }
             O::MapToList => {
                 let mut walk = resume!(self, MapToList, MapToList::new(self.one()?));

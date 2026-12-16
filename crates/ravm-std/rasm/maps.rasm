@@ -17,12 +17,9 @@
 ;   fold(Map<K, V>, A, fn(A, K, V) -> A) -> A          in the order of the keys
 ;   merge(Map<K, V>, Map<K, V>) -> Map<K, V>           the second wins
 ;
-; A map is put together one entry at a time (MAP_PUT), and each entry
-; costs in proportion to the entries the map has by then. So from_list,
-; map, filter and merge cost in proportion to the square of what they
-; build: about 650,000 reductions for 1,000 entries. They are for maps of
-; hundreds of entries; one of several thousand takes a turn to its
-; ceiling (contract 05 §2.7).
+; from_list, map, filter and merge make their map in one go
+; (MAP_FROM_LIST): they cost in proportion to the entries and to the
+; comparisons of sorting them, not to the square of their number.
 
 module maps abi 1
 
@@ -104,37 +101,11 @@ more:
     TAIL_CALL column/3
 end
 
-func from_list/1 export locals 0 stack 2
+func from_list/1 export locals 0 stack 1
     slots pairs
     LOAD_LOCAL pairs
-    MAKE_MAP 0
-    TAIL_CALL from_onto/2
-end
-
-func from_onto/2 locals 1 stack 4
-    slots pairs map pair
-    LOAD_LOCAL pairs
-    IS_NIL @more
-    LOAD_LOCAL map
+    MAP_FROM_LIST
     RETURN
-more:
-    LOAD_LOCAL pairs
-    HEAD
-    STORE_LOCAL pair
-    LOAD_LOCAL pair
-    TEST_ARITY 2 @bad
-    LOAD_LOCAL pairs
-    TAIL
-    LOAD_LOCAL map
-    LOAD_LOCAL pair
-    GET_ELEMENT 0
-    LOAD_LOCAL pair
-    GET_ELEMENT 1
-    MAP_PUT
-    TAIL_CALL from_onto/2
-bad:
-    ATOM badarg
-    RAISE error
 end
 
 func map/2 export locals 0 stack 3
@@ -142,15 +113,17 @@ func map/2 export locals 0 stack 3
     LOAD_LOCAL map
     MAP_TO_LIST
     LOAD_LOCAL f
-    MAKE_MAP 0
+    NIL
     TAIL_CALL map_onto/3
 end
 
-func map_onto/3 locals 1 stack 7
+; The map of Acc and, for every pair of Pairs, its key with what F gives.
+func map_onto/3 locals 1 stack 6
     slots pairs f acc pair
     LOAD_LOCAL pairs
     IS_NIL @more
     LOAD_LOCAL acc
+    MAP_FROM_LIST
     RETURN
 more:
     LOAD_LOCAL pairs
@@ -159,7 +132,6 @@ more:
     LOAD_LOCAL pairs
     TAIL
     LOAD_LOCAL f
-    LOAD_LOCAL acc
     LOAD_LOCAL pair
     GET_ELEMENT 0
     LOAD_LOCAL pair
@@ -168,7 +140,9 @@ more:
     GET_ELEMENT 1
     LOAD_LOCAL f
     CALL_CLOSURE 2
-    MAP_PUT
+    MAKE_TUPLE 2
+    LOAD_LOCAL acc
+    CONS
     TAIL_CALL map_onto/3
 end
 
@@ -177,15 +151,17 @@ func filter/2 export locals 0 stack 3
     LOAD_LOCAL map
     MAP_TO_LIST
     LOAD_LOCAL f
-    MAKE_MAP 0
+    NIL
     TAIL_CALL filter_onto/3
 end
 
-func filter_onto/3 locals 1 stack 5
+; The map of Acc and the pairs of Pairs for which F holds.
+func filter_onto/3 locals 1 stack 4
     slots pairs f acc pair
     LOAD_LOCAL pairs
     IS_NIL @more
     LOAD_LOCAL acc
+    MAP_FROM_LIST
     RETURN
 more:
     LOAD_LOCAL pairs
@@ -207,12 +183,9 @@ keep:
     LOAD_LOCAL pairs
     TAIL
     LOAD_LOCAL f
+    LOAD_LOCAL pair
     LOAD_LOCAL acc
-    LOAD_LOCAL pair
-    GET_ELEMENT 0
-    LOAD_LOCAL pair
-    GET_ELEMENT 1
-    MAP_PUT
+    CONS
     TAIL_CALL filter_onto/3
 end
 
@@ -250,14 +223,12 @@ end
 
 func merge/2 export locals 0 stack 2
     slots first second
-    ; The first is a map also when the second has nothing to put into it.
+    ; The pairs of the second behind those of the first: the later wins.
     LOAD_LOCAL first
-    IS_MAP @bad
+    MAP_TO_LIST
     LOAD_LOCAL second
     MAP_TO_LIST
-    LOAD_LOCAL first
-    TAIL_CALL from_onto/2
-bad:
-    ATOM badarg
-    RAISE error
+    CALL_EXT lists:append/2
+    MAP_FROM_LIST
+    RETURN
 end

@@ -575,6 +575,76 @@ impl MakeMap {
 }
 
 // ---------------------------------------------------------------------------
+// MAP_FROM_LIST
+// ---------------------------------------------------------------------------
+
+/// Makes a map from a list of `{key, value}` tuples. The list is walked
+/// once, to check its elements and to lay their keys and values side by
+/// side; then the map is made of them as `MAKE_MAP` makes it of its
+/// operands, so a later pair wins here too.
+///
+/// The pairs lie outside the arena while the operation runs: sixteen
+/// bytes for each, and up to as much again of room that has grown ahead
+/// of them, besides the eight of the sort.
+#[derive(Debug, Clone)]
+pub(crate) struct MapFromList {
+    /// What is left of the list; `None` when all of it is in `pairs`.
+    rest: Option<Word>,
+    /// `k₀ v₀ k₁ v₁ …` of the elements passed.
+    pairs: Vec<Word>,
+    make: MakeMap,
+}
+
+impl MapFromList {
+    pub(crate) fn new(list: Word) -> Self {
+        Self {
+            rest: Some(list),
+            pairs: Vec::new(),
+            make: MakeMap::new(),
+        }
+    }
+
+    /// `BadArg` unless the operand is a list of tuples of two elements, or
+    /// Nil; `SystemLimit` above 2³²−1 elements.
+    pub(crate) fn run(
+        &mut self,
+        arena: &mut Arena,
+        atoms: &AtomTable,
+        budget: &mut Budget,
+    ) -> Walked<Word> {
+        while let Some(mut rest) = self.rest {
+            match arena.view(rest) {
+                View::Nil => {
+                    self.rest = None;
+                    break;
+                }
+                View::List { .. } => {}
+                _ => return Err(WalkError::BadArg),
+            }
+            if budget.is_spent() {
+                return Ok(Step::Paused);
+            }
+            budget.charge(1);
+            self.pairs
+                .try_reserve(2 * CELLS_PER_REDUCTION)
+                .map_err(|_| WalkError::HeapLimit)?;
+            for _ in 0..CELLS_PER_REDUCTION {
+                let View::List { head, tail } = arena.view(rest) else {
+                    break;
+                };
+                let View::Tuple(&[key, value]) = arena.view(head) else {
+                    return Err(WalkError::BadArg);
+                };
+                self.pairs.extend([key, value]);
+                rest = tail;
+            }
+            self.rest = Some(rest);
+        }
+        self.make.run(&self.pairs, arena, atoms, budget)
+    }
+}
+
+// ---------------------------------------------------------------------------
 // MAP_TO_LIST
 // ---------------------------------------------------------------------------
 
