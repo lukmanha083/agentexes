@@ -46,7 +46,7 @@ Three labels are used throughout:
 | D13 | The module format is a stack machine | Decided |
 | D14 | Per-actor arena with a copying collector | Decided |
 | D15 | The unconfirmed platform facts (§18) are tested on Cloudflare at M6a, not earlier | Decided |
-| D16 | A source language is built: shaped like Gleam, with its own compiler in Rust, not a fork of Gleam's. Its design starts when M3 closes (§5.8) | Decided |
+| D16 | A source language is built: statically typed in the manner of Rust, with its own compiler in Rust that behaves as Rust's does, within what RAVM is (§5.8). Its design is in two steps: the conventions of the standard library with a sketch of their types at the start of M4 ([`library-conventions.md`](library-conventions.md)), the full design after M4 | Decided |
 | D17 | The standard library is bytecode: RASM at first, the source language once it exists. What is in Rust stays what contract 04 §6 allows, instructions and host calls, written by hand; a Rust macro generates only the glue of host calls (§14) | Decided |
 
 ## 2. What changes from v0.1
@@ -280,7 +280,7 @@ v0.x has no source language. Two tools make the VM usable and testable:
 1. **RASM**, a text assembly in which atoms, functions, imports and host calls are written by name and code offsets as labels, compiled to the module format. Needed for tests regardless. Implemented in M1 with a disassembler (`ravm_format::rasm`); its syntax is in [`rasm.md`](rasm.md). Local slots are numbers, not names.
 2. A **Rust builder API** that emits modules programmatically. In M1 this is `ModuleParts`, a plain description of a module's tables, which `Module::from_parts` encodes and validates.
 
-A source language that compiles to RAVM is a separate project (D16). It is shaped like Gleam: statically typed, with inferred types that are erased when a module is compiled, custom types, pattern matching and no mutation. Its compiler is written in Rust for RAVM and emits modules through the builder above; it is not a fork of Gleam's compiler, because what makes RAVM different has to be part of the language, not added to one that does not know it:
+A source language that compiles to RAVM is a separate project (D16). It is typed in the manner of Rust: structs and enums, generics and traits, pattern matching, `Result` and `Option` in place of exceptions and null, with types that are checked and then erased when a module is compiled. Its compiler is written in Rust for RAVM, emits modules through the builder above, and behaves as Rust's does: strict, and with errors that say what is wrong and where. It is not Rust: terms are immutable and collected, so it has no ownership, borrowing or lifetimes and no mutation. And it is not a front end for an existing language, because what makes RAVM different has to be part of the language, not added to one that does not know it:
 
 - **Turns.** A send or a spawn happens when the turn commits, and a turn that fails leaves nothing (§6.4).
 - **Integers** are checked `i64` (D12), not of any size as on BEAM.
@@ -288,7 +288,7 @@ A source language that compiles to RAVM is a separate project (D16). It is shape
 - **Messages are typed**, over the two receive forms of §6.3: the oldest message, and the reply that carries a given reference. There is no receive by pattern (D9), and the language offers none.
 - **Durability** is an option of a spawn that the types know.
 
-The design is written, as a document of its own, when M3 closes and before any compiler code; when it is implemented is set then. The immutable data model was chosen so that such a compiler is simple.
+The design is written in two steps, both before any compiler code. First, at the start of M4, the conventions the standard library is built on, with a sketch of the types the language will give them ([`library-conventions.md`](library-conventions.md)): the library is written in RASM before the language exists (D17), and what it fixes there the language has to be able to type. Then, after M4, the design itself as a document of its own, informed by what writing the library was like; when it is implemented is set then. What is built on the library (durable workflows, event streaming) is written in the language, not in RASM. The immutable data model was chosen so that such a compiler is simple.
 
 ---
 
@@ -736,7 +736,7 @@ Written in RAVM bytecode, shipped as modules: in RASM at first, and in the sourc
 
 | Module | BEAM counterpart | Milestone |
 |---|---|---|
-| `server` | `gen_server`: call, cast, state loop, `code_change` | M4 |
+| `server` | `gen_server`: a state loop over one message type, calls with a typed reply (`library-conventions.md` §4–5); `code_change` with releases in M8 | M4 |
 | `supervisor` | `supervisor`: three strategies, restart intensity | M4 |
 | `lists`, `maps`, `binary` | Basic collection functions | M2–M4 |
 | `timer` | Send-after, intervals | M4 |
@@ -816,7 +816,7 @@ Five crates, split further only when a boundary proves real. `ravm-format` is im
 | Actors per shard far below hopes | Product economics | Passivation; measure in M6 and publish real numbers |
 | One SQLite transaction per turn too costly | Durable tier expensive | Batch turns per shard slice into one transaction; volatile tier for chatter |
 | Turn semantics surprise BEAM users | Sends not visible until commit | Document clearly; it is the price of atomicity |
-| No source language | Nobody can write actors comfortably | RASM and builder first; the language is decided (D16) and designed when M3 closes |
+| No source language | Nobody can write actors comfortably | RASM and builder first; the language is decided (D16), its conventions sketched at the start of M4 and its design written after M4 |
 | Wasm memory cannot shrink | Shard degrades after a spike | Per-actor limits; isolate recycling |
 | Continuation format locks in runtime internals | Painful runtime upgrades | Version it from M5; keep frames simple; prefer server-loop actors |
 | A namespace outgrows its shards | A shard at its limits cannot be relieved | None in v0.x: a deployed namespace does not grow, and a full shard refuses spawns, sends and requests (§7.6, §10.5). Kept possible for later: shards can be added and names are routed through slots (§10.6). That will keep further load off a full shard by placing new root actors that have no name elsewhere (§10.6); a root actor with a name still goes to the shard of its slot, full or not, and it does not empty a shard, since running actors are not moved and giving a slot away is not designed, and it does not help one group of actors that needs more than a shard, since a spawn stays in its shard. How much one shard carries is measured in M6 |
@@ -838,7 +838,7 @@ Still open, each with a milestone:
 | Shard memory budget | M6 measurement |
 | Cutting an exit that many are told of. Today it is one step: 5 to 8 ms when every actor of a default shard is linked with the one that ends, and without a useful bound when many monitors are held on it (`calibration.md` §8.4) | Before M5, where a commit becomes a storage transaction |
 | Placing root actors on shards with room, starting an actor on another shard from inside a group, giving a slot to another shard (§10.6) | M7 |
-| Source language | Decided (D16, D17). Its design, and whether built-in functions are added (§14), after M3 |
+| Source language | Decided (D16, D17). Conventions and a sketch of their types at the start of M4 (`library-conventions.md`); its design, and whether built-in functions are added (§14), after M4 |
 
 ---
 

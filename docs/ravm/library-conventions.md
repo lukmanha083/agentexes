@@ -1,0 +1,272 @@
+# RAVM — Library Conventions and Typing Sketch (M4)
+
+**Date:** 16 December 2026 · **Status:** conventions for the standard library of milestone M4; the types shown are a sketch, not the language design
+
+The standard library is written in RASM first and in the source language later (specification D17). What it fixes in RASM (how a call is shaped, how callbacks are passed, how a value of a custom type looks as a term) is what the language will have to give types to. This document chooses those shapes so that a language typed in the manner of Rust (D16) can do so without wrapping or rewriting the library.
+
+It answers four questions and no more: how terms stand for typed values (§2), how errors are reported (§3), how actors talk (§4), and how callbacks are passed (§5). Syntax, inference, traits in full, capabilities in types and the compiler are left to the language design, which is written after M4.
+
+The type notation is Rust's, used loosely. Nothing here is checked by a compiler yet: in RASM the conventions are kept by hand and by tests.
+
+## 1. What the VM gives
+
+The conventions are built on these facts (contracts 04 and 05):
+
+| Fact | Consequence here |
+|---|---|
+| `RECEIVE` takes the oldest message; `RECEIVE_REF` takes the oldest message that is a tuple with a given reference at index 1. There is no receive by pattern | A reply is a tuple with its reference at index 1 (§4.2) |
+| `{'DOWN', Ref, Pid, Reason}` has its reference at index 1 too | One reference can wait for a reply and for the death of who should send it (§4.2) |
+| Every receive ends the turn, and a turn's sends happen at its commit | A call is always two turns of the caller; a reply sent and a state change made in one turn are committed together (§4.4) |
+| A function is called by a static reference (`CALL`, `CALL_EXT`) or through a closure (`CALL_CLOSURE`). There is no call by module and function name | Callbacks are closures (§5) |
+| Types are erased when a module is compiled (D16); terms carry only their own kind | A value of a custom type must be told apart by its shape (§2) |
+| Integers are checked `i64`; terms are immutable and collected | The language needs no ownership, borrowing or lifetimes |
+
+## 2. Terms for typed values
+
+| Type | Term | Example |
+|---|---|---|
+| `i64`, `f64` | Integer, Float | `42` |
+| `bool` | The atoms `true`, `false` | |
+| `()` | The atom `ok` | |
+| `Atom`, `Binary`, `Pid<M>`, `Ref` | The term of that kind | |
+| A tuple `(A, B)` | A tuple without a tag | `{1, 2}` |
+| `List<T>`, `Map<K, V>` | List, Map | |
+| A struct `Point { x, y }` | A tuple whose element 0 is the struct's name as an atom, then the fields in the order declared | `{point, 1, 2}` |
+| An enum variant without fields, `Colour::Red` | The variant's name as an atom | `red` |
+| An enum variant with fields, `Shape::Circle(r)` | A tuple whose element 0 is the variant's name, then the fields | `{circle, 5}` |
+| `Option<T>` | `none`, `{some, T}` | |
+| `Result<T, E>` | `{ok, T}`, `{error, E}` | |
+| A closure `fn(A) -> B` | A Closure | |
+| `Term` | Any term: the type of what is not known statically (an exit reason, a message from outside) | |
+
+Rules that follow:
+
+- **Names are written in snake case** as atoms: `Shape::BigCircle` is `big_circle`. The type's own name is not part of a variant's term: types are erased, and the compiler knows which enum it is matching.
+- **The variants of one enum have different names**, and so different terms. Two enums may use the same name; a value is only ever matched against the type it has.
+- **`Result<(), E>` is `{ok, ok}` and `{error, E}`**, with no special case. A library function that has nothing to return returns `ok`.
+- **A message is an enum** (§4.1), so every message is an atom or a tuple with an atom at index 0.
+- **Some names mean something to the VM or to the library** and are not free:
+
+| Name | Where it is not used | Why |
+|---|---|---|
+| `reply`, `host_reply` | As a variant of a message type | `{reply, Ref, _}` is the answer to a call and is not given to `handle` (§4.3); `{host_reply, Ref, _}` is the VM's answer to a host call |
+| `normal`, `kill` | As an exit reason, unless that meaning is wanted | `normal` is the quiet reason, and `kill` cannot be trapped (contract 05 §4) |
+
+`'DOWN'` and `'EXIT'` cannot collide: a name in snake case is never such an atom.
+
+A struct is a tuple and not a map because `GET_ELEMENT` with a fixed index is one cheap instruction and a map lookup is not. Maps are for data whose keys are data.
+
+## 3. Errors
+
+Three ways for a function to fail, each with one use:
+
+| Way | Used for | In the language |
+|---|---|---|
+| Return `{error, E}` | What the caller is expected to handle: a missing key, a timeout, a server that is gone | `Result<T, E>` and `?` |
+| Raise class `error` | A broken promise of the program: a wrong argument, an impossible state. Nothing in the library catches it; the actor ends and its supervisor acts | `panic!` |
+| Raise class `exit` | Ending the actor on purpose with a reason its links and monitors are told | `exit(reason)` |
+
+The class `throw` is not used by the library, and the language has no construct that produces it: control flow by exception is what `Result` replaces.
+
+The library has no handlers (`handler` regions in RASM): it never turns a raise into a result. A callback of the user that raises ends its actor, and who is linked with the actor or monitors it is told. After a raise of class `error` the turn it was in is aborted and leaves nothing (§4.4); after one of class `exit` it commits, so what the actor did before it chose to end stays (contract 05 §2.5).
+
+A function says in its documentation which of its failures are results. A function over collections that is given the wrong kind of term raises `badarg` as an instruction would.
+
+## 4. Actors and messages
+
+### 4.1 One message type for each actor
+
+An actor has one message type, an enum. Its Pid is typed by it: only a `Pid<M>` can be sent an `M`. So an actor's interface is its message type and nothing else.
+
+```rust
+enum CounterMsg {
+    Add(i64),                 // {add, 5}
+    Get(ReplyTo<i64>),        // {get, {reply_to, Pid, Ref}}
+    Stop,                     // stop
+}
+```
+
+There are no separate "call" and "cast" messages as in BEAM's `gen_server`. A message that wants an answer carries where the answer goes (§4.2); one that does not is just sent. This is what lets each request have its own reply type with nothing but generics: the reply type is the parameter of the `ReplyTo` in that variant. A scheme with one `handle_call` for all requests needs the reply type to depend on the request's value, which a type system like Rust's does not express.
+
+### 4.2 A call
+
+`ReplyTo<T>` is a struct: `{reply_to, Pid, Ref}`. Its fields are not readable: the only thing done with one is to `reply` to it, so that no other message can carry its reference at index 1 and be taken for the answer. The reply to it is the message `{reply, Ref, Value}`, which has its reference at index 1, so the caller takes it with `RECEIVE_REF` whatever else is in its mailbox.
+
+```rust
+fn call<M, T>(to: Pid<M>, request: fn(ReplyTo<T>) -> M, timeout: Timeout)
+    -> Result<T, CallError>;
+
+enum CallError { Timeout, Down(Term) }     // timeout, {down, Reason}
+
+fn reply<T>(to: ReplyTo<T>, value: T);      // sends {reply, Ref, Value}
+```
+
+What `call` does, in the caller's turns:
+
+1. `Ref = MONITOR(to)`. The message `request({reply_to, self, Ref})` is sent to `to`. `RECEIVE_REF(Ref, timeout)` ends the turn: the monitor and the message exist from this commit.
+2. The next turn starts with one of three things, and in each the monitor is given up with `DEMONITOR(Ref)`:
+
+| The turn starts with | `call` returns |
+|---|---|
+| `{reply, Ref, Value}` | `{ok, Value}` |
+| `{'DOWN', Ref, Pid, Reason}`: the actor ended and no reply was there before, or it did not exist (`noproc`) | `{error, {down, Reason}}` |
+| The timeout | `{error, timeout}` |
+
+The reference of the monitor is the reference of the call: one `RECEIVE_REF` waits for the answer and for the death of who should give it, which is what makes "the server died" an error at once instead of a timeout. A name is looked up with `WHEREIS` before the call; a name nobody holds gives `{error, {down, noproc}}`.
+
+Neither error says that the request was not handled. After a timeout the server may still handle it. And `{error, {down, _}}` can follow a request the server did handle and answer: between shards a reply that arrives at a full mailbox is dropped, while the `'DOWN'` is never refused (contract 05 C4, C5), and a reply can be rejected by the receiving shard's decoder (contract 05 §8.1). So a caller that tries again after either error may have its request handled twice; a request for which that matters carries what lets the server recognise the repeat.
+
+`Timeout` is `infinity` or a number of milliseconds from 0 to 2³²−1, as `RECEIVE` takes it.
+
+### 4.3 Messages nobody waits for
+
+After a call has returned, messages with its reference can still arrive, and nothing can take them back:
+
+- the reply, after a timeout;
+- the `'DOWN'`, whenever the actor ends before the `DEMONITOR` is committed: after it replied, or after the timeout. For an actor that ends right after it answers (a task, a child whose `init` gave an error) the `'DOWN'` always follows the reply, when the reply was not lost between shards (§4.2).
+
+A call does not use a further turn to look for them. Instead, whoever takes the oldest message sorts what it gets by its shape:
+
+| The message | What a loop of the library does with it |
+|---|---|
+| `{reply, Ref, Value}`, `{'DOWN', Ref, Pid, Reason}`, `{'EXIT', Pid, Reason}` | Gives it to `other` (§5.2). The loop cannot know which references its actor still waits on or which monitors it holds, so it does not decide what is stale: `other` does, and drops what it does not know |
+| Anything else | Gives it to `handle` as a message of the actor's type |
+
+In the language the receive of the oldest message does this sorting, and gives:
+
+```rust
+enum Received<M> {
+    Message(M),
+    Reply(Ref, Term),                // {reply, Ref, Value}: late, or of a task not waited for
+    Down(Ref, Pid<Term>, Term),      // {'DOWN', Ref, Pid, Reason}, as the VM sends it
+    Exit(Pid<Term>, Term),           // {'EXIT', Pid, Reason}, when trapping exits
+}
+```
+
+`Received` is a typed view of the message and not a term of its own: nothing is built, and the rule of §2 for variants does not apply to it. `Down` and `Exit` match the VM's terms `{'DOWN', …}` and `{'EXIT', …}` as they are, `Reply` matches `{reply, Ref, Value}`, and `Message` matches the message itself with no wrapper. What `other` is given in RASM is that message, unchanged.
+
+Three things to know about this:
+
+- **Stray messages count for the mailbox** (contract 05 C23). An actor that only ever calls, and never takes the oldest message, keeps the ones it gets; `call:discard/0` is for such an actor: it takes messages with a timeout of 0 until none is left, a turn for each, and drops them. And a reply is an ordinary message: sent to a full mailbox, it aborts the turn of the server that sent it (contract 05 §3.5), like any send.
+- **`{host_reply, Ref, Result}`** (M8) is waited for by its reference like a reply, and a late one is sorted out like a reply. It is added to this table with host calls.
+- **A term that is none of these and is not an `M`** can only come from a sender without types: hand-written RASM, or the outside before it is checked at the gateway. What the language's receive does with it is for the language design; a handler in RASM has a last case that decides.
+
+### 4.4 What a turn means for a server
+
+A server's handler runs in the turn its message started. A reply it sends, the messages it sends to others, and its new state are committed together when it next receives: a caller never holds a reply to a change that was lost. If the handler fails, none of them happened, and the caller's monitor tells it (§4.2).
+
+It also means a handler cannot call another actor and stay in its turn: `call` contains a receive. A server that must ask another one either does so with `call`, accepting that its turn ends there and what it did before is committed, or sends the request on with the caller's `ReplyTo` and lets the other answer.
+
+### 4.5 Starting an actor and knowing that it started
+
+`SPAWN` gives a Pid at once and says nothing of whether the child's set-up worked. Where that matters (a supervisor starting children in order) the start is a call in the other direction. The reference the parent waits on has to be a monitor's, so that a child that dies in its set-up is noticed at once (§4.2), and a monitor's reference exists only once the child is spawned. So the child is given it in a message:
+
+1. The parent spawns the child with `SPAWN_MONITOR`, which gives `{Pid, Ref}`, links to it with `LINK`, sends it `{reply_to, self, Ref}`, and waits with `RECEIVE_REF(Ref, timeout)`. Spawn, link and message are committed together, and nobody else knows the Pid yet, so that message is the first in the child's mailbox.
+2. The child takes it with `RECEIVE`, runs its `init`, and answers `{reply, Ref, {ok, Pid}}` or `{reply, Ref, {error, Reason}}`; after an error it ends normally.
+3. The parent's next turn starts with one of these:
+
+| The turn starts with | The parent does | `start_link` returns |
+|---|---|---|
+| `{reply, Ref, {ok, Pid}}` | `DEMONITOR(Ref)`; the link stays | `{ok, Pid}` |
+| `{reply, Ref, {error, Reason}}` | `DEMONITOR(Ref)`, `UNLINK(Pid)` | `{error, {init, Reason}}` |
+| `{'DOWN', Ref, Pid, Reason}`: the child raised in `init` | Nothing: the monitor and the link are gone | `{error, {down, Reason}}` |
+| The timeout | `DEMONITOR(Ref)`, `UNLINK(Pid)`, `EXIT_SIGNAL(Pid, kill)`, in this order | `{error, timeout}` |
+
+The order in the last row matters: effects are applied in the order they were made, and a parent still linked with a child it kills would be told `killed` over the link and end with it. Until that turn commits the child is alive: an `init` that finished just too late has run, and what it sent is sent. And if that turn is aborted, after `start_link` returned (the parent raises an `error`, or a check at its commit fails), none of the three happened: the child is still linked, so the parent's exit reaches it and ends it, unless it traps exits or the reason is `normal`.
+
+```rust
+fn start_link<A, M, S>(spec: Server<A, M, S>, arg: A, timeout: Timeout)
+    -> Result<Pid<M>, StartError>;
+
+enum StartError { Init(Term), Timeout, Down(Term) }   // {init, Reason}, timeout, {down, Reason}
+```
+
+A child that raises in `init` takes a parent that does not trap exits with it, as a link should. A parent that traps exits (a supervisor) learns of it from the `'DOWN'`, and finds in its mailbox afterwards the `'EXIT'` of a Pid it never got as a child; after an `init` that gave an error, an `'EXIT'` with `normal` and the `'DOWN'` that follows the reply (§4.3). So an actor that traps exits ignores the `'EXIT'` and the `'DOWN'` of a Pid or reference it does not know.
+
+`start_link` is the only form in M4: an actor that is not linked to who started it has nobody to end it.
+
+The first message costs the child one turn. An instruction that hands a child the reference of its spawner's monitor would save it; that is a change to contract 05 and is not proposed here.
+
+## 5. Callbacks
+
+### 5.1 A record of closures
+
+A module of callbacks is passed as a struct whose fields are closures. There is no instruction that calls a function by a module's name, and none is added: a closure is checked when it is called (`badfun`, `badarity`), is a term like any other (it can be an argument of a spawn, part of a state, and stored), and is what a compiler produces for a function value anyway.
+
+In the language this is how a trait is passed when it is not known statically, a table of functions. A compiler that knows the implementation may call the functions directly instead; the library does not depend on which.
+
+A closure names its module by hash (contract 02 §5.2), so a server keeps running the code it was started with. Replacing it while it runs is `code_change`, which comes with releases in M8 and will replace the record; the record is a field of the loop's state so that it can.
+
+### 5.2 `server`
+
+```rust
+struct Server<A, M, S> {                    // {server, Init, Handle, Other, Terminate}
+    init:      fn(A) -> Result<S, Term>,
+    handle:    fn(M, S) -> Next<S>,
+    other:     fn(Received<M>, S) -> Next<S>,
+    terminate: fn(Term, S),
+}
+
+enum Next<S> { Continue(S), Stop(Term, S) }  // {continue, S}, {stop, Reason, S}
+```
+
+- `init` runs in the new actor. `{error, Reason}` is given to who started it (§4.5).
+- `handle` gets every message that is not sorted out before it (§4.3), with the state, and gives the next state. It answers a request by calling `reply` whenever it wants: in the same turn, or later after keeping the `ReplyTo` in its state. A request it never answers ends for its caller with the timeout, or with `'DOWN'` when the server ends.
+- `other` gets the replies, `'DOWN'` and `'EXIT'` messages that reach the loop, in the shapes of §4.3. The library has two ready ones: `server:ignore/2` drops them all, and `server:stop_on_exit/2` drops replies and `'DOWN'`s and turns an `'EXIT'` into `Stop` with its reason. A server that starts a task and goes back to its loop instead of waiting gets the task's result here, as the reply with the task's reference.
+- `terminate` runs when `handle` or `other` returned `Stop`, in the same turn, and what it does is committed with that turn. It runs in no other case: not when a callback raises (after an `error` the turn leaves nothing, so nothing it did could stay; a callback that wants `terminate` returns `Stop` instead of raising `exit`), not when the actor is killed or ends at a limit (contract 05 §1.4), and not when an exit signal ends an actor that does not trap exits.
+
+After `Stop(Reason, S)` and `terminate` the actor ends with `exit` and that reason. With `normal` its links are left alone (those that trap exits get the message); any other reason ends them or is given to them.
+
+A server that has something to clean up when it is told to stop therefore traps exits and passes `server:stop_on_exit/2` or its own `other`. One that does not is ended at once by the signal, without `terminate`.
+
+### 5.3 `supervisor`
+
+A child is described by data and one closure:
+
+```rust
+struct Child {                               // {child, Id, Start, Restart, Shutdown}
+    id:       Atom,
+    start:    fn() -> Result<Pid<Term>, StartError>,   // calls a start_link
+    restart:  Restart,                       // permanent, transient, temporary
+    shutdown: Shutdown,                      // kill, or {wait, Milliseconds}
+}
+
+struct Supervisor {                          // {supervisor, Strategy, Intensity, Period, Children}
+    strategy:  Strategy,                     // one_for_one, one_for_all, rest_for_one
+    intensity: i64,                          // restarts allowed ...
+    period:    i64,                          // ... within this many milliseconds
+    children:  List<Child>,
+}
+```
+
+`start` runs in the supervisor's actor, so the link of `start_link` is with the supervisor. A supervisor traps exits. To stop a child it sends it the exit signal `shutdown`: with `{wait, Milliseconds}` it then waits that long for the child's `'EXIT'` and kills it if none came, which gives a child that traps exits the time for its `terminate` (§5.2); with `kill` it kills at once. A supervisor's children have different message types, so it holds them as `Pid<Term>`: it only links, signals and restarts them and never sends them a message of theirs. A supervisor is itself started with a `start_link` and can be a child.
+
+### 5.4 `task` and `timer`
+
+```rust
+fn task::start<T>(work: fn() -> T) -> Task<T>;               // {task, Pid, Ref}
+fn task::wait<T>(task: Task<T>, timeout: Timeout) -> Result<T, CallError>;
+
+fn timer::send_after<M>(to: Pid<M>, message: M, after: i64) -> Timer;   // {timer, Pid}
+fn timer::send_every<M>(to: Pid<M>, message: M, every: i64) -> Timer;
+fn timer::cancel(timer: Timer);
+```
+
+A task is started as in §4.5, without the link: spawned with a monitor, and sent the `ReplyTo` that carries the monitor's reference as its first message. Its result is the reply, so `wait` is step 2 of §4.2, with one difference: after a timeout it also kills the task. A task is waited for once, and by `wait` only if its actor takes no oldest message in between: a loop would get the reply first (§5.2). The kill takes effect when the turn in which `wait` returned commits; until then the task runs and what it commits stays. If that turn is aborted (the waiter raises an `error`, or a check at its commit fails), the kill never happens, and the task, which has no link, runs to its end with nobody waiting: so a timeout does not promise that the work stopped, only that the waiter asked for it. A task whose `work` raises gives `{error, {down, Reason}}` through the monitor; no handler is needed for that. `work` is a closure without arguments that has captured what it needs.
+
+A timer is an actor that waits with a receive timeout and then sends: `after` and `every` are milliseconds, in the range of a `Timeout`. `send_every` sends again after each interval until it is cancelled or `to` no longer exists. `cancel` ends the timer's actor with an exit signal, which like every effect is applied when the turn that called `cancel` commits: until then the timer goes on and may send again, what it sent stays sent, and if that turn is aborted the timer was not cancelled. So who cancels may still get messages from it afterwards.
+
+## 6. What this leaves to the language design
+
+- The syntax, and how much of Rust's is kept.
+- Type inference, generics and traits; whether a trait known statically is compiled to direct calls (§5.1).
+- How a capability appears in a function's type (specification §5.8), and how durability does.
+- What the oldest-message receive does with a term that is not of the actor's type (§4.3), and how `ReplyTo` is kept unreadable (§4.2).
+- Whether two enums may share a variant's name when both can be in one mailbox. Here they may, because an actor has one message type.
+- Built-in functions, if library code proves too slow as bytecode (specification §14).
+
+## 7. What changes in the plan
+
+- Decision D16 is refined: the language is typed in the manner of Rust and its compiler behaves as Rust's does, within what RAVM is. Its design is in two steps: this sketch at the start of M4, the full design after M4, when the library has shown what writing actors is like.
+- `server` has one `handle` instead of `gen_server`'s `handle_call` and `handle_cast` (§4.1).
+- Larger things built on the library (durable workflows, event streaming) are written in the source language, not in RASM. They need persistence (M5) and host calls (M8) in any case.
