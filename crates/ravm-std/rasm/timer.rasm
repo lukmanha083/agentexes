@@ -1,0 +1,179 @@
+; timer: a message sent after a time, or again and again.
+;
+; Shapes and rules are those of docs/ravm/library-conventions.md §5.4.
+;
+;   send_after(Pid<M>, M, i64) -> Timer
+;   send_every(Pid<M>, M, i64) -> Timer
+;   cancel(Timer) -> ()
+;
+; Timer is {timer, Pid}. A time is in milliseconds: from 0 to 2^32 - 1
+; for send_after, from 1 for send_every. Anything else raises `badarg`.
+;
+; The VM has no timers but the timeout of a receive, so a timer is an
+; actor that waits with one and then sends: one actor for each timer,
+; which costs what a spawn costs and holds one frame and its message
+; while it waits. It begins to wait when the turn that started it commits.
+;
+; The actor monitors whom it sends to, and waits for the time and for the
+; 'DOWN' with one reference: when that actor ends, the timer ends too and
+; sends nothing. send_every measures each interval from the send before
+; it, and goes on until it is cancelled or that actor ends.
+;
+; A timer sends in the turn its time starts, and that turn is as long as
+; its message is large. So timers become due in the order of their times,
+; and those of one time in the order of their actors; but a timer with a
+; large message can send after one that was due later. Only timers with
+; messages of one size, started by one actor, send in the order in which
+; they are due.
+;
+; A timer whose message is refused ends like any sender: if the mailbox
+; it sends to is full, the timer ends with `mailbox_full`, and one of
+; send_every sends no more. Nobody is told.
+;
+; cancel kills the timer's actor, when the turn that cancels commits:
+; until then it may send, and what it sent stays sent. Cancelling a timer
+; that is over does nothing.
+;
+; once/3 and every/3 are where the timer's actor begins; they are not for
+; calling.
+
+module timer abi 1
+
+func send_after/3 export locals 0 stack 7
+    slots to message after
+    LOAD_LOCAL to
+    IS_PID @bad
+    LOAD_LOCAL after
+    INT 0
+    CALL check/2
+    POP
+    ATOM timer
+    ATOM timer
+    ATOM once
+    LOAD_LOCAL to
+    LOAD_LOCAL message
+    LOAD_LOCAL after
+    NIL
+    CONS
+    CONS
+    CONS
+    MAKE_MAP 0
+    SPAWN
+    MAKE_TUPLE 2
+    RETURN
+bad:
+    ATOM badarg
+    RAISE error
+end
+
+func send_every/3 export locals 0 stack 7
+    slots to message interval
+    LOAD_LOCAL to
+    IS_PID @bad
+    LOAD_LOCAL interval
+    INT 1
+    CALL check/2
+    POP
+    ATOM timer
+    ATOM timer
+    ATOM every
+    LOAD_LOCAL to
+    LOAD_LOCAL message
+    LOAD_LOCAL interval
+    NIL
+    CONS
+    CONS
+    CONS
+    MAKE_MAP 0
+    SPAWN
+    MAKE_TUPLE 2
+    RETURN
+bad:
+    ATOM badarg
+    RAISE error
+end
+
+; `ok` if Time is an Integer from Least to 2^32 - 1: in the actor that
+; asks, since a timer that fails is seen by nobody.
+func check/2 locals 0 stack 2
+    slots time least
+    LOAD_LOCAL time
+    IS_INT @bad
+    LOAD_LOCAL time
+    LOAD_LOCAL least
+    LT
+    JUMP_IF_TRUE @bad
+    LOAD_LOCAL time
+    INT 4294967295
+    GT
+    JUMP_IF_TRUE @bad
+    ATOM ok
+    RETURN
+bad:
+    ATOM badarg
+    RAISE error
+end
+
+func cancel/1 export locals 0 stack 2
+    slots timer
+    LOAD_LOCAL timer
+    TEST_ARITY 2 @bad
+    LOAD_LOCAL timer
+    GET_ELEMENT 0
+    ATOM timer
+    EQ
+    JUMP_IF_FALSE @bad
+    LOAD_LOCAL timer
+    GET_ELEMENT 1
+    ATOM kill
+    EXIT_SIGNAL
+    ATOM ok
+    RETURN
+bad:
+    ATOM badarg
+    RAISE error
+end
+
+func once/3 export locals 0 stack 2
+    slots to message after
+    LOAD_LOCAL to
+    MONITOR
+    LOAD_LOCAL after
+    RECEIVE_REF @due
+    ; The 'DOWN': nobody is left to send to.
+    RETURN
+due:
+    LOAD_LOCAL to
+    LOAD_LOCAL message
+    SEND
+    ATOM ok
+    RETURN
+end
+
+func every/3 export locals 0 stack 4
+    slots to message interval
+    LOAD_LOCAL to
+    LOAD_LOCAL message
+    LOAD_LOCAL interval
+    LOAD_LOCAL to
+    MONITOR
+    TAIL_CALL tick/4
+end
+
+func tick/4 locals 0 stack 4
+    slots to message interval ref
+    LOAD_LOCAL ref
+    LOAD_LOCAL interval
+    RECEIVE_REF @due
+    ; The 'DOWN': nobody is left to send to.
+    RETURN
+due:
+    LOAD_LOCAL to
+    LOAD_LOCAL message
+    SEND
+    LOAD_LOCAL to
+    LOAD_LOCAL message
+    LOAD_LOCAL interval
+    LOAD_LOCAL ref
+    TAIL_CALL tick/4
+end

@@ -19,7 +19,8 @@
 ; {init, Reason}, `timeout`, {down, Reason} or {already_started, Pid}.
 ;
 ; start_link spawns the actor, links with it, and waits until its Init has
-; returned: two turns of the caller. The actor is ended if Init does not
+; returned: two turns of the caller, and a third after an Init that gave
+; an error, to take away the 'DOWN' of the actor that ended behind it. The actor is ended if Init does not
 ; return in time. With a name, the actor holds it from before its Init
 ; runs; if somebody holds the name already, nothing is started and the
 ; answer is {error, {already_started, Pid}}.
@@ -152,6 +153,14 @@ greet:
 refused:
     LOAD_LOCAL pid
     UNLINK
+    ; The child ended right after it answered, so its 'DOWN' is there
+    ; already, and giving up the monitor does not take it away. One more
+    ; turn does: it does not wait.
+    LOAD_LOCAL ref
+    INT 0
+    RECEIVE_REF @clean
+    POP
+clean:
     ATOM error
     ATOM init
     LOAD_LOCAL message
