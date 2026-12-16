@@ -1,7 +1,7 @@
 # agentexes — Engineering Setup, Dependencies and CI/CD
 
 **Date:** 14 December 2026
-**Status:** Current as of release `ravm-v0.3.0` (RAVM milestone M3). Applies to the whole repository. Companion to `ravm/specification.md`.
+**Status:** Current as of release `ravm-v0.4.0` (RAVM milestone M4). Applies to the whole repository. Companion to `ravm/specification.md`.
 
 ---
 
@@ -9,7 +9,7 @@
 
 | Item | File | State |
 |---|---|---|
-| Cargo workspace, five crates | `Cargo.toml`, `crates/*` | `ravm-format` holds terms, RTF, the module format, the instruction table, the code validator and the RASM assembler (M1, released as `ravm-v0.1.0`); `ravm-core` holds the arena, the interpreter and the collector (M2, released as `ravm-v0.2.0`) and the shard with its actors and scheduler (M3, released as `ravm-v0.3.0`); the other three are empty |
+| Cargo workspace, five crates | `Cargo.toml`, `crates/*` | `ravm-format` holds terms, RTF, the module format, the instruction table, the code validator and the RASM assembler (M1, released as `ravm-v0.1.0`); `ravm-core` holds the arena, the interpreter and the collector (M2, released as `ravm-v0.2.0`) and the shard with its actors and scheduler (M3, released as `ravm-v0.3.0`); `ravm-std` holds the standard library, written in RASM (M4, released as `ravm-v0.4.0`); the other two are empty |
 | Pinned toolchain | `rust-toolchain.toml` | Rust 1.99.1, with `rustfmt`, `clippy` and both Wasm targets |
 | Lint policy | `[workspace.lints]` in `Cargo.toml` | `unsafe` forbidden everywhere |
 | Command aliases, Wasm test runner | `.cargo/config.toml` | |
@@ -80,7 +80,7 @@ Everything CI runs can be run locally. What a development machine needs:
 
 Written by hand rather than imported: LEB128, the term encoding, the arena and collector, the interpreter loop. These are the product.
 
-State at `ravm-v0.3.0`: `ravm-format` uses `thiserror`, `sha2` and (for tests) `proptest`. Since M2 `ravm-core` uses `thiserror` and `proptest` as well. `criterion` is used by the benchmarks of `ravm-core` since M2, as a development dependency for native targets only. Since M4 `ravm-core` has `ravm-std` as a development dependency, for the benchmarks and the calibration of the library's examples: no cycle, since `ravm-std` is bytecode and needs `ravm-core` only for its own tests. The entries from M5 on are not declared.
+State at `ravm-v0.4.0`: `ravm-format` uses `thiserror`, `sha2` and (for tests) `proptest`. Since M2 `ravm-core` uses `thiserror` and `proptest` as well. `criterion` is used by the benchmarks of `ravm-core` since M2, as a development dependency for native targets only. Since M4 `ravm-core` has `ravm-std` as a development dependency, for the benchmarks and the calibration of the library's examples: no cycle, since `ravm-std` is bytecode and needs `ravm-core` only for its own tests. The entries from M5 on are not declared.
 
 ### 4.3 Settled choice
 
@@ -269,6 +269,7 @@ Releases so far:
 | `ravm-v0.1.0` | 14 December 2026 | RAVM M1 | `ravm-format`: terms, RTF, module format, instruction table, code validator, RASM assembler and disassembler; fuzz targets |
 | `ravm-v0.2.0` | 15 December 2026 | RAVM M2 | `ravm-core`: arena, term operations, interpreter for one process, copying collector; semantic suite, interpreter fuzz target, benchmarks and the reduction calibration |
 | `ravm-v0.3.0` | 16 December 2026 | RAVM M3 | `ravm-core`: the shard, turns with commit and rollback, messages and both receive forms, timeouts, exits, links, monitors, names; the arena's RTF codec; deterministic simulation compared natively and in Wasm; actor examples, benchmarks and charges |
+| `ravm-v0.4.0` | 17 December 2026 | RAVM M4 | `ravm-std`: the library's conventions; `lists`, `maps` and `binary`; `call` and `server`; `supervisor`; `task` and `timer`; the library suite, fault injection over supervision trees compared natively and in Wasm, examples, benchmarks and what the library costs |
 
 To cut a release:
 
