@@ -16,8 +16,10 @@ use ravm_core::arena::Arena;
 use ravm_core::atoms::AtomTable;
 use ravm_core::budget::{Budget, Step};
 use ravm_core::rtf::{Decode, Encode};
+use ravm_core::shard::{Config, Priority, Progress, Record, Shard};
 use ravm_format::rtf::{Context, encode_document};
 use ravm_format::term::Term;
+use workloads::actors::{ACTOR_WORKLOADS, World};
 use workloads::{Machine, WORKLOADS};
 
 /// The actor slice of specification §9.1.
@@ -88,6 +90,157 @@ fn main() {
     );
     println!();
     rtf();
+    println!();
+    actors();
+    println!();
+    fairness();
+    println!();
+    exits();
+}
+
+/// The atom of a name the programs use.
+fn atom(shard: &Shard, name: &str) -> u32 {
+    shard.atoms().lookup(name).expect("the name")
+}
+
+/// What one exit costs when many are told of it. It is done in one step
+/// that cannot be cut and is charged to nobody (specification §9.3).
+fn exits() {
+    const TOLD: i64 = 10_000;
+    let world = World::new();
+    println!("| One exit | Actors told | Time | Per actor told |");
+    println!("|---|---:|---:|---:|");
+    let cases = [
+        ("of an actor that many others monitor", "watch"),
+        (
+            "of an actor linked with that many, which end with it",
+            "brood",
+        ),
+    ];
+    for (what, function) in cases {
+        let mut best = f64::INFINITY;
+        for _ in 0..20 {
+            let mut shard = world.shard(Config::default());
+            let module = atom(&shard, "bench");
+            let target = if function == "watch" {
+                let once = atom(&shard, "once");
+                let target = shard
+                    .spawn(module, once, &[], Priority::Normal)
+                    .expect("spawns");
+                let arguments = [Term::Pid(target), Term::Integer(1)];
+                let watch = atom(&shard, "watch");
+                for _ in 0..TOLD {
+                    shard
+                        .spawn(module, watch, &arguments, Priority::Normal)
+                        .expect("spawns");
+                }
+                target
+            } else {
+                let brood = atom(&shard, "brood");
+                shard
+                    .spawn(module, brood, &[Term::Integer(TOLD)], Priority::Normal)
+                    .expect("spawns")
+            };
+            while shard.run() == Progress::More {}
+            shard.take_records();
+            let begun = Instant::now();
+            assert!(shard.kill(target));
+            best = best.min(begun.elapsed().as_secs_f64());
+        }
+        println!(
+            "| {what} | {TOLD} | {:.2} ms | {:.0} ns |",
+            best * 1e3,
+            best * 1e9 / TOLD as f64
+        );
+    }
+}
+
+/// What a reduction costs when actors send, spawn and end turns: the
+/// time a shard runs, with everything a commit does that is not charged,
+/// over the reductions charged to its turns.
+fn actors() {
+    let world = World::new();
+    println!(
+        "| Workload | Kind of work | Reductions | Actor slices | Actors | Time | ns per reduction |"
+    );
+    println!("|---|---|---:|---:|---:|---:|---:|");
+    for workload in &ACTOR_WORKLOADS {
+        let mut best = world.run(workload);
+        let begun = Instant::now();
+        while begun.elapsed() < MEASURE {
+            let cost = world.run(workload);
+            if cost.time < best.time {
+                best = cost;
+            }
+        }
+        println!(
+            "| `{}` | {} | {} | {} | {} | {:.2} ms | {:.1} |",
+            workload.name,
+            workload.kind,
+            best.reductions,
+            best.slices,
+            best.actors,
+            best.time.as_secs_f64() * 1e3,
+            best.time.as_secs_f64() * 1e9 / best.reductions as f64
+        );
+    }
+}
+
+/// How long an actor that has a message waits for its slice while others
+/// never end their turns (specification §9.2).
+fn fairness() {
+    let world = World::new();
+    let config = Config {
+        // One actor slice in a shard slice, so that each can be timed.
+        shard_slice: SLICE,
+        ..Config::default()
+    };
+    println!("| Actors that never yield | Reductions they ran first | Time until the other ran |");
+    println!("|---:|---:|---:|");
+    for spinners in [1usize, 10, 100, 1_000] {
+        let mut best = (0, f64::INFINITY);
+        for _ in 0..20 {
+            let mut shard = world.shard(config);
+            let module = atom(&shard, "bench");
+            let (once, spin) = (atom(&shard, "once"), atom(&shard, "spin"));
+            let waiting = shard
+                .spawn(module, once, &[], Priority::Normal)
+                .expect("spawns");
+            assert_eq!(shard.run(), Progress::Idle);
+            for _ in 0..spinners {
+                shard
+                    .spawn(module, spin, &[], Priority::Normal)
+                    .expect("spawns");
+            }
+            // Every spinner is in the middle of its turn.
+            for _ in 0..spinners {
+                shard.run();
+            }
+            shard.take_records();
+            shard.trace_slices(true);
+            shard
+                .send(waiting, &Term::Integer(1))
+                .expect("the message is sent");
+            let begun = Instant::now();
+            let mut others = 0;
+            let ran = 'wait: loop {
+                shard.run();
+                for record in shard.take_records() {
+                    match record {
+                        Record::Slice { pid, .. } if pid == waiting => break 'wait begun.elapsed(),
+                        Record::Slice {
+                            reductions, beyond, ..
+                        } => others += reductions + beyond,
+                        _ => {}
+                    }
+                }
+            };
+            if ran.as_secs_f64() < best.1 {
+                best = (others, ran.as_secs_f64());
+            }
+        }
+        println!("| {spinners} | {} | {:.1} µs |", best.0, best.1 * 1e6);
+    }
 }
 
 /// Terms for the RTF codec, each made mostly of one kind of thing.
@@ -119,9 +272,8 @@ fn documents() -> Vec<(&'static str, Term)> {
     ]
 }
 
-/// What a reduction costs in the RTF codec, which no instruction reaches
-/// yet: each term is encoded from an arena and decoded into one, in
-/// slices.
+/// What a reduction costs in the RTF codec on its own: each term is
+/// encoded from an arena and decoded into one, in slices.
 fn rtf() {
     const LIMIT: usize = 1 << 24;
     const ROOM: usize = 1 << 22;

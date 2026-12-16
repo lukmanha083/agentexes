@@ -26,7 +26,7 @@ Benchmarks: `cargo bench -p ravm-core` (Criterion, native). What a reduction cos
 
 Fuzz targets live in `fuzz/`, a separate workspace that needs a nightly compiler; how to run one is in `docs/engineering_setup.md` §6.2. They run nightly in CI and are not part of the checks before a pull request, but a change to a decoder, the validator, the assembler or the interpreter is worth a short run, and a change to the shard a run of `shard_run` and of the simulation above (CI runs that one on every pull request, as the check "Simulation").
 
-The semantic suite is `crates/ravm-core/tests/suite/`: RASM programs whose `func` lines say what they must do. A new instruction or error needs a case there; `tests/semantic.rs` fails if an instruction other than `HOST_CALL` is missing. Cases of `actors.rasm` run as actors of a shard.
+The semantic suite is `crates/ravm-core/tests/suite/`: RASM programs whose `func` lines say what they must do. A new instruction or error needs a case there; `tests/semantic.rs` fails if an instruction other than `HOST_CALL` is missing. Cases of `actors.rasm` run as actors of a shard. `crates/ravm-core/examples/actors/` holds RASM examples that `tests/examples.rs` runs and the benchmarks measure; `tests/charges.rs` pins what the actor instructions charge.
 
 ## Workflow
 

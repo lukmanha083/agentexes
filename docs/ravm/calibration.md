@@ -1,6 +1,6 @@
-# RAVM — Reduction Calibration (M2)
+# RAVM — Reduction Calibration (M2, M3)
 
-**Date:** 15 December 2026 · **Code:** `ravm-core` at the end of milestone M2 · **Status:** measured on one machine; to be repeated on the deployment platform in M6
+**Date:** 15 December 2026 · **Code:** `ravm-core` at the end of milestone M2; §8 and the charges it sets, at the end of M3 (16 December 2026) · **Status:** measured on one machine; to be repeated on the deployment platform in M6
 
 A reduction is the unit in which the VM counts work (specification §9). This report records what one reduction costs in CPU time for each kind of work, the charges that were changed because of it, and the decision on the word layout of contract 01 §6.
 
@@ -92,7 +92,7 @@ The RTF codec of the arena (`ravm_core::rtf`, M3) is measured by the same progra
 
 In Wasm every row is inside the range of the workloads of §2 (15.6 to 32.7 ns). Natively four decoding rows are above the dearest workload of §2 (16.2 ns), the highest at 20.4 ns. This table is from a later run than §2, on the same machine.
 
-Sending and receiving exist since M3 and are charged from the RTF codec above and from a search of the mailbox at one reduction per 16 messages, which is the charge of a list walk; they get a workload of their own with the other actor instructions at the end of M3. `SPAWN` exists since M3 and is charged from parts that exist here: a list walk for counting its arguments and the words of a frame for the child's first, which were measured, and for each argument the copy of a term at the charge of `CONST`, which was not measured on its own (below). `SPAWN` has no workload of its own yet: it gets one with the other actor instructions at the end of M3. The copy of a constant (`CONST`) and the allocation charge of a large tuple (1 + words ÷ 16) are exercised by tests but have no workload of their own here.
+The actor instructions (sending, receiving, spawning, exits) exist since M3 and are measured in §8. The copy of a constant (`CONST`) and the allocation charge of a large tuple (1 + words ÷ 16) are exercised by tests but have no workload of their own here.
 
 ## 4. The cost table
 
@@ -117,4 +117,88 @@ What was **not** done: the alternatives of contract 01 §6.4 (NaN-boxing, a 16-b
 
 ## 7. Regressions
 
-`crates/ravm-core/benches/vm.rs` runs the same workloads under Criterion, and `.github/workflows/bench.yml` runs it every night and on request (`docs/engineering_setup.md` §6.3). The reductions of each workload are fixed, so a change in them is a change in charging and shows up as a different throughput base.
+`crates/ravm-core/benches/vm.rs` runs the same workloads under Criterion (since M3 those of §8 as well, as the group `actors`), and `.github/workflows/bench.yml` runs it every night and on request (`docs/engineering_setup.md` §6.3). The reductions of each workload are fixed, so a change in them is a change in charging and shows up as a different throughput base.
+
+## 8. Actors (M3)
+
+Measured at the end of M3 by the same program, on the same machine. Four workloads run in a shard with the default configuration (`crates/ravm-core/benches/workloads/actors.rs`); the first two are the examples of `crates/ravm-core/examples/actors/`. The time is of the whole run of the shard: the slices, and everything a commit does that no actor is charged for (placing messages, making and removing actors, links, queues). It is divided by the reductions charged to turns, so a row shows what a reduction stands for when all of that is counted.
+
+### 8.1 What was changed
+
+With the charges as they were, a reduction of these workloads cost far more than any other:
+
+| Workload | Native, before | Wasm, before | What was not charged |
+|---|---:|---:|---|
+| `send` | 24.1 ns | 43.6 ns | Keeping a message until the turn commits, placing it, and handing it to the receiver |
+| `spawn` | 36.3 ns | 55.4 ns | The child's memory and its place in the shard, and taking both away at its end |
+| `commit` | 11.9 ns | 19.5 ns | (nothing: a turn that only ends is paid for by the 2 of its `RECEIVE`) |
+| `busy` | 33.4 ns | 60.0 ns | As `send`: each actor of the ring takes a message and sends it on |
+
+Three charges were added, each a constant besides what was already charged:
+
+| Charge | Value | Paid by |
+|---|---:|---|
+| A message or an exit signal sent (`SEND`, `EXIT_SIGNAL`) | **10** | The sender, when the instruction has encoded it |
+| A message taken from the mailbox (`RECEIVE`, `RECEIVE_REF`) | **10** | The receiver, in the turn that begins with it |
+| An actor spawned (`SPAWN`, `SPAWN_LINK`, `SPAWN_MONITOR`) | **64** | The spawner, when the child is ready. It covers the child's end as well, which is charged to nobody |
+
+One charge was made dearer. Taking a message from the middle of the mailbox moves the messages on the shorter side of it, each a record of some 60 bytes; that was charged 1 per 64 messages moved, and is now **1 per 16**, the charge of the search that found the message, which walks the same records.
+
+And one instruction was corrected: `SPAWN_MONITOR` looked for the room its result needs (6 words) only after copying the arguments to the child. Finding none, it collected and ran again from its beginning, so the copy was paid for twice. It now looks before it copies anything, once its operands are checked.
+
+### 8.2 Results
+
+Native:
+
+| Workload | Kind of work | Reductions | Actor slices | Actors | Time | ns per reduction |
+|---|---|---:|---:|---:|---:|---:|
+| `send` | a call and its answer, 20,000 times | 2180847 | 40032 | 2 | 37.14 ms | 17.0 |
+| `spawn` | 5,000 linked actors, each sending one result | 750057 | 10225 | 5001 | 13.13 ms | 17.5 |
+| `commit` | 100,000 turns that do nothing | 1300007 | 100009 | 1 | 16.87 ms | 13.0 |
+| `busy` | a ring of 1,000 actors, 50 messages going round | 8131278 | 280947 | 1001 | 111.46 ms | 13.7 |
+
+Wasm:
+
+| Workload | Kind of work | Reductions | Actor slices | Actors | Time | ns per reduction |
+|---|---|---:|---:|---:|---:|---:|
+| `send` | a call and its answer, 20,000 times | 2180847 | 40032 | 2 | 64.69 ms | 29.7 |
+| `spawn` | 5,000 linked actors, each sending one result | 750057 | 10225 | 5001 | 19.67 ms | 26.2 |
+| `commit` | 100,000 turns that do nothing | 1300007 | 100009 | 1 | 26.18 ms | 20.1 |
+| `busy` | a ring of 1,000 actors, 50 messages going round | 8131278 | 280947 | 1001 | 192.20 ms | 23.6 |
+
+In Wasm all four are inside the range of the workloads of §2 as measured in the same run (14.7 to 31.6 ns). Natively `send` and `spawn` are somewhat above the dearest of them (14.9 ns in this run). The charges were not raised further for that: Wasm is what production runs.
+
+The turn that only ends costs 13 reductions in the `commit` workload (the 10 other instructions of its loop, 1 for the comparison, and the 2 of its `RECEIVE`), and a reduction of it costs what a reduction of simple instructions does. Ending and committing a turn therefore needs no charge of its own.
+
+### 8.3 Fairness
+
+An actor that never ends its turn is cut after its slice and goes to the back of its queue (specification §9.1, §9.2). How long another actor of the same priority waits, from the moment a message for it arrives until it runs, with the others all in the middle of turns they never end:
+
+| Actors that never yield | Reductions they ran first | Native | Wasm |
+|---:|---:|---:|---:|
+| 1 | 2000 | 30.2 µs | 36.7 µs |
+| 10 | 20000 | 165.2 µs | 199.9 µs |
+| 100 | 200000 | 1518.3 µs | 1835.5 µs |
+| 1000 | 2000000 | 15021.7 µs | 16907.4 µs |
+
+These are actors of one priority, and no `max` actor is runnable: `max` is for system actors only (no instruction spawns one) and always goes first, so every bound here holds while none of them has work. The wait is one actor slice for each actor in front of it in the queue, and nothing besides: 2000 reductions for one such actor, which is some tens of microseconds. A thousand of them make it wait 15 to 17 ms. Across priorities the interleave of specification §9.2 applies: with `high` actors that never yield, a slice goes to the `normal` queue after at most eight of theirs (`HIGH_RUN`). The `normal` actor at the front of its queue therefore runs after at most eight `high` slices; one with others in front of it waits for one such round for each of them. `crates/ravm-core/tests/examples.rs` holds both bounds in reductions as tests.
+
+### 8.4 An exit that many are told of
+
+What an exit does is not charged, and it is done in one step that is not cut: every actor linked with the one that ends is told, and every actor that monitors it. Measured with 10,000 of them:
+
+| One exit | Actors told | Native | Wasm |
+|---|---:|---:|---:|
+| of an actor that many others monitor | 10,000 | 3.10 ms, 310 ns each | 3.54 ms, 354 ns each |
+| of an actor linked with that many, which end with it | 10,000 | 5.14 ms, 514 ns each | 3.99 ms, 399 ns each |
+
+So an exit costs 0.3 to 0.5 µs for each actor told. What bounds the number:
+
+- **Links.** An actor is linked at most once with each other actor of its shard, 16,383 at the default `max_actors`. Telling them all is 5 to 8 ms here. Those that end because of it tell their own links in turn, and the whole cascade is worked off in the same step (the measurement above includes the 10,000 ends), so in a densely linked group the step grows with the links passed over, not with the actors.
+- **Monitors on it.** `max_monitors` limits the monitors an actor holds, not those held on it. Every actor of the shard may monitor the same one, and more than once, so the only bound is the monitors of the whole shard, `max_actors` × `max_monitors`. With one monitor from each actor it is again 5 to 8 ms; an actor that every other monitors many times makes the step as long as that product allows.
+
+The first is above the shard slice of §5 (2.3 to 4.9 ms), which is what one call of the shard is meant to take, and the second has no useful bound. So this step has to be cut and taken up again like any other input-sized work. It is not yet: that is open in specification §17, and until it is done a shard's worst pause is set by the largest cascade one exit can start (the links and monitors it passes over), not by the shard slice.
+
+### 8.5 The turn ceiling
+
+Contract 05 §2.7 sets `max_turn_reductions` to 20,000,000. With every kind of work measured, a reduction costs 14.7 to 31.6 ns in Wasm, so a turn that reaches the ceiling has used **0.3 to 0.6 s** of CPU here (0.17 to 0.35 s natively). That is what the ceiling was meant to be: far above what any reasonable turn needs (the largest message, 1 MiB, costs about 35,000 reductions to decode, and a full collection of the largest actor about 100,000), and short enough that a loop without a receive is ended within a second. **It stays**, and like the shard slice it is measured again in a Durable Object in M6.

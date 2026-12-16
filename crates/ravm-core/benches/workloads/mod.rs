@@ -5,6 +5,8 @@
 //! stands for can be compared between kinds (specification §9.3).
 #![allow(dead_code)] // Each user takes a part of this.
 
+pub mod actors;
+
 use ravm_core::atoms::AtomTable;
 use ravm_core::budget::Budget;
 use ravm_core::code::{LoadedModule, Release};

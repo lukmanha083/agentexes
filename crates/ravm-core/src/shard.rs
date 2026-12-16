@@ -577,8 +577,11 @@ fn takes(reference: Option<Id>, key: Option<Id>) -> bool {
 
 /// Messages looked at for one reduction while a mailbox is searched.
 const MESSAGES_PER_REDUCTION: usize = 16;
+/// What taking a message out of the mailbox costs besides finding it and
+/// decoding it: giving it to the actor, and the room it had.
+const TAKEN_REDUCTIONS: u64 = 10;
 /// Messages moved for one reduction when one is taken from the middle.
-const MOVED_PER_REDUCTION: usize = 64;
+const MOVED_PER_REDUCTION: usize = 16;
 
 /// Where an actor is between its turns.
 #[derive(Debug, Clone, Copy)]
@@ -1115,8 +1118,9 @@ impl Shard {
                 match actor.look(reference, next, &mut budget) {
                     Looked::Found(index) => {
                         let moved = index.min(actor.mailbox.len() - index - 1);
-                        budget
-                            .charge(u64::try_from(moved / MOVED_PER_REDUCTION).unwrap_or(u64::MAX));
+                        budget.charge(TAKEN_REDUCTIONS.saturating_add(
+                            u64::try_from(moved / MOVED_PER_REDUCTION).unwrap_or(u64::MAX),
+                        ));
                         if let Some(message) = actor.mailbox.remove(index) {
                             actor.taken = Some(message.size());
                             let mut document = message.bytes;
