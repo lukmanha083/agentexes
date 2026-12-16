@@ -21,7 +21,12 @@ const SOURCES: &[(&str, &str)] = &[
     ("maps", include_str!("suite/maps.rasm")),
     ("binary", include_str!("suite/binary.rasm")),
     ("large", include_str!("suite/large.rasm")),
+    ("call", include_str!("suite/call.rasm")),
+    ("server", include_str!("suite/server.rasm")),
 ];
+
+/// Exported functions that are not called: an actor begins in them.
+const ENTRIES: &[(&str, &str, u8)] = &[("server", "enter", 2)];
 
 /// The module of the suite whose cases take many slices.
 const LARGE: &str = "t_large";
@@ -154,10 +159,10 @@ fn suite() -> &'static Suite {
         }
         let mut cases = Vec::new();
         let mut run = format!("module {RUNNER} abi 1\n");
-        for (_, source) in SOURCES {
+        for (file, source) in SOURCES {
             assert!(!source.contains(RETURNED), "{RETURNED} is the runner's");
             let module = assemble(source, DEFAULT_MAX_MODULE_BYTES)
-                .unwrap_or_else(|error| panic!("line {}: {error} ({:?})", error.line, error.kind));
+                .unwrap_or_else(|error| panic!("{file}.rasm:{}: {error} ({:?})", error.line, error.kind));
             add(&module);
             for case in self::cases(source) {
                 writeln!(
@@ -290,6 +295,9 @@ fn every_exported_function_of_the_library_has_a_case() {
             .1;
         for function in parts.functions.iter().filter(|function| function.exported) {
             let name = parts.atoms[function.name as usize].as_str();
+            if ENTRIES.contains(&(module.name, name, function.arity)) {
+                continue;
+            }
             let call = format!("CALL_EXT {}:{name}/{}", module.name, function.arity);
             // A whole line: not a comment, and not a longer name.
             assert!(

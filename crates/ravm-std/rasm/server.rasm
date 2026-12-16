@@ -1,0 +1,358 @@
+; server: an actor that keeps a state and handles its messages one by one.
+;
+; Shapes and rules are those of docs/ravm/library-conventions.md §4.3 to
+; §4.5 and §5.2.
+;
+;   start_link(Server<A, M, S>, A, Timeout) -> Result<Pid<M>, StartError>
+;   start_link(Atom, Server<A, M, S>, A, Timeout) -> Result<Pid<M>, StartError>
+;   ignore(Received<M>, S) -> Next<S>
+;   stop_on_exit(Received<M>, S) -> Next<S>
+;
+; Server<A, M, S> is {server, Init, Handle, Other, Terminate}:
+;
+;   Init:      fn(A) -> Result<S, Term>      {ok, S} | {error, Reason}
+;   Handle:    fn(M, S) -> Next<S>
+;   Other:     fn(Received<M>, S) -> Next<S>
+;   Terminate: fn(Term, S)
+;
+; Next<S> is {continue, S} or {stop, Reason, S}. StartError is
+; {init, Reason}, `timeout`, {down, Reason} or {already_started, Pid}.
+;
+; start_link spawns the actor, links with it, and waits until its Init has
+; returned: two turns of the caller. The actor is ended if Init does not
+; return in time. With a name, the actor holds it from before its Init
+; runs; if somebody holds the name already, nothing is started and the
+; answer is {error, {already_started, Pid}}.
+;
+; The actor then takes its messages, oldest first, a turn for each.
+; {reply, Ref, Value}, {'DOWN', Ref, Pid, Reason} and {'EXIT', Pid, Reason}
+; go to Other, every other message to Handle. After {stop, Reason, S} it
+; calls Terminate and ends with `exit` and that reason, in the same turn.
+; A callback that gives anything else ends the actor with the error
+; {bad_return, Value}.
+;
+; ignore and stop_on_exit are ready Others: the first drops what it gets,
+; the second stops the server with the reason of an 'EXIT', unless that
+; is `normal`, and drops the rest.
+;
+; The library has no handlers. If start_link raises (a Timeout that is
+; none, a name that was taken a moment ago) and its caller catches that,
+; what it had done so far stays: an actor that is linked, perhaps named,
+; and waits for nothing. Let the raise end the turn. enter/2 is where the new actor begins; it is not for calling.
+
+module server abi 1
+
+func start_link/3 export locals 0 stack 4
+    slots spec arg timeout
+    NIL
+    LOAD_LOCAL spec
+    LOAD_LOCAL arg
+    LOAD_LOCAL timeout
+    TAIL_CALL start/4
+end
+
+func start_link/4 export locals 0 stack 4
+    slots name spec arg timeout
+    LOAD_LOCAL name
+    IS_ATOM @bad
+    LOAD_LOCAL name
+    LOAD_LOCAL spec
+    LOAD_LOCAL arg
+    LOAD_LOCAL timeout
+    TAIL_CALL start/4
+bad:
+    ATOM badarg
+    RAISE error
+end
+
+; Name is an Atom, or Nil for none.
+func start/4 locals 3 stack 5
+    slots name spec arg timeout pid ref message
+    ; What is no server would only fail in the child.
+    LOAD_LOCAL spec
+    TEST_ARITY 5 @bad
+    LOAD_LOCAL spec
+    GET_ELEMENT 0
+    ATOM server
+    EQ
+    JUMP_IF_FALSE @bad
+    LOAD_LOCAL name
+    IS_NIL @named
+    JUMP @spawn
+named:
+    LOAD_LOCAL name
+    WHEREIS
+    STORE_LOCAL pid
+    LOAD_LOCAL pid
+    ATOM undefined
+    EQ
+    JUMP_IF_TRUE @spawn
+    ATOM error
+    ATOM already_started
+    LOAD_LOCAL pid
+    MAKE_TUPLE 2
+    MAKE_TUPLE 2
+    RETURN
+spawn:
+    ATOM server
+    ATOM enter
+    LOAD_LOCAL spec
+    LOAD_LOCAL arg
+    NIL
+    CONS
+    CONS
+    MAKE_MAP 0
+    SPAWN_MONITOR
+    STORE_LOCAL message
+    LOAD_LOCAL message
+    GET_ELEMENT 0
+    STORE_LOCAL pid
+    LOAD_LOCAL message
+    GET_ELEMENT 1
+    STORE_LOCAL ref
+    LOAD_LOCAL pid
+    LINK
+    LOAD_LOCAL name
+    IS_NIL @register
+    JUMP @greet
+register:
+    LOAD_LOCAL name
+    LOAD_LOCAL pid
+    REGISTER
+greet:
+    ; The first message of the child: where the result of its Init goes.
+    LOAD_LOCAL pid
+    ATOM reply_to
+    SELF
+    LOAD_LOCAL ref
+    MAKE_TUPLE 3
+    SEND
+    LOAD_LOCAL ref
+    LOAD_LOCAL timeout
+    RECEIVE_REF @late
+    STORE_LOCAL message
+    LOAD_LOCAL message
+    GET_ELEMENT 0
+    ATOM reply
+    EQ
+    JUMP_IF_FALSE @down
+    LOAD_LOCAL ref
+    DEMONITOR
+    ; {ok, Pid} or {error, Reason}.
+    LOAD_LOCAL message
+    GET_ELEMENT 2
+    STORE_LOCAL message
+    LOAD_LOCAL message
+    GET_ELEMENT 0
+    ATOM ok
+    EQ
+    JUMP_IF_FALSE @refused
+    LOAD_LOCAL message
+    RETURN
+refused:
+    LOAD_LOCAL pid
+    UNLINK
+    ATOM error
+    ATOM init
+    LOAD_LOCAL message
+    GET_ELEMENT 1
+    MAKE_TUPLE 2
+    MAKE_TUPLE 2
+    RETURN
+down:
+    ; The child raised in its Init: the monitor and the link are gone.
+    ATOM error
+    ATOM down
+    LOAD_LOCAL message
+    GET_ELEMENT 3
+    MAKE_TUPLE 2
+    MAKE_TUPLE 2
+    RETURN
+late:
+    ; In this order: who is still linked with what it kills ends with it.
+    LOAD_LOCAL ref
+    DEMONITOR
+    LOAD_LOCAL pid
+    UNLINK
+    LOAD_LOCAL pid
+    ATOM kill
+    EXIT_SIGNAL
+    ATOM error
+    ATOM timeout
+    MAKE_TUPLE 2
+    RETURN
+bad:
+    ATOM badarg
+    RAISE error
+end
+
+; Where the actor of a server begins. Its first message is the ReplyTo
+; for what its Init gives.
+func enter/2 export locals 2 stack 3
+    slots spec arg from result
+    ATOM infinity
+    RECEIVE @bad
+    STORE_LOCAL from
+    LOAD_LOCAL arg
+    LOAD_LOCAL spec
+    GET_ELEMENT 1
+    CALL_CLOSURE 1
+    STORE_LOCAL result
+    LOAD_LOCAL result
+    TEST_ARITY 2 @bad
+    LOAD_LOCAL result
+    GET_ELEMENT 0
+    ATOM ok
+    EQ
+    JUMP_IF_FALSE @refuse
+    LOAD_LOCAL from
+    ATOM ok
+    SELF
+    MAKE_TUPLE 2
+    CALL_EXT call:reply/2
+    POP
+    LOAD_LOCAL spec
+    LOAD_LOCAL result
+    GET_ELEMENT 1
+    TAIL_CALL loop/2
+refuse:
+    LOAD_LOCAL result
+    GET_ELEMENT 0
+    ATOM error
+    EQ
+    JUMP_IF_FALSE @bad
+    ; Answered, the actor ends normally.
+    LOAD_LOCAL from
+    LOAD_LOCAL result
+    TAIL_CALL_EXT call:reply/2
+bad:
+    ATOM bad_return
+    LOAD_LOCAL result
+    MAKE_TUPLE 2
+    RAISE error
+end
+
+; One frame and the state, whatever the server has handled.
+func loop/2 locals 2 stack 3
+    slots spec state message next
+    ATOM infinity
+    RECEIVE @bad
+    STORE_LOCAL message
+    LOAD_LOCAL message
+    LOAD_LOCAL state
+    LOAD_LOCAL message
+    CALL is_other/1
+    JUMP_IF_TRUE @other
+    LOAD_LOCAL spec
+    GET_ELEMENT 2
+    CALL_CLOSURE 2
+    JUMP @next
+other:
+    LOAD_LOCAL spec
+    GET_ELEMENT 3
+    CALL_CLOSURE 2
+next:
+    STORE_LOCAL next
+    LOAD_LOCAL next
+    TEST_ARITY 2 @three
+    LOAD_LOCAL next
+    GET_ELEMENT 0
+    ATOM continue
+    EQ
+    JUMP_IF_FALSE @bad
+    LOAD_LOCAL spec
+    LOAD_LOCAL next
+    GET_ELEMENT 1
+    TAIL_CALL loop/2
+three:
+    LOAD_LOCAL next
+    TEST_ARITY 3 @bad
+    LOAD_LOCAL next
+    GET_ELEMENT 0
+    ATOM stop
+    EQ
+    JUMP_IF_FALSE @bad
+    LOAD_LOCAL next
+    GET_ELEMENT 1
+    LOAD_LOCAL next
+    GET_ELEMENT 2
+    LOAD_LOCAL spec
+    GET_ELEMENT 4
+    CALL_CLOSURE 2
+    POP
+    LOAD_LOCAL next
+    GET_ELEMENT 1
+    RAISE exit
+bad:
+    ATOM bad_return
+    LOAD_LOCAL next
+    MAKE_TUPLE 2
+    RAISE error
+end
+
+; Whether a message is one of those that go to Other.
+func is_other/1 locals 0 stack 2
+    slots message
+    LOAD_LOCAL message
+    TEST_ARITY 3 @four
+    LOAD_LOCAL message
+    GET_ELEMENT 0
+    ATOM reply
+    EQ
+    JUMP_IF_TRUE @yes
+    LOAD_LOCAL message
+    GET_ELEMENT 0
+    ATOM 'EXIT'
+    EQ
+    RETURN
+four:
+    LOAD_LOCAL message
+    TEST_ARITY 4 @no
+    LOAD_LOCAL message
+    GET_ELEMENT 0
+    ATOM 'DOWN'
+    EQ
+    RETURN
+yes:
+    ATOM true
+    RETURN
+no:
+    ATOM false
+    RETURN
+end
+
+func ignore/2 export locals 0 stack 2
+    slots received state
+    ATOM continue
+    LOAD_LOCAL state
+    MAKE_TUPLE 2
+    RETURN
+end
+
+func stop_on_exit/2 export locals 0 stack 3
+    slots received state
+    LOAD_LOCAL received
+    TEST_ARITY 3 @go
+    LOAD_LOCAL received
+    GET_ELEMENT 0
+    ATOM 'EXIT'
+    EQ
+    JUMP_IF_FALSE @go
+    ; One that ended normally is no reason to stop.
+    LOAD_LOCAL received
+    GET_ELEMENT 2
+    ATOM normal
+    EQ
+    JUMP_IF_TRUE @go
+    ATOM stop
+    LOAD_LOCAL received
+    GET_ELEMENT 2
+    LOAD_LOCAL state
+    MAKE_TUPLE 3
+    RETURN
+go:
+    ATOM continue
+    LOAD_LOCAL state
+    MAKE_TUPLE 2
+    RETURN
+end

@@ -343,13 +343,13 @@ fn large_operands_take_many_slices() {
         .map(|(k, v)| tuple(vec![k.clone(), v.clone()]))
         .collect();
     slices("map_to_list", &[big], list(listed.clone()), 200);
-    // 600 pairs: 38 to pass them, 3 to number them, at least 300 to write
-    // 1,201 words, and the comparisons of the sort.
+    // 600 pairs: 38 for each of the two passes, 3 to number them, at least
+    // 300 to write 1,201 words, and the comparisons of the sort.
     slices(
         "map_from_list",
         &[list(listed)],
         map(&entries),
-        38 + 3 + 300 + 600,
+        2 * 38 + 3 + 300 + 600,
     );
 
     let pairs: Vec<(Term, Term)> = (0..120).rev().map(|n| (int(n), int(n))).collect();

@@ -68,7 +68,7 @@ Three ways for a function to fail, each with one use:
 
 The class `throw` is not used by the library, and the language has no construct that produces it: control flow by exception is what `Result` replaces.
 
-The library has no handlers (`handler` regions in RASM): it never turns a raise into a result. A callback of the user that raises ends its actor, and who is linked with the actor or monitors it is told. After a raise of class `error` the turn it was in is aborted and leaves nothing (§4.4); after one of class `exit` it commits, so what the actor did before it chose to end stays (contract 05 §2.5).
+The library has no handlers (`handler` regions in RASM): it never turns a raise into a result. Nor does it undo what it did before a raise: a caller that catches a raise out of `call` or `start_link` keeps the monitor, the link or the child that was made up to there, where a turn that is left to abort keeps nothing. A callback of the user that raises ends its actor, and who is linked with the actor or monitors it is told. After a raise of class `error` the turn it was in is aborted and leaves nothing (§4.4); after one of class `exit` it commits, so what the actor did before it chose to end stays (contract 05 §2.5).
 
 A function says in its documentation which of its failures are results. A function over collections that is given the wrong kind of term raises `badarg` as an instruction would.
 
@@ -112,7 +112,7 @@ What `call` does, in the caller's turns:
 | `{'DOWN', Ref, Pid, Reason}`: the actor ended and no reply was there before, or it did not exist (`noproc`) | `{error, {down, Reason}}` |
 | The timeout | `{error, timeout}` |
 
-The reference of the monitor is the reference of the call: one `RECEIVE_REF` waits for the answer and for the death of who should give it, which is what makes "the server died" an error at once instead of a timeout. A name is looked up with `WHEREIS` before the call; a name nobody holds gives `{error, {down, noproc}}`.
+The reference of the monitor is the reference of the call: one `RECEIVE_REF` waits for the answer and for the death of who should give it, which is what makes "the server died" an error at once instead of a timeout. `to` may be an Atom, a name: it is looked up with `WHEREIS` before the call, and a name nobody holds gives `{error, {down, noproc}}`. The three functions are the module `call`: `call:call/3`, `call:reply/2` and `call:discard/0` (§4.3).
 
 Neither error says that the request was not handled. After a timeout the server may still handle it. And `{error, {down, _}}` can follow a request the server did handle and answer: between shards a reply that arrives at a full mailbox is dropped, while the `'DOWN'` is never refused (contract 05 C4, C5), and a reply can be rejected by the receiving shard's decoder (contract 05 §8.1). So a caller that tries again after either error may have its request handled twice; a request for which that matters carries what lets the server recognise the repeat.
 
@@ -178,8 +178,18 @@ The order in the last row matters: effects are applied in the order they were ma
 fn start_link<A, M, S>(spec: Server<A, M, S>, arg: A, timeout: Timeout)
     -> Result<Pid<M>, StartError>;
 
-enum StartError { Init(Term), Timeout, Down(Term) }   // {init, Reason}, timeout, {down, Reason}
+fn start_link<A, M, S>(name: Atom, spec: Server<A, M, S>, arg: A, timeout: Timeout)
+    -> Result<Pid<M>, StartError>;
+
+enum StartError {
+    Init(Term),                  // {init, Reason}
+    Timeout,                     // timeout
+    Down(Term),                  // {down, Reason}
+    AlreadyStarted(Pid<Term>),   // {already_started, Pid}
+}
 ```
+
+With a name, the parent gives the child the name in the turn that spawns it (`REGISTER`), so the child holds it before its `init` runs and loses it when it ends. If somebody holds the name already, nothing is spawned and the result is `{error, {already_started, Pid}}` with who holds it. The look and the spawn are one turn of the parent, but another actor's commit can take the name in between, when that turn is cut. Then the parent ends in one of two ways (contract 05 §6): with the error `badarg` raised by `REGISTER`, if the name was taken before that instruction, or with its turn aborted at the commit, if after.
 
 A child that raises in `init` takes a parent that does not trap exits with it, as a link should. A parent that traps exits (a supervisor) learns of it from the `'DOWN'`, and finds in its mailbox afterwards the `'EXIT'` of a Pid it never got as a child; after an `init` that gave an error, an `'EXIT'` with `normal` and the `'DOWN'` that follows the reply (§4.3). So an actor that traps exits ignores the `'EXIT'` and the `'DOWN'` of a Pid or reference it does not know.
 
@@ -211,8 +221,9 @@ enum Next<S> { Continue(S), Stop(Term, S) }  // {continue, S}, {stop, Reason, S}
 ```
 
 - `init` runs in the new actor. `{error, Reason}` is given to who started it (§4.5).
+- A callback that returns what is not of its type (an `init` that gives neither `{ok, S}` nor `{error, Reason}`, a `handle` or `other` that gives no `Next`) ends the actor with the error `{bad_return, Value}`: a broken promise (§3).
 - `handle` gets every message that is not sorted out before it (§4.3), with the state, and gives the next state. It answers a request by calling `reply` whenever it wants: in the same turn, or later after keeping the `ReplyTo` in its state. A request it never answers ends for its caller with the timeout, or with `'DOWN'` when the server ends.
-- `other` gets the replies, `'DOWN'` and `'EXIT'` messages that reach the loop, in the shapes of §4.3. The library has two ready ones: `server:ignore/2` drops them all, and `server:stop_on_exit/2` drops replies and `'DOWN'`s and turns an `'EXIT'` into `Stop` with its reason. A server that starts a task and goes back to its loop instead of waiting gets the task's result here, as the reply with the task's reference.
+- `other` gets the replies, `'DOWN'` and `'EXIT'` messages that reach the loop, in the shapes of §4.3. The library has two ready ones: `server:ignore/2` drops them all, and `server:stop_on_exit/2` drops replies and `'DOWN'`s and turns an `'EXIT'` into `Stop` with its reason, unless the reason is `normal`: an actor it is linked with that ended normally is no reason to stop (§4.5). (In RASM a closure is made of a function of its own module only, so a record names them through a function of two lines that calls them.) A server that starts a task and goes back to its loop instead of waiting gets the task's result here, as the reply with the task's reference.
 - `terminate` runs when `handle` or `other` returned `Stop`, in the same turn, and what it does is committed with that turn. It runs in no other case: not when a callback raises (after an `error` the turn leaves nothing, so nothing it did could stay; a callback that wants `terminate` returns `Stop` instead of raising `exit`), not when the actor is killed or ends at a limit (contract 05 §1.4), and not when an exit signal ends an actor that does not trap exits.
 
 After `Stop(Reason, S)` and `terminate` the actor ends with `exit` and that reason. With `normal` its links are left alone (those that trap exits get the message); any other reason ends them or is given to them.

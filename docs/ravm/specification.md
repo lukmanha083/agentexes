@@ -561,7 +561,7 @@ Measured in M2 (`calibration.md`): with these charges a reduction cost between 1
 | Allocation by an instruction of class A | + words ÷ 16 |
 | Comparison (`EQ` … `GE`, map keys) | 1 for each pair of terms compared; binaries 1 per 16 words |
 | Copy of a constant (`CONST`) | 1 for each term, and 1 per 16 words of a large object |
-| Walking a list (`LENGTH`, the first pass of `BINARY_FROM_LIST`, the pass of `MAP_FROM_LIST`) | 1 per 16 cells |
+| Walking a list (`LENGTH`, the first pass of `BINARY_FROM_LIST`, each of the two passes of `MAP_FROM_LIST`) | 1 per 16 cells |
 | Writing a new map or binary (`MAP_PUT`, `MAP_REMOVE`, `MAKE_MAP`, `MAP_FROM_LIST`, `BINARY_CONCAT`, `BINARY_SLICE`, `BINARY_FROM_LIST`) | 1 per 4 words |
 | `MAKE_MAP` and `MAP_FROM_LIST`, besides | 1 per 256 pairs to number them, then a merge sort: its comparisons, and 1 per 16 pairs moved when one run of a merge is used up |
 | `MAP_TO_LIST` | 1 per 3 entries |
@@ -738,7 +738,8 @@ Written in RAVM bytecode, shipped as modules: in RASM at first, and in the sourc
 
 | Module | BEAM counterpart | Milestone |
 |---|---|---|
-| `server` | `gen_server`: a state loop over one message type, calls with a typed reply (`library-conventions.md` §4–5); `code_change` with releases in M8 | M4 |
+| `server` | `gen_server`: a state loop over one message type, started with a link and, if wanted, under a name (`library-conventions.md` §4–5); `code_change` with releases in M8 | M4 |
+| `call` | `gen_server:call` and `reply`: a request with a typed reply to any actor, with a monitor and a timeout (`library-conventions.md` §4.2) | M4 |
 | `supervisor` | `supervisor`: three strategies, restart intensity | M4 |
 | `lists`, `maps`, `binary` | Basic collection functions, listed with their types at the head of each source in `crates/ravm-std/rasm/` | M4 |
 | `timer` | Send-after, intervals | M4 |
