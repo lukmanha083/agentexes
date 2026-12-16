@@ -4,7 +4,7 @@
 
 **Document version:** 0.3
 **Date:** 14 December 2026
-**Status:** Design baseline, recommendations accepted on 14 December 2026. The contracts (M0) are merged, the bytecode toolchain (M1) is released as `ravm-v0.1.0` and the sequential VM (M2) as `ravm-v0.2.0`. M3, actors and the scheduler, is next (§15).
+**Status:** Design baseline, recommendations accepted on 14 December 2026. The contracts (M0) are merged, the bytecode toolchain (M1) is released as `ravm-v0.1.0`, the sequential VM (M2) as `ravm-v0.2.0`, and actors and the scheduler (M3) as `ravm-v0.3.0`. M4, the standard library, is next (§15).
 **Companion:** `../engineering_setup.md` (tooling, dependencies, CI/CD).
 **Supersedes:** the VM-related sections (4–8, 11.4, 17) of `rustactor_detailed_project_specification_v0.1.md`. The Cloudflare responsibility split (Workers / DO / D1 / R2) from v0.1 still stands.
 
@@ -756,7 +756,7 @@ Written in RAVM bytecode, shipped as modules: in RASM at first, and in the sourc
 
 Native first. Nothing touches Cloudflare until M6. Each milestone ends with tests that stay in CI permanently.
 
-**Current position:** S0, M0, M1 and M2 are complete. M0's documents are in `contracts/` (tag `ravm-m0`); M1 is released as `ravm-v0.1.0` and M2 as `ravm-v0.2.0`. M3 is next.
+**Current position:** S0, M0, M1, M2 and M3 are complete. M0's documents are in `contracts/` (tag `ravm-m0`); M1 is released as `ravm-v0.1.0`, M2 as `ravm-v0.2.0` and M3 as `ravm-v0.3.0`. M4 is next.
 
 | # | Milestone | Deliverables | Exit criteria |
 |---|---|---|---|
@@ -786,7 +786,7 @@ Where the exit criteria of M3 are shown, all in `crates/ravm-core`:
 
 ### 15.1 Crate layout
 
-Five crates, split further only when a boundary proves real. `ravm-format` is implemented (M1) and `ravm-core` holds the sequential VM (M2), to which M3 adds actors and the scheduler; the other three are empty until the milestone that first needs them.
+Five crates, split further only when a boundary proves real. `ravm-format` is implemented (M1) and `ravm-core` holds the sequential VM (M2) and the shard with its actors and scheduler (M3); the other three are empty until the milestone that first needs them.
 
 | Crate | Content |
 |---|---|
