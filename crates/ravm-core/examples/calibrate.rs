@@ -22,7 +22,7 @@ use ravm_core::shard::{
 use ravm_format::rtf::{Context, encode_document};
 use ravm_format::term::Term;
 use workloads::actors::{ACTOR_WORKLOADS, World};
-use workloads::{Machine, WORKLOADS};
+use workloads::{FROM_LIST, Machine, WORKLOADS};
 
 /// The actor slice of specification §9.1.
 const SLICE: u64 = 2_000;
@@ -39,6 +39,11 @@ fn main() {
     // `calibrate exits` measures only what an exit costs.
     if std::env::args().nth(1).as_deref() == Some("exits") {
         exits();
+        return;
+    }
+    // `calibrate from_list` measures only a map made of a list.
+    if std::env::args().nth(1).as_deref() == Some("from_list") {
+        from_list();
         return;
     }
     let machine = Machine::new();
@@ -103,6 +108,28 @@ fn main() {
     fairness();
     println!();
     exits();
+    println!();
+    from_list();
+}
+
+/// What a reduction of `MAP_FROM_LIST` stands for: the fastest of the
+/// runs of a second.
+fn from_list() {
+    let machine = Machine::new();
+    let mut cost = machine.run(&FROM_LIST, SLICE);
+    let mut best = f64::INFINITY;
+    let begun = Instant::now();
+    while begun.elapsed() < MEASURE {
+        let start = Instant::now();
+        cost = machine.run(&FROM_LIST, SLICE);
+        best = best.min(start.elapsed().as_secs_f64());
+    }
+    println!(
+        "A map of 1,000 entries made of a list 201 times: {} reductions, {:.2} ms, {:.1} ns per reduction.",
+        cost.reductions,
+        best * 1e3,
+        best * 1e9 / cost.reductions as f64
+    );
 }
 
 /// The atom of a name the programs use.

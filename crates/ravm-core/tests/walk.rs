@@ -52,6 +52,7 @@ fn ops() -> Vm {
         ("MAP_PUT", 3),
         ("MAP_REMOVE", 2),
         ("MAP_TO_LIST", 1),
+        ("MAP_FROM_LIST", 1),
         ("BINARY_CONCAT", 2),
         ("BINARY_SLICE", 3),
         ("BINARY_FROM_LIST", 1),
@@ -110,6 +111,17 @@ proptest! {
     fn make_map_sorts_and_the_later_pair_wins(pairs in vec((key(), key()), 0..40)) {
         let model: BTreeMap<Term, Term> = pairs.iter().cloned().collect();
         prop_assert_eq!(make(&pairs), value(map(&model)));
+    }
+
+    #[test]
+    fn map_from_list_gives_what_make_map_gives(pairs in vec((key(), key()), 0..40), cut in 1u64..9) {
+        let vm = ops();
+        let model: BTreeMap<Term, Term> = pairs.iter().cloned().collect();
+        let listed = list(pairs.iter().map(|(k, v)| tuple(vec![k.clone(), v.clone()])).collect());
+        prop_assert_eq!(vm.call("m", "map_from_list", std::slice::from_ref(&listed)), value(map(&model)));
+        // However it is cut.
+        let (result, _) = vm.sliced("m", "map_from_list", &[listed], 1 << 14, cut);
+        prop_assert_eq!(result, value(map(&model)));
     }
 
     #[test]
@@ -192,6 +204,22 @@ fn wrong_operands_raise_badarg() {
         vm.call("m", "map_to_list", std::slice::from_ref(&empty)),
         value(Term::Nil)
     );
+    assert_eq!(
+        vm.call("m", "map_from_list", &[Term::Nil]),
+        value(empty.clone())
+    );
+    let triple = tuple(vec![int(1), int(2), int(3)]);
+    for not_pairs in [
+        int(1),
+        empty.clone(),
+        pair.clone(),
+        list(vec![pair.clone(), int(1)]),
+        list(vec![pair.clone(), triple]),
+        list(vec![tuple(vec![int(1)])]),
+        list(vec![list(vec![int(1), int(2)])]),
+    ] {
+        assert_eq!(vm.call("m", "map_from_list", &[not_pairs]), bad());
+    }
     assert_eq!(
         vm.call("m", "map_remove", &[empty.clone(), int(1)]),
         value(empty)
@@ -310,11 +338,19 @@ fn large_operands_take_many_slices() {
     let mut removed = entries.clone();
     removed.remove(&int(300));
     slices("map_remove", &[big.clone(), int(300)], map(&removed), 75);
-    let listed = entries
+    let listed: Vec<Term> = entries
         .iter()
         .map(|(k, v)| tuple(vec![k.clone(), v.clone()]))
         .collect();
-    slices("map_to_list", &[big], list(listed), 200);
+    slices("map_to_list", &[big], list(listed.clone()), 200);
+    // 600 pairs: 38 to pass them, 3 to number them, at least 300 to write
+    // 1,201 words, and the comparisons of the sort.
+    slices(
+        "map_from_list",
+        &[list(listed)],
+        map(&entries),
+        38 + 3 + 300 + 600,
+    );
 
     let pairs: Vec<(Term, Term)> = (0..120).rev().map(|n| (int(n), int(n))).collect();
     let arguments: Vec<Term> = pairs
@@ -359,6 +395,12 @@ fn results_that_do_not_fit_end_with_heap_limit() {
     );
     assert_eq!(
         vm.limited("m", "map_put", &[map(&entries), int(-1), int(0)], 150),
+        Res::HeapLimit
+    );
+    // 50 pairs in a list are 250 words; their map needs 101.
+    let pairs = list((0..50).map(|n| tuple(vec![int(n), int(n)])).collect());
+    assert_eq!(
+        vm.limited("m", "map_from_list", &[pairs], 300),
         Res::HeapLimit
     );
 }

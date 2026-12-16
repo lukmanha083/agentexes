@@ -233,6 +233,57 @@ func keep/2 export locals 1 stack 3
     LOAD_LOCAL 2
     LENGTH
     RETURN
+end
+
+; A list of N pairs whose keys are in no order, in front of Acc: pairs(N, Acc).
+func pairs/2 locals 0 stack 5
+    LOAD_LOCAL 0
+    INT 0
+    EQ
+    JUMP_IF_TRUE @done
+    LOAD_LOCAL 0
+    INT 1
+    SUB
+    LOAD_LOCAL 0
+    INT 7919
+    MUL
+    INT 10007
+    REM
+    LOAD_LOCAL 0
+    MAKE_TUPLE 2
+    LOAD_LOCAL 1
+    CONS
+    TAIL_CALL pairs/2
+done:
+    LOAD_LOCAL 1
+    RETURN
+end
+
+; A map made of a list of N pairs, Rounds times and once more:
+; from_list(N, Rounds).
+func from_list/2 export locals 1 stack 2
+    LOAD_LOCAL 0
+    NIL
+    CALL pairs/2
+    STORE_LOCAL 2
+again:
+    LOAD_LOCAL 1
+    INT 0
+    EQ
+    JUMP_IF_TRUE @done
+    LOAD_LOCAL 2
+    MAP_FROM_LIST
+    POP
+    LOAD_LOCAL 1
+    INT 1
+    SUB
+    STORE_LOCAL 1
+    JUMP @again
+done:
+    LOAD_LOCAL 2
+    MAP_FROM_LIST
+    SIZE
+    RETURN
 end";
 
 /// One program to measure.
@@ -327,6 +378,19 @@ pub const WORKLOADS: &[Workload] = &[
         expected: Some(50_000),
     },
 ];
+
+/// A map made of a list of 1,000 pairs, 200 times: what a reduction of
+/// `MAP_FROM_LIST` stands for. Measured apart from [`WORKLOADS`], by
+/// `calibrate from_list`.
+pub const FROM_LIST: Workload = Workload {
+    name: "from_list",
+    kind: "map from a list of pairs",
+    function: "from_list",
+    arguments: &[1_000, 200],
+    limit: 1 << 16,
+    collect_every: None,
+    expected: Some(1_000),
+};
 
 /// What a run cost.
 #[derive(Debug, Clone, Copy)]

@@ -238,6 +238,7 @@ opcodes! {
     0x37 BinaryFromList "BINARY_FROM_LIST" None 1 1 Next;
     0x38 MakeClosure "MAKE_CLOSURE" FuncCount 0 1 Next;
     0x39 AtomToBinary "ATOM_TO_BINARY" None 1 1 Next;
+    0x3A MapFromList "MAP_FROM_LIST" None 1 1 Next;
     // Access
     0x40 Size "SIZE" None 1 1 Next;
     0x41 Length "LENGTH" None 1 1 Next;
@@ -560,8 +561,8 @@ mod tests {
     }
 
     #[test]
-    fn there_are_96_opcodes_with_unique_names_and_bytes() {
-        assert_eq!(Opcode::ALL.len(), 96);
+    fn there_are_97_opcodes_with_unique_names_and_bytes() {
+        assert_eq!(Opcode::ALL.len(), 97);
         for pair in Opcode::ALL.windows(2) {
             assert!(pair[0].byte() < pair[1].byte());
         }
