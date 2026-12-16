@@ -181,7 +181,7 @@ An actor that never ends its turn is cut after its slice and goes to the back of
 | 100 | 200000 | 1518.3 µs | 1835.5 µs |
 | 1000 | 2000000 | 15021.7 µs | 16907.4 µs |
 
-The wait is one actor slice for each actor in front of it in the queue, and nothing besides: 2000 reductions for one such actor, which is some tens of microseconds. A thousand of them make it wait 15 to 17 ms. `crates/ravm-core/tests/examples.rs` holds the bound in reductions as a test.
+These are actors of one priority. The wait is one actor slice for each actor in front of it in the queue, and nothing besides: 2000 reductions for one such actor, which is some tens of microseconds. A thousand of them make it wait 15 to 17 ms. Across priorities the interleave of specification §9.2 applies: with `high` actors that never yield, a `normal` actor runs after at most eight of their slices (`HIGH_RUN`), and then again after eight more. `crates/ravm-core/tests/examples.rs` holds both bounds in reductions as tests.
 
 ### 8.4 An exit that many are told of
 
@@ -194,7 +194,7 @@ What an exit does is not charged, and it is done in one step that is not cut: ev
 
 So an exit costs 0.3 to 0.5 µs for each actor told. What bounds the number:
 
-- **Links.** An actor is linked at most once with each other actor of its shard, 16,383 at the default `max_actors`. If they all end with it, that is one step of 5 to 8 ms here.
+- **Links.** An actor is linked at most once with each other actor of its shard, 16,383 at the default `max_actors`. Telling them all is 5 to 8 ms here. Those that end because of it tell their own links in turn, and the whole cascade is worked off in the same step (the measurement above includes the 10,000 ends), so in a densely linked group the step grows with the links passed over, not with the actors.
 - **Monitors on it.** `max_monitors` limits the monitors an actor holds, not those held on it. Every actor of the shard may monitor the same one, and more than once, so the only bound is the monitors of the whole shard, `max_actors` × `max_monitors`. With one monitor from each actor it is again 5 to 8 ms; an actor that every other monitors many times makes the step as long as that product allows.
 
 The first is above the shard slice of §5 (2.3 to 4.9 ms), which is what one call of the shard is meant to take, and the second has no useful bound. So this step has to be cut and taken up again like any other input-sized work. It is not yet: that is open in specification §17, and until it is done a shard's worst pause is set by how many actors one exit tells, not by the shard slice.

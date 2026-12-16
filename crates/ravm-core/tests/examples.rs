@@ -7,7 +7,7 @@ mod common;
 use ravm_core::atoms::AtomTable;
 use ravm_core::code::{LoadedModule, Release};
 use ravm_core::interp::Class;
-use ravm_core::shard::{Config, Exit, Priority, Progress, Record, Shard};
+use ravm_core::shard::{Config, Exit, HIGH_RUN, Priority, Progress, Record, Shard};
 use ravm_format::module::DEFAULT_MAX_MODULE_BYTES;
 use ravm_format::rasm::assemble;
 use ravm_format::term::{Id, Term};
@@ -268,4 +268,46 @@ fn an_actor_with_a_message_waits_one_slice_for_each_that_never_yields() {
             "{others} reductions before it ran, {spinners} spinners"
         );
     }
+}
+
+#[test]
+fn a_normal_actor_runs_between_high_ones_that_never_yield() {
+    let config = Config::default();
+    let mut shard = shard(config);
+    let waiting = spawn(&mut shard, "busy", "once", &[]);
+    assert_eq!(shard.run(), Progress::Idle);
+    let module = shard.atoms().lookup("busy").expect("module atom");
+    let spin = shard.atoms().lookup("spin").expect("function atom");
+    for _ in 0..20 {
+        shard
+            .spawn(module, spin, &[], Priority::High)
+            .expect("spawns");
+    }
+    assert_eq!(shard.run(), Progress::More);
+    shard.take_records();
+    shard.trace_slices(true);
+    shard.send(waiting, &atom("now")).expect("is sent");
+    let mut others = 0;
+    let mut ran = false;
+    'wait: for _ in 0..1_000 {
+        shard.run();
+        for record in shard.take_records() {
+            match record {
+                Record::Slice { pid, .. } if pid == waiting => {
+                    ran = true;
+                    break 'wait;
+                }
+                Record::Slice {
+                    reductions, beyond, ..
+                } => others += reductions + beyond,
+                _ => {}
+            }
+        }
+    }
+    assert!(ran, "high actors keep a normal one from running");
+    // However many they are, at most `HIGH_RUN` of their slices come first.
+    assert!(
+        others <= config.actor_slice * u64::from(HIGH_RUN),
+        "{others}"
+    );
 }
