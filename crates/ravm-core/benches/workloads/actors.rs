@@ -349,7 +349,8 @@ impl World {
                         // The root returns or raises `exit`; nobody fails,
                         // but a child that its supervisor stops or the
                         // workload kills.
-                        let signal = workload.signals && matches!(exit, Exit::Signal(_));
+                        let signal =
+                            workload.signals && pid != root && matches!(exit, Exit::Signal(_));
                         assert!(
                             exit.committed() || signal,
                             "{}: {pid:?} {exit:?}",

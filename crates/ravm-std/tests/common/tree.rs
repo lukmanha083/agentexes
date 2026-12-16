@@ -316,11 +316,7 @@ impl Run {
                 .get(at)
                 .map(elements)
                 .filter(|node| node[0] == atom(&child.id));
-            let pid = node.and_then(|node| match elements_or_none(&node[1]) {
-                Some([_, Term::Pid(pid)]) => Some(*pid),
-                Some(other) => panic!("{}: an actor that is {other:?}", child.id),
-                None => None,
-            });
+            let pid = node.and_then(|node| actor(&node[1], &child.id));
             let allowed = match child.restart {
                 "permanent" => pid.is_some(),
                 "transient" => node.is_some(),
@@ -344,12 +340,17 @@ impl Run {
     }
 }
 
-/// The elements of `{some, Pid}`, and `None` for `none`.
-fn elements_or_none(option: &Term) -> Option<&[Term]> {
-    match option {
-        Term::Tuple(some) => Some(some.elements()),
-        _ => None,
+/// The Pid of `{some, Pid}`, and `None` for `none`: what `children` gives
+/// for a child is one of the two, and nothing else.
+fn actor(option: &Term, id: &str) -> Option<Id> {
+    if let Term::Tuple(some) = option
+        && let [tag, Term::Pid(pid)] = some.elements()
+        && *tag == atom("some")
+    {
+        return Some(*pid);
     }
+    assert_eq!(*option, atom("none"), "the actor of {id} is neither");
+    None
 }
 
 /// What the seed's run came to.
