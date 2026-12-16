@@ -1,0 +1,245 @@
+; Cases for the module timer. See README.md.
+module t_timer abi 1
+
+; The oldest message, which must be there within a second.
+func next/0 locals 0 stack 1
+    INT 1000
+    RECEIVE @none
+    RETURN
+none:
+    ATOM nothing_came
+    RAISE error
+end
+; `nothing` if no message comes within 200 ms.
+func quiet/0 locals 0 stack 1
+    INT 200
+    RECEIVE @nothing
+    RETURN
+nothing:
+    ATOM nothing
+    RETURN
+end
+; An actor that ends at once.
+func gone/1 export locals 0 stack 1
+    NIL
+    RETURN
+end
+; Sends this actor Message after Time.
+func after/2 locals 0 stack 3
+    SELF
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    CALL_EXT timer:send_after/3
+    RETURN
+end
+
+func timers_send_in_the_order_of_their_times/0 export locals 0 stack 5  ; = {a, b, b_again, c, zero_first}
+    ATOM c
+    INT 30
+    CALL after/2
+    POP
+    ATOM a
+    INT 10
+    CALL after/2
+    POP
+    ATOM b
+    INT 20
+    CALL after/2
+    POP
+    ; Of two that are due at one time with messages of one size, the one
+    ; started first.
+    ATOM b_again
+    INT 20
+    CALL after/2
+    POP
+    ATOM zero_first
+    INT 0
+    CALL after/2
+    POP
+    ; The one with no time to wait is first.
+    CALL next/0
+    ATOM zero_first
+    EQ
+    JUMP_IF_FALSE @wrong
+    CALL next/0
+    CALL next/0
+    CALL next/0
+    CALL next/0
+    ATOM zero_first
+    MAKE_TUPLE 5
+    RETURN
+wrong:
+    ATOM zero_was_not_first
+    RAISE error
+end
+func a_time_of_zero_sends_at_once/0 export locals 0 stack 2     ; = now
+    ATOM now
+    INT 0
+    CALL after/2
+    POP
+    CALL next/0
+    RETURN
+end
+func a_timer_is_a_tuple_of_two/0 export locals 1 stack 3    ; = {timer, true}
+    ATOM x
+    INT 10
+    CALL after/2
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    GET_ELEMENT 0
+    LOAD_LOCAL 0
+    GET_ELEMENT 1
+    IS_PID @no
+    ATOM true
+    MAKE_TUPLE 2
+    RETURN
+no:
+    ATOM false
+    MAKE_TUPLE 2
+    RETURN
+end
+func a_cancelled_timer_sends_nothing/0 export locals 0 stack 2  ; = {ok, nothing}
+    ATOM x
+    INT 50
+    CALL after/2
+    CALL_EXT timer:cancel/1
+    CALL quiet/0
+    MAKE_TUPLE 2
+    RETURN
+end
+func cancelling_a_timer_that_is_over_does_nothing/0 export locals 1 stack 3     ; = {x, ok, nothing}
+    ATOM x
+    INT 5
+    CALL after/2
+    STORE_LOCAL 0
+    CALL next/0
+    LOAD_LOCAL 0
+    CALL_EXT timer:cancel/1
+    CALL quiet/0
+    MAKE_TUPLE 3
+    RETURN
+end
+func send_every_sends_until_it_is_cancelled/0 export locals 1 stack 5   ; = {tick, tick, tick, nothing}
+    SELF
+    ATOM tick
+    INT 10
+    CALL_EXT timer:send_every/3
+    STORE_LOCAL 0
+    CALL next/0
+    CALL next/0
+    CALL next/0
+    LOAD_LOCAL 0
+    CALL_EXT timer:cancel/1
+    POP
+    CALL quiet/0
+    MAKE_TUPLE 4
+    RETURN
+end
+func a_timer_ends_when_whom_it_sends_to_has_ended/0 export locals 2 stack 5     ; = {'DOWN', normal}
+    ATOM t_timer
+    ATOM gone
+    ATOM x
+    NIL
+    CONS
+    MAKE_MAP 0
+    SPAWN
+    ATOM tick
+    INT 100000
+    CALL_EXT timer:send_every/3
+    GET_ELEMENT 1
+    MONITOR
+    INT 1000
+    RECEIVE_REF @still
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    GET_ELEMENT 0
+    LOAD_LOCAL 0
+    GET_ELEMENT 3
+    MAKE_TUPLE 2
+    RETURN
+still:
+    ATOM the_timer_goes_on
+    RAISE error
+end
+func a_timer_that_sends_once_ends_with_whom_it_sends_to/0 export locals 1 stack 5     ; = {'DOWN', normal}
+    ATOM t_timer
+    ATOM gone
+    ATOM x
+    NIL
+    CONS
+    MAKE_MAP 0
+    SPAWN
+    ATOM tick
+    INT 100000
+    CALL_EXT timer:send_after/3
+    GET_ELEMENT 1
+    MONITOR
+    INT 1000
+    RECEIVE_REF @still
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    GET_ELEMENT 0
+    LOAD_LOCAL 0
+    GET_ELEMENT 3
+    MAKE_TUPLE 2
+    RETURN
+still:
+    ATOM the_timer_goes_on
+    RAISE error
+end
+func a_timer_that_waits_is_cancelled/0 export locals 1 stack 3      ; = {sooner, ok, nothing}
+    ATOM later
+    INT 50
+    CALL after/2
+    STORE_LOCAL 0
+    ATOM sooner
+    INT 10
+    CALL after/2
+    POP
+    ; The first has waited since the turn before this one.
+    CALL next/0
+    LOAD_LOCAL 0
+    CALL_EXT timer:cancel/1
+    CALL quiet/0
+    MAKE_TUPLE 3
+    RETURN
+end
+func a_time_below_zero/0 export locals 0 stack 2    ; ! error badarg
+    ATOM x
+    INT -1
+    CALL after/2
+    RETURN
+end
+func a_time_that_is_too_long/0 export locals 0 stack 2  ; ! error badarg
+    ATOM x
+    INT 4294967296
+    CALL after/2
+    RETURN
+end
+func a_time_that_is_no_integer/0 export locals 0 stack 2    ; ! error badarg
+    ATOM x
+    ATOM soon
+    CALL after/2
+    RETURN
+end
+func an_interval_of_zero/0 export locals 0 stack 3  ; ! error badarg
+    SELF
+    ATOM tick
+    INT 0
+    CALL_EXT timer:send_every/3
+    RETURN
+end
+func a_timer_for_what_is_no_pid/0 export locals 0 stack 3   ; ! error badarg
+    ATOM somebody
+    ATOM tick
+    INT 10
+    CALL_EXT timer:send_after/3
+    RETURN
+end
+func cancel_of_what_is_no_timer/0 export locals 0 stack 2   ; ! error badarg
+    ATOM clock
+    SELF
+    MAKE_TUPLE 2
+    CALL_EXT timer:cancel/1
+    RETURN
+end

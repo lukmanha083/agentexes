@@ -14,6 +14,8 @@
 //! | `binary` | Functions over binaries |
 //! | `call` | A request to an actor that is answered, and the answer |
 //! | `server` | An actor that keeps a state and handles its messages |
+//! | `task` | Work done by an actor of its own, and its result |
+//! | `timer` | A message sent after a time, or again and again |
 //!
 //! The functions of a module, with their types, are listed at the head of
 //! its source.

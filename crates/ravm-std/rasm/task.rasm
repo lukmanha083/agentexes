@@ -1,0 +1,162 @@
+; task: work done by an actor of its own, and its result.
+;
+; Shapes and rules are those of docs/ravm/library-conventions.md §5.4.
+;
+;   start(fn() -> T) -> Task<T>
+;   wait(Task<T>, Timeout) -> Result<T, CallError>
+;   wait_all(List<Task<T>>, Timeout) -> List<Result<T, CallError>>
+;
+; Task<T> is {task, Pid, Ref}. CallError is `timeout` or {down, Reason}.
+;
+; start spawns an actor that calls the closure and answers with what it
+; gave. The actor is monitored and not linked: work that raises does not
+; end who started it. start does not end the turn, so the work begins when
+; the turn of its caller commits.
+;
+; wait ends the turn and gives
+;
+;   {ok, Value}              what the closure returned,
+;   {error, {down, Reason}}  when the actor ended without it: the closure
+;                            raised, or the actor was killed (`killed`),
+;   {error, timeout}         when neither came in time; the actor is then
+;                            killed, when the turn that got this commits.
+;
+; A task is waited for once, by the actor that started it (the answer
+; and the monitor are its own), and only if that actor takes no oldest
+; message in between: that would take the answer first.
+;
+; wait_all waits for each task of a list in its order and gives their
+; results in that order. The Timeout is that of each wait, not of them
+; all: the shard's time cannot be read, so what is left of a time cannot
+; be known. The tasks run side by side, so a wait behind a long one mostly
+; finds its answer there.
+;
+; enter/1 is where the new actor begins; it is not for calling.
+
+module task abi 1
+
+func start/1 export locals 1 stack 4
+    slots work child
+    LOAD_LOCAL work
+    IS_CLOSURE @bad
+    ATOM task
+    ATOM enter
+    LOAD_LOCAL work
+    NIL
+    CONS
+    MAKE_MAP 0
+    SPAWN_MONITOR
+    STORE_LOCAL child
+    ; The first message of the child: where its result goes.
+    LOAD_LOCAL child
+    GET_ELEMENT 0
+    ATOM reply_to
+    SELF
+    LOAD_LOCAL child
+    GET_ELEMENT 1
+    MAKE_TUPLE 3
+    SEND
+    ATOM task
+    LOAD_LOCAL child
+    GET_ELEMENT 0
+    LOAD_LOCAL child
+    GET_ELEMENT 1
+    MAKE_TUPLE 3
+    RETURN
+bad:
+    ATOM badarg
+    RAISE error
+end
+
+func enter/1 export locals 0 stack 2
+    slots work
+    ; The first message: the ReplyTo for the result.
+    ATOM infinity
+    RECEIVE @bad
+    LOAD_LOCAL work
+    CALL_CLOSURE 0
+    TAIL_CALL_EXT call:reply/2
+bad:
+    ATOM badarg
+    RAISE error
+end
+
+func wait/2 export locals 1 stack 3
+    slots task timeout message
+    LOAD_LOCAL task
+    TEST_ARITY 3 @bad
+    LOAD_LOCAL task
+    GET_ELEMENT 0
+    ATOM task
+    EQ
+    JUMP_IF_FALSE @bad
+    LOAD_LOCAL task
+    GET_ELEMENT 2
+    LOAD_LOCAL timeout
+    RECEIVE_REF @late
+    STORE_LOCAL message
+    LOAD_LOCAL task
+    GET_ELEMENT 2
+    DEMONITOR
+    LOAD_LOCAL message
+    GET_ELEMENT 0
+    ATOM reply
+    EQ
+    JUMP_IF_FALSE @down
+    ATOM ok
+    LOAD_LOCAL message
+    GET_ELEMENT 2
+    MAKE_TUPLE 2
+    RETURN
+down:
+    ATOM error
+    ATOM down
+    LOAD_LOCAL message
+    GET_ELEMENT 3
+    MAKE_TUPLE 2
+    MAKE_TUPLE 2
+    RETURN
+late:
+    LOAD_LOCAL task
+    GET_ELEMENT 2
+    DEMONITOR
+    LOAD_LOCAL task
+    GET_ELEMENT 1
+    ATOM kill
+    EXIT_SIGNAL
+    ATOM error
+    ATOM timeout
+    MAKE_TUPLE 2
+    RETURN
+bad:
+    ATOM badarg
+    RAISE error
+end
+
+func wait_all/2 export locals 0 stack 3
+    slots tasks timeout
+    LOAD_LOCAL tasks
+    LOAD_LOCAL timeout
+    NIL
+    TAIL_CALL wait_onto/3
+end
+
+; The results of Tasks, last first, in front of Acc; then in their order.
+func wait_onto/3 locals 0 stack 4
+    slots tasks timeout acc
+    LOAD_LOCAL tasks
+    IS_NIL @more
+    LOAD_LOCAL acc
+    TAIL_CALL_EXT lists:reverse/1
+more:
+    LOAD_LOCAL tasks
+    TAIL
+    LOAD_LOCAL timeout
+    LOAD_LOCAL tasks
+    HEAD
+    LOAD_LOCAL timeout
+    CALL wait/2
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL wait_onto/3
+end

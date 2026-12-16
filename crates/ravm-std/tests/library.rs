@@ -23,10 +23,17 @@ const SOURCES: &[(&str, &str)] = &[
     ("large", include_str!("suite/large.rasm")),
     ("call", include_str!("suite/call.rasm")),
     ("server", include_str!("suite/server.rasm")),
+    ("task", include_str!("suite/task.rasm")),
+    ("timer", include_str!("suite/timer.rasm")),
 ];
 
 /// Exported functions that are not called: an actor begins in them.
-const ENTRIES: &[(&str, &str, u8)] = &[("server", "enter", 2)];
+const ENTRIES: &[(&str, &str, u8)] = &[
+    ("server", "enter", 2),
+    ("task", "enter", 1),
+    ("timer", "once", 3),
+    ("timer", "every", 3),
+];
 
 /// The module of the suite whose cases take many slices.
 const LARGE: &str = "t_large";

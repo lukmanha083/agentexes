@@ -1,0 +1,144 @@
+; Cases for the module task. See README.md.
+module t_task abi 1
+
+; Works: fn() with what it needs captured.
+func value/1 locals 0 stack 1           ; gives the captured Value
+    LOAD_LOCAL 0
+    RETURN
+end
+func boom/0 locals 0 stack 1
+    ATOM boom
+    RAISE error
+end
+func slow/0 locals 0 stack 2            ; takes a second
+    MAKE_REF
+    INT 1000
+    RECEIVE_REF @woke
+    POP
+woke:
+    ATOM slow
+    RETURN
+end
+; A task that gives Value.
+func of/1 locals 0 stack 1
+    LOAD_LOCAL 0
+    MAKE_CLOSURE value/1 1
+    CALL_EXT task:start/1
+    RETURN
+end
+; `dead` if the actor of Task ends within 100 ms, as one that was killed
+; does and one that sleeps a second does not.
+func fate/1 locals 0 stack 2
+    LOAD_LOCAL 0
+    GET_ELEMENT 1
+    MONITOR
+    INT 100
+    RECEIVE_REF @alive
+    POP
+    ATOM dead
+    RETURN
+alive:
+    ATOM alive
+    RETURN
+end
+
+func a_task_gives_what_its_work_returned/0 export locals 0 stack 2  ; = {ok, 42}
+    INT 42
+    CALL of/1
+    INT 1000
+    CALL_EXT task:wait/2
+    RETURN
+end
+func a_task_is_a_tuple_of_three/0 export locals 1 stack 3   ; = {task, true}
+    INT 42
+    CALL of/1
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    GET_ELEMENT 0
+    LOAD_LOCAL 0
+    GET_ELEMENT 1
+    IS_PID @no
+    ATOM true
+    MAKE_TUPLE 2
+    RETURN
+no:
+    ATOM false
+    MAKE_TUPLE 2
+    RETURN
+end
+func a_task_whose_work_raises/0 export locals 0 stack 2     ; = {error, {down, boom}}
+    MAKE_CLOSURE boom/0 0
+    CALL_EXT task:start/1
+    INT 1000
+    CALL_EXT task:wait/2
+    RETURN
+end
+func a_task_that_is_killed/0 export locals 1 stack 2        ; = {error, {down, killed}}
+    MAKE_CLOSURE slow/0 0
+    CALL_EXT task:start/1
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    GET_ELEMENT 1
+    ATOM kill
+    EXIT_SIGNAL
+    LOAD_LOCAL 0
+    ATOM infinity
+    CALL_EXT task:wait/2
+    RETURN
+end
+func a_task_that_is_too_slow_is_killed/0 export locals 1 stack 2    ; = {{error, timeout}, dead}
+    MAKE_CLOSURE slow/0 0
+    CALL_EXT task:start/1
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    INT 10
+    CALL_EXT task:wait/2
+    LOAD_LOCAL 0
+    CALL fate/1
+    MAKE_TUPLE 2
+    RETURN
+end
+func a_task_that_is_not_waited_for_goes_on/0 export locals 0 stack 1    ; = alive
+    MAKE_CLOSURE slow/0 0
+    CALL_EXT task:start/1
+    CALL fate/1
+    RETURN
+end
+func wait_all_gives_the_results_in_the_order_of_the_tasks/0 export locals 0 stack 5     ; = [{ok, 1}, {error, {down, boom}}, {ok, 3}, {error, timeout}]
+    INT 1
+    CALL of/1
+    MAKE_CLOSURE boom/0 0
+    CALL_EXT task:start/1
+    INT 3
+    CALL of/1
+    MAKE_CLOSURE slow/0 0
+    CALL_EXT task:start/1
+    NIL
+    CONS
+    CONS
+    CONS
+    CONS
+    INT 10
+    CALL_EXT task:wait_all/2
+    RETURN
+end
+func wait_all_of_no_tasks/0 export locals 0 stack 2         ; = []
+    NIL
+    INT 10
+    CALL_EXT task:wait_all/2
+    RETURN
+end
+func start_with_no_closure/0 export locals 0 stack 1        ; ! error badarg
+    ATOM work
+    CALL_EXT task:start/1
+    RETURN
+end
+func wait_for_what_is_no_task/0 export locals 0 stack 3     ; ! error badarg
+    ATOM job
+    SELF
+    MAKE_REF
+    MAKE_TUPLE 3
+    INT 10
+    CALL_EXT task:wait/2
+    RETURN
+end
