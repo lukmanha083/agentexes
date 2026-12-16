@@ -186,8 +186,17 @@ empty:
     MAKE_TUPLE 2
     RETURN
 end
-func a_late_reply_stays_until_it_is_discarded/0 export locals 2 stack 4     ; = {{error, timeout}, {ok, hello}, {ok, empty}}
-    ; A deaf actor is asked, and the reply is sent by hand afterwards.
+; A reply nobody waits for, with a reference of its own, sent to this actor.
+func stray/0 locals 0 stack 3
+    ATOM reply_to
+    SELF
+    MAKE_REF
+    MAKE_TUPLE 3
+    ATOM late
+    CALL_EXT call:reply/2
+    RETURN
+end
+func a_late_reply_stays_until_it_is_discarded/0 export locals 2 stack 5     ; = {{error, timeout}, {ok, hello}, late, {ok, empty}}
     ATOM echo
     CALL spawned/1
     STORE_LOCAL 0
@@ -195,20 +204,19 @@ func a_late_reply_stays_until_it_is_discarded/0 export locals 2 stack 4     ; = 
     CALL spawned/1
     INT 5
     CALL ask/2
-    STORE_LOCAL 1
-    ; Any reply nobody waits for: with a reference of its own.
-    ATOM reply_to
-    SELF
-    MAKE_REF
-    MAKE_TUPLE 3
-    ATOM late
-    CALL_EXT call:reply/2
+    CALL stray/0
     POP
-    LOAD_LOCAL 1
     ; A call in between does not take it.
     LOAD_LOCAL 0
     INT 1000
     CALL ask/2
+    ; It is still there for who takes the oldest message.
+    INT 0
+    RECEIVE @gone
+    GET_ELEMENT 2
+    ; Another one, which discard drops.
+    CALL stray/0
+    POP
     CALL_EXT call:discard/0
     INT 0
     RECEIVE @empty
@@ -216,6 +224,9 @@ func a_late_reply_stays_until_it_is_discarded/0 export locals 2 stack 4     ; = 
 empty:
     ATOM empty
     MAKE_TUPLE 2
-    MAKE_TUPLE 3
+    MAKE_TUPLE 4
     RETURN
+gone:
+    ATOM the_reply_is_gone
+    RAISE error
 end
