@@ -1,0 +1,1859 @@
+; Cases for the module supervisor. See README.md.
+;
+; The children of these cases are servers that tell the actor of the case
+; what happens to them: {up, Id} when their Init runs and {down, Id,
+; Reason} from their Terminate. Their messages are `crash`, which raises
+; the error `crashed`, {stop, Reason}, and {signal, Pid}, which sends Pid
+; the exit signal `boom`. A child is of a kind:
+;
+;   plain      does not trap exits
+;   trap       traps exits and stops on an 'EXIT', so its Terminate runs
+;   stubborn   traps exits and ignores them
+;   refuse     its Init gives {error, refused}
+;   crash      its Init raises `crashed`
+;   odd        its Start gives `oops`
+;
+; No child starts while somebody holds the name `broken`: its Start then
+; gives {error, broken}.
+;
+; A case reads what it was told with drain/0, which takes messages until
+; none has come for half a second; an 'EXIT' is {exit, Reason} there. The
+; supervisor does one thing after the other, so the order is fixed.
+module t_supervisor abi 1
+
+; Arg and the state are {Id, Tell, Kind}.
+func init/1 locals 0 stack 4
+    slots arg
+    LOAD_LOCAL arg
+    GET_ELEMENT 2
+    SWITCH_ATOM plain @go, refuse @refuse, crash @crash, _ @trap
+trap:
+    ATOM true
+    SET_TRAP_EXIT
+go:
+    LOAD_LOCAL arg
+    GET_ELEMENT 1
+    ATOM up
+    LOAD_LOCAL arg
+    GET_ELEMENT 0
+    MAKE_TUPLE 2
+    SEND
+    ATOM ok
+    LOAD_LOCAL arg
+    MAKE_TUPLE 2
+    RETURN
+refuse:
+    ATOM error
+    ATOM refused
+    MAKE_TUPLE 2
+    RETURN
+crash:
+    ATOM crashed
+    RAISE error
+end
+func handle/2 locals 0 stack 3
+    slots message state
+    LOAD_LOCAL message
+    ATOM crash
+    EQ
+    JUMP_IF_FALSE @stop
+    ATOM crashed
+    RAISE error
+stop:
+    LOAD_LOCAL message
+    TEST_ARITY 2 @go
+    LOAD_LOCAL message
+    GET_ELEMENT 0
+    ATOM signal
+    EQ
+    JUMP_IF_FALSE @stops
+    LOAD_LOCAL message
+    GET_ELEMENT 1
+    ATOM boom
+    EXIT_SIGNAL
+    JUMP @go
+stops:
+    ATOM stop
+    LOAD_LOCAL message
+    GET_ELEMENT 1
+    LOAD_LOCAL state
+    MAKE_TUPLE 3
+    RETURN
+go:
+    ATOM continue
+    LOAD_LOCAL state
+    MAKE_TUPLE 2
+    RETURN
+end
+func other/2 locals 0 stack 4
+    slots received state
+    LOAD_LOCAL received
+    LOAD_LOCAL state
+    LOAD_LOCAL state
+    GET_ELEMENT 2
+    ATOM stubborn
+    EQ
+    JUMP_IF_TRUE @ignore
+    TAIL_CALL_EXT server:stop_on_exit/2
+ignore:
+    TAIL_CALL_EXT server:ignore/2
+end
+func terminate/2 locals 0 stack 4
+    slots reason state
+    LOAD_LOCAL state
+    GET_ELEMENT 1
+    ATOM down
+    LOAD_LOCAL state
+    GET_ELEMENT 0
+    LOAD_LOCAL reason
+    MAKE_TUPLE 3
+    SEND
+    ATOM ok
+    RETURN
+end
+; A child's Start, with all three captured.
+func start_child/3 locals 0 stack 8
+    slots id tell kind
+    LOAD_LOCAL kind
+    ATOM odd
+    EQ
+    JUMP_IF_FALSE @real
+    ATOM oops
+    RETURN
+real:
+    ATOM broken
+    WHEREIS
+    ATOM undefined
+    EQ
+    JUMP_IF_TRUE @start
+    ATOM error
+    ATOM broken
+    MAKE_TUPLE 2
+    RETURN
+start:
+    ATOM server
+    MAKE_CLOSURE init/1 0
+    MAKE_CLOSURE handle/2 0
+    MAKE_CLOSURE other/2 0
+    MAKE_CLOSURE terminate/2 0
+    MAKE_TUPLE 5
+    LOAD_LOCAL id
+    LOAD_LOCAL tell
+    LOAD_LOCAL kind
+    MAKE_TUPLE 3
+    INT 1000
+    TAIL_CALL_EXT server:start_link/3
+end
+func child/5 locals 0 stack 6
+    slots tell id kind restart shutdown
+    ATOM child
+    LOAD_LOCAL id
+    LOAD_LOCAL id
+    LOAD_LOCAL tell
+    LOAD_LOCAL kind
+    MAKE_CLOSURE start_child/3 3
+    LOAD_LOCAL restart
+    LOAD_LOCAL shutdown
+    MAKE_TUPLE 5
+    RETURN
+end
+; A child that tells this actor and is given a tenth of a second to stop.
+func child/3 locals 0 stack 6
+    slots id kind restart
+    SELF
+    LOAD_LOCAL id
+    LOAD_LOCAL kind
+    LOAD_LOCAL restart
+    ATOM wait
+    INT 100
+    MAKE_TUPLE 2
+    TAIL_CALL child/5
+end
+; The children a, b and c, which trap: a and c permanent, b as given.
+func abc/1 locals 0 stack 6
+    slots restart
+    ATOM a
+    ATOM trap
+    ATOM permanent
+    CALL child/3
+    ATOM b
+    ATOM trap
+    LOAD_LOCAL restart
+    CALL child/3
+    ATOM c
+    ATOM trap
+    ATOM permanent
+    CALL child/3
+    NIL
+    CONS
+    CONS
+    CONS
+    RETURN
+end
+; A list of the one child.
+func only/1 locals 0 stack 2
+    LOAD_LOCAL 0
+    NIL
+    CONS
+    RETURN
+end
+; What start_link gives for such a supervisor, to an actor that traps.
+func start/4 locals 0 stack 6
+    slots strategy intensity period children
+    ATOM true
+    SET_TRAP_EXIT
+    ATOM supervisor
+    LOAD_LOCAL strategy
+    LOAD_LOCAL intensity
+    LOAD_LOCAL period
+    LOAD_LOCAL children
+    MAKE_TUPLE 5
+    INT 5000
+    CALL_EXT supervisor:start_link/2
+    RETURN
+end
+; The supervisor of a, b and c, when they have started.
+func tree/3 locals 1 stack 5
+    slots strategy intensity restart sup
+    LOAD_LOCAL strategy
+    LOAD_LOCAL intensity
+    INT 100000
+    LOAD_LOCAL restart
+    CALL abc/1
+    CALL start/4
+    GET_ELEMENT 1
+    STORE_LOCAL sup
+    CALL drain/0
+    POP
+    LOAD_LOCAL sup
+    RETURN
+end
+func drain/0 locals 0 stack 1
+    NIL
+    TAIL_CALL drain_onto/1
+end
+func drain_onto/1 locals 1 stack 3
+    slots acc message
+    INT 500
+    RECEIVE @done
+    STORE_LOCAL message
+    LOAD_LOCAL message
+    TEST_ARITY 3 @plain
+    LOAD_LOCAL message
+    GET_ELEMENT 0
+    ATOM 'EXIT'
+    EQ
+    JUMP_IF_FALSE @plain
+    ATOM exit
+    LOAD_LOCAL message
+    GET_ELEMENT 2
+    MAKE_TUPLE 2
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL drain_onto/1
+plain:
+    LOAD_LOCAL message
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL drain_onto/1
+done:
+    LOAD_LOCAL acc
+    TAIL_CALL_EXT lists:reverse/1
+end
+; The children of a supervisor: Id for one with an actor, {none, Id} for
+; one without.
+func ids/1 locals 0 stack 3
+    LOAD_LOCAL 0
+    INT 1000
+    CALL_EXT supervisor:children/2
+    GET_ELEMENT 1
+    NIL
+    TAIL_CALL ids_onto/2
+end
+func ids_onto/2 locals 0 stack 4
+    slots list acc
+    LOAD_LOCAL list
+    IS_NIL @more
+    LOAD_LOCAL acc
+    TAIL_CALL_EXT lists:reverse/1
+more:
+    LOAD_LOCAL list
+    TAIL
+    LOAD_LOCAL list
+    HEAD
+    GET_ELEMENT 1
+    ATOM none
+    EQ
+    JUMP_IF_TRUE @none
+    LOAD_LOCAL list
+    HEAD
+    GET_ELEMENT 0
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL ids_onto/2
+none:
+    ATOM none
+    LOAD_LOCAL list
+    HEAD
+    GET_ELEMENT 0
+    MAKE_TUPLE 2
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL ids_onto/2
+end
+; The actor of the child Id.
+func pid_of/2 locals 0 stack 3
+    slots sup id
+    LOAD_LOCAL sup
+    INT 1000
+    CALL_EXT supervisor:children/2
+    GET_ELEMENT 1
+    LOAD_LOCAL id
+    TAIL_CALL pid_in/2
+end
+func pid_in/2 locals 0 stack 2
+    slots list id
+    LOAD_LOCAL list
+    HEAD
+    GET_ELEMENT 0
+    LOAD_LOCAL id
+    EQ
+    JUMP_IF_TRUE @found
+    LOAD_LOCAL list
+    TAIL
+    LOAD_LOCAL id
+    TAIL_CALL pid_in/2
+found:
+    LOAD_LOCAL list
+    HEAD
+    GET_ELEMENT 1
+    GET_ELEMENT 1
+    RETURN
+end
+; Makes the child Id fail (`crash`), end normally (`normal`) or be killed.
+func hit/3 locals 1 stack 3
+    slots sup id action pid
+    LOAD_LOCAL sup
+    LOAD_LOCAL id
+    CALL pid_of/2
+    STORE_LOCAL pid
+    LOAD_LOCAL action
+    SWITCH_ATOM crash @crash, normal @normal, _ @kill
+crash:
+    LOAD_LOCAL pid
+    ATOM crash
+    SEND
+    ATOM ok
+    RETURN
+normal:
+    LOAD_LOCAL pid
+    ATOM stop
+    ATOM normal
+    MAKE_TUPLE 2
+    SEND
+    ATOM ok
+    RETURN
+kill:
+    LOAD_LOCAL pid
+    ATOM kill
+    EXIT_SIGNAL
+    ATOM ok
+    RETURN
+end
+; `noproc` for an actor that is no more.
+func gone/1 locals 0 stack 2
+    LOAD_LOCAL 0
+    MONITOR
+    INT 1000
+    RECEIVE_REF @alive
+    GET_ELEMENT 3
+    RETURN
+alive:
+    ATOM alive
+    RETURN
+end
+; What b's end does: {what the case was told, the children after}.
+func scenario/3 locals 1 stack 4
+    slots strategy restart action sup
+    LOAD_LOCAL strategy
+    INT 5
+    LOAD_LOCAL restart
+    CALL tree/3
+    STORE_LOCAL sup
+    LOAD_LOCAL sup
+    ATOM b
+    LOAD_LOCAL action
+    CALL hit/3
+    POP
+    CALL drain/0
+    LOAD_LOCAL sup
+    CALL ids/1
+    MAKE_TUPLE 2
+    RETURN
+end
+; An actor that sends the exit signal `boom` and ends.
+func poke/1 export locals 0 stack 2
+    LOAD_LOCAL 0
+    ATOM boom
+    EXIT_SIGNAL
+    NIL
+    RETURN
+end
+; A supervisor of x and y, which tell the captured actor.
+func inner/1 locals 0 stack 11
+    slots tell
+    ATOM supervisor
+    ATOM one_for_one
+    INT 5
+    INT 100000
+    LOAD_LOCAL tell
+    ATOM x
+    ATOM trap
+    ATOM permanent
+    ATOM wait
+    INT 100
+    MAKE_TUPLE 2
+    CALL child/5
+    LOAD_LOCAL tell
+    ATOM y
+    ATOM trap
+    ATOM permanent
+    ATOM wait
+    INT 100
+    MAKE_TUPLE 2
+    CALL child/5
+    NIL
+    CONS
+    CONS
+    MAKE_TUPLE 5
+    INT 5000
+    CALL_EXT supervisor:start_link/2
+    RETURN
+end
+; A supervisor of a, of the supervisor `inner` and of c, when they have
+; started: {Pid, what the case was told}.
+func nested/0 locals 1 stack 10
+    ATOM rest_for_one
+    INT 5
+    INT 100000
+    ATOM a
+    ATOM trap
+    ATOM permanent
+    CALL child/3
+    ATOM child
+    ATOM inner
+    SELF
+    MAKE_CLOSURE inner/1 1
+    ATOM permanent
+    ATOM wait
+    INT 5000
+    MAKE_TUPLE 2
+    MAKE_TUPLE 5
+    ATOM c
+    ATOM trap
+    ATOM permanent
+    CALL child/3
+    NIL
+    CONS
+    CONS
+    CONS
+    CALL start/4
+    GET_ELEMENT 1
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    CALL drain/0
+    MAKE_TUPLE 2
+    RETURN
+end
+
+func one_for_one_a_permanent_child_fails/0 export locals 0 stack 3       ; = {[{up, b}], [a, b, c]}
+    ATOM one_for_one
+    ATOM permanent
+    ATOM crash
+    CALL scenario/3
+    RETURN
+end
+func one_for_one_a_permanent_child_ends_normally/0 export locals 0 stack 3       ; = {[{down, b, normal}, {up, b}], [a, b, c]}
+    ATOM one_for_one
+    ATOM permanent
+    ATOM normal
+    CALL scenario/3
+    RETURN
+end
+func one_for_one_a_permanent_child_is_killed/0 export locals 0 stack 3       ; = {[{up, b}], [a, b, c]}
+    ATOM one_for_one
+    ATOM permanent
+    ATOM kill
+    CALL scenario/3
+    RETURN
+end
+func one_for_one_a_transient_child_fails/0 export locals 0 stack 3       ; = {[{up, b}], [a, b, c]}
+    ATOM one_for_one
+    ATOM transient
+    ATOM crash
+    CALL scenario/3
+    RETURN
+end
+func one_for_one_a_transient_child_ends_normally/0 export locals 0 stack 3       ; = {[{down, b, normal}], [a, {none, b}, c]}
+    ATOM one_for_one
+    ATOM transient
+    ATOM normal
+    CALL scenario/3
+    RETURN
+end
+func one_for_one_a_transient_child_is_killed/0 export locals 0 stack 3       ; = {[{up, b}], [a, b, c]}
+    ATOM one_for_one
+    ATOM transient
+    ATOM kill
+    CALL scenario/3
+    RETURN
+end
+func one_for_one_a_temporary_child_fails/0 export locals 0 stack 3       ; = {[], [a, c]}
+    ATOM one_for_one
+    ATOM temporary
+    ATOM crash
+    CALL scenario/3
+    RETURN
+end
+func one_for_one_a_temporary_child_ends_normally/0 export locals 0 stack 3       ; = {[{down, b, normal}], [a, c]}
+    ATOM one_for_one
+    ATOM temporary
+    ATOM normal
+    CALL scenario/3
+    RETURN
+end
+func one_for_one_a_temporary_child_is_killed/0 export locals 0 stack 3       ; = {[], [a, c]}
+    ATOM one_for_one
+    ATOM temporary
+    ATOM kill
+    CALL scenario/3
+    RETURN
+end
+func one_for_all_a_permanent_child_fails/0 export locals 0 stack 3       ; = {[{down, c, shutdown}, {down, a, shutdown}, {up, a}, {up, b}, {up, c}], [a, b, c]}
+    ATOM one_for_all
+    ATOM permanent
+    ATOM crash
+    CALL scenario/3
+    RETURN
+end
+func one_for_all_a_permanent_child_ends_normally/0 export locals 0 stack 3       ; = {[{down, b, normal}, {down, c, shutdown}, {down, a, shutdown}, {up, a}, {up, b}, {up, c}], [a, b, c]}
+    ATOM one_for_all
+    ATOM permanent
+    ATOM normal
+    CALL scenario/3
+    RETURN
+end
+func one_for_all_a_permanent_child_is_killed/0 export locals 0 stack 3       ; = {[{down, c, shutdown}, {down, a, shutdown}, {up, a}, {up, b}, {up, c}], [a, b, c]}
+    ATOM one_for_all
+    ATOM permanent
+    ATOM kill
+    CALL scenario/3
+    RETURN
+end
+func one_for_all_a_transient_child_fails/0 export locals 0 stack 3       ; = {[{down, c, shutdown}, {down, a, shutdown}, {up, a}, {up, b}, {up, c}], [a, b, c]}
+    ATOM one_for_all
+    ATOM transient
+    ATOM crash
+    CALL scenario/3
+    RETURN
+end
+func one_for_all_a_transient_child_ends_normally/0 export locals 0 stack 3       ; = {[{down, b, normal}], [a, {none, b}, c]}
+    ATOM one_for_all
+    ATOM transient
+    ATOM normal
+    CALL scenario/3
+    RETURN
+end
+func one_for_all_a_transient_child_is_killed/0 export locals 0 stack 3       ; = {[{down, c, shutdown}, {down, a, shutdown}, {up, a}, {up, b}, {up, c}], [a, b, c]}
+    ATOM one_for_all
+    ATOM transient
+    ATOM kill
+    CALL scenario/3
+    RETURN
+end
+func one_for_all_a_temporary_child_fails/0 export locals 0 stack 3       ; = {[], [a, c]}
+    ATOM one_for_all
+    ATOM temporary
+    ATOM crash
+    CALL scenario/3
+    RETURN
+end
+func one_for_all_a_temporary_child_ends_normally/0 export locals 0 stack 3       ; = {[{down, b, normal}], [a, c]}
+    ATOM one_for_all
+    ATOM temporary
+    ATOM normal
+    CALL scenario/3
+    RETURN
+end
+func one_for_all_a_temporary_child_is_killed/0 export locals 0 stack 3       ; = {[], [a, c]}
+    ATOM one_for_all
+    ATOM temporary
+    ATOM kill
+    CALL scenario/3
+    RETURN
+end
+func rest_for_one_a_permanent_child_fails/0 export locals 0 stack 3       ; = {[{down, c, shutdown}, {up, b}, {up, c}], [a, b, c]}
+    ATOM rest_for_one
+    ATOM permanent
+    ATOM crash
+    CALL scenario/3
+    RETURN
+end
+func rest_for_one_a_permanent_child_ends_normally/0 export locals 0 stack 3       ; = {[{down, b, normal}, {down, c, shutdown}, {up, b}, {up, c}], [a, b, c]}
+    ATOM rest_for_one
+    ATOM permanent
+    ATOM normal
+    CALL scenario/3
+    RETURN
+end
+func rest_for_one_a_permanent_child_is_killed/0 export locals 0 stack 3       ; = {[{down, c, shutdown}, {up, b}, {up, c}], [a, b, c]}
+    ATOM rest_for_one
+    ATOM permanent
+    ATOM kill
+    CALL scenario/3
+    RETURN
+end
+func rest_for_one_a_transient_child_fails/0 export locals 0 stack 3       ; = {[{down, c, shutdown}, {up, b}, {up, c}], [a, b, c]}
+    ATOM rest_for_one
+    ATOM transient
+    ATOM crash
+    CALL scenario/3
+    RETURN
+end
+func rest_for_one_a_transient_child_ends_normally/0 export locals 0 stack 3       ; = {[{down, b, normal}], [a, {none, b}, c]}
+    ATOM rest_for_one
+    ATOM transient
+    ATOM normal
+    CALL scenario/3
+    RETURN
+end
+func rest_for_one_a_transient_child_is_killed/0 export locals 0 stack 3       ; = {[{down, c, shutdown}, {up, b}, {up, c}], [a, b, c]}
+    ATOM rest_for_one
+    ATOM transient
+    ATOM kill
+    CALL scenario/3
+    RETURN
+end
+func rest_for_one_a_temporary_child_fails/0 export locals 0 stack 3       ; = {[], [a, c]}
+    ATOM rest_for_one
+    ATOM temporary
+    ATOM crash
+    CALL scenario/3
+    RETURN
+end
+func rest_for_one_a_temporary_child_ends_normally/0 export locals 0 stack 3       ; = {[{down, b, normal}], [a, c]}
+    ATOM rest_for_one
+    ATOM temporary
+    ATOM normal
+    CALL scenario/3
+    RETURN
+end
+func rest_for_one_a_temporary_child_is_killed/0 export locals 0 stack 3       ; = {[], [a, c]}
+    ATOM rest_for_one
+    ATOM temporary
+    ATOM kill
+    CALL scenario/3
+    RETURN
+end
+
+func children_start_in_their_order_and_stop_last_first/0 export locals 1 stack 5    ; = {[{up, a}, {up, b}, {up, c}], [{down, c, shutdown}, {down, b, shutdown}, {down, a, shutdown}, {exit, shutdown}]}
+    ATOM one_for_one
+    INT 5
+    INT 100000
+    ATOM permanent
+    CALL abc/1
+    CALL start/4
+    GET_ELEMENT 1
+    STORE_LOCAL 0
+    CALL drain/0
+    LOAD_LOCAL 0
+    ATOM shutdown
+    EXIT_SIGNAL
+    CALL drain/0
+    MAKE_TUPLE 2
+    RETURN
+end
+func a_child_that_does_not_stop_in_time_is_killed/0 export locals 2 stack 7     ; = {[{down, a, shutdown}, {exit, shutdown}], noproc}
+    ATOM one_for_one
+    INT 5
+    INT 100000
+    ATOM a
+    ATOM trap
+    ATOM permanent
+    CALL child/3
+    ATOM s
+    ATOM stubborn
+    ATOM permanent
+    CALL child/3
+    NIL
+    CONS
+    CONS
+    CALL start/4
+    GET_ELEMENT 1
+    STORE_LOCAL 0
+    CALL drain/0
+    POP
+    LOAD_LOCAL 0
+    ATOM s
+    CALL pid_of/2
+    STORE_LOCAL 1
+    LOAD_LOCAL 0
+    ATOM shutdown
+    EXIT_SIGNAL
+    CALL drain/0
+    LOAD_LOCAL 1
+    CALL gone/1
+    MAKE_TUPLE 2
+    RETURN
+end
+func a_child_with_kill_is_killed_at_once/0 export locals 2 stack 8      ; = {[{exit, shutdown}], noproc}
+    ATOM one_for_one
+    INT 5
+    INT 100000
+    SELF
+    ATOM a
+    ATOM trap
+    ATOM permanent
+    ATOM kill
+    CALL child/5
+    CALL only/1
+    CALL start/4
+    GET_ELEMENT 1
+    STORE_LOCAL 0
+    CALL drain/0
+    POP
+    LOAD_LOCAL 0
+    ATOM a
+    CALL pid_of/2
+    STORE_LOCAL 1
+    LOAD_LOCAL 0
+    ATOM shutdown
+    EXIT_SIGNAL
+    CALL drain/0
+    LOAD_LOCAL 1
+    CALL gone/1
+    MAKE_TUPLE 2
+    RETURN
+end
+func the_supervisor_ends_with_who_started_it/0 export locals 0 stack 5      ; = [{up, a}, {up, b}, {up, c}, {down, c, shutdown}, {down, b, shutdown}, {down, a, shutdown}]
+    ; The children tell this actor, which outlives who started the
+    ; supervisor.
+    ATOM t_supervisor
+    ATOM starter
+    SELF
+    NIL
+    CONS
+    MAKE_MAP 0
+    SPAWN
+    POP
+    CALL drain/0
+    RETURN
+end
+; Starts the supervisor of a, b and c, which tell Tell, and ends.
+func starter/1 export locals 0 stack 12
+    slots tell
+    ATOM supervisor
+    ATOM one_for_one
+    INT 5
+    INT 100000
+    LOAD_LOCAL tell
+    ATOM a
+    ATOM trap
+    ATOM permanent
+    ATOM wait
+    INT 100
+    MAKE_TUPLE 2
+    CALL child/5
+    LOAD_LOCAL tell
+    ATOM b
+    ATOM trap
+    ATOM permanent
+    ATOM wait
+    INT 100
+    MAKE_TUPLE 2
+    CALL child/5
+    LOAD_LOCAL tell
+    ATOM c
+    ATOM trap
+    ATOM permanent
+    ATOM wait
+    INT 100
+    MAKE_TUPLE 2
+    CALL child/5
+    NIL
+    CONS
+    CONS
+    CONS
+    MAKE_TUPLE 5
+    INT 5000
+    CALL_EXT supervisor:start_link/2
+    POP
+    ; Until the three have told.
+    MAKE_REF
+    INT 100
+    RECEIVE_REF @over
+    POP
+over:
+    ATOM over
+    RAISE exit
+end
+func more_restarts_than_allowed_end_the_supervisor/0 export locals 1 stack 4    ; = {[{up, b}], [{down, c, shutdown}, {down, a, shutdown}, {exit, too_many_restarts}]}
+    ATOM one_for_one
+    INT 1
+    ATOM permanent
+    CALL tree/3
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    ATOM b
+    ATOM kill
+    CALL hit/3
+    POP
+    CALL drain/0
+    LOAD_LOCAL 0
+    ATOM b
+    ATOM kill
+    CALL hit/3
+    POP
+    CALL drain/0
+    MAKE_TUPLE 2
+    RETURN
+end
+func no_restart_is_allowed_with_an_intensity_of_zero/0 export locals 0 stack 3     ; = [{down, c, shutdown}, {down, a, shutdown}, {exit, too_many_restarts}]
+    ATOM one_for_one
+    INT 0
+    ATOM permanent
+    CALL tree/3
+    ATOM b
+    ATOM crash
+    CALL hit/3
+    POP
+    CALL drain/0
+    RETURN
+end
+func a_restart_is_forgotten_after_the_period/0 export locals 1 stack 5     ; = {[{up, b}], [{up, b}], [a, b, c]}
+    ATOM one_for_one
+    INT 1
+    INT 50
+    ATOM permanent
+    CALL abc/1
+    CALL start/4
+    GET_ELEMENT 1
+    STORE_LOCAL 0
+    CALL drain/0
+    POP
+    LOAD_LOCAL 0
+    ATOM b
+    ATOM kill
+    CALL hit/3
+    POP
+    ; Half a second without a message: more than the period.
+    CALL drain/0
+    LOAD_LOCAL 0
+    ATOM b
+    ATOM kill
+    CALL hit/3
+    POP
+    CALL drain/0
+    LOAD_LOCAL 0
+    CALL ids/1
+    MAKE_TUPLE 3
+    RETURN
+end
+func a_restart_that_does_not_start_is_tried_until_too_many/0 export locals 1 stack 3   ; = [{down, c, shutdown}, {down, a, shutdown}, {exit, too_many_restarts}]
+    ATOM one_for_one
+    INT 3
+    ATOM permanent
+    CALL tree/3
+    STORE_LOCAL 0
+    ATOM broken
+    SELF
+    REGISTER
+    LOAD_LOCAL 0
+    ATOM b
+    ATOM kill
+    CALL hit/3
+    POP
+    CALL drain/0
+    RETURN
+end
+func rest_for_one_a_restart_that_does_not_start/0 export locals 1 stack 3   ; = [{down, c, shutdown}, {down, a, shutdown}, {exit, too_many_restarts}]
+    ATOM rest_for_one
+    INT 2
+    ATOM permanent
+    CALL tree/3
+    STORE_LOCAL 0
+    ATOM broken
+    SELF
+    REGISTER
+    LOAD_LOCAL 0
+    ATOM b
+    ATOM kill
+    CALL hit/3
+    POP
+    CALL drain/0
+    RETURN
+end
+; What start_link gives when the second of three children is of Kind, and
+; what the case was told.
+func second/1 locals 0 stack 8
+    ATOM one_for_one
+    INT 5
+    INT 100000
+    ATOM a
+    ATOM trap
+    ATOM permanent
+    CALL child/3
+    ATOM bad
+    LOAD_LOCAL 0
+    ATOM permanent
+    CALL child/3
+    ATOM c
+    ATOM trap
+    ATOM permanent
+    CALL child/3
+    NIL
+    CONS
+    CONS
+    CONS
+    CALL start/4
+    CALL drain/0
+    MAKE_TUPLE 2
+    RETURN
+end
+func a_child_that_does_not_start_stops_those_before_it/0 export locals 0 stack 1    ; = {{error, {init, {start, bad, {init, refused}}}}, [{up, a}, {down, a, shutdown}, {exit, normal}]}
+    ATOM refuse
+    CALL second/1
+    RETURN
+end
+func a_child_whose_init_raises/0 export locals 0 stack 1    ; = {{error, {init, {start, bad, {down, crashed}}}}, [{up, a}, {down, a, shutdown}, {exit, normal}]}
+    ATOM crash
+    CALL second/1
+    RETURN
+end
+func a_start_that_gives_no_result/0 export locals 0 stack 1     ; = {{error, {init, {start, bad, {bad_return, oops}}}}, [{up, a}, {down, a, shutdown}, {exit, normal}]}
+    ATOM odd
+    CALL second/1
+    RETURN
+end
+func a_tree_starts_in_order_and_stops_last_first/0 export locals 2 stack 8     ; = {[{up, a}, {up, x}, {up, y}, {up, c}], [{down, c, shutdown}, {down, y, shutdown}, {down, x, shutdown}, {down, a, shutdown}, {exit, shutdown}], [noproc, noproc, noproc, noproc, noproc, noproc]}
+    CALL nested/0
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    GET_ELEMENT 1
+    ; The six actors of the tree, the supervisors among them.
+    LOAD_LOCAL 0
+    GET_ELEMENT 0
+    LOAD_LOCAL 0
+    GET_ELEMENT 0
+    ATOM a
+    CALL pid_of/2
+    LOAD_LOCAL 0
+    GET_ELEMENT 0
+    ATOM inner
+    CALL pid_of/2
+    LOAD_LOCAL 0
+    GET_ELEMENT 0
+    ATOM inner
+    CALL pid_of/2
+    ATOM x
+    CALL pid_of/2
+    LOAD_LOCAL 0
+    GET_ELEMENT 0
+    ATOM inner
+    CALL pid_of/2
+    ATOM y
+    CALL pid_of/2
+    LOAD_LOCAL 0
+    GET_ELEMENT 0
+    ATOM c
+    CALL pid_of/2
+    NIL
+    CONS
+    CONS
+    CONS
+    CONS
+    CONS
+    CONS
+    STORE_LOCAL 1
+    LOAD_LOCAL 0
+    GET_ELEMENT 0
+    ATOM shutdown
+    EXIT_SIGNAL
+    CALL drain/0
+    LOAD_LOCAL 1
+    NIL
+    CALL all_gone/2
+    MAKE_TUPLE 3
+    RETURN
+end
+func all_gone/2 locals 0 stack 3
+    slots pids acc
+    LOAD_LOCAL pids
+    IS_NIL @more
+    LOAD_LOCAL acc
+    TAIL_CALL_EXT lists:reverse/1
+more:
+    LOAD_LOCAL pids
+    TAIL
+    LOAD_LOCAL pids
+    HEAD
+    CALL gone/1
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL all_gone/2
+end
+func a_supervisor_that_is_a_child_is_started_again/0 export locals 3 stack 4    ; = {[a, inner, c], [x, y], false, noproc}
+    CALL nested/0
+    GET_ELEMENT 0
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    ATOM inner
+    CALL pid_of/2
+    STORE_LOCAL 1
+    LOAD_LOCAL 1
+    ATOM x
+    CALL pid_of/2
+    STORE_LOCAL 2
+    LOAD_LOCAL 1
+    ATOM kill
+    EXIT_SIGNAL
+    ; x and y stop on the 'EXIT' of their supervisor while the new ones
+    ; start: what is told then is in no fixed order.
+    CALL drain/0
+    POP
+    LOAD_LOCAL 0
+    CALL ids/1
+    LOAD_LOCAL 0
+    ATOM inner
+    CALL pid_of/2
+    CALL ids/1
+    LOAD_LOCAL 0
+    ATOM inner
+    CALL pid_of/2
+    LOAD_LOCAL 1
+    EQ
+    LOAD_LOCAL 2
+    CALL gone/1
+    MAKE_TUPLE 4
+    RETURN
+end
+func children_gives_each_id_and_its_actor/0 export locals 1 stack 5    ; = {ok, a, some, true, 3}
+    ATOM one_for_one
+    INT 5
+    ATOM permanent
+    CALL tree/3
+    INT 1000
+    CALL_EXT supervisor:children/2
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    GET_ELEMENT 0
+    LOAD_LOCAL 0
+    GET_ELEMENT 1
+    HEAD
+    GET_ELEMENT 0
+    LOAD_LOCAL 0
+    GET_ELEMENT 1
+    HEAD
+    GET_ELEMENT 1
+    GET_ELEMENT 0
+    LOAD_LOCAL 0
+    GET_ELEMENT 1
+    HEAD
+    GET_ELEMENT 1
+    GET_ELEMENT 1
+    IS_PID @no
+    ATOM true
+    LOAD_LOCAL 0
+    GET_ELEMENT 1
+    LENGTH
+    MAKE_TUPLE 5
+    RETURN
+no:
+    ATOM no_pid
+    RAISE error
+end
+func a_supervisor_with_a_name/0 export locals 0 stack 6     ; = {true, [a, b, c]}
+    ATOM boss
+    ATOM supervisor
+    ATOM one_for_one
+    INT 5
+    INT 100000
+    ATOM permanent
+    CALL abc/1
+    MAKE_TUPLE 5
+    INT 5000
+    CALL_EXT supervisor:start_link/3
+    GET_ELEMENT 1
+    ATOM boss
+    WHEREIS
+    EQ
+    ATOM boss
+    CALL ids/1
+    MAKE_TUPLE 2
+    RETURN
+end
+func a_supervisor_without_children/0 export locals 1 stack 4    ; = {[], [{exit, shutdown}]}
+    ATOM one_for_one
+    INT 5
+    INT 100000
+    NIL
+    CALL start/4
+    GET_ELEMENT 1
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    CALL ids/1
+    LOAD_LOCAL 0
+    ATOM shutdown
+    EXIT_SIGNAL
+    CALL drain/0
+    MAKE_TUPLE 2
+    RETURN
+end
+func what_a_supervisor_does_not_know_is_dropped/0 export locals 1 stack 5   ; = {[], [a, b, c]}
+    ATOM one_for_one
+    INT 5
+    ATOM permanent
+    CALL tree/3
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    ATOM hello
+    SEND
+    LOAD_LOCAL 0
+    ATOM forget
+    SEND
+    LOAD_LOCAL 0
+    ATOM forget
+    MAKE_REF
+    MAKE_TUPLE 2
+    SEND
+    ; An exit signal of an actor that is neither a child nor who started it.
+    ATOM t_supervisor
+    ATOM poke
+    LOAD_LOCAL 0
+    NIL
+    CONS
+    MAKE_MAP 0
+    SPAWN
+    POP
+    CALL drain/0
+    LOAD_LOCAL 0
+    CALL ids/1
+    MAKE_TUPLE 2
+    RETURN
+end
+func what_is_no_supervisor_is_not_started/0 export locals 0 stack 2     ; ! error badarg
+    ATOM nope
+    INT 5000
+    CALL_EXT supervisor:start_link/2
+    RETURN
+end
+func a_strategy_that_is_none/0 export locals 0 stack 4      ; ! error badarg
+    ATOM sometimes
+    INT 5
+    INT 1000
+    NIL
+    CALL start/4
+    RETURN
+end
+func an_intensity_below_zero/0 export locals 0 stack 4      ; ! error badarg
+    ATOM one_for_one
+    INT -1
+    INT 1000
+    NIL
+    CALL start/4
+    RETURN
+end
+func a_period_of_zero/0 export locals 0 stack 4     ; ! error badarg
+    ATOM one_for_one
+    INT 5
+    INT 0
+    NIL
+    CALL start/4
+    RETURN
+end
+func children_that_are_no_list/0 export locals 0 stack 4    ; ! error badarg
+    ATOM one_for_one
+    INT 5
+    INT 1000
+    ATOM oops
+    CALL start/4
+    RETURN
+end
+func a_child_that_is_none/0 export locals 0 stack 4     ; ! error badarg
+    ATOM one_for_one
+    INT 5
+    INT 1000
+    ATOM oops
+    CALL only/1
+    CALL start/4
+    RETURN
+end
+func an_id_that_is_no_atom/0 export locals 0 stack 8    ; ! error badarg
+    ATOM one_for_one
+    INT 5
+    INT 1000
+    SELF
+    INT 7
+    ATOM trap
+    ATOM permanent
+    ATOM kill
+    CALL child/5
+    CALL only/1
+    CALL start/4
+    RETURN
+end
+func a_start_that_is_no_closure/0 export locals 0 stack 8   ; ! error badarg
+    ATOM one_for_one
+    INT 5
+    INT 1000
+    ATOM child
+    ATOM a
+    ATOM oops
+    ATOM permanent
+    ATOM kill
+    MAKE_TUPLE 5
+    CALL only/1
+    CALL start/4
+    RETURN
+end
+func a_restart_that_is_none/0 export locals 0 stack 6   ; ! error badarg
+    ATOM one_for_one
+    INT 5
+    INT 1000
+    ATOM a
+    ATOM trap
+    ATOM sometimes
+    CALL child/3
+    CALL only/1
+    CALL start/4
+    RETURN
+end
+func a_shutdown_that_is_none/0 export locals 0 stack 8      ; ! error badarg
+    ATOM one_for_one
+    INT 5
+    INT 1000
+    SELF
+    ATOM a
+    ATOM trap
+    ATOM permanent
+    ATOM soon
+    CALL child/5
+    CALL only/1
+    CALL start/4
+    RETURN
+end
+func a_wait_below_zero/0 export locals 0 stack 9    ; ! error badarg
+    ATOM one_for_one
+    INT 5
+    INT 1000
+    SELF
+    ATOM a
+    ATOM trap
+    ATOM permanent
+    ATOM wait
+    INT -1
+    MAKE_TUPLE 2
+    CALL child/5
+    CALL only/1
+    CALL start/4
+    RETURN
+end
+func two_children_with_one_id/0 export locals 0 stack 7     ; ! error badarg
+    ATOM one_for_one
+    INT 5
+    INT 1000
+    ATOM a
+    ATOM trap
+    ATOM permanent
+    CALL child/3
+    ATOM a
+    ATOM plain
+    ATOM permanent
+    CALL child/3
+    NIL
+    CONS
+    CONS
+    CALL start/4
+    RETURN
+end
+
+; A Start that does not look at the name `broken`.
+func start_free/3 locals 0 stack 8
+    slots id tell kind
+    ATOM server
+    MAKE_CLOSURE init/1 0
+    MAKE_CLOSURE handle/2 0
+    MAKE_CLOSURE other/2 0
+    MAKE_CLOSURE terminate/2 0
+    MAKE_TUPLE 5
+    LOAD_LOCAL id
+    LOAD_LOCAL tell
+    LOAD_LOCAL kind
+    MAKE_TUPLE 3
+    INT 1000
+    TAIL_CALL_EXT server:start_link/3
+end
+; A Start that takes 10 milliseconds to fail while somebody holds the
+; name `broken`.
+func start_flaky/3 locals 0 stack 8
+    slots id tell kind
+    ATOM broken
+    WHEREIS
+    ATOM undefined
+    EQ
+    JUMP_IF_TRUE @start
+    MAKE_REF
+    INT 10
+    RECEIVE_REF @late
+    POP
+late:
+    ATOM error
+    ATOM broken
+    MAKE_TUPLE 2
+    RETURN
+start:
+    LOAD_LOCAL id
+    LOAD_LOCAL tell
+    LOAD_LOCAL kind
+    TAIL_CALL start_free/3
+end
+func free/3 locals 0 stack 8
+    slots id kind restart
+    ATOM child
+    LOAD_LOCAL id
+    LOAD_LOCAL id
+    SELF
+    LOAD_LOCAL kind
+    MAKE_CLOSURE start_free/3 3
+    LOAD_LOCAL restart
+    ATOM wait
+    INT 100
+    MAKE_TUPLE 2
+    MAKE_TUPLE 5
+    RETURN
+end
+func flaky/1 locals 0 stack 8
+    slots id
+    ATOM child
+    LOAD_LOCAL id
+    LOAD_LOCAL id
+    SELF
+    ATOM trap
+    MAKE_CLOSURE start_flaky/3 3
+    ATOM permanent
+    ATOM wait
+    INT 100
+    MAKE_TUPLE 2
+    MAKE_TUPLE 5
+    RETURN
+end
+func rest_for_one_a_start_that_fails_and_then_does_not/0 export locals 1 stack 12  ; = {[{down, c, shutdown}, {down, f, shutdown}, {up, b}, {up, f}, {up, c}], [a, b, f, c]}
+    ATOM rest_for_one
+    INT 50
+    INT 100000
+    ATOM a
+    ATOM trap
+    ATOM permanent
+    CALL free/3
+    ATOM b
+    ATOM trap
+    ATOM permanent
+    CALL free/3
+    ATOM f
+    CALL flaky/1
+    ATOM c
+    ATOM trap
+    ATOM permanent
+    CALL free/3
+    NIL
+    CONS
+    CONS
+    CONS
+    CONS
+    CALL start/4
+    GET_ELEMENT 1
+    STORE_LOCAL 0
+    CALL drain/0
+    POP
+    ATOM broken
+    SELF
+    REGISTER
+    LOAD_LOCAL 0
+    ATOM b
+    ATOM kill
+    CALL hit/3
+    POP
+    MAKE_REF
+    INT 25
+    RECEIVE_REF @t
+    POP
+t:
+    ATOM broken
+    UNREGISTER
+    CALL drain/0
+    LOAD_LOCAL 0
+    CALL ids/1
+    MAKE_TUPLE 2
+    RETURN
+end
+func one_for_all_a_start_that_fails_and_then_does_not/0 export locals 1 stack 12  ; = {[{down, f, shutdown}, {down, a, shutdown}, {up, a}, {down, a, shutdown}, {up, a}, {down, a, shutdown}, {up, a}, {down, a, shutdown}, {up, a}, {up, f}, {up, c}], [a, f, c]}
+    ATOM one_for_all
+    INT 50
+    INT 100000
+    ATOM a
+    ATOM trap
+    ATOM permanent
+    CALL free/3
+    ATOM f
+    CALL flaky/1
+    ATOM c
+    ATOM trap
+    ATOM permanent
+    CALL free/3
+    NIL
+    CONS
+    CONS
+    CONS
+    CALL start/4
+    GET_ELEMENT 1
+    STORE_LOCAL 0
+    CALL drain/0
+    POP
+    ATOM broken
+    SELF
+    REGISTER
+    LOAD_LOCAL 0
+    ATOM c
+    ATOM kill
+    CALL hit/3
+    POP
+    MAKE_REF
+    INT 25
+    RECEIVE_REF @t
+    POP
+t:
+    ATOM broken
+    UNREGISTER
+    CALL drain/0
+    LOAD_LOCAL 0
+    CALL ids/1
+    MAKE_TUPLE 2
+    RETURN
+end
+func a_start_that_fails_is_tried_as_often_as_the_intensity_allows/0 export locals 1 stack 12  ; = [{down, f, shutdown}, {down, a, shutdown}, {up, a}, {down, a, shutdown}, {up, a}, {down, a, shutdown}, {up, a}, {down, a, shutdown}, {exit, too_many_restarts}]
+    ATOM one_for_all
+    INT 3
+    INT 100000
+    ATOM a
+    ATOM trap
+    ATOM permanent
+    CALL free/3
+    ATOM f
+    CALL flaky/1
+    ATOM c
+    ATOM trap
+    ATOM permanent
+    CALL free/3
+    NIL
+    CONS
+    CONS
+    CONS
+    CALL start/4
+    GET_ELEMENT 1
+    STORE_LOCAL 0
+    CALL drain/0
+    POP
+    ATOM broken
+    SELF
+    REGISTER
+    LOAD_LOCAL 0
+    ATOM c
+    ATOM kill
+    CALL hit/3
+    POP
+    CALL drain/0
+    RETURN
+end
+func one_for_all_takes_a_temporary_child_away_and_starts_a_transient_one/0 export locals 1 stack 12  ; = {[{down, c, shutdown}, {down, t, shutdown}, {up, a}, {up, b}, {up, c}], [a, b, c]}
+    ATOM one_for_all
+    INT 5
+    INT 100000
+    ATOM a
+    ATOM trap
+    ATOM permanent
+    CALL child/3
+    ATOM b
+    ATOM trap
+    ATOM transient
+    CALL child/3
+    ATOM t
+    ATOM trap
+    ATOM temporary
+    CALL child/3
+    ATOM c
+    ATOM trap
+    ATOM permanent
+    CALL child/3
+    NIL
+    CONS
+    CONS
+    CONS
+    CONS
+    CALL start/4
+    GET_ELEMENT 1
+    STORE_LOCAL 0
+    CALL drain/0
+    POP
+    LOAD_LOCAL 0
+    ATOM b
+    ATOM normal
+    CALL hit/3
+    POP
+    CALL drain/0
+    POP
+    LOAD_LOCAL 0
+    ATOM a
+    ATOM crash
+    CALL hit/3
+    POP
+    CALL drain/0
+    LOAD_LOCAL 0
+    CALL ids/1
+    MAKE_TUPLE 2
+    RETURN
+end
+; a and c are killed in one turn: {what the case was told, the children}.
+func two/2 locals 3 stack 5
+    slots strategy intensity sup pa pc
+    LOAD_LOCAL strategy
+    LOAD_LOCAL intensity
+    ATOM permanent
+    CALL tree/3
+    STORE_LOCAL sup
+    LOAD_LOCAL sup
+    ATOM a
+    CALL pid_of/2
+    STORE_LOCAL pa
+    LOAD_LOCAL sup
+    ATOM c
+    CALL pid_of/2
+    STORE_LOCAL pc
+    LOAD_LOCAL pa
+    ATOM kill
+    EXIT_SIGNAL
+    LOAD_LOCAL pc
+    ATOM kill
+    EXIT_SIGNAL
+    CALL drain/0
+    LOAD_LOCAL sup
+    CALL ids/1
+    MAKE_TUPLE 2
+    RETURN
+end
+func one_for_one_two_children_end_in_one_step/0 export locals 0 stack 2  ; = {[{up, a}, {up, c}], [a, b, c]}
+    ATOM one_for_one
+    INT 5
+    CALL two/2
+    RETURN
+end
+func one_for_all_two_children_end_in_one_step/0 export locals 0 stack 2  ; = {[{down, b, shutdown}, {up, a}, {up, b}, {up, c}], [a, b, c]}
+    ATOM one_for_all
+    INT 1
+    CALL two/2
+    RETURN
+end
+func rest_for_one_two_children_end_in_one_step/0 export locals 0 stack 2  ; = {[{down, b, shutdown}, {up, a}, {up, b}, {up, c}], [a, b, c]}
+    ATOM rest_for_one
+    INT 1
+    CALL two/2
+    RETURN
+end
+func a_supervisor_stops_with_a_child_that_has_just_ended/0 export locals 2 stack 4  ; = [{up, a}, {down, c, shutdown}, {down, b, shutdown}, {down, a, shutdown}, {exit, shutdown}]
+    ATOM one_for_one
+    INT 5
+    ATOM permanent
+    CALL tree/3
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    ATOM a
+    CALL pid_of/2
+    STORE_LOCAL 1
+    LOAD_LOCAL 1
+    ATOM kill
+    EXIT_SIGNAL
+    LOAD_LOCAL 0
+    ATOM shutdown
+    EXIT_SIGNAL
+    CALL drain/0
+    RETURN
+end
+func a_request_without_a_reply_to_is_dropped/0 export locals 1 stack 4  ; = {[], [a, b, c]}
+    ATOM one_for_one
+    INT 5
+    ATOM permanent
+    CALL tree/3
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    ATOM children
+    ATOM oops
+    MAKE_TUPLE 2
+    SEND
+    CALL drain/0
+    LOAD_LOCAL 0
+    CALL ids/1
+    MAKE_TUPLE 2
+    RETURN
+end
+; An Init that never returns while somebody holds the name `slow`.
+func slow_init/1 locals 0 stack 4
+    slots arg
+    ATOM slow
+    WHEREIS
+    ATOM undefined
+    EQ
+    JUMP_IF_TRUE @go
+    MAKE_REF
+    ATOM infinity
+    RECEIVE_REF @go
+    POP
+go:
+    LOAD_LOCAL arg
+    GET_ELEMENT 1
+    ATOM up
+    LOAD_LOCAL arg
+    GET_ELEMENT 0
+    MAKE_TUPLE 2
+    SEND
+    ATOM ok
+    LOAD_LOCAL arg
+    MAKE_TUPLE 2
+    RETURN
+end
+func start_named/2 locals 0 stack 9
+    slots id tell
+    ATOM nb
+    ATOM server
+    MAKE_CLOSURE slow_init/1 0
+    MAKE_CLOSURE handle/2 0
+    MAKE_CLOSURE other/2 0
+    MAKE_CLOSURE terminate/2 0
+    MAKE_TUPLE 5
+    LOAD_LOCAL id
+    LOAD_LOCAL tell
+    ATOM plain
+    MAKE_TUPLE 3
+    INT 1000
+    TAIL_CALL_EXT server:start_link/4
+end
+func start_unnamed/2 locals 0 stack 9
+    slots id tell
+    ATOM server
+    MAKE_CLOSURE slow_init/1 0
+    MAKE_CLOSURE handle/2 0
+    MAKE_CLOSURE other/2 0
+    MAKE_CLOSURE terminate/2 0
+    MAKE_TUPLE 5
+    LOAD_LOCAL id
+    LOAD_LOCAL tell
+    ATOM plain
+    MAKE_TUPLE 3
+    INT 1000
+    TAIL_CALL_EXT server:start_link/3
+end
+; The child n is killed; the Init of its next start hangs, the one after
+; does not.
+func slowcase/1 locals 1 stack 9
+    slots start sup
+    ATOM one_for_one
+    INT 5
+    INT 100000
+    ATOM child
+    ATOM n
+    LOAD_LOCAL start
+    ATOM permanent
+    ATOM wait
+    INT 100
+    MAKE_TUPLE 2
+    MAKE_TUPLE 5
+    CALL only/1
+    CALL start/4
+    GET_ELEMENT 1
+    STORE_LOCAL sup
+    CALL drain/0
+    POP
+    ATOM slow
+    SELF
+    REGISTER
+    LOAD_LOCAL sup
+    ATOM n
+    ATOM kill
+    CALL hit/3
+    POP
+    MAKE_REF
+    INT 300
+    RECEIVE_REF @t
+    POP
+t:
+    ATOM slow
+    UNREGISTER
+    MAKE_REF
+    INT 1500
+    RECEIVE_REF @u
+    POP
+u:
+    CALL drain/0
+    LOAD_LOCAL sup
+    CALL ids/1
+    MAKE_TUPLE 2
+    RETURN
+end
+func a_child_with_a_name_whose_start_takes_too_long/0 export locals 0 stack 3 ; = {[{up, n}], [n]}
+    ATOM n
+    SELF
+    MAKE_CLOSURE start_named/2 2
+    CALL slowcase/1
+    RETURN
+end
+func a_child_whose_start_takes_too_long/0 export locals 0 stack 3 ; = {[{up, n}], [n]}
+    ATOM n
+    SELF
+    MAKE_CLOSURE start_unnamed/2 2
+    CALL slowcase/1
+    RETURN
+end
+func a_start_that_fails_for_longer_than_the_period/0 export locals 1 stack 12   ; = {[{up, f}], [a, f]}
+    ; A try every 10 milliseconds, and no more than two in 15: so it goes
+    ; on, since each is forgotten in time.
+    ATOM one_for_one
+    INT 2
+    INT 15
+    ATOM a
+    ATOM trap
+    ATOM permanent
+    CALL free/3
+    ATOM f
+    CALL flaky/1
+    NIL
+    CONS
+    CONS
+    CALL start/4
+    GET_ELEMENT 1
+    STORE_LOCAL 0
+    CALL drain/0
+    POP
+    ATOM broken
+    SELF
+    REGISTER
+    LOAD_LOCAL 0
+    ATOM f
+    ATOM kill
+    CALL hit/3
+    POP
+    MAKE_REF
+    INT 45
+    RECEIVE_REF @t
+    POP
+t:
+    ATOM broken
+    UNREGISTER
+    CALL drain/0
+    LOAD_LOCAL 0
+    CALL ids/1
+    MAKE_TUPLE 2
+    RETURN
+end
+func a_forget_of_somebody_else_gives_no_restart_back/0 export locals 1 stack 4      ; = {[{up, b}], [{down, c, shutdown}, {down, a, shutdown}, {exit, too_many_restarts}]}
+    ATOM one_for_one
+    INT 1
+    ATOM permanent
+    CALL tree/3
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    ATOM b
+    ATOM kill
+    CALL hit/3
+    POP
+    CALL drain/0
+    LOAD_LOCAL 0
+    ATOM forget
+    MAKE_REF
+    MAKE_TUPLE 2
+    SEND
+    LOAD_LOCAL 0
+    ATOM forget
+    SEND
+    LOAD_LOCAL 0
+    ATOM b
+    ATOM kill
+    CALL hit/3
+    POP
+    CALL drain/0
+    MAKE_TUPLE 2
+    RETURN
+end
+func a_supervisor_stops_while_a_child_does_not_start/0 export locals 1 stack 12     ; = [{down, a, shutdown}, {exit, shutdown}]
+    ; A try every 10 milliseconds and each forgotten in time: it would go
+    ; on for ever.
+    ATOM one_for_one
+    INT 2
+    INT 15
+    ATOM a
+    ATOM trap
+    ATOM permanent
+    CALL free/3
+    ATOM f
+    CALL flaky/1
+    NIL
+    CONS
+    CONS
+    CALL start/4
+    GET_ELEMENT 1
+    STORE_LOCAL 0
+    CALL drain/0
+    POP
+    ATOM broken
+    SELF
+    REGISTER
+    LOAD_LOCAL 0
+    ATOM f
+    ATOM kill
+    CALL hit/3
+    POP
+    MAKE_REF
+    INT 45
+    RECEIVE_REF @t
+    POP
+t:
+    LOAD_LOCAL 0
+    ATOM shutdown
+    EXIT_SIGNAL
+    CALL drain/0
+    RETURN
+end
+func an_exit_signal_of_a_child_that_lives_is_dropped/0 export locals 2 stack 4      ; = {[], [a, b, c], true}
+    ATOM one_for_one
+    INT 5
+    ATOM permanent
+    CALL tree/3
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    ATOM b
+    CALL pid_of/2
+    STORE_LOCAL 1
+    LOAD_LOCAL 1
+    ATOM signal
+    LOAD_LOCAL 0
+    MAKE_TUPLE 2
+    SEND
+    CALL drain/0
+    LOAD_LOCAL 0
+    CALL ids/1
+    ; b is the actor it was.
+    LOAD_LOCAL 0
+    ATOM b
+    CALL pid_of/2
+    LOAD_LOCAL 1
+    EQ
+    MAKE_TUPLE 3
+    RETURN
+end

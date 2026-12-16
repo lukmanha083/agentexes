@@ -23,6 +23,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("large", include_str!("suite/large.rasm")),
     ("call", include_str!("suite/call.rasm")),
     ("server", include_str!("suite/server.rasm")),
+    ("supervisor", include_str!("suite/supervisor.rasm")),
     ("task", include_str!("suite/task.rasm")),
     ("timer", include_str!("suite/timer.rasm")),
 ];
