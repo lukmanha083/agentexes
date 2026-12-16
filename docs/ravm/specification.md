@@ -601,6 +601,7 @@ The shard has no clock. Its time is the time it was last told, in milliseconds, 
 Within one shard, execution is a function of: the stored state, the ordered sequence of incoming events, and the results of host calls. There is no clock, no thread interleaving and no float non-determinism. Therefore:
 
 - The same event log produces the same commits natively and in Wasm. This is the main test oracle (§15, M3).
+- The shard's configuration is part of what the log is replayed against. Other slices give another schedule, as valid as the first: where an actor's slice ends decides which actor runs next, and where a turn is cut changes a little what it is charged (§9.3). What does not depend on the slices is the result of a program that depends neither on the order in which its actors run nor on where the events from outside fall in its execution, as long as it stays inside its limits under both configurations: a turn close to its ceiling can be over it with one cut and under it with another, and a message that comes after a time has passed finds an actor waiting with one cut and not yet at its receive with another.
 - A production incident can be reproduced by replaying a recorded event log locally.
 
 Time and randomness are host calls whose results are part of that input. The time by which timeouts expire (§9.6) is an incoming event like a message: the shard is told it, in order with the other events.
@@ -792,8 +793,8 @@ Five crates, split further only when a boundary proves real. `ravm-format` is im
 |---|---|
 | Conformance suite (RASM programs with expected results) | Every host |
 | Property tests | Encodings, term order, collector (collect-anywhere equals never-collect), preempt-anywhere equals run-to-completion |
-| Fuzzing | Module decoder, validator, RTF and assembler (nightly since M1); the arena's RTF decoder against the one-call decoder (since M3, target `rtf_arena`); the interpreter on validated modules (nightly since M2, target `interp_run`) |
-| Deterministic simulation | Scheduler, turns, crash at every commit step, message duplication and reordering between shards |
+| Fuzzing | Module decoder, validator, RTF and assembler (nightly since M1); the arena's RTF decoder against the one-call decoder (since M3, target `rtf_arena`); the interpreter on validated modules (nightly since M2, target `interp_run`); a shard running validated modules as actors under an event log (since M3, target `shard_run`) |
+| Deterministic simulation | Scheduler and turns since M3: seeded event logs with kills, aborted turns, collections, full mailboxes and exhausted memory, replayed natively and in Wasm with the commit sequences compared (`engineering_setup.md` §6.3). Later: crash at every commit step (M5), message duplication and reordering between shards (M7) |
 | Benchmarks kept as regressions | Dispatch, calls, allocation, collection, send, spawn, commit, recovery |
 
 ---

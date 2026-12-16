@@ -1,0 +1,559 @@
+module actors abi 1
+const #{}
+
+; What the cases spawn. Each takes an argument, so that it is not a case.
+
+; Ends with the message that comes.
+func wait/1 export locals 1 stack 1
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+; Ends with Reason.
+func fail/1 export locals 1 stack 1
+    LOAD_LOCAL 0
+    RAISE exit
+end
+; Sends Pid `hello`.
+func reply/1 export locals 1 stack 2
+    LOAD_LOCAL 0
+    ATOM hello
+    SEND
+    NIL
+    RETURN
+end
+
+func self_is_one_pid/0 export locals 0 stack 2      ; ! exit true
+    SELF
+    SELF
+    EQ
+    RAISE exit
+end
+func make_ref_is_new_each_time/0 export locals 0 stack 2    ; ! exit false
+    MAKE_REF
+    MAKE_REF
+    EQ
+    RAISE exit
+end
+func yield_goes_on/0 export locals 0 stack 1        ; ! exit ok
+    YIELD
+    ATOM ok
+    RAISE exit
+end
+
+func spawn_runs_the_child/0 export locals 0 stack 5 ; ! exit hello
+    ATOM actors
+    ATOM reply
+    SELF
+    NIL
+    CONS
+    CONST 0
+    SPAWN
+    POP
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+func spawn_undef/0 export locals 0 stack 4          ; ! error undef
+    ATOM actors
+    ATOM nothing
+    NIL
+    CONST 0
+    SPAWN
+    RAISE exit
+end
+func spawn_badarg/0 export locals 0 stack 4         ; ! error badarg
+    ATOM actors
+    ATOM wait
+    NIL
+    ATOM options
+    SPAWN
+    RAISE exit
+end
+func spawn_link_undef/0 export locals 0 stack 4     ; ! error undef
+    ATOM nowhere
+    ATOM wait
+    NIL
+    CONST 0
+    SPAWN_LINK
+    RAISE exit
+end
+func spawn_monitor_badarg/0 export locals 0 stack 4 ; ! error badarg
+    ATOM actors
+    ATOM wait
+    ATOM arguments
+    CONST 0
+    SPAWN_MONITOR
+    RAISE exit
+end
+
+func send_to_self/0 export locals 0 stack 2         ; ! exit x
+    SELF
+    ATOM x
+    SEND
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+func send_badarg/0 export locals 0 stack 2          ; ! error badarg
+    INT 1
+    ATOM x
+    SEND
+    NIL
+    RETURN
+end
+func send_to_no_name/0 export locals 0 stack 2      ; ! error badarg
+    ATOM nobody_has_this_name
+    ATOM x
+    SEND
+    NIL
+    RETURN
+end
+func receive_times_out_at_once/0 export locals 0 stack 1    ; ! exit timeout
+    INT 0
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM timeout
+    RAISE exit
+end
+func receive_times_out_later/0 export locals 0 stack 1      ; ! exit timeout
+    INT 25
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM timeout
+    RAISE exit
+end
+func receive_badarg/0 export locals 0 stack 1       ; ! error badarg
+    ATOM soon
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM timeout
+    RAISE exit
+end
+func receive_takes_the_oldest/0 export locals 0 stack 2     ; ! exit first
+    SELF
+    ATOM first
+    SEND
+    SELF
+    ATOM second
+    SEND
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+func receive_ref_takes_its_message/0 export locals 1 stack 4    ; ! exit wanted
+    MAKE_REF
+    STORE_LOCAL 0
+    SELF
+    ATOM noise
+    SEND
+    SELF
+    ATOM reply
+    LOAD_LOCAL 0
+    ATOM wanted
+    MAKE_TUPLE 3
+    SEND
+    LOAD_LOCAL 0
+    ATOM infinity
+    RECEIVE_REF @none
+    GET_ELEMENT 2
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+func receive_ref_leaves_the_others/0 export locals 0 stack 2    ; ! exit timeout
+    SELF
+    ATOM noise
+    SEND
+    MAKE_REF
+    INT 0
+    RECEIVE_REF @none
+    RAISE exit
+none:
+    ATOM timeout
+    RAISE exit
+end
+func receive_ref_badarg/0 export locals 0 stack 2   ; ! error badarg
+    ATOM reference
+    INT 0
+    RECEIVE_REF @none
+    RAISE exit
+none:
+    ATOM timeout
+    RAISE exit
+end
+func a_full_mailbox_ends_the_turn/0 export locals 1 stack 2 ; ! mailbox_full
+    INT 10001
+    STORE_LOCAL 0
+loop:
+    LOAD_LOCAL 0
+    INT 0
+    EQ
+    JUMP_IF_TRUE @done
+    SELF
+    ATOM x
+    SEND
+    LOAD_LOCAL 0
+    INT 1
+    SUB
+    STORE_LOCAL 0
+    JUMP @loop
+done:
+    ATOM sent
+    RAISE exit
+end
+
+func link_ends_with_the_partner/0 export locals 0 stack 5   ; ! signal boom
+    ATOM actors
+    ATOM fail
+    ATOM boom
+    NIL
+    CONS
+    CONST 0
+    SPAWN
+    LINK
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+func link_with_nobody/0 export locals 1 stack 5     ; ! signal noproc
+    ATOM actors
+    ATOM fail
+    ATOM gone
+    NIL
+    CONS
+    CONST 0
+    SPAWN_MONITOR
+    STORE_LOCAL 0
+    ATOM infinity
+    RECEIVE @none
+    POP
+    LOAD_LOCAL 0
+    GET_ELEMENT 0
+    LINK
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+func link_badarg/0 export locals 0 stack 1          ; ! error badarg
+    ATOM partner
+    LINK
+    NIL
+    RETURN
+end
+func unlink_badarg/0 export locals 0 stack 1        ; ! error badarg
+    ATOM partner
+    UNLINK
+    NIL
+    RETURN
+end
+func spawn_link_tells_one_that_traps/0 export locals 0 stack 5  ; ! exit {'EXIT', boom}
+    ATOM true
+    SET_TRAP_EXIT
+    ATOM actors
+    ATOM fail
+    ATOM boom
+    NIL
+    CONS
+    CONST 0
+    SPAWN_LINK
+    POP
+    ATOM infinity
+    RECEIVE @none
+    DUP
+    GET_ELEMENT 0
+    SWAP
+    GET_ELEMENT 2
+    MAKE_TUPLE 2
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+func unlink_ends_the_link/0 export locals 1 stack 5 ; ! exit timeout
+    ATOM actors
+    ATOM wait
+    ATOM x
+    NIL
+    CONS
+    CONST 0
+    SPAWN_LINK
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    UNLINK
+    LOAD_LOCAL 0
+    ATOM boom
+    EXIT_SIGNAL
+    INT 5
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM timeout
+    RAISE exit
+end
+func set_trap_exit_badarg/0 export locals 0 stack 1 ; ! error badarg
+    ATOM yes
+    SET_TRAP_EXIT
+    NIL
+    RETURN
+end
+
+func monitor_gets_a_down/0 export locals 0 stack 5  ; ! exit {'DOWN', boom}
+    ATOM actors
+    ATOM fail
+    ATOM boom
+    NIL
+    CONS
+    CONST 0
+    SPAWN
+    MONITOR
+    POP
+    ATOM infinity
+    RECEIVE @none
+    DUP
+    GET_ELEMENT 0
+    SWAP
+    GET_ELEMENT 3
+    MAKE_TUPLE 2
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+func spawn_monitor_gives_the_reference/0 export locals 0 stack 5    ; ! exit boom
+    ATOM actors
+    ATOM fail
+    ATOM boom
+    NIL
+    CONS
+    CONST 0
+    SPAWN_MONITOR
+    GET_ELEMENT 1
+    ATOM infinity
+    RECEIVE_REF @none
+    GET_ELEMENT 3
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+func monitor_on_nobody/0 export locals 1 stack 5    ; ! exit noproc
+    ATOM actors
+    ATOM fail
+    ATOM gone
+    NIL
+    CONS
+    CONST 0
+    SPAWN_MONITOR
+    STORE_LOCAL 0
+    ATOM infinity
+    RECEIVE @none
+    POP
+    LOAD_LOCAL 0
+    GET_ELEMENT 0
+    MONITOR
+    ATOM infinity
+    RECEIVE_REF @none
+    GET_ELEMENT 3
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+func demonitor_ends_the_monitor/0 export locals 1 stack 5   ; ! exit timeout
+    ATOM actors
+    ATOM wait
+    ATOM x
+    NIL
+    CONS
+    CONST 0
+    SPAWN
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    MONITOR
+    DEMONITOR
+    LOAD_LOCAL 0
+    ATOM kill
+    EXIT_SIGNAL
+    INT 5
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM timeout
+    RAISE exit
+end
+func monitor_badarg/0 export locals 0 stack 1       ; ! error badarg
+    ATOM target
+    MONITOR
+    RAISE exit
+end
+func demonitor_badarg/0 export locals 0 stack 1     ; ! error badarg
+    ATOM reference
+    DEMONITOR
+    NIL
+    RETURN
+end
+func monitors_are_limited/0 export locals 1 stack 2 ; ! error system_limit
+    INT 10001
+    STORE_LOCAL 0
+loop:
+    LOAD_LOCAL 0
+    INT 0
+    EQ
+    JUMP_IF_TRUE @done
+    SELF
+    MONITOR
+    POP
+    LOAD_LOCAL 0
+    INT 1
+    SUB
+    STORE_LOCAL 0
+    JUMP @loop
+done:
+    ATOM made
+    RAISE exit
+end
+
+func exit_signal_ends_its_target/0 export locals 0 stack 2  ; ! signal boom
+    SELF
+    ATOM boom
+    EXIT_SIGNAL
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+func exit_signal_is_a_message_when_trapped/0 export locals 0 stack 2    ; ! exit hi
+    ATOM true
+    SET_TRAP_EXIT
+    INT 0
+    RECEIVE @on
+    POP
+on:
+    SELF
+    ATOM hi
+    EXIT_SIGNAL
+    ATOM infinity
+    RECEIVE @none
+    GET_ELEMENT 2
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+func exit_signal_kill_is_not_trapped/0 export locals 0 stack 2  ; ! signal killed
+    ATOM true
+    SET_TRAP_EXIT
+    INT 0
+    RECEIVE @on
+    POP
+on:
+    SELF
+    ATOM kill
+    EXIT_SIGNAL
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+func exit_signal_badarg/0 export locals 0 stack 2   ; ! error badarg
+    ATOM target
+    ATOM boom
+    EXIT_SIGNAL
+    NIL
+    RETURN
+end
+
+func register_gives_a_name/0 export locals 0 stack 2        ; ! exit true
+    ATOM a_name_of_the_suite
+    SELF
+    REGISTER
+    ATOM a_name_of_the_suite
+    WHEREIS
+    SELF
+    EQ
+    RAISE exit
+end
+func a_name_takes_messages/0 export locals 0 stack 2        ; ! exit hey
+    ATOM a_name_of_the_suite
+    SELF
+    REGISTER
+    ATOM a_name_of_the_suite
+    ATOM hey
+    SEND
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+func unregister_takes_the_name_away/0 export locals 0 stack 2   ; ! exit undefined
+    ATOM a_name_of_the_suite
+    SELF
+    REGISTER
+    ATOM a_name_of_the_suite
+    UNREGISTER
+    ATOM a_name_of_the_suite
+    WHEREIS
+    RAISE exit
+end
+func register_twice/0 export locals 0 stack 2       ; ! error badarg
+    ATOM a_name_of_the_suite
+    SELF
+    REGISTER
+    ATOM another_name
+    SELF
+    REGISTER
+    NIL
+    RETURN
+end
+func register_undefined/0 export locals 0 stack 2   ; ! error badarg
+    ATOM undefined
+    SELF
+    REGISTER
+    NIL
+    RETURN
+end
+func unregister_badarg/0 export locals 0 stack 1    ; ! error badarg
+    ATOM nobody_has_this_name
+    UNREGISTER
+    NIL
+    RETURN
+end
+func whereis_nobody/0 export locals 0 stack 1       ; ! exit undefined
+    ATOM nobody_has_this_name
+    WHEREIS
+    RAISE exit
+end
+func whereis_badarg/0 export locals 0 stack 1       ; ! error badarg
+    INT 1
+    WHEREIS
+    RAISE exit
+end

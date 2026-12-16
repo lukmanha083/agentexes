@@ -64,3 +64,10 @@ path = "fuzz_targets/interp_run.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "shard_run"
+path = "fuzz_targets/shard_run.rs"
+test = false
+doc = false
+bench = false

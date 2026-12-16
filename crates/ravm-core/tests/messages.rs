@@ -575,6 +575,7 @@ fn spent(records: &[Record], pid: Id) -> u64 {
             Record::Slice {
                 pid: ran,
                 reductions,
+                ..
             } if *ran == pid => *reductions,
             _ => 0,
         })
@@ -1481,7 +1482,9 @@ fn the_same_events_at_the_same_times_give_the_same_run() {
         let note = |shard: &mut Shard, log: &mut Vec<String>| {
             for record in settle(shard) {
                 log.push(match &record {
-                    Record::Slice { pid, reductions } => format!("{pid:?} ran {reductions}"),
+                    Record::Slice {
+                        pid, reductions, ..
+                    } => format!("{pid:?} ran {reductions}"),
                     Record::Exited { pid, exit, remains } => {
                         format!("{pid:?} ended {:?}", end(shard, exit.clone(), remains))
                     }

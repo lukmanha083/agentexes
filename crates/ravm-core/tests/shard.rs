@@ -341,7 +341,9 @@ fn slices(records: &[Record]) -> Vec<(Id, u64)> {
     records
         .iter()
         .filter_map(|record| match record {
-            Record::Slice { pid, reductions } => Some((*pid, *reductions)),
+            Record::Slice {
+                pid, reductions, ..
+            } => Some((*pid, *reductions)),
             _ => None,
         })
         .collect()

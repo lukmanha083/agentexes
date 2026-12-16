@@ -5,12 +5,17 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # Each night: the simulation alone, with many seeds.
+  schedule:
+    - cron: "47 3 * * *"
 
 permissions:
   contents: read
 
+# The event is part of the group: the nightly run is on `main` too, and it
+# and a push there must not cancel each other.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -22,6 +27,7 @@ env:
 jobs:
   lint:
     name: Format, Clippy, docs
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -34,6 +40,7 @@ jobs:
 
   test:
     name: Tests (native)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -44,6 +51,7 @@ jobs:
 
   wasm:
     name: Build and tests (Wasm)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -60,6 +68,7 @@ jobs:
 
   deny:
     name: Dependency audit
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -68,3 +77,44 @@ jobs:
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
           manifest-path: fuzz/Cargo.toml
+
+  # Deterministic simulation (docs/engineering_setup.md §6.3): the event
+  # logs of a range of seeds are replayed natively and in Wasm, and the
+  # commit sequences must be the same. Each replay checks the shard after
+  # every event and every slice.
+  simulation:
+    name: Simulation
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # A pull request replays the same 2,000 logs each time. A night
+      # replays 100,000 that no earlier night has.
+      NIGHT: ${{ github.event_name == 'schedule' && github.run_number || '0' }}
+      SEEDS: ${{ github.event_name == 'schedule' && '100000' || '2000' }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasmtime
+      - name: Replay the logs natively
+        run: |
+          cargo run --release --locked -p ravm-core --example simulate -- \
+            "$((NIGHT * 100000))" "$SEEDS" > native.txt
+      - name: Replay the logs in Wasm
+        run: |
+          cargo run --release --locked -p ravm-core --example simulate \
+            --target wasm32-wasip1 -- "$((NIGHT * 100000))" "$SEEDS" > wasm.txt
+      - name: The commit sequences are the same
+        run: cmp native.txt wasm.txt
+      - name: Upload what was replayed
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: simulation
+          path: |
+            native.txt
+            wasm.txt
+          if-no-files-found: ignore

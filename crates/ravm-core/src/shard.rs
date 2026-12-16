@@ -796,8 +796,11 @@ pub enum Record {
     Slice {
         /// The actor.
         pid: Id,
-        /// Reductions it spent.
+        /// Reductions it spent of its slice.
         reductions: u64,
+        /// What its last instruction cost beyond the slice: charged to
+        /// the turn, and not to the shard slice.
+        beyond: u64,
     },
 }
 
@@ -1197,15 +1200,17 @@ impl Shard {
             // The turn is charged in full, also for what its last
             // instruction cost beyond the slice: no work is free because
             // a slice ended in it.
+            let beyond = budget.overdrawn();
             actor.turn_reductions = actor
                 .turn_reductions
                 .saturating_add(spent)
-                .saturating_add(budget.overdrawn());
+                .saturating_add(beyond);
             let turn_reductions = actor.turn_reductions;
             if self.trace {
                 self.records.push(Record::Slice {
                     pid: self.pid(serial),
                     reductions: spent,
+                    beyond,
                 });
             }
             let Some(outcome) = outcome else {
@@ -1908,6 +1913,155 @@ impl Shard {
     pub fn whereis(&self, name: &str) -> Option<Id> {
         let serial = self.names.get(&self.atoms.lookup(name)?)?;
         Some(self.pid(*serial))
+    }
+
+    /// Ends the actor `pid` of this shard from outside any actor: an exit
+    /// signal with the reason `kill` (contract 05 §4.3), which cannot be
+    /// trapped. The turn the actor is in, if it is in one, is aborted, and
+    /// its links and monitors are told `killed`. `false` if there is no
+    /// such actor.
+    ///
+    /// This is an input event of the shard.
+    pub fn kill(&mut self, pid: Id) -> bool {
+        if pid.shard != self.id || !self.actors.contains_key(&pid.serial) {
+            return false;
+        }
+        self.signals.push_back(Signal::Exit {
+            to: pid.serial,
+            from: pid,
+            reason: Reason::atom("kill"),
+            sent: true,
+        });
+        self.drain();
+        true
+    }
+
+    /// Asks the actor `pid` to collect before its next instruction, as a
+    /// host that is short of memory does. A collection changes nothing an
+    /// actor can see. `false` if there is no such actor.
+    pub fn request_collection(&mut self, pid: Id) -> bool {
+        match self.actors.get_mut(&pid.serial) {
+            Some(actor) if pid.shard == self.id => {
+                actor.process.request_collection();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether what the shard holds agrees with itself, between two calls:
+    /// names, links, monitors, timers, queues and counts. `Err` names the
+    /// first thing that does not. It looks at everything, so it is for
+    /// tests, the simulation and fuzzing, and not for a host.
+    pub fn check(&self) -> Result<(), &'static str> {
+        let holds =
+            |condition: bool, what: &'static str| if condition { Ok(()) } else { Err(what) };
+        holds(
+            self.signals.is_empty() && self.held.is_empty() && self.committing.is_none(),
+            "a signal or a commit is left over",
+        )?;
+        holds(
+            self.live.iter().eq(self.actors.keys()),
+            "the set of serials is not the actors",
+        )?;
+        holds(
+            self.names.len() == self.named.len()
+                && self.names.iter().all(|(name, serial)| {
+                    self.named.get(serial) == Some(name) && self.actors.contains_key(serial)
+                }),
+            "the two maps of names differ, or a name has no actor",
+        )?;
+        let mut unborn = 0usize;
+        let mut timers = 0usize;
+        for (serial, actor) in &self.actors {
+            let pid = self.pid(*serial);
+            unborn += actor
+                .effects
+                .iter()
+                .filter(|effect| matches!(effect, Effect::Spawn { .. }))
+                .count();
+            let local = |id: &Id| (id.shard == self.id).then(|| self.actors.get(&id.serial));
+            holds(
+                actor.links.iter().all(|peer| match local(peer) {
+                    Some(peer) => peer.is_some_and(|peer| peer.links.contains(&pid)),
+                    None => true,
+                }) && !actor.links.contains(&pid),
+                "a link has one side",
+            )?;
+            holds(
+                actor
+                    .monitors
+                    .iter()
+                    .all(|(reference, target)| match local(target) {
+                        Some(target) => target
+                            .is_some_and(|target| target.watchers.get(reference) == Some(serial)),
+                        None => true,
+                    })
+                    && actor.watchers.iter().all(|(reference, watcher)| {
+                        self.actors
+                            .get(watcher)
+                            .is_some_and(|watcher| watcher.monitors.get(reference) == Some(&pid))
+                    }),
+                "a monitor has one side",
+            )?;
+            holds(
+                actor.monitors.len() <= self.config.max_monitors,
+                "an actor holds too many monitors",
+            )?;
+            let bytes = actor
+                .mailbox
+                .iter()
+                .map(Message::size)
+                .fold(actor.taken.unwrap_or(0), usize::saturating_add);
+            holds(
+                actor.mailbox_bytes == bytes,
+                "the size of a mailbox is not that of its messages",
+            )?;
+            let queued = |queue: &VecDeque<NonZeroU64>| {
+                queue.iter().filter(|queued| *queued == serial).count()
+            };
+            let (runnable, timer) = match actor.phase {
+                Phase::Running => (1, None),
+                Phase::Looking { next, .. } => {
+                    holds(
+                        next <= actor.mailbox.len(),
+                        "a search is beyond the end of its mailbox",
+                    )?;
+                    (1, None)
+                }
+                Phase::Waiting { reference, timer } => {
+                    holds(
+                        !actor
+                            .mailbox
+                            .iter()
+                            .any(|message| takes(reference, message.key)),
+                        "an actor waits for a message that is in its mailbox",
+                    )?;
+                    (0, timer)
+                }
+                Phase::Ending => return Err("an actor is still ending"),
+            };
+            holds(
+                queued(&self.queues[actor.priority.queue()]) == runnable
+                    && self.queues.iter().map(queued).sum::<usize>() == runnable,
+                "an actor is in a queue when it waits, or not once in its own when it runs",
+            )?;
+            if let Some(time) = timer {
+                timers += 1;
+                holds(
+                    self.timers.contains(&(time, *serial)),
+                    "a waiting actor's timeout is not among the timers",
+                )?;
+            }
+        }
+        holds(self.timers.len() == timers, "a timer is nobody's timeout")?;
+        holds(
+            self.free
+                .checked_add(self.actors.len())
+                .and_then(|sum| sum.checked_add(unborn))
+                == Some(self.config.max_actors),
+            "the count of free places is wrong",
+        )
     }
 
     /// How many messages the mailbox of `pid` holds; `None` if no such
