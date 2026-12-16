@@ -194,18 +194,18 @@ It is now the shard's work, done in pieces that are counted against the shard sl
 | A link or a monitor of the exited actor dealt with: the other side forgets it, and a signal for it is put in the queue | **4** |
 | A signal handled: it becomes a message in a mailbox, or it ends an actor | **12** |
 
-The values were set so that a reduction of this work costs what a reduction of other work does (§8.2). Measured with the same 10,000 actors, and a shard slice of a quarter of the work, so that the four calls timed do next to nothing else:
+The values were set so that a reduction of this work costs what a reduction of other work does (§8.2). Measured with the same 10,000 actors, and a shard slice of exactly the work, so that the one call timed ends with it and runs no actor:
 
 | One exit | Reductions | Native | Wasm |
 |---|---:|---:|---:|
-| of an actor that 10,000 others monitor | 160,000 | 3.86 ms, 24.1 ns per reduction | 3.79 ms, 23.7 ns per reduction |
-| of an actor linked with 10,000, which end with it | 160,000 | 5.10 ms, 31.9 ns per reduction | 4.11 ms, 25.7 ns per reduction |
+| of an actor that 10,000 others monitor | 160,000 | 3.38 ms, 21.2 ns per reduction | 3.68 ms, 23.0 ns per reduction |
+| of an actor linked with 10,000, which end with it | 160,000 | 5.10 ms, 31.9 ns per reduction | 4.00 ms, 25.0 ns per reduction |
 
-In Wasm that is 23.7 to 25.7 ns, inside the 14.7 to 31.6 ns of all other work. Natively the second case is dearer than other native work (an actor's memory is given back when it ends), which does not matter for the target. The piece is not split further: an actor that ends costs more time than a message put in a mailbox, but both stay within the band.
+In Wasm that is 23.0 to 25.0 ns, inside the 14.7 to 31.6 ns of all other work. Natively the second case is dearer than other native work (an actor's memory is given back when it ends), which does not matter for the target. The piece is not split further: an actor that ends costs more time than a message put in a mailbox, but both stay within the band.
 
 What follows:
 
-- **A call of the shard is bounded by its slice again**, and by one piece besides: a piece that is begun is finished. A piece is one link or monitor, or one signal; the dearest ends an actor and gives up its memory, its mailbox and the effects of its turn, which the limits of one actor bound and which was not measured apart at those limits. A default shard slice spent wholly on such work is 150,000 reductions: 3.6 to 3.9 ms in Wasm here, inside the 2.3 to 4.9 ms of §5. The 10,000 above take two default slices instead of one long step; every actor of a default shard linked with one takes two as well (262,128 reductions).
+- **A call of the shard is bounded by its slice again**, and by one piece besides: a piece that is begun is finished. A piece is one link or monitor, or one signal; the dearest ends an actor and gives up its memory, its mailbox and the effects of its turn, which the limits of one actor bound and which was not measured apart at those limits. A default shard slice spent wholly on such work is 150,000 reductions: 3.5 to 3.8 ms in Wasm here, inside the 2.3 to 4.9 ms of §5. The 10,000 above take two default slices instead of one long step; every actor of a default shard linked with one takes two as well (262,128 reductions).
 - **The work is not shorter, and no actor runs during it.** An exit and all that follows from it is still one step to the actors (contract 05 §4.10), so the longest time an actor waits for others is still set by the largest cascade, as in §8.3 it is set by the actors in front of it. What is bounded now is each call: between two of them the host gets control back and can take incoming events. Whether a slice fits what one event of a Durable Object may use is measured there in M6, like the shard slice itself (§5).
 - **Monitors on one actor** are still bounded only by those of the whole shard. They no longer make one call long; they make the exit take that many more slices.
 

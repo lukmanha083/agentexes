@@ -1036,6 +1036,10 @@ impl Shard {
             ..
         }) = &mut self.commit
         {
+            // Nothing stands before the exit: all of it is kept back.
+            if *at == 0 {
+                return Vec::new();
+            }
             let kept = self.records.split_off((*at).min(self.records.len()));
             *at = 0;
             return core::mem::replace(&mut self.records, kept);
@@ -1972,6 +1976,51 @@ impl Shard {
         }
     }
 
+    /// The room in the mailbox of `serial` that is taken by what a commit
+    /// under way still puts there: how many messages, and their sizes
+    /// together. It was checked for them before the commit began
+    /// (contract 05 §2.4, §4.10): the messages the turn sends to that
+    /// actor, and for the turn's own actor the `'DOWN'` of each monitor
+    /// on nobody, also the one that is next in the queue of signals.
+    fn reserved(&self, serial: NonZeroU64) -> (usize, usize) {
+        let Some(commit) = &self.commit else {
+            return (0, 0);
+        };
+        let down = |reference: Id, target: Id| {
+            let identities = [Term::Reference(reference), Term::Pid(target)];
+            size(&notice("DOWN", &identities)).saturating_add(Reason::atom("noproc").0.len())
+        };
+        let mut room = match self.signals.front() {
+            Some(Signal::Down {
+                to, reference, pid, ..
+            }) if *to == serial => (1, down(*reference, *pid)),
+            _ => (0usize, 0usize),
+        };
+        let mut born = BTreeSet::new();
+        for effect in commit.effects.as_slice() {
+            let more = match effect {
+                Effect::Spawn { serial: child, .. } => {
+                    born.insert(*child);
+                    continue;
+                }
+                Effect::Send { to, bytes, .. } if to.shard == self.id && to.serial == serial => {
+                    size(bytes)
+                }
+                Effect::Monitor { reference, target }
+                    if commit.serial == serial
+                        && target.shard == self.id
+                        && !self.actors.contains_key(&target.serial)
+                        && !born.contains(&target.serial) =>
+                {
+                    down(*reference, *target)
+                }
+                _ => continue,
+            };
+            room = (room.0 + 1, room.1.saturating_add(more));
+        }
+        room
+    }
+
     /// Sends `message` to the actor `to` of this shard from outside any
     /// actor, as a host or a test does. It arrives at once.
     pub fn send(&mut self, to: Id, message: &Term) -> Result<(), SendError> {
@@ -1981,23 +2030,7 @@ impl Shard {
             Some(actor) if to.shard == self.id => actor,
             _ => return Err(SendError::NoActor),
         };
-        // The messages that a commit under way still sends to this actor
-        // have their place already: it was checked for them before the
-        // commit began (contract 05 §2.4, §4.10).
-        let (reserved, reserved_bytes) = self.commit.as_ref().map_or((0, 0), |commit| {
-            commit
-                .effects
-                .as_slice()
-                .iter()
-                .fold((0usize, 0usize), |(count, sum), effect| match effect {
-                    Effect::Send {
-                        to: receiver,
-                        bytes,
-                        ..
-                    } if *receiver == to => (count + 1, sum.saturating_add(size(bytes))),
-                    _ => (count, sum),
-                })
-        });
+        let (reserved, reserved_bytes) = self.reserved(to.serial);
         if actor.messages().saturating_add(reserved) >= self.config.max_mailbox_messages
             || actor
                 .mailbox_bytes

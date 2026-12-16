@@ -604,6 +604,33 @@ on:
     RETURN
 end
 
+; In one turn, sends Pid the exit signal `boom`, monitors Nobody and sends
+; itself `after`; and ends with the second message it then gets.
+func signal_monitor_tell_self/2 export locals 2 stack 2
+    INT 0
+    RECEIVE @on
+    POP
+on:
+    LOAD_LOCAL 0
+    ATOM boom
+    EXIT_SIGNAL
+    LOAD_LOCAL 1
+    MONITOR
+    POP
+    SELF
+    ATOM after
+    SEND
+    ATOM infinity
+    RECEIVE @none
+    POP
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
 ; Links with Parent, spawns the next of N more like itself, and waits.
 func chain/2 export locals 2 stack 5
     LOAD_LOCAL 0
@@ -1670,6 +1697,7 @@ fn slices_for_a_hundred(shard_slice: u64) -> usize {
     while !shard.is_settled() {
         shard.run();
         slices += 1;
+        assert!(slices < 10_000, "the exit is not worked off");
     }
     assert_eq!(shard.actors(), 0);
     slices
@@ -1785,4 +1813,42 @@ fn a_message_that_a_waiting_commit_still_sends_keeps_its_place_in_the_mailbox() 
         end_of(&shard, &records, receiver),
         End::Exit(tuple(vec![atom("after"), atom("first")]))
     );
+}
+
+#[test]
+fn the_down_a_waiting_commit_still_gets_keeps_its_place_as_well() {
+    // A mailbox of two, for the 'DOWN' of the monitor on nobody and the
+    // message to itself: nothing from outside fits while the commit
+    // waits, although the mailbox is empty.
+    let mut shard = shard_with(Config {
+        shard_slice: 1,
+        max_mailbox_messages: 2,
+        ..Config::default()
+    });
+    let root = group(&mut shard, 50, 0, 0);
+    settle(&mut shard);
+    let actor = spawn(
+        &mut shard,
+        "signal_monitor_tell_self",
+        &[pid(root), pid(nobody())],
+    );
+    let mut refused = 0;
+    let mut records = Vec::new();
+    for _ in 0..1_000_000 {
+        let progress = shard.run();
+        records.extend(shard.take_records());
+        if !shard.is_settled() {
+            assert_eq!(
+                shard.send(actor, &atom("more")),
+                Err(SendError::MailboxFull)
+            );
+            refused += 1;
+        }
+        assert!(shard.mailbox(actor).is_none_or(|messages| messages <= 2));
+        if progress == Progress::Idle {
+            break;
+        }
+    }
+    assert!(refused > 50, "refused {refused} times");
+    assert_eq!(end_of(&shard, &records, actor), End::Exit(atom("after")));
 }

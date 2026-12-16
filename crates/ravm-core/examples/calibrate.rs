@@ -112,8 +112,8 @@ fn atom(shard: &Shard, name: &str) -> u32 {
 
 /// What one exit costs when many are told of it. The shard does it in
 /// pieces that it charges to its slices (specification §9.3): what a
-/// reduction of that work costs. The shard slice is a quarter of the
-/// work, so that the calls measured do nothing else.
+/// reduction of that work costs. The shard slice is exactly the work, so
+/// that the one call measured ends with it and runs no actor.
 fn exits() {
     const TOLD: i64 = 10_000;
     let world = World::new();
@@ -125,7 +125,7 @@ fn exits() {
     // when it is sent.
     let reductions = (TOLD as u64) * (TOLD_REDUCTIONS + SIGNAL_REDUCTIONS);
     let config = Config {
-        shard_slice: reductions / 4,
+        shard_slice: reductions,
         ..Config::default()
     };
     let cases = [
@@ -173,7 +173,7 @@ fn exits() {
                 calls += 1;
                 longest = longest.max(call);
             }
-            assert_eq!(calls, 4, "the calls did something else as well");
+            assert_eq!(calls, 1, "the slice is not exactly the work");
             if time < best.0 {
                 best = (time, calls, longest);
             }

@@ -160,7 +160,7 @@ In v1 the only timers are receive timeouts (§3.4). There is no separate timer e
 
 ### 2.3 Commit
 
-At commit, as one atomic step with respect to everything else in the shard:
+At commit, as one step that is atomic for every actor of the shard (no actor runs between its first effect and its last; what the host can see of it between two calls is in §4.10):
 
 1. The message the turn consumed, if any, is removed from the mailbox.
 2. The commit-time checks of §2.4 are made. If one fails, the turn is aborted instead (§2.6), step 1 is undone with it, and the actor exits.
@@ -313,7 +313,7 @@ Names are per shard: an Atom never addresses an actor in another shard.
 
 ### 4.1 What happens when an actor exits
 
-An actor exits exactly once, with one reason term. At that moment, atomically:
+An actor exits exactly once, with one reason term. At that moment, as one step for every actor of the shard (no actor runs before it is complete; the shard may take several calls for it, and what the host can see in between is in §4.10):
 
 1. Its final turn commits or aborts (§2.5).
 2. The actor ceases to exist. Its mailbox is discarded, its receive timeout is cancelled, and its registered name, if any, is removed.
@@ -442,10 +442,10 @@ A shard with such work left is **not settled**. Until it is:
 - **A commit waits.** Effects are applied in order (§2.3), and a signal is handled, with all that follows from it, where its effect stands among the others. So a commit whose effect led to signals applies its later effects only when that work is done, possibly several shard slices later. The turn has committed all the same: its checks were made before the first effect (§2.4) and nothing can undo it. Its actor is between two turns for that long. If the turn ended at a receive with a timeout, the timeout is measured from the time the shard knows when the commit is complete: its last effect applied, and the signals for its own actor handled (§4.8).
 - **What comes from outside is taken as it comes**, against the shard as it is then (specification §9.7: the order of the calls is part of the history).
   - A message is put in its receiver's mailbox, or refused by its limits (§3.5), whether or not that actor is still to be told of an exit. If the signal then ends the actor, the message is discarded with the mailbox.
-  - A mailbox that a waiting commit still sends to was checked for those messages before the commit began (§2.4), and they keep their place: what arrives from outside in between is checked against the mailbox with them in it, and is refused if it does not fit beside them. So a commit that waits never makes a mailbox hold more than its limits.
+  - A mailbox that a waiting commit still sends to was checked for those messages before the commit began (§2.4), and they keep their place: what arrives from outside in between is checked against the mailbox with them in it, and is refused if it does not fit beside them. The same holds for the `'DOWN'` of a monitor on nobody that the commit still puts in its own actor's mailbox (§2.4). So what comes from outside never takes the room that was checked for a waiting commit. `'EXIT'` and `'DOWN'` messages that the work itself produces are never refused, as always (§3.5), and can put a mailbox over its limit as in §2.4.
   - So messages from outside to two actors can arrive before the one has been told of an exit and after the other has. Each actor still gets what is sent to it by one sender in the order it was sent (§3.2); between messages from outside and what an exit sends there never was an order to keep.
   - An exit signal from outside is put behind the signals that wait, and is handled in its turn (§4.3).
-- **An actor that is still to be told is alive**: it has its name (§6), its mailbox takes messages, and it counts as an actor of the shard. An actor that has exited is gone, with its name, whoever is still to be told of it. An actor whose last turn commits and waits (above) is gone to every signal (§4.8), and is still there with its name for what comes from outside until the last effect is applied: a message for it is accepted and discarded with its mailbox.
+- **An actor that is still to be told is alive**: it has its name (§6), its mailbox takes messages, and it counts as an actor of the shard. An actor that has exited is gone, with its name, whoever is still to be told of it. An actor whose last turn commits and waits (above) is gone to every signal (§4.8), and is still there with its name for what comes from outside until its final commit is complete and it is removed: a message for it is accepted and discarded with its mailbox.
 
 A shard that is not settled has work to do without any runnable actor, and its host calls it again as it does for one.
 
