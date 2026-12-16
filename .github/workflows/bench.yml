@@ -16,6 +16,7 @@ on:
   pull_request:
     paths:
       - "crates/ravm-core/benches/**"
+      - "crates/ravm-std/examples/**"
       - ".github/workflows/bench.yml"
 
 permissions:

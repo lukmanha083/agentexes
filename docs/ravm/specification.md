@@ -4,7 +4,7 @@
 
 **Document version:** 0.3
 **Date:** 14 December 2026
-**Status:** Design baseline, recommendations accepted on 14 December 2026. The contracts (M0) are merged, the bytecode toolchain (M1) is released as `ravm-v0.1.0`, the sequential VM (M2) as `ravm-v0.2.0`, and actors and the scheduler (M3) as `ravm-v0.3.0`. M4, the standard library, is next (§15).
+**Status:** Design baseline, recommendations accepted on 14 December 2026. The contracts (M0) are merged, the bytecode toolchain (M1) is released as `ravm-v0.1.0`, the sequential VM (M2) as `ravm-v0.2.0`, and actors and the scheduler (M3) as `ravm-v0.3.0`. M4, the standard library, is complete and not yet released; M5, persistence, is next (§15).
 **Companion:** `../engineering_setup.md` (tooling, dependencies, CI/CD).
 **Supersedes:** the VM-related sections (4–8, 11.4, 17) of `rustactor_detailed_project_specification_v0.1.md`. The Cloudflare responsibility split (Workers / DO / D1 / R2) from v0.1 still stands.
 
@@ -761,7 +761,7 @@ Written in RAVM bytecode, shipped as modules: in RASM at first, and in the sourc
 
 Native first. Nothing touches Cloudflare until M6. Each milestone ends with tests that stay in CI permanently.
 
-**Current position:** S0, M0, M1, M2 and M3 are complete. M0's documents are in `contracts/` (tag `ravm-m0`); M1 is released as `ravm-v0.1.0`, M2 as `ravm-v0.2.0` and M3 as `ravm-v0.3.0`. M4 is next.
+**Current position:** S0, M0, M1, M2 and M3 are complete. M0's documents are in `contracts/` (tag `ravm-m0`); M1 is released as `ravm-v0.1.0`, M2 as `ravm-v0.2.0` and M3 as `ravm-v0.3.0`. M4 is complete and not yet released. M5 is next.
 
 | # | Milestone | Deliverables | Exit criteria |
 |---|---|---|---|
@@ -789,9 +789,19 @@ Where the exit criteria of M3 are shown, all in `crates/ravm-core`:
 | A killed turn leaves no trace | `tests/simulation.rs`: a turn killed, or aborted by its ceiling, at every point leaves the shard as if it had not begun |
 | The same event log gives the same commit sequence on every run | `tests/simulation.rs`, and the CI check "Simulation", which compares native and Wasm (§9.7) |
 
+Where the exit criterion of M4 is shown, all in `crates/ravm-std`:
+
+| Criterion | Shown by |
+|---|---|
+| A fault-injection suite over supervision trees | `tests/common/tree.rs`: a seed gives a tree and rounds of faults (kills from outside, servers told to fail or to stop, a shutdown) between any two shard slices. After each round, at rest: the tree is one its specifications allow or it is gone; the actors of the shard are those of the tree and no other; no actor is two children |
+| Every strategy and restart type | `tests/supervision.rs`: the seeds it runs must have checked a tree with each restart type under each strategy; each of four faults (killed, fails, ends with `normal`, ends with `shutdown`) is done to each child of a tree that has all three restart types and a supervisor under its supervisor, under each strategy, and who has a new actor afterwards is compared with what `library-conventions.md` §5.3 says; and each actor of that tree is killed after every number of shard slices of its start, of a restart and of its shutdown. The cases of `tests/suite/supervisor.rasm` say what each strategy and restart type does for a child that fails, ends normally or is killed |
+| Driven by the deterministic simulation | The suite runs on the replay of `ravm-core`'s simulation (§9.7), so a seed has a commit sequence; the CI check "Simulation" runs `examples/supervise.rs` natively and in Wasm and compares |
+
+The library's examples are `examples/supervised_counter.rasm` and `examples/task_pool.rasm`, run by `tests/examples.rs`; they are also what the benchmarks and the calibration measure of the library (`calibration.md` §10).
+
 ### 15.1 Crate layout
 
-Five crates, split further only when a boundary proves real. `ravm-format` is implemented (M1) and `ravm-core` holds the sequential VM (M2) and the shard with its actors and scheduler (M3); the other three are empty until the milestone that first needs them.
+Five crates, split further only when a boundary proves real. `ravm-format` is implemented (M1) and `ravm-core` holds the sequential VM (M2) and the shard with its actors and scheduler (M3), and `ravm-std` the standard library (M4); the other two are empty until the milestone that first needs them.
 
 | Crate | Content |
 |---|---|

@@ -2,7 +2,7 @@
 
 agentexes is a monorepo; `docs/README.md` maps its components. The only active component is RAVM, a BEAM-inspired actor VM in Rust, targeting Cloudflare Durable Objects through Wasm. Its design is in `docs/ravm/specification.md` and `docs/ravm/contracts/`; tooling and policies for the whole repository are in `docs/engineering_setup.md`. These are the source of truth: code follows them, or the same change updates them.
 
-State: milestones M0 (contracts), M1 (bytecode toolchain, all of it in `ravm-format`), M2 (the sequential VM) and M3 (actors and the scheduler, both in `ravm-core`) are done; the latest release is `ravm-v0.3.0`. M4 (the standard library, in `ravm-std`) is under way; its GitHub milestone is "RAVM M4 Standard library". `ravm-host` and `ravm-cf` are still empty.
+State: milestones M0 (contracts), M1 (bytecode toolchain, all of it in `ravm-format`), M2 (the sequential VM) and M3 (actors and the scheduler, both in `ravm-core`) are done; the latest release is `ravm-v0.3.0`. M4 (the standard library, in `ravm-std`) is done and not yet released; its GitHub milestone is "RAVM M4 Standard library". `ravm-host` and `ravm-cf` are still empty.
 
 ## Rules
 
@@ -21,14 +21,15 @@ State: milestones M0 (contracts), M1 (bytecode toolchain, all of it in `ravm-for
 | `cargo test --workspace` | Native tests |
 | `cargo wasm-check` / `cargo wasm-test` | Core crates on Wasm (needs `wasmtime`) |
 | `cargo run --release -p ravm-core --example simulate -- 0 2000` | Replays seeded event logs and prints a digest of each commit sequence; with `--target wasm32-wasip1` the output must be the same |
+| `cargo run --release -p ravm-std --example supervise -- 0 2000` | Injects seeded faults into supervision trees and checks each tree after them; prints digests in the same way |
 
 Benchmarks: `cargo bench -p ravm-core` (Criterion, native). What a reduction costs is measured by `cargo run --release -p ravm-core --example calibrate` (add `--target wasm32-wasip1` for Wasm); a change to a charge needs `docs/ravm/calibration.md` and specification §9.3 updated with it.
 
-Fuzz targets live in `fuzz/`, a separate workspace that needs a nightly compiler; how to run one is in `docs/engineering_setup.md` §6.2. They run nightly in CI and are not part of the checks before a pull request, but a change to a decoder, the validator, the assembler or the interpreter is worth a short run, and a change to the shard a run of `shard_run` and of the simulation above (CI runs that one on every pull request, as the check "Simulation").
+Fuzz targets live in `fuzz/`, a separate workspace that needs a nightly compiler; how to run one is in `docs/engineering_setup.md` §6.2. They run nightly in CI and are not part of the checks before a pull request, but a change to a decoder, the validator, the assembler or the interpreter is worth a short run, and a change to the shard a run of `shard_run` and of the two simulations above (CI runs those on every pull request, as the check "Simulation").
 
 The semantic suite is `crates/ravm-core/tests/suite/`: RASM programs whose `func` lines say what they must do. A new instruction or error needs a case there; `tests/semantic.rs` fails if an instruction other than `HOST_CALL` is missing. Cases of `actors.rasm` run as actors of a shard. `crates/ravm-core/examples/actors/` holds RASM examples that `tests/examples.rs` runs and the benchmarks measure; `tests/charges.rs` pins what the actor instructions charge.
 
-The standard library is RASM in `crates/ravm-std/rasm/`, one file for each module, assembled by the crate's build script; what its functions take and give follows `docs/ravm/library-conventions.md`. Its suite is `crates/ravm-std/tests/suite/`, in the manner of the semantic suite: a new exported function needs a case there, and `tests/library.rs` fails without one.
+The standard library is RASM in `crates/ravm-std/rasm/`, one file for each module, assembled by the crate's build script; what its functions take and give follows `docs/ravm/library-conventions.md`. Its suite is `crates/ravm-std/tests/suite/`, in the manner of the semantic suite: a new exported function needs a case there, and `tests/library.rs` fails without one. `crates/ravm-std/examples/` holds RASM examples that `tests/examples.rs` runs and the benchmarks of `ravm-core` measure. `tests/supervision.rs` is the fault-injection suite over supervision trees (`tests/common/tree.rs`): a change to `supervisor`, `server`, `call` or `timer`, or to how the shard ends actors, is worth a run of it and of the `supervise` example.
 
 ## Workflow
 

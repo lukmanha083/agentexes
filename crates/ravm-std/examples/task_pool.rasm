@@ -1,0 +1,81 @@
+; A pool of tasks: pieces of work done side by side, each by an actor of
+; its own, and their results gathered in order.
+module task_pool abi 1
+
+; The work of a task: the sum of 1 to Size, which is captured.
+func sum/1 locals 0 stack 2
+    LOAD_LOCAL 0
+    INT 0
+    TAIL_CALL sum_to/2
+end
+func sum_to/2 locals 0 stack 3
+    slots left acc
+    LOAD_LOCAL left
+    INT 0
+    EQ
+    JUMP_IF_TRUE @done
+    LOAD_LOCAL left
+    INT 1
+    SUB
+    LOAD_LOCAL acc
+    LOAD_LOCAL left
+    ADD
+    TAIL_CALL sum_to/2
+done:
+    LOAD_LOCAL acc
+    RETURN
+end
+
+; Starts Tasks tasks that each sum 1 to Size, waits for them all, and
+; ends with {sum, S}, S being the sum of what they gave.
+func run/2 export locals 0 stack 4
+    slots tasks size
+    ATOM sum
+    LOAD_LOCAL tasks
+    LOAD_LOCAL size
+    NIL
+    CALL started/3
+    INT 5000
+    CALL_EXT task:wait_all/2
+    INT 0
+    CALL total/2
+    MAKE_TUPLE 2
+    RAISE exit
+end
+func started/3 locals 0 stack 4
+    slots left size acc
+    LOAD_LOCAL left
+    INT 0
+    EQ
+    JUMP_IF_TRUE @done
+    LOAD_LOCAL left
+    INT 1
+    SUB
+    LOAD_LOCAL size
+    LOAD_LOCAL size
+    MAKE_CLOSURE sum/1 1
+    CALL_EXT task:start/1
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL started/3
+done:
+    LOAD_LOCAL acc
+    RETURN
+end
+; The sum of the values of a list of {ok, Value}.
+func total/2 locals 0 stack 3
+    slots results acc
+    LOAD_LOCAL results
+    IS_NIL @more
+    LOAD_LOCAL acc
+    RETURN
+more:
+    LOAD_LOCAL results
+    TAIL
+    LOAD_LOCAL results
+    HEAD
+    GET_ELEMENT 1
+    LOAD_LOCAL acc
+    ADD
+    TAIL_CALL total/2
+end

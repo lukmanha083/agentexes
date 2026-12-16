@@ -330,7 +330,8 @@ found:
     GET_ELEMENT 1
     RETURN
 end
-; Makes the child Id fail (`crash`), end normally (`normal`) or be killed.
+; Makes the child Id fail (`crash`), end with `normal` or with `shutdown`,
+; or be killed.
 func hit/3 locals 1 stack 3
     slots sup id action pid
     LOAD_LOCAL sup
@@ -338,7 +339,15 @@ func hit/3 locals 1 stack 3
     CALL pid_of/2
     STORE_LOCAL pid
     LOAD_LOCAL action
-    SWITCH_ATOM crash @crash, normal @normal, _ @kill
+    SWITCH_ATOM crash @crash, normal @normal, shutdown @shutdown, _ @kill
+shutdown:
+    LOAD_LOCAL pid
+    ATOM stop
+    ATOM shutdown
+    MAKE_TUPLE 2
+    SEND
+    ATOM ok
+    RETURN
 crash:
     LOAD_LOCAL pid
     ATOM crash
@@ -1855,5 +1864,19 @@ func an_exit_signal_of_a_child_that_lives_is_dropped/0 export locals 2 stack 4  
     LOAD_LOCAL 1
     EQ
     MAKE_TUPLE 3
+    RETURN
+end
+func a_transient_child_that_ends_with_shutdown_rests/0 export locals 0 stack 3      ; = {[{down, b, shutdown}], [a, {none, b}, c]}
+    ATOM one_for_one
+    ATOM transient
+    ATOM shutdown
+    CALL scenario/3
+    RETURN
+end
+func a_permanent_child_that_ends_with_shutdown_is_started_again/0 export locals 0 stack 3   ; = {[{down, b, shutdown}, {up, b}], [a, b, c]}
+    ATOM one_for_one
+    ATOM permanent
+    ATOM shutdown
+    CALL scenario/3
     RETURN
 end

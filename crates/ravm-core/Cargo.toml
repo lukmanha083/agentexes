@@ -16,6 +16,9 @@ thiserror.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+# The standard library, for the benchmarks and the calibration of what its
+# programs cost. It is bytecode and does not depend on this crate.
+ravm-std.workspace = true
 
 # Benchmarks run natively only; the Wasm numbers come from
 # `examples/calibrate.rs`, which needs nothing but a clock.

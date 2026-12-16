@@ -1,0 +1,315 @@
+; The world of the fault-injection suite (tree.rs): supervision trees made
+; from a description, so that a seed can choose them.
+;
+;   Spec is {Strategy, Intensity, Period, [Desc]}
+;   Desc is {Id, Restart, plain | trap} for a server,
+;           {Id, Restart, Spec} for a supervisor
+;
+; A server takes `crash`, which raises the error `crashed`, and {stop,
+; Reason}. One of the kind `trap` traps exits and stops on an 'EXIT'.
+module tree abi 1
+
+func init/1 locals 0 stack 2
+    slots kind
+    LOAD_LOCAL kind
+    ATOM trap
+    EQ
+    JUMP_IF_FALSE @go
+    ATOM true
+    SET_TRAP_EXIT
+go:
+    ATOM ok
+    LOAD_LOCAL kind
+    MAKE_TUPLE 2
+    RETURN
+end
+func handle/2 locals 0 stack 3
+    slots message state
+    LOAD_LOCAL message
+    ATOM crash
+    EQ
+    JUMP_IF_FALSE @stop
+    ATOM crashed
+    RAISE error
+stop:
+    LOAD_LOCAL message
+    TEST_ARITY 2 @go
+    LOAD_LOCAL message
+    GET_ELEMENT 0
+    ATOM stop
+    EQ
+    JUMP_IF_FALSE @go
+    ATOM stop
+    LOAD_LOCAL message
+    GET_ELEMENT 1
+    LOAD_LOCAL state
+    MAKE_TUPLE 3
+    RETURN
+go:
+    ATOM continue
+    LOAD_LOCAL state
+    MAKE_TUPLE 2
+    RETURN
+end
+func other/2 locals 0 stack 2
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    TAIL_CALL_EXT server:stop_on_exit/2
+end
+func terminate/2 locals 0 stack 1
+    ATOM ok
+    RETURN
+end
+; The Start of a server, with its kind captured.
+func start_server/1 locals 0 stack 7
+    slots kind
+    ATOM server
+    MAKE_CLOSURE init/1 0
+    MAKE_CLOSURE handle/2 0
+    MAKE_CLOSURE other/2 0
+    MAKE_CLOSURE terminate/2 0
+    MAKE_TUPLE 5
+    LOAD_LOCAL kind
+    INT 1000
+    TAIL_CALL_EXT server:start_link/3
+end
+; The Start of a supervisor, with its Spec captured.
+func start_supervisor/1 locals 0 stack 2
+    slots spec
+    LOAD_LOCAL spec
+    CALL build/1
+    INT 5000
+    TAIL_CALL_EXT supervisor:start_link/2
+end
+; The Supervisor of a Spec.
+func build/1 locals 0 stack 6
+    slots spec
+    ATOM supervisor
+    LOAD_LOCAL spec
+    GET_ELEMENT 0
+    LOAD_LOCAL spec
+    GET_ELEMENT 1
+    LOAD_LOCAL spec
+    GET_ELEMENT 2
+    LOAD_LOCAL spec
+    GET_ELEMENT 3
+    NIL
+    CALL built/2
+    MAKE_TUPLE 5
+    RETURN
+end
+func built/2 locals 0 stack 3
+    slots descs acc
+    LOAD_LOCAL descs
+    IS_NIL @more
+    LOAD_LOCAL acc
+    TAIL_CALL_EXT lists:reverse/1
+more:
+    LOAD_LOCAL descs
+    TAIL
+    LOAD_LOCAL descs
+    HEAD
+    CALL child/1
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL built/2
+end
+; The Child of a Desc. A supervisor is given the time its own children
+; may take.
+func child/1 locals 0 stack 7
+    slots desc
+    ATOM child
+    LOAD_LOCAL desc
+    GET_ELEMENT 0
+    LOAD_LOCAL desc
+    GET_ELEMENT 2
+    IS_TUPLE @server
+    LOAD_LOCAL desc
+    GET_ELEMENT 2
+    MAKE_CLOSURE start_supervisor/1 1
+    LOAD_LOCAL desc
+    GET_ELEMENT 1
+    ATOM wait
+    INT 5000
+    MAKE_TUPLE 2
+    MAKE_TUPLE 5
+    RETURN
+server:
+    LOAD_LOCAL desc
+    GET_ELEMENT 2
+    MAKE_CLOSURE start_server/1 1
+    LOAD_LOCAL desc
+    GET_ELEMENT 1
+    ATOM wait
+    INT 100
+    MAKE_TUPLE 2
+    MAKE_TUPLE 5
+    RETURN
+end
+
+; Starts the supervisor of Spec under the name `root` and waits. On the
+; message `stop` it sends the supervisor `shutdown`. It ends when the
+; supervisor has: with {gave_up, Reason}, or {not_started, Error}.
+func boot/1 export locals 1 stack 4
+    slots spec result
+    ATOM true
+    SET_TRAP_EXIT
+    ATOM root
+    LOAD_LOCAL spec
+    CALL build/1
+    INT 5000
+    CALL_EXT supervisor:start_link/3
+    STORE_LOCAL result
+    LOAD_LOCAL result
+    GET_ELEMENT 0
+    ATOM ok
+    EQ
+    JUMP_IF_TRUE @up
+    ATOM not_started
+    LOAD_LOCAL result
+    GET_ELEMENT 1
+    MAKE_TUPLE 2
+    RAISE exit
+up:
+    LOAD_LOCAL result
+    GET_ELEMENT 1
+    TAIL_CALL wait/1
+end
+func wait/1 locals 1 stack 3
+    slots root message
+    ATOM infinity
+    RECEIVE @again
+    STORE_LOCAL message
+    LOAD_LOCAL message
+    ATOM stop
+    EQ
+    JUMP_IF_FALSE @exit
+    LOAD_LOCAL root
+    ATOM shutdown
+    EXIT_SIGNAL
+    JUMP @again
+exit:
+    LOAD_LOCAL message
+    TEST_ARITY 3 @again
+    LOAD_LOCAL message
+    GET_ELEMENT 0
+    ATOM 'EXIT'
+    EQ
+    JUMP_IF_FALSE @again
+    LOAD_LOCAL message
+    GET_ELEMENT 1
+    LOAD_LOCAL root
+    EQ
+    JUMP_IF_FALSE @again
+    ATOM gave_up
+    LOAD_LOCAL message
+    GET_ELEMENT 2
+    MAKE_TUPLE 2
+    RAISE exit
+again:
+    LOAD_LOCAL root
+    TAIL_CALL wait/1
+end
+
+; Ends with {tree, Nodes}: what the supervisors of the tree say their
+; children are. A Node is {Id, Option<Pid>}, and {Id, {some, Pid}, Nodes}
+; for a supervisor that has an actor.
+func probe/1 export locals 0 stack 3
+    slots spec
+    ATOM tree
+    ATOM root
+    LOAD_LOCAL spec
+    CALL walk/2
+    MAKE_TUPLE 2
+    RAISE exit
+end
+func walk/2 locals 1 stack 3
+    slots supervisor spec answer
+    LOAD_LOCAL supervisor
+    INT 1000
+    CALL_EXT supervisor:children/2
+    STORE_LOCAL answer
+    LOAD_LOCAL answer
+    GET_ELEMENT 0
+    ATOM ok
+    EQ
+    JUMP_IF_TRUE @listed
+    LOAD_LOCAL answer
+    RETURN
+listed:
+    LOAD_LOCAL answer
+    GET_ELEMENT 1
+    LOAD_LOCAL spec
+    GET_ELEMENT 3
+    NIL
+    TAIL_CALL nodes/3
+end
+func nodes/3 locals 1 stack 6
+    slots entries descs acc desc
+    LOAD_LOCAL entries
+    IS_NIL @more
+    LOAD_LOCAL acc
+    TAIL_CALL_EXT lists:reverse/1
+more:
+    LOAD_LOCAL descs
+    LOAD_LOCAL entries
+    HEAD
+    GET_ELEMENT 0
+    CALL desc_of/2
+    STORE_LOCAL desc
+    LOAD_LOCAL entries
+    HEAD
+    GET_ELEMENT 1
+    ATOM none
+    EQ
+    JUMP_IF_TRUE @plain
+    LOAD_LOCAL desc
+    GET_ELEMENT 2
+    IS_TUPLE @plain
+    LOAD_LOCAL entries
+    TAIL
+    LOAD_LOCAL descs
+    LOAD_LOCAL entries
+    HEAD
+    GET_ELEMENT 0
+    LOAD_LOCAL entries
+    HEAD
+    GET_ELEMENT 1
+    LOAD_LOCAL entries
+    HEAD
+    GET_ELEMENT 1
+    GET_ELEMENT 1
+    LOAD_LOCAL desc
+    GET_ELEMENT 2
+    CALL walk/2
+    MAKE_TUPLE 3
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL nodes/3
+plain:
+    LOAD_LOCAL entries
+    TAIL
+    LOAD_LOCAL descs
+    LOAD_LOCAL entries
+    HEAD
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL nodes/3
+end
+func desc_of/2 locals 0 stack 2
+    slots descs id
+    LOAD_LOCAL descs
+    HEAD
+    GET_ELEMENT 0
+    LOAD_LOCAL id
+    EQ
+    JUMP_IF_TRUE @found
+    LOAD_LOCAL descs
+    TAIL
+    LOAD_LOCAL id
+    TAIL_CALL desc_of/2
+found:
+    LOAD_LOCAL descs
+    HEAD
+    RETURN
+end

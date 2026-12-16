@@ -7,7 +7,7 @@ mod workloads;
 use std::hint::black_box;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use workloads::actors::{ACTOR_WORKLOADS, World};
+use workloads::actors::{ACTOR_WORKLOADS, ActorWorkload, LIBRARY_WORKLOADS, World};
 use workloads::{Machine, WORKLOADS};
 
 /// The actor slice of specification §9.1.
@@ -31,10 +31,20 @@ fn vm(criterion: &mut Criterion) {
 
 /// Sending, spawning, turns and a shard with many runnable actors.
 fn actors(criterion: &mut Criterion) {
+    shard(criterion, "actors", &ACTOR_WORKLOADS);
+}
+
+/// The standard library: calls of a server, restarts by a supervisor,
+/// and tasks.
+fn library(criterion: &mut Criterion) {
+    shard(criterion, "library", &LIBRARY_WORKLOADS);
+}
+
+fn shard(criterion: &mut Criterion, name: &str, workloads: &[ActorWorkload]) {
     let world = World::new();
-    let mut group = criterion.benchmark_group("actors");
+    let mut group = criterion.benchmark_group(name);
     group.sample_size(20);
-    for workload in &ACTOR_WORKLOADS {
+    for workload in workloads {
         let cost = world.run(workload);
         group.throughput(Throughput::Elements(cost.reductions));
         group.bench_function(workload.name, |bencher| {
@@ -44,5 +54,5 @@ fn actors(criterion: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, vm, actors);
+criterion_group!(benches, vm, actors, library);
 criterion_main!(benches);

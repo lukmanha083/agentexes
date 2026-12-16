@@ -1,0 +1,192 @@
+; A supervised server: a counter that a supervisor starts under the name
+; `counter` and starts again when it ends.
+;
+; The counter takes {add, N} and {get, ReplyTo}. It begins at 0, also
+; when it is started again: what it had counted is lost with its actor.
+; Each time it starts it tells the actor that started the supervisor
+; {up, Pid}.
+module supervised_counter abi 1
+
+; Arg is who is told; the state is the count.
+func init/1 locals 0 stack 3
+    slots tell
+    LOAD_LOCAL tell
+    ATOM up
+    SELF
+    MAKE_TUPLE 2
+    SEND
+    ATOM ok
+    INT 0
+    MAKE_TUPLE 2
+    RETURN
+end
+func handle/2 locals 0 stack 3
+    slots message count
+    LOAD_LOCAL message
+    TEST_ARITY 2 @go
+    LOAD_LOCAL message
+    GET_ELEMENT 0
+    SWITCH_ATOM add @add, get @get, _ @go
+add:
+    ATOM continue
+    LOAD_LOCAL count
+    LOAD_LOCAL message
+    GET_ELEMENT 1
+    ADD
+    MAKE_TUPLE 2
+    RETURN
+get:
+    LOAD_LOCAL message
+    GET_ELEMENT 1
+    LOAD_LOCAL count
+    CALL_EXT call:reply/2
+    POP
+go:
+    ATOM continue
+    LOAD_LOCAL count
+    MAKE_TUPLE 2
+    RETURN
+end
+func other/2 locals 0 stack 2
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    TAIL_CALL_EXT server:ignore/2
+end
+func terminate/2 locals 0 stack 1
+    ATOM ok
+    RETURN
+end
+
+; The counter's Start, with who is told captured.
+func start/1 locals 0 stack 6
+    slots tell
+    ATOM counter
+    ATOM server
+    MAKE_CLOSURE init/1 0
+    MAKE_CLOSURE handle/2 0
+    MAKE_CLOSURE other/2 0
+    MAKE_CLOSURE terminate/2 0
+    MAKE_TUPLE 5
+    LOAD_LOCAL tell
+    INT 1000
+    TAIL_CALL_EXT server:start_link/4
+end
+
+; Starts a supervisor of the counter that allows Intensity restarts in a
+; minute, and gives the counter's actor.
+func supervise/1 locals 0 stack 10
+    slots intensity
+    ATOM supervisor
+    ATOM one_for_one
+    LOAD_LOCAL intensity
+    INT 60000
+    ATOM child
+    ATOM counter
+    SELF
+    MAKE_CLOSURE start/1 1
+    ATOM permanent
+    ATOM wait
+    INT 100
+    MAKE_TUPLE 2
+    MAKE_TUPLE 5
+    NIL
+    CONS
+    MAKE_TUPLE 5
+    INT 1000
+    CALL_EXT supervisor:start_link/2
+    POP
+    TAIL_CALL up/0
+end
+; The actor of the counter that has just started.
+func up/0 locals 0 stack 1
+    INT 5000
+    RECEIVE @late
+    GET_ELEMENT 1
+    RETURN
+late:
+    ATOM no_counter
+    RAISE error
+end
+func get_request/1 locals 0 stack 2
+    ATOM get
+    LOAD_LOCAL 0
+    MAKE_TUPLE 2
+    RETURN
+end
+; What the counter has counted.
+func count/0 locals 0 stack 3
+    ATOM counter
+    MAKE_CLOSURE get_request/1 0
+    INT 1000
+    CALL_EXT call:call/3
+    GET_ELEMENT 1
+    RETURN
+end
+
+; Adds 1 to the counter and asks it for its count, N times. Ends with
+; {calls, Count}, and Count is N.
+func calls/1 export locals 1 stack 3
+    slots left pid
+    INT 0
+    CALL supervise/1
+    STORE_LOCAL pid
+loop:
+    LOAD_LOCAL left
+    INT 0
+    EQ
+    JUMP_IF_TRUE @done
+    LOAD_LOCAL pid
+    ATOM add
+    INT 1
+    MAKE_TUPLE 2
+    SEND
+    CALL count/0
+    POP
+    LOAD_LOCAL left
+    INT 1
+    SUB
+    STORE_LOCAL left
+    JUMP @loop
+done:
+    ATOM calls
+    CALL count/0
+    MAKE_TUPLE 2
+    RAISE exit
+end
+
+; Adds 1 to the counter and kills it, N times: the supervisor starts it
+; again each time. Ends with {restarts, N, Count}, and Count is 0.
+func restarts/1 export locals 2 stack 3
+    slots times left pid
+    LOAD_LOCAL times
+    STORE_LOCAL left
+    LOAD_LOCAL times
+    CALL supervise/1
+    STORE_LOCAL pid
+loop:
+    LOAD_LOCAL left
+    INT 0
+    EQ
+    JUMP_IF_TRUE @done
+    LOAD_LOCAL pid
+    ATOM add
+    INT 1
+    MAKE_TUPLE 2
+    SEND
+    LOAD_LOCAL pid
+    ATOM kill
+    EXIT_SIGNAL
+    CALL up/0
+    STORE_LOCAL pid
+    LOAD_LOCAL left
+    INT 1
+    SUB
+    STORE_LOCAL left
+    JUMP @loop
+done:
+    ATOM restarts
+    LOAD_LOCAL times
+    CALL count/0
+    MAKE_TUPLE 3
+    RAISE exit
+end

@@ -227,3 +227,36 @@ Contract 05 §2.7 sets `max_turn_reductions` to 20,000,000. With every kind of w
 Both are inside the range of §2 (8.6 to 16.2 ns natively, 15.6 to 32.7 ns in Wasm), so no charge was changed. One map of 1,000 entries is about 12,500 reductions: 63 for each pass, 4 to number the pairs, about 500 to write 2,001 words, and the rest comparisons, about 12 for each pair: those of the sort and those that look for equal keys.
 
 Before, the library made such a map with 1,000 `MAP_PUT`s, at about 650,000 reductions (specification §14).
+
+## 10. The standard library (M4)
+
+The library is bytecode and has no charges of its own: what it costs is what its instructions cost. Whether those charges are right for it was measured at the end of M4 on its examples (`crates/ravm-std/examples/`), run in a shard with the default configuration like the workloads of §8: `cargo run --release -p ravm-core --example calibrate -- library` (16 December 2026, the machine of §1).
+
+Native:
+
+| Workload | Kind of work | Reductions | Actor slices | Actors | Time | ns per reduction |
+|---|---|---:|---:|---:|---:|---:|
+| `call` | a message to a server and a call of it, 10,000 times | 2942728 | 40038 | 3 | 46.84 ms | 15.9 |
+| `restart` | a supervised server killed and started again, 1,000 times | 1109018 | 12023 | 2003 | 24.15 ms | 21.8 |
+| `tasks` | 1,000 tasks that each sum 100 numbers, waited for in order | 1661345 | 4098 | 1001 | 18.71 ms | 11.3 |
+
+Wasm:
+
+| Workload | Kind of work | Reductions | Actor slices | Actors | Time | ns per reduction |
+|---|---|---:|---:|---:|---:|---:|
+| `call` | a message to a server and a call of it, 10,000 times | 2942728 | 40038 | 3 | 79.76 ms | 27.1 |
+| `restart` | a supervised server killed and started again, 1,000 times | 1109018 | 12023 | 2003 | 36.19 ms | 32.6 |
+| `tasks` | 1,000 tasks that each sum 100 numbers, waited for in order | 1661345 | 4098 | 1001 | 29.97 ms | 18.0 |
+
+In Wasm all three are inside the range of §2 (15.6 to 32.7 ns), `restart` at its upper end; natively `restart` is above it, as `send` and `spawn` were in §8.2. No charge was changed, for the reason given there: Wasm is what production runs.
+
+`restart` is the dearest because most of what it does is charged to nobody or by a constant: each round ends an actor (its link and its name are taken away, and the supervisor is told, which is the shard's work, §8.4) and spawns two, the child and the timer that forgets the restart, each for the 64 of §8.1. If M5 finds a restart dearer still once actors are stored, the charge of a spawn is where to look.
+
+What the library costs in reductions, from the same runs:
+
+| | Reductions |
+|---|---:|
+| A message to a server and a call of it, with the answer | about 294 |
+| A restart by a supervisor: the child ended, the restart counted and its timer started, the child started under its name and its `init` run | about 1,109 |
+| A task that sums 100 numbers: started, run, waited for | about 1,661, of which about 1,000 are the sum |
+

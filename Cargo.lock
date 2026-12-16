@@ -489,6 +489,7 @@ dependencies = [
  "criterion",
  "proptest",
  "ravm-format",
+ "ravm-std",
  "thiserror",
 ]
 
