@@ -68,7 +68,7 @@ Three ways for a function to fail, each with one use:
 
 The class `throw` is not used by the library, and the language has no construct that produces it: control flow by exception is what `Result` replaces.
 
-The library has no handlers (`handler` regions in RASM): it never turns a raise into a result. A callback of the user that raises ends its actor, the turn it was in leaves nothing (§4.4), and who is linked with the actor or monitors it is told.
+The library has no handlers (`handler` regions in RASM): it never turns a raise into a result. A callback of the user that raises ends its actor, and who is linked with the actor or monitors it is told. After a raise of class `error` the turn it was in is aborted and leaves nothing (§4.4); after one of class `exit` it commits, so what the actor did before it chose to end stays (contract 05 §2.5).
 
 A function says in its documentation which of its failures are results. A function over collections that is given the wrong kind of term raises `badarg` as an instruction would.
 
@@ -172,7 +172,7 @@ It also means a handler cannot call another actor and stay in its turn: `call` c
 | `{'DOWN', Ref, Pid, Reason}`: the child raised in `init` | Nothing: the monitor and the link are gone | `{error, {down, Reason}}` |
 | The timeout | `DEMONITOR(Ref)`, `UNLINK(Pid)`, `EXIT_SIGNAL(Pid, kill)`, in this order | `{error, timeout}` |
 
-The order in the last row matters: effects are applied in the order they were made, and a parent still linked with a child it kills would be told `killed` over the link and end with it. Until that turn commits the child is alive: an `init` that finished just too late has run, and what it sent is sent. And if the parent raises in that turn, after `start_link` returned, none of the three happened: the child is still linked and monitored, so it ends with the parent unless it traps exits.
+The order in the last row matters: effects are applied in the order they were made, and a parent still linked with a child it kills would be told `killed` over the link and end with it. Until that turn commits the child is alive: an `init` that finished just too late has run, and what it sent is sent. And if that turn is aborted, after `start_link` returned (the parent raises an `error`, or a check at its commit fails), none of the three happened: the child is still linked, so the parent's exit reaches it and ends it, unless it traps exits or the reason is `normal`.
 
 ```rust
 fn start_link<A, M, S>(spec: Server<A, M, S>, arg: A, timeout: Timeout)
@@ -213,7 +213,7 @@ enum Next<S> { Continue(S), Stop(Term, S) }  // {continue, S}, {stop, Reason, S}
 - `init` runs in the new actor. `{error, Reason}` is given to who started it (§4.5).
 - `handle` gets every message that is not sorted out before it (§4.3), with the state, and gives the next state. It answers a request by calling `reply` whenever it wants: in the same turn, or later after keeping the `ReplyTo` in its state. A request it never answers ends for its caller with the timeout, or with `'DOWN'` when the server ends.
 - `other` gets the replies, `'DOWN'` and `'EXIT'` messages that reach the loop, in the shapes of §4.3. The library has two ready ones: `server:ignore/2` drops them all, and `server:stop_on_exit/2` drops replies and `'DOWN'`s and turns an `'EXIT'` into `Stop` with its reason. A server that starts a task and goes back to its loop instead of waiting gets the task's result here, as the reply with the task's reference.
-- `terminate` runs when `handle` or `other` returned `Stop`, in the same turn, and what it does is committed with that turn. It runs in no other case: not when a callback raises (the turn leaves nothing, so nothing it did could stay), not when the actor is killed or ends at a limit (contract 05 §1.4), and not when an exit signal ends an actor that does not trap exits.
+- `terminate` runs when `handle` or `other` returned `Stop`, in the same turn, and what it does is committed with that turn. It runs in no other case: not when a callback raises (after an `error` the turn leaves nothing, so nothing it did could stay; a callback that wants `terminate` returns `Stop` instead of raising `exit`), not when the actor is killed or ends at a limit (contract 05 §1.4), and not when an exit signal ends an actor that does not trap exits.
 
 After `Stop(Reason, S)` and `terminate` the actor ends with `exit` and that reason. With `normal` its links are left alone (those that trap exits get the message); any other reason ends them or is given to them.
 
@@ -252,7 +252,7 @@ fn timer::send_every<M>(to: Pid<M>, message: M, every: i64) -> Timer;
 fn timer::cancel(timer: Timer);
 ```
 
-A task is started as in §4.5, without the link: spawned with a monitor, and sent the `ReplyTo` that carries the monitor's reference as its first message. Its result is the reply, so `wait` is step 2 of §4.2, with one difference: after a timeout it also kills the task. A task is waited for once, and by `wait` only if its actor takes no oldest message in between: a loop would get the reply first (§5.2). The kill takes effect when the turn in which `wait` returned commits; until then the task runs and what it commits stays. If the waiter raises in that turn, the kill never happens, and the task, which has no link, runs to its end with nobody waiting: so a timeout does not promise that the work stopped, only that the waiter asked for it. A task whose `work` raises gives `{error, {down, Reason}}` through the monitor; no handler is needed for that. `work` is a closure without arguments that has captured what it needs.
+A task is started as in §4.5, without the link: spawned with a monitor, and sent the `ReplyTo` that carries the monitor's reference as its first message. Its result is the reply, so `wait` is step 2 of §4.2, with one difference: after a timeout it also kills the task. A task is waited for once, and by `wait` only if its actor takes no oldest message in between: a loop would get the reply first (§5.2). The kill takes effect when the turn in which `wait` returned commits; until then the task runs and what it commits stays. If that turn is aborted (the waiter raises an `error`, or a check at its commit fails), the kill never happens, and the task, which has no link, runs to its end with nobody waiting: so a timeout does not promise that the work stopped, only that the waiter asked for it. A task whose `work` raises gives `{error, {down, Reason}}` through the monitor; no handler is needed for that. `work` is a closure without arguments that has captured what it needs.
 
 A timer is an actor that waits with a receive timeout and then sends: `after` and `every` are milliseconds, in the range of a `Timeout`. `send_every` sends again after each interval until it is cancelled or `to` no longer exists. `cancel` ends the timer's actor with an exit signal, which like every effect is applied when the turn that called `cancel` commits: until then the timer goes on and may send again, what it sent stays sent, and if that turn is aborted the timer was not cancelled. So who cancels may still get messages from it afterwards.
 
