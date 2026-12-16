@@ -109,10 +109,12 @@ What `call` does, in the caller's turns:
 | The turn starts with | `call` returns |
 |---|---|
 | `{reply, Ref, Value}` | `{ok, Value}` |
-| `{'DOWN', Ref, Pid, Reason}`: the actor ended before it answered, or did not exist (`noproc`) | `{error, {down, Reason}}` |
+| `{'DOWN', Ref, Pid, Reason}`: the actor ended and no reply was there before, or it did not exist (`noproc`) | `{error, {down, Reason}}` |
 | The timeout | `{error, timeout}` |
 
 The reference of the monitor is the reference of the call: one `RECEIVE_REF` waits for the answer and for the death of who should give it, which is what makes "the server died" an error at once instead of a timeout. A name is looked up with `WHEREIS` before the call; a name nobody holds gives `{error, {down, noproc}}`.
+
+Neither error says that the request was not handled. After a timeout the server may still handle it. And `{error, {down, _}}` can follow a request the server did handle and answer: between shards a reply that arrives at a full mailbox is dropped, while the `'DOWN'` is never refused (contract 05 C4, C5), and a reply can be rejected by the receiving shard's decoder (contract 05 §8.1). So a caller that tries again after either error may have its request handled twice; a request for which that matters carries what lets the server recognise the repeat.
 
 `Timeout` is `infinity` or a number of milliseconds from 0 to 2³²−1, as `RECEIVE` takes it.
 
@@ -121,7 +123,7 @@ The reference of the monitor is the reference of the call: one `RECEIVE_REF` wai
 After a call has returned, messages with its reference can still arrive, and nothing can take them back:
 
 - the reply, after a timeout;
-- the `'DOWN'`, whenever the actor ends before the `DEMONITOR` is committed: after it replied, or after the timeout. For an actor that ends right after it answers (a task, a child whose `init` gave an error) the `'DOWN'` always follows the reply.
+- the `'DOWN'`, whenever the actor ends before the `DEMONITOR` is committed: after it replied, or after the timeout. For an actor that ends right after it answers (a task, a child whose `init` gave an error) the `'DOWN'` always follows the reply, when the reply was not lost between shards (§4.2).
 
 A call does not use a further turn to look for them. Instead, whoever takes the oldest message sorts what it gets by its shape:
 
@@ -140,6 +142,8 @@ enum Received<M> {
     Exit(Pid<Term>, Term),           // {'EXIT', Pid, Reason}, when trapping exits
 }
 ```
+
+`Received` is a typed view of the message and not a term of its own: nothing is built, and the rule of §2 for variants does not apply to it. `Down` and `Exit` match the VM's terms `{'DOWN', …}` and `{'EXIT', …}` as they are, `Reply` matches `{reply, Ref, Value}`, and `Message` matches the message itself with no wrapper. What `other` is given in RASM is that message, unchanged.
 
 Three things to know about this:
 
@@ -168,7 +172,7 @@ It also means a handler cannot call another actor and stay in its turn: `call` c
 | `{'DOWN', Ref, Pid, Reason}`: the child raised in `init` | Nothing: the monitor and the link are gone | `{error, {down, Reason}}` |
 | The timeout | `DEMONITOR(Ref)`, `UNLINK(Pid)`, `EXIT_SIGNAL(Pid, kill)`, in this order | `{error, timeout}` |
 
-The order in the last row matters: effects are applied in the order they were made, and a parent still linked with a child it kills would be told `killed` over the link and end with it. Until that turn commits the child is alive: an `init` that finished just too late has run, and what it sent is sent.
+The order in the last row matters: effects are applied in the order they were made, and a parent still linked with a child it kills would be told `killed` over the link and end with it. Until that turn commits the child is alive: an `init` that finished just too late has run, and what it sent is sent. And if the parent raises in that turn, after `start_link` returned, none of the three happened: the child is still linked and monitored, so it ends with the parent unless it traps exits.
 
 ```rust
 fn start_link<A, M, S>(spec: Server<A, M, S>, arg: A, timeout: Timeout)
@@ -248,9 +252,9 @@ fn timer::send_every<M>(to: Pid<M>, message: M, every: i64) -> Timer;
 fn timer::cancel(timer: Timer);
 ```
 
-A task is started as in §4.5, without the link: spawned with a monitor, and sent the `ReplyTo` that carries the monitor's reference as its first message. Its result is the reply, so `wait` is step 2 of §4.2, with one difference: after a timeout it also kills the task. A task is waited for once, and by `wait` only if its actor takes no oldest message in between: a loop would get the reply first (§5.2). One that was too slow is gone, and does not go on unobserved. A task whose `work` raises gives `{error, {down, Reason}}` through the monitor; no handler is needed for that. `work` is a closure without arguments that has captured what it needs.
+A task is started as in §4.5, without the link: spawned with a monitor, and sent the `ReplyTo` that carries the monitor's reference as its first message. Its result is the reply, so `wait` is step 2 of §4.2, with one difference: after a timeout it also kills the task. A task is waited for once, and by `wait` only if its actor takes no oldest message in between: a loop would get the reply first (§5.2). The kill takes effect when the turn in which `wait` returned commits; until then the task runs and what it commits stays. If the waiter raises in that turn, the kill never happens, and the task, which has no link, runs to its end with nobody waiting: so a timeout does not promise that the work stopped, only that the waiter asked for it. A task whose `work` raises gives `{error, {down, Reason}}` through the monitor; no handler is needed for that. `work` is a closure without arguments that has captured what it needs.
 
-A timer is an actor that waits with a receive timeout and then sends: `after` and `every` are milliseconds, in the range of a `Timeout`. `send_every` sends again after each interval until it is cancelled or `to` no longer exists. `cancel` ends the timer's actor; a message it had already sent stays sent, so who cancels may still get one.
+A timer is an actor that waits with a receive timeout and then sends: `after` and `every` are milliseconds, in the range of a `Timeout`. `send_every` sends again after each interval until it is cancelled or `to` no longer exists. `cancel` ends the timer's actor with an exit signal, which like every effect is applied when the turn that called `cancel` commits: until then the timer goes on and may send again, what it sent stays sent, and if that turn is aborted the timer was not cancelled. So who cancels may still get messages from it afterwards.
 
 ## 6. What this leaves to the language design
 
