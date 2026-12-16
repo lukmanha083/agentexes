@@ -579,28 +579,42 @@ impl MakeMap {
 // ---------------------------------------------------------------------------
 
 /// Makes a map from a list of `{key, value}` tuples. The list is walked
-/// once, to check its elements and to lay their keys and values side by
-/// side; then the map is made of them as `MAKE_MAP` makes it of its
-/// operands, so a later pair wins here too.
+/// twice: once to check and count its elements, once to lay their keys
+/// and values side by side. Then the map is made of them as `MAKE_MAP`
+/// makes it of its operands, so a later pair wins here too.
 ///
 /// The pairs lie outside the arena while the operation runs: sixteen
-/// bytes for each, and up to as much again of room that has grown ahead
-/// of them, besides the eight of the sort.
+/// bytes for each, besides the eight of the sort. Their room is taken
+/// once, when the count is known, so that it never grows and nothing is
+/// moved.
 #[derive(Debug, Clone)]
 pub(crate) struct MapFromList {
-    /// What is left of the list; `None` when all of it is in `pairs`.
-    rest: Option<Word>,
-    /// `k₀ v₀ k₁ v₁ …` of the elements passed.
-    pairs: Vec<Word>,
+    list: Word,
+    /// What is left of the list in the pass that is under way.
+    rest: Word,
+    /// The elements counted by the first pass.
+    count: usize,
+    /// `k₀ v₀ k₁ v₁ …` of the elements the second pass has passed; `None`
+    /// during the first.
+    pairs: Option<Vec<Word>>,
     make: MakeMap,
 }
 
 impl MapFromList {
     pub(crate) fn new(list: Word) -> Self {
         Self {
-            rest: Some(list),
-            pairs: Vec::new(),
+            list,
+            rest: list,
+            count: 0,
+            pairs: None,
             make: MakeMap::new(),
+        }
+    }
+
+    fn pair(arena: &Arena, element: Word) -> Result<[Word; 2], WalkError> {
+        match arena.view(element) {
+            View::Tuple(&[key, value]) => Ok([key, value]),
+            _ => Err(WalkError::BadArg),
         }
     }
 
@@ -612,35 +626,58 @@ impl MapFromList {
         atoms: &AtomTable,
         budget: &mut Budget,
     ) -> Walked<Word> {
-        while let Some(mut rest) = self.rest {
-            match arena.view(rest) {
-                View::Nil => {
-                    self.rest = None;
-                    break;
+        let mut pairs = match self.pairs.take() {
+            Some(pairs) => pairs,
+            None => loop {
+                match arena.view(self.rest) {
+                    View::Nil => {
+                        length_field(self.count)?;
+                        let words = self.count.checked_mul(2).ok_or(WalkError::SystemLimit)?;
+                        let mut pairs = Vec::new();
+                        pairs
+                            .try_reserve_exact(words)
+                            .map_err(|_| WalkError::HeapLimit)?;
+                        self.rest = self.list;
+                        break pairs;
+                    }
+                    View::List { .. } => {}
+                    _ => return Err(WalkError::BadArg),
                 }
-                View::List { .. } => {}
-                _ => return Err(WalkError::BadArg),
-            }
+                if budget.is_spent() {
+                    return Ok(Step::Paused);
+                }
+                budget.charge(1);
+                for _ in 0..CELLS_PER_REDUCTION {
+                    let View::List { head, tail } = arena.view(self.rest) else {
+                        break;
+                    };
+                    Self::pair(arena, head)?;
+                    self.rest = tail;
+                    self.count += 1;
+                }
+            },
+        };
+        while pairs.len() < 2 * self.count {
             if budget.is_spent() {
+                self.pairs = Some(pairs);
                 return Ok(Step::Paused);
             }
             budget.charge(1);
-            self.pairs
-                .try_reserve(2 * CELLS_PER_REDUCTION)
-                .map_err(|_| WalkError::HeapLimit)?;
             for _ in 0..CELLS_PER_REDUCTION {
-                let View::List { head, tail } = arena.view(rest) else {
+                if pairs.len() >= 2 * self.count {
                     break;
+                }
+                // The list the first pass counted.
+                let View::List { head, tail } = arena.view(self.rest) else {
+                    return Err(WalkError::Corrupt);
                 };
-                let View::Tuple(&[key, value]) = arena.view(head) else {
-                    return Err(WalkError::BadArg);
-                };
-                self.pairs.extend([key, value]);
-                rest = tail;
+                pairs.extend(Self::pair(arena, head)?);
+                self.rest = tail;
             }
-            self.rest = Some(rest);
         }
-        self.make.run(&self.pairs, arena, atoms, budget)
+        let step = self.make.run(&pairs, arena, atoms, budget);
+        self.pairs = Some(pairs);
+        step
     }
 }
 

@@ -12,6 +12,8 @@
 //! | `lists` | Functions over lists |
 //! | `maps` | Functions over maps |
 //! | `binary` | Functions over binaries |
+//! | `call` | A request to an actor that is answered, and the answer |
+//! | `server` | An actor that keeps a state and handles its messages |
 //!
 //! The functions of a module, with their types, are listed at the head of
 //! its source.

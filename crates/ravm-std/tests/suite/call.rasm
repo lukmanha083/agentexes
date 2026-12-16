@@ -1,0 +1,232 @@
+; Cases for the module call. See README.md.
+module t_call abi 1
+
+; An actor that answers {echo, ReplyTo, Value} with Value, for ever.
+func echo/1 export locals 1 stack 3
+    ATOM infinity
+    RECEIVE @none
+    STORE_LOCAL 1
+    LOAD_LOCAL 1
+    GET_ELEMENT 1
+    LOAD_LOCAL 1
+    GET_ELEMENT 2
+    CALL_EXT call:reply/2
+    POP
+    LOAD_LOCAL 0
+    TAIL_CALL echo/1
+none:
+    NIL
+    RETURN
+end
+; An actor that takes its messages and answers none.
+func deaf/1 export locals 0 stack 2
+    ATOM infinity
+    RECEIVE @none
+    POP
+    LOAD_LOCAL 0
+    TAIL_CALL deaf/1
+none:
+    NIL
+    RETURN
+end
+; An actor that ends at once.
+func gone/1 export locals 0 stack 1
+    NIL
+    RETURN
+end
+; fn(ReplyTo): the request to echo the captured Value.
+func echo_request/2 locals 0 stack 3
+    ATOM echo
+    LOAD_LOCAL 1
+    LOAD_LOCAL 0
+    MAKE_TUPLE 3
+    RETURN
+end
+; A new actor of this module that runs Function.
+func spawned/1 locals 0 stack 4
+    ATOM t_call
+    LOAD_LOCAL 0
+    ATOM x
+    NIL
+    CONS
+    MAKE_MAP 0
+    SPAWN
+    RETURN
+end
+; What an echo that is asked for `hello` in a call to To answers.
+func ask/2 locals 0 stack 3     ; (To, Timeout)
+    LOAD_LOCAL 0
+    ATOM hello
+    MAKE_CLOSURE echo_request/2 1
+    LOAD_LOCAL 1
+    CALL_EXT call:call/3
+    RETURN
+end
+
+func call_gets_the_reply/0 export locals 0 stack 2  ; = {ok, hello}
+    ATOM echo
+    CALL spawned/1
+    INT 1000
+    CALL ask/2
+    RETURN
+end
+func call_by_name/0 export locals 0 stack 2         ; = {ok, hello}
+    ATOM echo_here
+    ATOM echo
+    CALL spawned/1
+    REGISTER
+    ATOM echo_here
+    INT 1000
+    CALL ask/2
+    RETURN
+end
+func call_of_a_name_nobody_holds/0 export locals 0 stack 2  ; = {error, {down, noproc}}
+    ATOM nobody_here
+    INT 1000
+    CALL ask/2
+    RETURN
+end
+func call_of_an_actor_that_is_gone/0 export locals 1 stack 4    ; = {error, {down, noproc}}
+    ATOM t_call
+    ATOM gone
+    ATOM x
+    NIL
+    CONS
+    MAKE_MAP 0
+    SPAWN_MONITOR
+    STORE_LOCAL 0
+    ; Until it has ended.
+    LOAD_LOCAL 0
+    GET_ELEMENT 1
+    ATOM infinity
+    RECEIVE_REF @none
+    POP
+    LOAD_LOCAL 0
+    GET_ELEMENT 0
+    INT 1000
+    CALL ask/2
+    RETURN
+none:
+    ATOM none
+    RAISE error
+end
+func call_of_an_actor_that_ends_before_it_answers/0 export locals 0 stack 2     ; = {error, {down, normal}}
+    ATOM gone
+    CALL spawned/1
+    ATOM infinity
+    CALL ask/2
+    RETURN
+end
+func call_that_is_not_answered_in_time/0 export locals 0 stack 2    ; = {error, timeout}
+    ATOM deaf
+    CALL spawned/1
+    INT 5
+    CALL ask/2
+    RETURN
+end
+func call_with_no_closure/0 export locals 0 stack 3 ; ! error badfun
+    ATOM deaf
+    CALL spawned/1
+    ATOM hello
+    INT 5
+    CALL_EXT call:call/3
+    RETURN
+end
+func call_of_what_is_no_actor/0 export locals 0 stack 2     ; ! error badarg
+    INT 7
+    INT 5
+    CALL ask/2
+    RETURN
+end
+func reply_sends_the_answer_and_gives_ok/0 export locals 2 stack 4  ; = {ok, reply, 7}
+    MAKE_REF
+    STORE_LOCAL 0
+    ATOM reply_to
+    SELF
+    LOAD_LOCAL 0
+    MAKE_TUPLE 3
+    INT 7
+    CALL_EXT call:reply/2
+    LOAD_LOCAL 0
+    INT 0
+    RECEIVE_REF @none
+    STORE_LOCAL 1
+    LOAD_LOCAL 1
+    GET_ELEMENT 0
+    LOAD_LOCAL 1
+    GET_ELEMENT 2
+    MAKE_TUPLE 3
+    RETURN
+none:
+    ATOM none
+    RAISE error
+end
+func reply_to_what_is_no_reply_to/0 export locals 0 stack 3 ; ! error badarg
+    ATOM to
+    SELF
+    MAKE_REF
+    MAKE_TUPLE 3
+    INT 7
+    CALL_EXT call:reply/2
+    RETURN
+end
+func discard_drops_what_is_in_the_mailbox/0 export locals 0 stack 3     ; = {ok, empty}
+    SELF
+    ATOM a
+    SEND
+    SELF
+    ATOM b
+    SEND
+    CALL_EXT call:discard/0
+    INT 0
+    RECEIVE @empty
+    RAISE error
+empty:
+    ATOM empty
+    MAKE_TUPLE 2
+    RETURN
+end
+; A reply nobody waits for, with a reference of its own, sent to this actor.
+func stray/0 locals 0 stack 3
+    ATOM reply_to
+    SELF
+    MAKE_REF
+    MAKE_TUPLE 3
+    ATOM late
+    CALL_EXT call:reply/2
+    RETURN
+end
+func a_late_reply_stays_until_it_is_discarded/0 export locals 2 stack 5     ; = {{error, timeout}, {ok, hello}, late, {ok, empty}}
+    ATOM echo
+    CALL spawned/1
+    STORE_LOCAL 0
+    ATOM deaf
+    CALL spawned/1
+    INT 5
+    CALL ask/2
+    CALL stray/0
+    POP
+    ; A call in between does not take it.
+    LOAD_LOCAL 0
+    INT 1000
+    CALL ask/2
+    ; It is still there for who takes the oldest message.
+    INT 0
+    RECEIVE @gone
+    GET_ELEMENT 2
+    ; Another one, which discard drops.
+    CALL stray/0
+    POP
+    CALL_EXT call:discard/0
+    INT 0
+    RECEIVE @empty
+    RAISE error
+empty:
+    ATOM empty
+    MAKE_TUPLE 2
+    MAKE_TUPLE 4
+    RETURN
+gone:
+    ATOM the_reply_is_gone
+    RAISE error
+end

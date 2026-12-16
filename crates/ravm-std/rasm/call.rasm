@@ -1,0 +1,136 @@
+; call: a request to an actor that is answered, and the answer.
+;
+; Shapes and rules are those of docs/ravm/library-conventions.md §4.2 and
+; §4.3.
+;
+;   call(Pid<M> | Atom, fn(ReplyTo<T>) -> M, Timeout) -> Result<T, CallError>
+;   reply(ReplyTo<T>, T) -> ()
+;   discard() -> ()
+;
+; ReplyTo<T> is {reply_to, Pid, Ref}; the answer to it is the message
+; {reply, Ref, Value}. CallError is `timeout` or {down, Reason}. Timeout
+; is `infinity` or milliseconds from 0 to 2^32 - 1.
+;
+; call monitors the actor, sends it what the closure makes of the ReplyTo,
+; and ends the turn waiting for the reference: so it is two turns of the
+; caller, and what the caller did before is committed. It returns
+;
+;   {ok, Value}              for the reply,
+;   {error, {down, Reason}}  when the actor ended first, or did not exist
+;                            (`noproc`); an Atom is a name, and a name
+;                            nobody holds is `noproc` too,
+;   {error, timeout}         when neither came in time.
+;
+; Neither error says that the request was not handled. A reply or a 'DOWN'
+; that comes after call has returned stays in the mailbox for whoever
+; takes the oldest message.
+;
+; The library has no handlers. If call raises (the closure does, or the
+; send is refused) and its caller catches that, the monitor it had made
+; stays and its 'DOWN' will come. Let the raise end the turn.
+;
+; discard takes every message that is in the mailbox, a turn for each, and
+; drops it: for an actor that only ever calls and so never takes them.
+
+module call abi 1
+
+func call/3 export locals 3 stack 4
+    slots to request timeout pid ref message
+    LOAD_LOCAL to
+    IS_ATOM @direct
+    LOAD_LOCAL to
+    WHEREIS
+    STORE_LOCAL pid
+    LOAD_LOCAL pid
+    ATOM undefined
+    EQ
+    JUMP_IF_FALSE @ask
+    ATOM error
+    ATOM down
+    ATOM noproc
+    MAKE_TUPLE 2
+    MAKE_TUPLE 2
+    RETURN
+direct:
+    LOAD_LOCAL to
+    STORE_LOCAL pid
+ask:
+    LOAD_LOCAL pid
+    MONITOR
+    STORE_LOCAL ref
+    LOAD_LOCAL pid
+    ATOM reply_to
+    SELF
+    LOAD_LOCAL ref
+    MAKE_TUPLE 3
+    LOAD_LOCAL request
+    CALL_CLOSURE 1
+    SEND
+    LOAD_LOCAL ref
+    LOAD_LOCAL timeout
+    RECEIVE_REF @late
+    STORE_LOCAL message
+    LOAD_LOCAL ref
+    DEMONITOR
+    LOAD_LOCAL message
+    GET_ELEMENT 0
+    ATOM reply
+    EQ
+    JUMP_IF_FALSE @down
+    ATOM ok
+    LOAD_LOCAL message
+    GET_ELEMENT 2
+    MAKE_TUPLE 2
+    RETURN
+down:
+    ; {'DOWN', Ref, Pid, Reason}: nothing else has the reference at 1.
+    ATOM error
+    ATOM down
+    LOAD_LOCAL message
+    GET_ELEMENT 3
+    MAKE_TUPLE 2
+    MAKE_TUPLE 2
+    RETURN
+late:
+    LOAD_LOCAL ref
+    DEMONITOR
+    ATOM error
+    ATOM timeout
+    MAKE_TUPLE 2
+    RETURN
+end
+
+func reply/2 export locals 0 stack 4
+    slots to value
+    LOAD_LOCAL to
+    TEST_ARITY 3 @bad
+    LOAD_LOCAL to
+    GET_ELEMENT 0
+    ATOM reply_to
+    EQ
+    JUMP_IF_FALSE @bad
+    LOAD_LOCAL to
+    GET_ELEMENT 1
+    ATOM reply
+    LOAD_LOCAL to
+    GET_ELEMENT 2
+    LOAD_LOCAL value
+    MAKE_TUPLE 3
+    SEND
+    ATOM ok
+    RETURN
+bad:
+    ATOM badarg
+    RAISE error
+end
+
+func discard/0 export locals 0 stack 1
+again:
+    INT 0
+    RECEIVE @none
+    POP
+    JUMP @again
+none:
+    ATOM ok
+    RETURN
+end

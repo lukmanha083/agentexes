@@ -1,0 +1,638 @@
+; Cases for the module server. See README.md.
+;
+; The server of these cases is a counter. Its state is {Count, Held},
+; where Held is a ReplyTo it has not answered yet, or `none`. Its messages:
+;
+;   {add, N}            Count + N
+;   {get, ReplyTo}      answers Count
+;   {hold, ReplyTo}     keeps the ReplyTo and answers nothing
+;   release             answers the kept ReplyTo with `released`
+;   {stop, Reason}      stops with Reason
+;   crash               raises the error `crashed`
+;   bad                 gives `oops`, which is no Next
+;
+; Its Init takes a number to count from, {trap, N} to trap exits besides,
+; `refuse` to give an error, `crash` to raise, `bad` to give `oops`, and
+; `sleep` to take a second. Its Terminate sends {terminated, Reason,
+; Count} to the actor that made the server's record.
+module t_server abi 1
+
+func init/1 locals 0 stack 4
+    LOAD_LOCAL 0
+    IS_INT @other
+    ATOM ok
+    LOAD_LOCAL 0
+    ATOM none
+    MAKE_TUPLE 2
+    MAKE_TUPLE 2
+    RETURN
+other:
+    LOAD_LOCAL 0
+    IS_TUPLE @atom
+    ATOM true
+    SET_TRAP_EXIT
+    ATOM ok
+    LOAD_LOCAL 0
+    GET_ELEMENT 1
+    ATOM none
+    MAKE_TUPLE 2
+    MAKE_TUPLE 2
+    RETURN
+atom:
+    LOAD_LOCAL 0
+    SWITCH_ATOM refuse @refuse, crash @crash, sleep @sleep, _ @bad
+refuse:
+    ATOM error
+    ATOM refused
+    MAKE_TUPLE 2
+    RETURN
+crash:
+    ATOM crashed
+    RAISE error
+sleep:
+    MAKE_REF
+    INT 1000
+    RECEIVE_REF @woke
+    POP
+woke:
+    ATOM ok
+    INT 0
+    ATOM none
+    MAKE_TUPLE 2
+    MAKE_TUPLE 2
+    RETURN
+bad:
+    ATOM oops
+    RETURN
+end
+
+func handle/2 locals 0 stack 5
+    LOAD_LOCAL 0
+    IS_TUPLE @atom
+    LOAD_LOCAL 0
+    GET_ELEMENT 0
+    SWITCH_ATOM add @add, get @get, hold @hold, stop @stop, _ @unknown
+add:
+    ATOM continue
+    LOAD_LOCAL 1
+    GET_ELEMENT 0
+    LOAD_LOCAL 0
+    GET_ELEMENT 1
+    ADD
+    LOAD_LOCAL 1
+    GET_ELEMENT 1
+    MAKE_TUPLE 2
+    MAKE_TUPLE 2
+    RETURN
+get:
+    LOAD_LOCAL 0
+    GET_ELEMENT 1
+    LOAD_LOCAL 1
+    GET_ELEMENT 0
+    CALL_EXT call:reply/2
+    POP
+    JUMP @unknown
+hold:
+    ATOM continue
+    LOAD_LOCAL 1
+    GET_ELEMENT 0
+    LOAD_LOCAL 0
+    GET_ELEMENT 1
+    MAKE_TUPLE 2
+    MAKE_TUPLE 2
+    RETURN
+stop:
+    ATOM stop
+    LOAD_LOCAL 0
+    GET_ELEMENT 1
+    LOAD_LOCAL 1
+    MAKE_TUPLE 3
+    RETURN
+atom:
+    LOAD_LOCAL 0
+    SWITCH_ATOM release @release, crash @crash, bad @bad, _ @unknown
+release:
+    LOAD_LOCAL 1
+    GET_ELEMENT 1
+    ATOM released
+    CALL_EXT call:reply/2
+    POP
+    ATOM continue
+    LOAD_LOCAL 1
+    GET_ELEMENT 0
+    ATOM none
+    MAKE_TUPLE 2
+    MAKE_TUPLE 2
+    RETURN
+crash:
+    ATOM crashed
+    RAISE error
+bad:
+    ATOM oops
+    RETURN
+unknown:
+    ATOM continue
+    LOAD_LOCAL 1
+    MAKE_TUPLE 2
+    RETURN
+end
+
+func terminate/3 locals 0 stack 4       ; captured: who is told
+    LOAD_LOCAL 0
+    ATOM terminated
+    LOAD_LOCAL 1
+    LOAD_LOCAL 2
+    GET_ELEMENT 0
+    MAKE_TUPLE 3
+    SEND
+    ATOM ok
+    RETURN
+end
+
+; Others: the two of the library, and one that counts what it gets by
+; hundreds.
+func ignore/2 locals 0 stack 2
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    CALL_EXT server:ignore/2
+    RETURN
+end
+func stop_on_exit/2 locals 0 stack 2
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    CALL_EXT server:stop_on_exit/2
+    RETURN
+end
+func count_other/2 locals 0 stack 4
+    ATOM continue
+    LOAD_LOCAL 1
+    GET_ELEMENT 0
+    INT 100
+    ADD
+    LOAD_LOCAL 1
+    GET_ELEMENT 1
+    MAKE_TUPLE 2
+    MAKE_TUPLE 2
+    RETURN
+end
+
+; The counter's record, with Other, whose Terminate tells this actor.
+func counter/1 locals 0 stack 6
+    ATOM server
+    MAKE_CLOSURE init/1 0
+    MAKE_CLOSURE handle/2 0
+    LOAD_LOCAL 0
+    SELF
+    MAKE_CLOSURE terminate/3 1
+    MAKE_TUPLE 5
+    RETURN
+end
+; What start_link gives for a counter that ignores, begun with Arg.
+func started/1 locals 0 stack 3
+    MAKE_CLOSURE ignore/2 0
+    CALL counter/1
+    LOAD_LOCAL 0
+    INT 1000
+    CALL_EXT server:start_link/3
+    RETURN
+end
+; The Pid of such a counter.
+func pid/1 locals 0 stack 1
+    LOAD_LOCAL 0
+    CALL started/1
+    GET_ELEMENT 1
+    RETURN
+end
+func get_request/1 locals 0 stack 2
+    ATOM get
+    LOAD_LOCAL 0
+    MAKE_TUPLE 2
+    RETURN
+end
+func hold_request/1 locals 0 stack 2
+    ATOM hold
+    LOAD_LOCAL 0
+    MAKE_TUPLE 2
+    RETURN
+end
+func crash_request/1 locals 0 stack 1
+    ATOM crash
+    RETURN
+end
+; What the counter To answers when asked for its count.
+func get/1 locals 0 stack 3
+    LOAD_LOCAL 0
+    MAKE_CLOSURE get_request/1 0
+    INT 1000
+    CALL_EXT call:call/3
+    RETURN
+end
+; An actor that sends Message to To and ends.
+func tell/2 export locals 0 stack 2
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    SEND
+    NIL
+    RETURN
+end
+; Starts such an actor.
+func tell_later/2 locals 0 stack 5
+    ATOM t_server
+    ATOM tell
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    NIL
+    CONS
+    CONS
+    MAKE_MAP 0
+    SPAWN
+    RETURN
+end
+; The oldest message, which must be there within a second.
+func next/0 locals 0 stack 1
+    INT 1000
+    RECEIVE @none
+    RETURN
+none:
+    ATOM nothing_came
+    RAISE error
+end
+
+func a_server_keeps_its_state/0 export locals 1 stack 3     ; = {ok, 8}
+    INT 5
+    CALL pid/1
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    ATOM add
+    INT 3
+    MAKE_TUPLE 2
+    SEND
+    LOAD_LOCAL 0
+    CALL get/1
+    RETURN
+end
+func start_link_gives_ok_and_the_pid/0 export locals 1 stack 3      ; = {ok, true}
+    INT 5
+    CALL started/1
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    GET_ELEMENT 0
+    LOAD_LOCAL 0
+    GET_ELEMENT 1
+    IS_PID @no
+    ATOM true
+    MAKE_TUPLE 2
+    RETURN
+no:
+    ATOM false
+    MAKE_TUPLE 2
+    RETURN
+end
+func an_init_that_gives_an_error/0 export locals 1 stack 4  ; = {{error, {init, refused}}, 'DOWN', normal, nothing}
+    ATOM refuse
+    CALL started/1
+    ; The child ended right after it answered, before the monitor was
+    ; given up: its 'DOWN' is there (library-conventions.md §4.3). No
+    ; 'EXIT' follows: the link is gone, and the reason was `normal`.
+    CALL next/0
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    GET_ELEMENT 0
+    LOAD_LOCAL 0
+    GET_ELEMENT 3
+    INT 50
+    RECEIVE @nothing
+    RAISE error
+nothing:
+    ATOM nothing
+    MAKE_TUPLE 4
+    RETURN
+end
+func an_init_that_raises_ends_who_started_it/0 export locals 0 stack 1  ; ! signal crashed
+    ATOM crash
+    CALL started/1
+    RETURN
+end
+func an_init_that_raises_for_one_that_traps/0 export locals 1 stack 4   ; = {{error, {down, crashed}}, 'EXIT', crashed}
+    ATOM true
+    SET_TRAP_EXIT
+    ATOM crash
+    CALL started/1
+    CALL next/0
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    GET_ELEMENT 0
+    LOAD_LOCAL 0
+    GET_ELEMENT 2
+    MAKE_TUPLE 3
+    RETURN
+end
+func an_init_that_gives_no_result/0 export locals 0 stack 2     ; = {error, {down, {bad_return, oops}}}
+    ATOM true
+    SET_TRAP_EXIT
+    ATOM bad
+    CALL started/1
+    RETURN
+end
+func an_init_that_takes_too_long/0 export locals 0 stack 5  ; = {{error, timeout}, undefined, nothing}
+    ATOM slow_one
+    MAKE_CLOSURE ignore/2 0
+    CALL counter/1
+    ATOM sleep
+    INT 10
+    CALL_EXT server:start_link/4
+    ; The turn in which it returned ends here; then the child is killed.
+    INT 50
+    RECEIVE @nothing
+    RAISE error
+nothing:
+    ATOM slow_one
+    WHEREIS
+    ATOM nothing
+    MAKE_TUPLE 3
+    RETURN
+end
+func a_name_is_held_from_the_start/0 export locals 2 stack 5    ; = {{ok, 1}, true}
+    ATOM the_counter
+    MAKE_CLOSURE ignore/2 0
+    CALL counter/1
+    INT 1
+    INT 1000
+    CALL_EXT server:start_link/4
+    GET_ELEMENT 1
+    STORE_LOCAL 0
+    ATOM the_counter
+    CALL get/1
+    ; A second one of that name is not started.
+    ATOM the_counter
+    MAKE_CLOSURE ignore/2 0
+    CALL counter/1
+    INT 2
+    INT 1000
+    CALL_EXT server:start_link/4
+    STORE_LOCAL 1
+    LOAD_LOCAL 1
+    ATOM error
+    ATOM already_started
+    LOAD_LOCAL 0
+    MAKE_TUPLE 2
+    MAKE_TUPLE 2
+    EQ
+    MAKE_TUPLE 2
+    RETURN
+end
+func a_name_that_is_no_atom/0 export locals 0 stack 4   ; ! error badarg
+    INT 1
+    MAKE_CLOSURE ignore/2 0
+    CALL counter/1
+    INT 1
+    INT 1000
+    CALL_EXT server:start_link/4
+    RETURN
+end
+func what_is_no_server_is_not_started/0 export locals 0 stack 3     ; ! error badarg
+    ATOM server
+    INT 1
+    INT 1000
+    CALL_EXT server:start_link/3
+    RETURN
+end
+func stop_runs_terminate_and_ends_with_the_reason/0 export locals 2 stack 4     ; = {{terminated, done, 7}, 'EXIT', done}
+    ATOM true
+    SET_TRAP_EXIT
+    INT 5
+    CALL pid/1
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    ATOM add
+    INT 2
+    MAKE_TUPLE 2
+    SEND
+    LOAD_LOCAL 0
+    ATOM stop
+    ATOM done
+    MAKE_TUPLE 2
+    SEND
+    CALL next/0
+    CALL next/0
+    STORE_LOCAL 1
+    LOAD_LOCAL 1
+    GET_ELEMENT 0
+    LOAD_LOCAL 1
+    GET_ELEMENT 2
+    MAKE_TUPLE 3
+    RETURN
+end
+func a_stop_with_normal_leaves_who_is_linked/0 export locals 1 stack 4  ; = {{terminated, normal, 5}, {error, {down, noproc}}}
+    INT 5
+    CALL pid/1
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    ATOM stop
+    ATOM normal
+    MAKE_TUPLE 2
+    SEND
+    CALL next/0
+    LOAD_LOCAL 0
+    CALL get/1
+    MAKE_TUPLE 2
+    RETURN
+end
+func a_handle_that_raises_ends_without_terminate/0 export locals 1 stack 3  ; = {'EXIT', crashed}
+    ATOM true
+    SET_TRAP_EXIT
+    INT 5
+    CALL pid/1
+    ATOM crash
+    SEND
+    ; The first that comes: no {terminated, ...} before it.
+    CALL next/0
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    GET_ELEMENT 0
+    LOAD_LOCAL 0
+    GET_ELEMENT 2
+    MAKE_TUPLE 2
+    RETURN
+end
+func a_handle_that_gives_no_next/0 export locals 0 stack 2  ; = {bad_return, oops}
+    ATOM true
+    SET_TRAP_EXIT
+    INT 5
+    CALL pid/1
+    ATOM bad
+    SEND
+    CALL next/0
+    GET_ELEMENT 2
+    RETURN
+end
+func a_call_to_a_server_that_raises_on_it/0 export locals 0 stack 3     ; = {error, {down, crashed}}
+    ATOM true
+    SET_TRAP_EXIT
+    INT 5
+    CALL pid/1
+    MAKE_CLOSURE crash_request/1 0
+    INT 1000
+    CALL_EXT call:call/3
+    RETURN
+end
+func a_call_to_a_server_that_stops_before_it/0 export locals 1 stack 3  ; = {error, {down, normal}}
+    INT 5
+    CALL pid/1
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    ATOM stop
+    ATOM normal
+    MAKE_TUPLE 2
+    SEND
+    LOAD_LOCAL 0
+    CALL get/1
+    RETURN
+end
+func a_server_stopped_while_a_call_waits/0 export locals 1 stack 3      ; = {error, {down, gone}}
+    ATOM true
+    SET_TRAP_EXIT
+    INT 5
+    CALL pid/1
+    STORE_LOCAL 0
+    ; The request is kept unanswered, and then the server is stopped.
+    LOAD_LOCAL 0
+    ATOM stop
+    ATOM gone
+    MAKE_TUPLE 2
+    CALL tell_later/2
+    POP
+    LOAD_LOCAL 0
+    MAKE_CLOSURE hold_request/1 0
+    ATOM infinity
+    CALL_EXT call:call/3
+    RETURN
+end
+func a_request_can_be_answered_later/0 export locals 1 stack 3  ; = {ok, released}
+    INT 5
+    CALL pid/1
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    ATOM release
+    CALL tell_later/2
+    POP
+    LOAD_LOCAL 0
+    MAKE_CLOSURE hold_request/1 0
+    ATOM infinity
+    CALL_EXT call:call/3
+    RETURN
+end
+func a_call_times_out_and_its_reply_comes_late/0 export locals 2 stack 4    ; = {{error, timeout}, reply, released}
+    INT 5
+    CALL pid/1
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    MAKE_CLOSURE hold_request/1 0
+    INT 10
+    CALL_EXT call:call/3
+    LOAD_LOCAL 0
+    ATOM release
+    SEND
+    CALL next/0
+    STORE_LOCAL 1
+    LOAD_LOCAL 1
+    GET_ELEMENT 0
+    LOAD_LOCAL 1
+    GET_ELEMENT 2
+    MAKE_TUPLE 3
+    RETURN
+end
+; Sends To a reply, a 'DOWN' and an 'EXIT' that nobody is waiting for.
+func strays/1 locals 0 stack 5
+    LOAD_LOCAL 0
+    ATOM reply
+    MAKE_REF
+    ATOM late
+    MAKE_TUPLE 3
+    SEND
+    LOAD_LOCAL 0
+    ATOM 'DOWN'
+    MAKE_REF
+    SELF
+    ATOM normal
+    MAKE_TUPLE 4
+    SEND
+    LOAD_LOCAL 0
+    ATOM 'EXIT'
+    SELF
+    ATOM normal
+    MAKE_TUPLE 3
+    SEND
+    ATOM ok
+    RETURN
+end
+func ignore_drops_what_goes_to_other/0 export locals 1 stack 2  ; = {ok, 5}
+    INT 5
+    CALL pid/1
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    CALL strays/1
+    POP
+    LOAD_LOCAL 0
+    CALL get/1
+    RETURN
+end
+func other_gets_replies_downs_and_exits/0 export locals 1 stack 3   ; = {ok, 305}
+    MAKE_CLOSURE count_other/2 0
+    CALL counter/1
+    INT 5
+    INT 1000
+    CALL_EXT server:start_link/3
+    GET_ELEMENT 1
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    CALL strays/1
+    POP
+    ; What is no such message goes to Handle, which does not count it.
+    LOAD_LOCAL 0
+    ATOM reply
+    INT 1
+    MAKE_TUPLE 2
+    SEND
+    LOAD_LOCAL 0
+    CALL get/1
+    RETURN
+end
+func stop_on_exit_stops_one_that_traps/0 export locals 1 stack 4    ; = {terminated, shutdown, 5}
+    ATOM true
+    SET_TRAP_EXIT
+    MAKE_CLOSURE stop_on_exit/2 0
+    CALL counter/1
+    ATOM trap
+    INT 5
+    MAKE_TUPLE 2
+    INT 1000
+    CALL_EXT server:start_link/3
+    GET_ELEMENT 1
+    STORE_LOCAL 0
+    ; A reply, a 'DOWN' and an 'EXIT' with `normal`: it drops them.
+    LOAD_LOCAL 0
+    CALL strays/1
+    POP
+    LOAD_LOCAL 0
+    ATOM shutdown
+    EXIT_SIGNAL
+    CALL next/0
+    RETURN
+end
+func a_signal_ends_one_that_does_not_trap_without_terminate/0 export locals 1 stack 3   ; = {'EXIT', shutdown}
+    ATOM true
+    SET_TRAP_EXIT
+    INT 5
+    CALL pid/1
+    ATOM shutdown
+    EXIT_SIGNAL
+    CALL next/0
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    GET_ELEMENT 0
+    LOAD_LOCAL 0
+    GET_ELEMENT 2
+    MAKE_TUPLE 2
+    RETURN
+end

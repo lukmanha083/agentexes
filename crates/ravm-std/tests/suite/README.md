@@ -23,7 +23,14 @@ run once, in whole slices, and must take many of them: library code is cut
 and taken up again like any other.
 
 A function that takes arguments, or is not exported, is no case: closures
-and what a case spawns are written so.
+and what a case spawns are written so. An actor a case spawns is a function
+with arguments, exported so that it can be spawned.
+
+The actor of a case ends with its result as its reason, which is not
+`normal`: an actor the case is still linked with ends with it, and one that
+traps exits is told.
 
 Every exported function of the library must be called by name somewhere in
-the suite; a test checks that.
+the file of the suite that is for its module; a test checks that. The
+functions in which an actor begins (`server:enter/2`) are not called and
+are listed in the test.
