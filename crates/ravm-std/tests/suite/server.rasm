@@ -288,24 +288,17 @@ no:
     MAKE_TUPLE 2
     RETURN
 end
-func an_init_that_gives_an_error/0 export locals 1 stack 4  ; = {{error, {init, refused}}, 'DOWN', normal, nothing}
+func an_init_that_gives_an_error/0 export locals 0 stack 2  ; = {{error, {init, refused}}, nothing}
     ATOM refuse
     CALL started/1
-    ; The child ended right after it answered, before the monitor was
-    ; given up: its 'DOWN' is there (library-conventions.md §4.3). No
-    ; 'EXIT' follows: the link is gone, and the reason was `normal`.
-    CALL next/0
-    STORE_LOCAL 0
-    LOAD_LOCAL 0
-    GET_ELEMENT 0
-    LOAD_LOCAL 0
-    GET_ELEMENT 3
+    ; Nothing is left behind: start_link has taken the 'DOWN' of the child
+    ; that ended behind its answer, and no 'EXIT' comes for `normal`.
     INT 50
     RECEIVE @nothing
     RAISE error
 nothing:
     ATOM nothing
-    MAKE_TUPLE 4
+    MAKE_TUPLE 2
     RETURN
 end
 func an_init_that_raises_ends_who_started_it/0 export locals 0 stack 1  ; ! signal crashed

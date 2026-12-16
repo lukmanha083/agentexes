@@ -13,7 +13,8 @@
 ; end who started it. start does not end the turn, so the work begins when
 ; the turn of its caller commits.
 ;
-; wait ends the turn and gives
+; wait ends the turn, and once more after an answer, to take away the
+; 'DOWN' of the actor that ended behind it. It gives
 ;
 ;   {ok, Value}              what the closure returned,
 ;   {error, {down, Reason}}  when the actor ended without it: the closure
@@ -103,6 +104,15 @@ func wait/2 export locals 1 stack 3
     ATOM reply
     EQ
     JUMP_IF_FALSE @down
+    ; The actor ended right after it answered, so its 'DOWN' is there
+    ; already, and giving up the monitor does not take it away. One more
+    ; turn does: it does not wait.
+    LOAD_LOCAL task
+    GET_ELEMENT 2
+    INT 0
+    RECEIVE_REF @clean
+    POP
+clean:
     ATOM ok
     LOAD_LOCAL message
     GET_ELEMENT 2

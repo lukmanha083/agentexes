@@ -123,9 +123,9 @@ Neither error says that the request was not handled. After a timeout the server 
 After a call has returned, messages with its reference can still arrive, and nothing can take them back:
 
 - the reply, after a timeout;
-- the `'DOWN'`, whenever the actor ends before the `DEMONITOR` is committed: after it replied, or after the timeout. For an actor that ends right after it answers (a task, a child whose `init` gave an error) the `'DOWN'` always follows the reply, when the reply was not lost between shards (§4.2).
+- the `'DOWN'`, whenever the actor ends before the `DEMONITOR` is committed: after it replied, or after the timeout. For an actor that ends right after it answers (a task, a child whose `init` gave an error) the `'DOWN'` always follows the reply, when the reply was not lost between shards (§4.2). In one shard it is in the mailbox before the caller runs again, since an exit and all it tells is one step to the actors (contract 05 §4.10). `task:wait` and `start_link` therefore take it away after such a reply, with one more turn that does not wait (`RECEIVE_REF` on the reference with a timeout of 0): otherwise an actor that runs many tasks would fill its own mailbox with them.
 
-A call does not use a further turn to look for them. Instead, whoever takes the oldest message sorts what it gets by its shape:
+A call does not use a further turn to look for them: an actor that was called usually lives on, and nothing follows its reply. Instead, whoever takes the oldest message sorts what it gets by its shape:
 
 | The message | What a loop of the library does with it |
 |---|---|
@@ -191,7 +191,7 @@ enum StartError {
 
 With a name, the parent gives the child the name in the turn that spawns it (`REGISTER`), so the child holds it before its `init` runs and loses it when it ends. If somebody holds the name already, nothing is spawned and the result is `{error, {already_started, Pid}}` with who holds it. The look and the spawn are one turn of the parent, but another actor's commit can take the name in between, when that turn is cut. Then the parent ends in one of two ways (contract 05 §6): with the error `badarg` raised by `REGISTER`, if the name was taken before that instruction, or with its turn aborted at the commit, if after.
 
-A child that raises in `init` takes a parent that does not trap exits with it, as a link should. A parent that traps exits (a supervisor) learns of it from the `'DOWN'`, and finds in its mailbox afterwards the `'EXIT'` of a Pid it never got as a child; after an `init` that gave an error, an `'EXIT'` with `normal` and the `'DOWN'` that follows the reply (§4.3). So an actor that traps exits ignores the `'EXIT'` and the `'DOWN'` of a Pid or reference it does not know.
+A child that raises in `init` takes a parent that does not trap exits with it, as a link should. A parent that traps exits (a supervisor) learns of it from the `'DOWN'`, and finds in its mailbox afterwards the `'EXIT'` of a Pid it never got as a child; after an `init` that gave an error, an `'EXIT'` with `normal` (the `'DOWN'` that follows the reply is taken away by `start_link`, §4.3). So an actor that traps exits ignores the `'EXIT'` and the `'DOWN'` of a Pid or reference it does not know.
 
 `start_link` is the only form in M4: an actor that is not linked to who started it has nobody to end it.
 

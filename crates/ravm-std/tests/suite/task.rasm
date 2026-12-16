@@ -49,6 +49,24 @@ func a_task_gives_what_its_work_returned/0 export locals 0 stack 2  ; = {ok, 42}
     CALL_EXT task:wait/2
     RETURN
 end
+func a_wait_leaves_nothing_in_the_mailbox/0 export locals 0 stack 3  ; = {{ok, 1}, {ok, 2}, nothing}
+    INT 1
+    CALL of/1
+    INT 1000
+    CALL_EXT task:wait/2
+    INT 2
+    CALL of/1
+    INT 1000
+    CALL_EXT task:wait/2
+    ; Not the 'DOWN' of either task.
+    INT 50
+    RECEIVE @nothing
+    RAISE error
+nothing:
+    ATOM nothing
+    MAKE_TUPLE 3
+    RETURN
+end
 func a_task_is_a_tuple_of_three/0 export locals 1 stack 3   ; = {task, true}
     INT 42
     CALL of/1
