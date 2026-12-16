@@ -21,7 +21,9 @@
 ;   Restart:   permanent | transient | temporary
 ;   Shutdown:  kill | {wait, Milliseconds}
 ;
-; What is none of this raises `badarg` in who calls start_link.
+; What is none of this raises `badarg` in who calls start_link. A Start
+; is only seen to be a closure: one that takes arguments raises when it
+; is called, in the supervisor.
 ;
 ; A supervisor is a server (server.rasm) that traps exits. It starts its
 ; children in their order, each when the one before has started. If one
@@ -47,13 +49,17 @@
 ; (a transient one that ended normally) is started then too.
 ;
 ; Every time a child is to be started again counts as a restart, also
-; when the start fails and is tried once more, which is at once and in a
-; turn of its own. A restart ends the supervisor's turn before it starts
-; anything. More than Intensity
+; when the start fails and is tried once more. That try is a message of
+; the supervisor to itself, so it comes at once but behind what was in
+; the mailbox already. More than Intensity
 ; restarts within Period milliseconds end the supervisor: it stops its
 ; children and ends with the reason `too_many_restarts`. The shard's time
 ; cannot be read, so each restart is forgotten by a timer of its own
-; (timer.rasm) after Period.
+; (timer.rasm) after Period. A timer whose message is refused, because
+; the supervisor's mailbox is full, forgets nothing.
+;
+; The 'EXIT' of a child counts only if the child has ended: an exit
+; signal that a living child sends its supervisor is dropped.
 ;
 ; A child is stopped with the exit signal `shutdown`, and killed if it
 ; has not ended after its {wait, Milliseconds}; with `kill` it is killed
@@ -68,6 +74,10 @@
 ; The library has no handlers: a Start that raises ends the supervisor
 ; with that error, and its children with it over their links, without
 ; the order and the waits of a stop. A Start gives its error.
+;
+; While a Start waits, the supervisor handles nothing: a Start that
+; waits without a time (`infinity`) for an Init that never returns keeps
+; it from stopping when who started it ends.
 ;
 ; children gives each child's Id and its actor, in the list's order.
 
@@ -276,8 +286,9 @@ end
 ; The state is {sup, Parent, Strategy, Intensity, Period, Entries,
 ; Count, Ref}. An entry is {Child, Pid}, with `undefined` for a child that
 ; has no actor; Entries are in the order of the children. Count is the
-; restarts that are not yet forgotten, and Ref is what the timers that
-; forget them send: {forget, Ref}.
+; restarts that are not yet forgotten, and Ref is what the supervisor's
+; messages to itself carry: {forget, Ref} from the timers, and {retry,
+; Ref, Id} for a child that did not start.
 
 ; Arg is {Parent, Supervisor}.
 func init/1 locals 1 stack 9
@@ -472,6 +483,32 @@ end
 func handle/2 locals 0 stack 4
     slots message state
     LOAD_LOCAL message
+    TEST_ARITY 3 @two
+    ; {retry, Ref, Id}: the child Id did not start and is tried again,
+    ; unless it has left the list or has an actor by now.
+    LOAD_LOCAL message
+    GET_ELEMENT 0
+    ATOM retry
+    EQ
+    JUMP_IF_FALSE @go
+    LOAD_LOCAL message
+    GET_ELEMENT 1
+    LOAD_LOCAL state
+    GET_ELEMENT 7
+    EQ
+    JUMP_IF_FALSE @go
+    LOAD_LOCAL state
+    GET_ELEMENT 5
+    LOAD_LOCAL message
+    GET_ELEMENT 2
+    CALL waits/2
+    JUMP_IF_FALSE @go
+    LOAD_LOCAL state
+    LOAD_LOCAL message
+    GET_ELEMENT 2
+    TAIL_CALL restart/2
+two:
+    LOAD_LOCAL message
     TEST_ARITY 2 @go
     LOAD_LOCAL message
     GET_ELEMENT 0
@@ -524,6 +561,34 @@ go:
     ATOM continue
     LOAD_LOCAL state
     MAKE_TUPLE 2
+    RETURN
+end
+
+; Whether the child Id is in Entries without an actor.
+func waits/2 locals 0 stack 2
+    slots entries id
+    LOAD_LOCAL entries
+    IS_NIL @more
+    ATOM false
+    RETURN
+more:
+    LOAD_LOCAL entries
+    HEAD
+    GET_ELEMENT 0
+    GET_ELEMENT 1
+    LOAD_LOCAL id
+    EQ
+    JUMP_IF_TRUE @this
+    LOAD_LOCAL entries
+    TAIL
+    LOAD_LOCAL id
+    TAIL_CALL waits/2
+this:
+    LOAD_LOCAL entries
+    HEAD
+    GET_ELEMENT 1
+    ATOM undefined
+    EQ
     RETURN
 end
 
@@ -603,8 +668,8 @@ go:
 end
 
 ; The actor Pid has ended with Reason.
-func exited/3 locals 1 stack 6
-    slots state pid reason child
+func exited/3 locals 2 stack 6
+    slots state pid reason child ref
     LOAD_LOCAL state
     GET_ELEMENT 5
     LOAD_LOCAL pid
@@ -614,6 +679,16 @@ func exited/3 locals 1 stack 6
     ATOM none
     EQ
     JUMP_IF_TRUE @go
+    ; An 'EXIT' is also what an exit signal of a child that lives on
+    ; looks like. A monitor tells: the 'DOWN' of an actor that has ended
+    ; is there at once.
+    LOAD_LOCAL pid
+    MONITOR
+    STORE_LOCAL ref
+    LOAD_LOCAL ref
+    INT 0
+    RECEIVE_REF @alive
+    POP
     LOAD_LOCAL child
     GET_ELEMENT 3
     SWITCH_ATOM permanent @again, transient @transient, _ @temporary
@@ -656,6 +731,9 @@ again:
     LOAD_LOCAL child
     GET_ELEMENT 1
     TAIL_CALL restart/2
+alive:
+    LOAD_LOCAL ref
+    DEMONITOR
 go:
     ATOM continue
     LOAD_LOCAL state
@@ -738,37 +816,10 @@ drop:
     TAIL_CALL edit/4
 end
 
-; State without the restarts whose timers have sent already: a start
-; that failed may have taken longer than the period. It ends the turn,
-; without a wait, so what a start that failed has done is committed
-; before the next one: an actor it gave up is ended and holds its name
-; no more.
-func forgotten/1 locals 0 stack 4
-    slots state
-    LOAD_LOCAL state
-    GET_ELEMENT 7
-    INT 0
-    RECEIVE_REF @done
-    POP
-    LOAD_LOCAL state
-    LOAD_LOCAL state
-    GET_ELEMENT 6
-    INT 1
-    SUB
-    SET_ELEMENT 6
-    TAIL_CALL forgotten/1
-done:
-    LOAD_LOCAL state
-    RETURN
-end
-
 ; The child Id has no actor and is to have one again: with it, those the
 ; strategy names. Gives a Next.
-func restart/2 locals 2 stack 5
+func restart/2 locals 2 stack 6
     slots state id parts result
-    LOAD_LOCAL state
-    CALL forgotten/1
-    STORE_LOCAL state
     LOAD_LOCAL state
     GET_ELEMENT 6
     LOAD_LOCAL state
@@ -839,8 +890,20 @@ allowed:
     MAKE_TUPLE 2
     RETURN
 failed:
+    ; The next try is a message to this actor: what came before it is
+    ; handled first, the end of who started the supervisor among it.
+    SELF
+    ATOM retry
+    LOAD_LOCAL state
+    GET_ELEMENT 7
+    LOAD_LOCAL result
+    GET_ELEMENT 1
+    GET_ELEMENT 1
+    MAKE_TUPLE 3
+    SEND
+    ATOM continue
     ; Those that started have their actors, the one that did not and
-    ; those behind it have none: that one is to be started again.
+    ; those behind it have none.
     LOAD_LOCAL state
     LOAD_LOCAL parts
     GET_ELEMENT 0
@@ -858,10 +921,8 @@ failed:
     CALL_EXT lists:append/2
     CALL_EXT lists:append/2
     SET_ELEMENT 5
-    LOAD_LOCAL result
-    GET_ELEMENT 1
-    GET_ELEMENT 1
-    TAIL_CALL restart/2
+    MAKE_TUPLE 2
+    RETURN
 end
 
 ; Entries in three: {Before, Group, After}, where Group is what is

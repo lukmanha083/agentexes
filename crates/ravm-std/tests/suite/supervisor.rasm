@@ -3,7 +3,8 @@
 ; The children of these cases are servers that tell the actor of the case
 ; what happens to them: {up, Id} when their Init runs and {down, Id,
 ; Reason} from their Terminate. Their messages are `crash`, which raises
-; the error `crashed`, and {stop, Reason}. A child is of a kind:
+; the error `crashed`, {stop, Reason}, and {signal, Pid}, which sends Pid
+; the exit signal `boom`. A child is of a kind:
 ;
 ;   plain      does not trap exits
 ;   trap       traps exits and stops on an 'EXIT', so its Terminate runs
@@ -61,6 +62,17 @@ func handle/2 locals 0 stack 3
 stop:
     LOAD_LOCAL message
     TEST_ARITY 2 @go
+    LOAD_LOCAL message
+    GET_ELEMENT 0
+    ATOM signal
+    EQ
+    JUMP_IF_FALSE @stops
+    LOAD_LOCAL message
+    GET_ELEMENT 1
+    ATOM boom
+    EXIT_SIGNAL
+    JUMP @go
+stops:
     ATOM stop
     LOAD_LOCAL message
     GET_ELEMENT 1
@@ -1748,5 +1760,100 @@ t:
     LOAD_LOCAL 0
     CALL ids/1
     MAKE_TUPLE 2
+    RETURN
+end
+func a_forget_of_somebody_else_gives_no_restart_back/0 export locals 1 stack 4      ; = {[{up, b}], [{down, c, shutdown}, {down, a, shutdown}, {exit, too_many_restarts}]}
+    ATOM one_for_one
+    INT 1
+    ATOM permanent
+    CALL tree/3
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    ATOM b
+    ATOM kill
+    CALL hit/3
+    POP
+    CALL drain/0
+    LOAD_LOCAL 0
+    ATOM forget
+    MAKE_REF
+    MAKE_TUPLE 2
+    SEND
+    LOAD_LOCAL 0
+    ATOM forget
+    SEND
+    LOAD_LOCAL 0
+    ATOM b
+    ATOM kill
+    CALL hit/3
+    POP
+    CALL drain/0
+    MAKE_TUPLE 2
+    RETURN
+end
+func a_supervisor_stops_while_a_child_does_not_start/0 export locals 1 stack 12     ; = [{down, a, shutdown}, {exit, shutdown}]
+    ; A try every 10 milliseconds and each forgotten in time: it would go
+    ; on for ever.
+    ATOM one_for_one
+    INT 2
+    INT 15
+    ATOM a
+    ATOM trap
+    ATOM permanent
+    CALL free/3
+    ATOM f
+    CALL flaky/1
+    NIL
+    CONS
+    CONS
+    CALL start/4
+    GET_ELEMENT 1
+    STORE_LOCAL 0
+    CALL drain/0
+    POP
+    ATOM broken
+    SELF
+    REGISTER
+    LOAD_LOCAL 0
+    ATOM f
+    ATOM kill
+    CALL hit/3
+    POP
+    MAKE_REF
+    INT 45
+    RECEIVE_REF @t
+    POP
+t:
+    LOAD_LOCAL 0
+    ATOM shutdown
+    EXIT_SIGNAL
+    CALL drain/0
+    RETURN
+end
+func an_exit_signal_of_a_child_that_lives_is_dropped/0 export locals 2 stack 4      ; = {[], [a, b, c], true}
+    ATOM one_for_one
+    INT 5
+    ATOM permanent
+    CALL tree/3
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    ATOM b
+    CALL pid_of/2
+    STORE_LOCAL 1
+    LOAD_LOCAL 1
+    ATOM signal
+    LOAD_LOCAL 0
+    MAKE_TUPLE 2
+    SEND
+    CALL drain/0
+    LOAD_LOCAL 0
+    CALL ids/1
+    ; b is the actor it was.
+    LOAD_LOCAL 0
+    ATOM b
+    CALL pid_of/2
+    LOAD_LOCAL 1
+    EQ
+    MAKE_TUPLE 3
     RETURN
 end
