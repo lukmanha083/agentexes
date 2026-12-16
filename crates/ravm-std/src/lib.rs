@@ -19,7 +19,8 @@
 //! | `timer` | A message sent after a time, or again and again |
 //!
 //! The functions of a module, with their types, are listed at the head of
-//! its source.
+//! its source. `examples/` holds programs that use the library: a
+//! supervised server and a pool of tasks.
 #![no_std]
 
 /// A module of the library.

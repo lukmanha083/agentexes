@@ -1,17 +1,23 @@
 //! Workloads that need a shard: sending, spawning, turns that commit, and
 //! many actors at once. The first two are the examples of
-//! `examples/actors/`.
+//! `examples/actors/`. Those of the standard library are its examples
+//! (`crates/ravm-std/examples/`): calls of a server, a supervisor that
+//! starts a child again, and tasks.
 
 use std::time::{Duration, Instant};
 
 use ravm_core::atoms::AtomTable;
 use ravm_core::code::{LoadedModule, Release};
-use ravm_core::shard::{Config, Priority, Progress, Record, Shard};
+use ravm_core::shard::{Config, Exit, Priority, Progress, Record, Shard};
+use ravm_format::module::{DEFAULT_MAX_MODULE_BYTES, Module};
 use ravm_format::rasm::assemble;
 use ravm_format::term::Term;
 
 pub const PING_PONG: &str = include_str!("../../examples/actors/ping_pong.rasm");
 pub const FAN_OUT: &str = include_str!("../../examples/actors/fan_out.rasm");
+pub const SUPERVISED_COUNTER: &str =
+    include_str!("../../../ravm-std/examples/supervised_counter.rasm");
+pub const TASK_POOL: &str = include_str!("../../../ravm-std/examples/task_pool.rasm");
 
 /// What only a measurement needs.
 pub const BENCH: &str = "module bench abi 1
@@ -202,6 +208,9 @@ pub struct ActorWorkload {
     module: &'static str,
     function: &'static str,
     arguments: &'static [i64],
+    /// Whether actors of it are ended by an exit signal: a supervisor
+    /// stops its children so.
+    signals: bool,
 }
 
 pub const ACTOR_WORKLOADS: [ActorWorkload; 4] = [
@@ -211,6 +220,7 @@ pub const ACTOR_WORKLOADS: [ActorWorkload; 4] = [
         module: "ping_pong",
         function: "ping",
         arguments: &[20_000],
+        signals: false,
     },
     ActorWorkload {
         name: "spawn",
@@ -218,6 +228,7 @@ pub const ACTOR_WORKLOADS: [ActorWorkload; 4] = [
         module: "fan_out",
         function: "fan_out",
         arguments: &[5_000],
+        signals: false,
     },
     ActorWorkload {
         name: "commit",
@@ -225,6 +236,7 @@ pub const ACTOR_WORKLOADS: [ActorWorkload; 4] = [
         module: "bench",
         function: "turns",
         arguments: &[100_000],
+        signals: false,
     },
     ActorWorkload {
         name: "busy",
@@ -232,6 +244,35 @@ pub const ACTOR_WORKLOADS: [ActorWorkload; 4] = [
         module: "bench",
         function: "ring",
         arguments: &[1_000, 50, 4],
+        signals: false,
+    },
+];
+
+/// The examples of the standard library.
+pub const LIBRARY_WORKLOADS: [ActorWorkload; 3] = [
+    ActorWorkload {
+        name: "call",
+        kind: "a message to a server and a call of it, 10,000 times",
+        module: "supervised_counter",
+        function: "calls",
+        arguments: &[10_000],
+        signals: true,
+    },
+    ActorWorkload {
+        name: "restart",
+        kind: "a supervised server killed and started again, 1,000 times",
+        module: "supervised_counter",
+        function: "restarts",
+        arguments: &[1_000],
+        signals: true,
+    },
+    ActorWorkload {
+        name: "tasks",
+        kind: "1,000 tasks that each sum 100 numbers, waited for in order",
+        module: "task_pool",
+        function: "run",
+        arguments: &[1_000, 100],
+        signals: false,
     },
 ];
 
@@ -258,10 +299,15 @@ impl World {
     pub fn new() -> Self {
         let mut atoms = AtomTable::default();
         let mut release = Release::new();
-        for source in [PING_PONG, FAN_OUT, BENCH] {
-            let module = assemble(source, 1 << 20).expect("the programs assemble");
-            let loaded = LoadedModule::load(&module, 1, &mut atoms).expect("the module loads");
+        let mut add = |module: &Module| {
+            let loaded = LoadedModule::load(module, 1, &mut atoms).expect("the module loads");
             release.add(loaded).expect("a new name");
+        };
+        for module in ravm_std::MODULES {
+            add(&Module::decode(module.bytes, DEFAULT_MAX_MODULE_BYTES).expect("a valid module"));
+        }
+        for source in [PING_PONG, FAN_OUT, BENCH, SUPERVISED_COUNTER, TASK_POOL] {
+            add(&assemble(source, 1 << 20).expect("the programs assemble"));
         }
         Self { atoms, release }
     }
@@ -300,8 +346,16 @@ impl World {
                     }
                     Record::Spawned { .. } => cost.actors += 1,
                     Record::Exited { pid, exit, .. } => {
-                        // The root returns or raises `exit`; nobody fails.
-                        assert!(exit.committed(), "{}: {pid:?} {exit:?}", workload.name);
+                        // The root returns or raises `exit`; nobody fails,
+                        // but a child that its supervisor stops or the
+                        // workload kills.
+                        let signal =
+                            workload.signals && pid != root && matches!(exit, Exit::Signal(_));
+                        assert!(
+                            exit.committed() || signal,
+                            "{}: {pid:?} {exit:?}",
+                            workload.name
+                        );
                         ended |= pid == root;
                     }
                 }

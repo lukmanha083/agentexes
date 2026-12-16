@@ -42,7 +42,7 @@ Everything CI runs can be run locally. What a development machine needs:
 | Crate | `no_std` | Depends on | First used |
 |---|---|---|---|
 | `ravm-format` | Yes | — | M1 |
-| `ravm-core` | Yes | `ravm-format` | M2 |
+| `ravm-core` | Yes | `ravm-format`; to measure the library, `ravm-std` (a development dependency) | M2 |
 | `ravm-host` | No | `ravm-core`, `ravm-format` | M5 |
 | `ravm-std` | Yes | `ravm-format`; to build it, `ravm-format` again (its assembler); to test it, `ravm-core` | M4 |
 | `ravm-cf` | No | `ravm-core`, `ravm-host` | M6 |
@@ -80,7 +80,7 @@ Everything CI runs can be run locally. What a development machine needs:
 
 Written by hand rather than imported: LEB128, the term encoding, the arena and collector, the interpreter loop. These are the product.
 
-State at `ravm-v0.3.0`: `ravm-format` uses `thiserror`, `sha2` and (for tests) `proptest`. Since M2 `ravm-core` uses `thiserror` and `proptest` as well. `criterion` is used by the benchmarks of `ravm-core` since M2, as a development dependency for native targets only. The entries from M5 on are not declared.
+State at `ravm-v0.3.0`: `ravm-format` uses `thiserror`, `sha2` and (for tests) `proptest`. Since M2 `ravm-core` uses `thiserror` and `proptest` as well. `criterion` is used by the benchmarks of `ravm-core` since M2, as a development dependency for native targets only. Since M4 `ravm-core` has `ravm-std` as a development dependency, for the benchmarks and the calibration of the library's examples: no cycle, since `ravm-std` is bytecode and needs `ravm-core` only for its own tests. The entries from M5 on are not declared.
 
 ### 4.3 Settled choice
 
@@ -149,11 +149,16 @@ Without `-max_total_time` a run continues until it finds a failure or is interru
 - `cargo run --release -p ravm-core --example simulate -- FIRST COUNT` prints one line per seed: the seed, a digest of its commit sequence, and the sequence's length. The output is the same on every platform.
 - The job **Simulation** in `ci.yml` runs that program natively and in Wasm and compares the two outputs byte for byte: 2,000 seeds on every pull request, and each night 100,000 seeds that no earlier night had. It is not a required check yet.
 
+**Fault injection over supervision trees** (since M4; specification §15). The same replay runs over the standard library (`crates/ravm-std/tests/common/tree.rs`). A seed gives a tree, with every strategy and restart type and supervisors under supervisors, and rounds of faults: actors killed from outside, servers told to fail or to stop, the tree told to shut down, between any two shard slices. After each round the shard is run until nothing is left to do, the tree is asked what it is, and three rules are checked: the tree is one its specifications allow (a `permanent` child has an actor, a `transient` one has one or rests, a `temporary` one has one or has left, all in their order) or it is gone; the actors of the shard are those of the tree and no other; no actor is two children. The rules hold at rest, and do not say whom a fault should have started again: that is asked of one fault at a time.
+
+- `cargo test -p ravm-std --test supervision` runs 400 seeds; does each of four faults to each child of a tree, under each strategy, and compares who has a new actor with what `library-conventions.md` §5.3 says; and for each strategy kills each actor there is after every number of shard slices of a tree's start, of a restart and of a shutdown. Whether a supervisor is right to give up, and how it stops its children, is in the cases of `tests/suite/supervisor.rasm`.
+- `cargo run --release -p ravm-std --example supervise -- FIRST COUNT` prints the digest of each seed's commit sequence, and ends with a panic that names the seed if a rule is broken. The job **Simulation** runs it natively and in Wasm with the seeds of the simulation and compares the outputs.
+
 What the simulation does not have yet: a crash between the steps of a commit (there is no storage before M5), and messages duplicated or reordered between shards (M7).
 
-`crates/ravm-core/benches/vm.rs` measures the interpreter with Criterion on eight workloads, one per kind of work, and since M3 a shard on four more: sending, spawning, turns that only commit, and a ring of a thousand actors (`benches/workloads/actors.rs`; the first two are the examples of `crates/ravm-core/examples/actors/`, which `tests/examples.rs` runs). Run it with `cargo bench -p ravm-core`. The same workloads, timed by a plain clock so that they also run in Wasm, give the cost of a reduction: `cargo run --release -p ravm-core --example calibrate`, with `--target wasm32-wasip1` for Wasm. The same program measures how long an actor waits while others never yield, and what an exit costs that many are told of. The results and what follows from them are in `ravm/calibration.md`.
+`crates/ravm-core/benches/vm.rs` measures the interpreter with Criterion on eight workloads, one per kind of work, and since M3 a shard on four more: sending, spawning, turns that only commit, and a ring of a thousand actors (`benches/workloads/actors.rs`; the first two are the examples of `crates/ravm-core/examples/actors/`, which `tests/examples.rs` runs). Since M4 it measures the standard library on three more, which are its examples (`crates/ravm-std/examples/`, run by that crate's `tests/examples.rs`): calls of a server, a supervisor that starts a child again, and a pool of tasks; for them `ravm-core` has `ravm-std` among its development dependencies. Run it with `cargo bench -p ravm-core`. The same workloads, timed by a plain clock so that they also run in Wasm, give the cost of a reduction: `cargo run --release -p ravm-core --example calibrate`, with `--target wasm32-wasip1` for Wasm. The same program measures how long an actor waits while others never yield, and what an exit costs that many are told of. The results and what follows from them are in `ravm/calibration.md`.
 
-`bench.yml` runs the benchmarks every night on `main` and keeps the Criterion report as an artefact. Started by hand on another branch, it measures `main` first in the same job and fails if a benchmark is slower by more than a threshold (30% unless another is given): shared runners differ too much from each other to compare one night with the next. On a pull request that changes the benchmarks or the workflow it only builds them. It is not a required check.
+`bench.yml` runs the benchmarks every night on `main` and keeps the Criterion report as an artefact. Started by hand on another branch, it measures `main` first in the same job and fails if a benchmark is slower by more than a threshold (30% unless another is given): shared runners differ too much from each other to compare one night with the next. On a pull request that changes the benchmarks, the library's examples or the workflow it only builds them. It is not a required check.
 
 | Workflow | Trigger | Content | From |
 |---|---|---|---|

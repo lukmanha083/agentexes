@@ -109,6 +109,18 @@ jobs:
             --target wasm32-wasip1 -- "$((NIGHT * 100000))" "$SEEDS" > wasm.txt
       - name: The commit sequences are the same
         run: cmp native.txt wasm.txt
+      # The fault-injection suite over supervision trees (specification
+      # §15): a seed whose tree breaks a rule ends the run.
+      - name: Inject faults into supervision trees natively
+        run: |
+          cargo run --release --locked -p ravm-std --example supervise -- \
+            "$((NIGHT * 100000))" "$SEEDS" > trees-native.txt
+      - name: Inject faults into supervision trees in Wasm
+        run: |
+          cargo run --release --locked -p ravm-std --example supervise \
+            --target wasm32-wasip1 -- "$((NIGHT * 100000))" "$SEEDS" > trees-wasm.txt
+      - name: The commit sequences of the trees are the same
+        run: cmp trees-native.txt trees-wasm.txt
       - name: Upload what was replayed
         if: failure()
         uses: actions/upload-artifact@v7
@@ -117,4 +129,6 @@ jobs:
           path: |
             native.txt
             wasm.txt
+            trees-native.txt
+            trees-wasm.txt
           if-no-files-found: ignore

@@ -21,7 +21,7 @@ use ravm_core::shard::{
 };
 use ravm_format::rtf::{Context, encode_document};
 use ravm_format::term::Term;
-use workloads::actors::{ACTOR_WORKLOADS, World};
+use workloads::actors::{ACTOR_WORKLOADS, ActorWorkload, LIBRARY_WORKLOADS, World};
 use workloads::{FROM_LIST, Machine, WORKLOADS};
 
 /// The actor slice of specification §9.1.
@@ -39,6 +39,11 @@ fn main() {
     // `calibrate exits` measures only what an exit costs.
     if std::env::args().nth(1).as_deref() == Some("exits") {
         exits();
+        return;
+    }
+    // `calibrate library` measures only the standard library's examples.
+    if std::env::args().nth(1).as_deref() == Some("library") {
+        shard_workloads(&LIBRARY_WORKLOADS);
         return;
     }
     // `calibrate from_list` measures only a map made of a list.
@@ -110,6 +115,8 @@ fn main() {
     exits();
     println!();
     from_list();
+    println!();
+    shard_workloads(&LIBRARY_WORKLOADS);
 }
 
 /// What a reduction of `MAP_FROM_LIST` stands for: the fastest of the
@@ -219,12 +226,18 @@ fn exits() {
 /// time a shard runs, with everything a commit does that is not charged,
 /// over the reductions charged to its turns.
 fn actors() {
+    shard_workloads(&ACTOR_WORKLOADS);
+}
+
+/// The same for any workloads that run in a shard: those of the standard
+/// library are its examples.
+fn shard_workloads(workloads: &[ActorWorkload]) {
     let world = World::new();
     println!(
         "| Workload | Kind of work | Reductions | Actor slices | Actors | Time | ns per reduction |"
     );
     println!("|---|---|---:|---:|---:|---:|---:|");
-    for workload in &ACTOR_WORKLOADS {
+    for workload in workloads {
         let mut best = world.run(workload);
         let begun = Instant::now();
         while begun.elapsed() < MEASURE {

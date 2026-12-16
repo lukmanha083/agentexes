@@ -12,7 +12,9 @@
 //! their ceiling, mailboxes fill and memory runs out.
 //!
 //! This file is used by `tests/simulation.rs` and by
-//! `examples/simulate.rs`, and has no other file of the tests in it.
+//! `examples/simulate.rs`, and has no other file of the tests in it. The
+//! fault-injection suite of `ravm-std` uses its replay over a world of its
+//! own (`crates/ravm-std/tests/common/tree.rs`).
 #![allow(dead_code)] // Each user takes a part of this.
 
 use std::collections::BTreeSet;
@@ -730,18 +732,26 @@ pub struct Replay {
     /// an exception, `heap_limit`, `turn_limit`, `mailbox_full`,
     /// `name_conflict`, and by a signal.
     pub ends: [u64; 9],
+    /// The actors that ended, in order, with the reason of an exception
+    /// or a signal. Whoever reads them may take them away.
+    pub exits: Vec<(Id, Option<Term>)>,
     spawned: BTreeSet<Id>,
     exited: BTreeSet<Id>,
 }
 
 impl Replay {
     pub fn new(config: Config) -> Self {
-        let mut shard = shard(config);
+        Self::over(shard(config))
+    }
+
+    /// A replay of what is done to `shard`, which holds any world.
+    pub fn over(mut shard: Shard) -> Self {
         shard.trace_slices(true);
         Self {
             shard,
             sequence: Vec::new(),
             ends: [0; 9],
+            exits: Vec::new(),
             spawned: BTreeSet::new(),
             exited: BTreeSet::new(),
         }
@@ -798,19 +808,20 @@ impl Replay {
                     };
                     self.sequence.push(kind);
                     self.ends[usize::from(kind)] += 1;
-                    match &exit {
-                        Exit::Raised { reason, .. } => {
-                            let term = remains
+                    let reason = match &exit {
+                        Exit::Raised { reason, .. } => Some(
+                            remains
                                 .arena()
                                 .export(*reason, self.shard.atoms())
-                                .expect("a reason is a term");
-                            self.term(&term);
-                        }
-                        Exit::Signal(reason) => {
-                            self.term(&reason.term().expect("a reason is a term"));
-                        }
-                        _ => {}
+                                .expect("a reason is a term"),
+                        ),
+                        Exit::Signal(reason) => Some(reason.term().expect("a reason is a term")),
+                        _ => None,
+                    };
+                    if let Some(term) = &reason {
+                        self.term(term);
                     }
+                    self.exits.push((pid, reason));
                 }
                 Record::Slice {
                     pid,
@@ -845,6 +856,31 @@ impl Replay {
                 "{pid:?} is gone and did not end"
             );
         }
+    }
+
+    /// The actors that began and have not ended, in the order of their
+    /// serials.
+    pub fn alive(&self) -> impl Iterator<Item = Id> + '_ {
+        self.spawned.difference(&self.exited).copied()
+    }
+
+    /// Spawns `module:function` on `arguments` from outside, as an event.
+    pub fn spawn(&mut self, module: &str, function: &str, arguments: &[Term]) -> Id {
+        let atom = |name| {
+            self.shard
+                .atoms()
+                .lookup(name)
+                .expect("an atom of the world")
+        };
+        let (module, function) = (atom(module), atom(function));
+        let pid = self
+            .shard
+            .spawn(module, function, arguments, Priority::Normal)
+            .expect("spawns");
+        self.sequence.push(0);
+        self.number(pid.serial.get());
+        self.record();
+        pid
     }
 
     /// Does `event` to the shard.
