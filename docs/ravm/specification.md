@@ -780,7 +780,7 @@ Where the exit criteria of M3 are shown, all in `crates/ravm-core`:
 | Criterion | Shown by |
 |---|---|
 | Ping-pong and fan-out examples | `examples/actors/ping_pong.rasm` and `fan_out.rasm`, run by `tests/examples.rs` in slices of several sizes |
-| A busy actor cannot starve others | `tests/examples.rs`: an actor with a message runs after at most one actor slice of each actor of its own priority that never yields, and a `normal` actor after at most eight slices of `high` actors that never yield (§9.2). Measured in time in `calibration.md` §8.3 |
+| A busy actor cannot starve others | `tests/examples.rs`: an actor with a message runs after at most one actor slice of each actor of its own priority that never yields, and the `normal` actor at the front of its queue after at most eight slices of `high` actors that never yield; one further back waits one such round for each actor in front of it (§9.2). Measured in time in `calibration.md` §8.3 |
 | A killed turn leaves no trace | `tests/simulation.rs`: a turn killed, or aborted by its ceiling, at every point leaves the shard as if it had not begun |
 | The same event log gives the same commit sequence on every run | `tests/simulation.rs`, and the CI check "Simulation", which compares native and Wasm (§9.7) |
 

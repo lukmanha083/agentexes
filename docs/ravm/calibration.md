@@ -181,7 +181,7 @@ An actor that never ends its turn is cut after its slice and goes to the back of
 | 100 | 200000 | 1518.3 µs | 1835.5 µs |
 | 1000 | 2000000 | 15021.7 µs | 16907.4 µs |
 
-These are actors of one priority. The wait is one actor slice for each actor in front of it in the queue, and nothing besides: 2000 reductions for one such actor, which is some tens of microseconds. A thousand of them make it wait 15 to 17 ms. Across priorities the interleave of specification §9.2 applies: with `high` actors that never yield, a `normal` actor runs after at most eight of their slices (`HIGH_RUN`), and then again after eight more. `crates/ravm-core/tests/examples.rs` holds both bounds in reductions as tests.
+These are actors of one priority. The wait is one actor slice for each actor in front of it in the queue, and nothing besides: 2000 reductions for one such actor, which is some tens of microseconds. A thousand of them make it wait 15 to 17 ms. Across priorities the interleave of specification §9.2 applies: with `high` actors that never yield, a slice goes to the `normal` queue after at most eight of theirs (`HIGH_RUN`). The `normal` actor at the front of its queue therefore runs after at most eight `high` slices; one with others in front of it waits for one such round for each of them. `crates/ravm-core/tests/examples.rs` holds both bounds in reductions as tests.
 
 ### 8.4 An exit that many are told of
 
