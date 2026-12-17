@@ -511,3 +511,102 @@ fn a_shard_activated_again_at_any_point_repeats_no_serial() {
         }
     }
 }
+
+/// The rows of actors: all but the shard's own.
+fn actor_rows(store: &ravm_core::store::MemoryStore) -> Vec<(String, Vec<u8>, Vec<u8>)> {
+    let mut rows = store.rows();
+    rows.retain(|(table, _, _)| table != "meta" && table != "atom");
+    rows
+}
+
+#[test]
+fn a_shard_built_again_at_any_point_is_what_its_store_holds() {
+    let (mut lost, mut ended, mut mailed) = (0, 0, 0);
+    for seed in 0..16 {
+        let log = sim::generate_durable(seed);
+        let events: Vec<sim::Event> = log
+            .events
+            .iter()
+            .flat_map(|event| match event {
+                sim::Event::Run(slices) => vec![sim::Event::Run(1); *slices as usize],
+                other => vec![other.clone()],
+            })
+            .collect();
+        // Some of the points of the run, the first and the last among
+        // them.
+        let step = (events.len() / 24).max(1);
+        for cut in (0..events.len()).step_by(step).chain([events.len()]) {
+            let mut first = sim::Replay::new(log.config);
+            let store = first.store.clone().expect("a store");
+            for event in &events[..cut] {
+                first.apply(event);
+            }
+            drop(first);
+            // The memory is lost, and with it the open transaction.
+            store.lose();
+            let committed = actor_rows(&store);
+            let volatile = committed
+                .iter()
+                .filter(|(table, _, _)| table == "volatile")
+                .count();
+            mailed += committed
+                .iter()
+                .filter(|(table, _, _)| table == "mailbox")
+                .count();
+            // Two lives from the same rows.
+            let twin = store.copy();
+            let mut lives = [store, twin].map(|store| {
+                let shard = sim::shard_over(log.config, &store);
+                assert_eq!(shard.incarnation(), 2);
+                sim::Replay::recovering(shard, store)
+            });
+            for life in &mut lives {
+                // The recovery, piece by piece: after each the store is
+                // compared with the shard, row for row.
+                let mut slices = 0;
+                while life.shard.is_recovering() {
+                    life.apply(&sim::Event::Run(1));
+                    slices += 1;
+                    assert!(slices < 100_000, "seed {seed}, cut {cut}: no end");
+                }
+                assert!(life.shard.persist());
+                // No actor has run. Without lost actors nothing was
+                // written: every actor is as its last commit left it.
+                let store = life.store.clone().expect("a store");
+                if volatile == 0 {
+                    assert!(
+                        actor_rows(&store) == committed,
+                        "seed {seed}, cut {cut}: the rows are not as they were"
+                    );
+                }
+                assert!(
+                    !actor_rows(&store)
+                        .iter()
+                        .any(|(table, _, _)| table == "volatile"),
+                    "seed {seed}, cut {cut}: a lost actor has rows"
+                );
+                lost += life.exits.len();
+                // And the rest of the log.
+                for event in &events[cut..] {
+                    life.apply(event);
+                }
+                life.settle();
+                ended += life.exits.len();
+            }
+            let [one, other] = &lives;
+            assert!(
+                one.sequence == other.sequence,
+                "seed {seed}, cut {cut}: two recoveries differ"
+            );
+            assert!(
+                one.store.as_ref().map(actor_rows) == other.store.as_ref().map(actor_rows),
+                "seed {seed}, cut {cut}: two recoveries leave other rows"
+            );
+        }
+    }
+    // The runs had what a recovery is about.
+    assert!(
+        lost > 10 && ended > lost && mailed > 20,
+        "{lost} {ended} {mailed}"
+    );
+}

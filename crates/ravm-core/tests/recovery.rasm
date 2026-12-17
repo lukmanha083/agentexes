@@ -1,0 +1,93 @@
+module r abi 1
+
+; Spawns r:Function with Arguments under Options, and returns.
+func boss/3 export locals 3 stack 4
+    ATOM r
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    LOAD_LOCAL 2
+    SPAWN
+    RETURN
+end
+
+; Keeps a list of what it is sent, the newest first, and ends with it
+; as its reason at `stop`.
+func keeper/1 export locals 2 stack 2
+loop:
+    ATOM infinity
+    RECEIVE @loop
+    STORE_LOCAL 1
+    LOAD_LOCAL 1
+    ATOM stop
+    EQ
+    JUMP_IF_TRUE @stop
+    LOAD_LOCAL 1
+    LOAD_LOCAL 0
+    CONS
+    STORE_LOCAL 0
+    JUMP @loop
+stop:
+    LOAD_LOCAL 0
+    RAISE exit
+end
+
+; Takes the name Name and is a keeper.
+func named/1 export locals 1 stack 2
+    LOAD_LOCAL 0
+    SELF
+    REGISTER
+    NIL
+    TAIL_CALL keeper/1
+end
+
+; Traps exits, links with Peer and monitors it, and is a keeper.
+func watcher/1 export locals 1 stack 2
+    ATOM true
+    SET_TRAP_EXIT
+    LOAD_LOCAL 0
+    LINK
+    LOAD_LOCAL 0
+    MONITOR
+    POP
+    NIL
+    TAIL_CALL keeper/1
+end
+
+; Links with Peer, and is a keeper: an exit of Peer ends it.
+func linked/1 export locals 1 stack 2
+    LOAD_LOCAL 0
+    LINK
+    NIL
+    TAIL_CALL keeper/1
+end
+
+; Monitors Peer, and is a keeper.
+func monitoring/1 export locals 1 stack 2
+    LOAD_LOCAL 0
+    MONITOR
+    POP
+    NIL
+    TAIL_CALL keeper/1
+end
+
+; Waits Wait for a message and ends with it, or with `timed_out`.
+func timed/1 export locals 1 stack 2
+    LOAD_LOCAL 0
+    RECEIVE @late
+    RAISE exit
+late:
+    ATOM timed_out
+    RAISE exit
+end
+
+; Waits for ever for a message with a reference of its own, which
+; nobody has, whatever else arrives.
+func asker/0 export locals 0 stack 2
+    MAKE_REF
+    ATOM infinity
+    RECEIVE_REF @none
+    RAISE exit
+none:
+    NIL
+    RETURN
+end
