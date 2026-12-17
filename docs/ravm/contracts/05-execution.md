@@ -101,7 +101,7 @@ These do not raise an exception. No handler runs; the actor's current turn is ab
 |---|---|
 | The actor's arena limit is reached (terms or frames) | `heap_limit` |
 | The turn exceeds `max_turn_reductions` | `turn_limit` |
-| A durable actor's continuation exceeds `max_state_bytes` at commit | `system_limit` |
+| A durable actor's continuation exceeds `max_state_bytes` at commit, or does not fit the actor's memory when decoded (contract 06 §4.5) | `system_limit` |
 | A commit-time check fails (§2.4) | `mailbox_full`, `outbox_full` or `name_conflict` |
 | An exit signal that terminates the actor (§4.2, §4.3) | The signal's reason, or `killed` |
 | The actor's stored state cannot be decoded (§8.3) | `state_corrupt` |
@@ -174,7 +174,7 @@ The step is atomic for the actors: none runs between its first effect and its la
 
 Several turns may share one storage transaction. The result must be the same as if they had committed one after another in the order the shard completed them.
 
-If the storage write itself fails, no part of the commit happened; the shard treats it as it treats an eviction (§4.9). That procedure belongs to M5.
+If the storage write itself fails, no part of the commit happened; the shard treats it as it treats an eviction (§4.9). The procedure is contract 06 §9.1; what a commit writes, and when several turns share a transaction, is contract 06 §6.
 
 ### 2.4 Commit-time checks
 
@@ -182,7 +182,7 @@ Checked in this order; the first failure decides the exit reason. Each effect is
 
 | # | Check | Exit reason |
 |---|---|---|
-| 1 | Durable actor: the continuation's encoded size is at most `max_state_bytes` | `system_limit` |
+| 1 | Durable actor: the continuation's encoded size is at most `max_state_bytes`, and what decoding it gives fits the actor's memory (contract 06 §4.5) | `system_limit` |
 | 2 | For each effect, in buffered order: a message to a local actor fits that actor's mailbox limits (§3.5) | `mailbox_full` |
 | | a message or signal to another shard fits that shard's outbox limit | `outbox_full` |
 | | a `REGISTER` still satisfies the rules of §6 | `name_conflict` |
@@ -478,7 +478,8 @@ The child is always created in the spawner's shard and bound to the spawner's re
 2. `module` is resolved through the spawner's release, and the function `function` with arity `length(args)` is looked up (§10). If the module is not in the release, cannot be loaded, or does not export that function, the instruction raises **`undef` in the spawner**.
 3. If the shard cannot admit another actor (specification §7.6), the instruction raises `system_limit`. So does `SPAWN_MONITOR` when the spawner holds as many monitors as it may (§4.5): its monitor on the child is one of them.
 4. A new Pid is allocated (§7); for `SPAWN_MONITOR` also a new Reference.
-5. The spawn effect is buffered. The instruction returns the Pid, or `{Pid, Ref}` for `SPAWN_MONITOR`.
+5. For a durable child, its first continuation is encoded, at the spawner's cost. If it is larger than `max_state_bytes`, or what decoding it gives does not fit the child's memory, the instruction raises `system_limit` (contract 06 §4.5).
+6. The spawn effect is buffered. The instruction returns the Pid, or `{Pid, Ref}` for `SPAWN_MONITOR`.
 
 Resolving in the spawner means a child that could not start is never created, and the spawner can handle the failure with an ordinary handler.
 
@@ -527,6 +528,8 @@ Contract 01 §1.3 requires that Reference, Pid and Capability serials never repe
 
 At most `B` serials per counter are wasted per restart; the 64-bit space makes that irrelevant. Serial 0 is never issued.
 
+How the bounds are stored and when a reservation is committed is contract 06 §6.3.
+
 The reservation must be durable *before* issue, not merely before the using turn commits, because a volatile actor's messages can leave the shard without any durable write of their own.
 
 ---
@@ -547,11 +550,11 @@ The gateway answers the caller with an error. No actor observes anything.
 
 ### 8.3 Stored state
 
-If a durable actor's continuation, or a message in its stored mailbox, cannot be decoded when the actor is loaded, the actor does not run. It exits with reason `state_corrupt`; links and monitors are notified as for any exit (§4.1). Its stored rows are kept for diagnosis. The shard and its other actors are unaffected.
+If a durable actor's continuation, or a message in its stored mailbox, cannot be decoded when the actor is loaded, the actor does not run. It exits with reason `state_corrupt`; links and monitors are notified as for any exit (§4.1). Its stored state and mailbox are kept for diagnosis (contract 06 §9.3). The shard and its other actors are unaffected.
 
 If the continuation decodes but its module cannot be loaded, the actor exits with reason `undef`.
 
-Corruption of the shard's own metadata is a shard-level failure, outside this contract (M5).
+Corruption of the shard's own metadata is a shard-level failure, outside this contract: contract 06 §9.2. Where the rows of an actor that was set aside are kept is contract 06 §9.3, which also adds one case: a continuation that no longer fits an actor's memory makes the actor exit with `system_limit`.
 
 ---
 

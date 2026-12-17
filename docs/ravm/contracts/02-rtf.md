@@ -173,7 +173,7 @@ Decoding a Closure does **not** check that its module is available. The module i
 | Parameter | Applies to | Default |
 |---|---|---|
 | `max_message_bytes` | One message: `SEND`, an external request, a host-call result | 1 MiB (1,048,576) |
-| `max_state_bytes` | One actor's persisted continuation | 8 MiB |
+| `max_state_bytes` | One actor's persisted continuation: the length of all of it, frames and terms, not `size` of one term (contract 06 §4.2) | 8 MiB |
 | `max_atoms` | Atoms in one shard's atom table | 65,536 |
 
 The parameters are set per namespace. The defaults are **Proposed**: they are chosen to fit the conservative platform assumptions (a 1 MiB storage chunk; specification §3) and are confirmed or changed after the Cloudflare measurements in M6a. The behaviour below is fixed regardless of the values.
