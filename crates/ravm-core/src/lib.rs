@@ -11,7 +11,10 @@
 //! - [`code`]: modules made ready to run, and the set an actor runs against.
 //! - [`interp`]: the interpreter, and a process between its memory and
 //!   the bytes it is stored as (contract 06 §4).
-//! - [`shard`]: the actors of a shard and their scheduler.
+//! - [`shard`]: the actors of a shard and their scheduler, and what the
+//!   shard writes to its store.
+//! - [`store`]: the store a shard keeps its durable actors in (contract 06
+//!   §2), and one that holds everything in memory.
 //!
 //! See `docs/ravm/specification.md`, sections 5 to 9, and the contracts in
 //! `docs/ravm/contracts/`.
@@ -29,5 +32,6 @@ pub mod interp;
 pub mod ops;
 pub mod rtf;
 pub mod shard;
+pub mod store;
 mod walk;
 pub mod word;

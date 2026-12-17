@@ -489,11 +489,17 @@ One transaction of the store per event batch (in SQLite, one SQL transaction). I
 5. Insert or delete timers; insert pending host-call requests.
 6. Apply spawns, exits, link, monitor and name changes.
 
+An operation of the store that fails stops the shard: it runs no actor and takes no input, its memory is dropped with the open transaction, and the host activates it again from the store (contract 06 §9.1).
+
+The shard ends the transaction when a shard slice leaves it settled, and when the host asks after an input it took between two slices. What the shard records of its run (actors that began and ended, slices) is a trace of its memory and is there at once: the records of the open transaction are not durable, and a host lets nothing that follows from them out before the transaction has ended. Of a shard that has stopped, only the records of committed transactions are left.
+
 Only after the transaction is durable are outbox messages transmitted and host calls started. Durable Objects hold outgoing network messages until pending writes are confirmed (output gates), which supports this ordering — **Verify** that it covers DO-to-DO RPC as well as responses.
 
 A continuation larger than the row limit is split into chunks of at most 1 MB. A continuation over `max_state_bytes` is refused: the turn is aborted and the actor exits with `system_limit` (contract 06 §4.5). **Later:** very large state goes to R2 under a content-hash key, written before the transaction that refers to it; and write only the changed subtrees, which immutability makes possible through content addressing.
 
 ### 8.4 Recovery
+
+Until recovery is written (M5, after the commit protocol), a shard is given only a store that holds no actors: one that does is refused, because the shard would give their serials to new actors.
 
 On activation the shard does the minimum, lazily (startup has a 1 s limit):
 
@@ -826,8 +832,8 @@ Five crates, split further only when a boundary proves real. `ravm-format` is im
 | Crate | Content |
 |---|---|
 | `ravm-format` | Terms as owned values, RTF, module format, opcodes, validator, RASM |
-| `ravm-core` | Terms, arena, collector, interpreter, actors, scheduler, effects — no I/O, no platform types |
-| `ravm-host` | Host and storage traits; native host; simulation harness |
+| `ravm-core` | Terms, arena, collector, interpreter, actors, scheduler, effects, the storage trait and the in-memory store — no I/O, no platform types |
+| `ravm-host` | Host trait; native host and its SQLite store; simulation harness |
 | `ravm-std` | Standard-library modules and their build |
 | `ravm-cf` | Wasm entry point, DO adapter, gateway Worker |
 
@@ -837,7 +843,7 @@ Five crates, split further only when a boundary proves real. `ravm-format` is im
 |---|---|
 | Conformance suite (RASM programs with expected results) | Every host |
 | Property tests | Encodings, term order, collector (collect-anywhere equals never-collect), preempt-anywhere equals run-to-completion |
-| Fuzzing | Module decoder, validator, RTF and assembler (nightly since M1); the arena's RTF decoder against the one-call decoder (since M3, target `rtf_arena`); the interpreter on validated modules (nightly since M2, target `interp_run`); a shard running validated modules as actors under an event log (since M3, target `shard_run`); the decoder of continuations (since M5, target `continuation_restore`) |
+| Fuzzing | Module decoder, validator, RTF and assembler (nightly since M1); the arena's RTF decoder against the one-call decoder (since M3, target `rtf_arena`); the interpreter on validated modules (nightly since M2, target `interp_run`); a shard running validated modules as actors under an event log (since M3, target `shard_run`; since M5 over a store, which must hold the shard after every step); the decoder of continuations (since M5, target `continuation_restore`) |
 | Deterministic simulation | Scheduler and turns since M3: seeded event logs with kills, aborted turns, collections, full mailboxes and exhausted memory, replayed natively and in Wasm with the commit sequences compared (`engineering_setup.md` §6.3). Later: crash at every commit step (M5), message duplication and reordering between shards (M7) |
 | Benchmarks kept as regressions | Dispatch, calls, allocation, collection, send, spawn, commit, recovery |
 

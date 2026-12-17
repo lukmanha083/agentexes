@@ -1,0 +1,82 @@
+module s abi 1
+
+; Spawns s:Function with Arguments under Options, and returns.
+func boss/3 export locals 3 stack 4
+    ATOM s
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    LOAD_LOCAL 2
+    SPAWN
+    RETURN
+end
+
+; Keeps a list of what it is sent, the newest first, and begins again
+; with the empty list at `drop`.
+func keeper/1 export locals 2 stack 2
+loop:
+    ATOM infinity
+    RECEIVE @loop
+    STORE_LOCAL 1
+    LOAD_LOCAL 1
+    ATOM drop
+    EQ
+    JUMP_IF_TRUE @drop
+    LOAD_LOCAL 1
+    LOAD_LOCAL 0
+    CONS
+    STORE_LOCAL 0
+    JUMP @loop
+drop:
+    NIL
+    STORE_LOCAL 0
+    JUMP @loop
+end
+
+; Traps exits, links with Peer, monitors it and takes the name `tied`;
+; undoes all of it after Wait, or at a message; and then ends with the
+; next message.
+func ties/2 export locals 3 stack 2
+    ATOM true
+    SET_TRAP_EXIT
+    LOAD_LOCAL 0
+    LINK
+    LOAD_LOCAL 0
+    MONITOR
+    STORE_LOCAL 2
+    ATOM tied
+    SELF
+    REGISTER
+    LOAD_LOCAL 1
+    RECEIVE @undo
+    POP
+undo:
+    LOAD_LOCAL 0
+    UNLINK
+    LOAD_LOCAL 2
+    DEMONITOR
+    ATOM tied
+    UNREGISTER
+    ATOM false
+    SET_TRAP_EXIT
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    NIL
+    RETURN
+end
+
+; Sends each message it takes to Peer, twice.
+func pusher/1 export locals 2 stack 2
+loop:
+    ATOM infinity
+    RECEIVE @loop
+    STORE_LOCAL 1
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    SEND
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    SEND
+    JUMP @loop
+end

@@ -347,3 +347,106 @@ fn write_fuzz_seeds() {
         std::fs::write(format!("{directory}/{name}.seed"), seed).expect("writes");
     }
 }
+
+#[test]
+fn a_store_changes_nothing_and_holds_every_durable_actor() {
+    let mut tables = std::collections::BTreeSet::new();
+    let (mut compared, mut commits) = (0, 0);
+    for seed in 0..SEEDS {
+        let log = sim::generate_durable(seed);
+        // Over a store, which the replay compares with the shard after
+        // every event and every slice (`Shard::check_stored`).
+        let mut stored = sim::Replay::new(log.config);
+        let store = stored.store.clone().expect("a store");
+        for event in &log.events {
+            stored.apply(event);
+            tables.extend(store.rows().into_iter().map(|(table, _, _)| table));
+        }
+        let rested = stored.settle();
+        // Without one: the same commit sequence, and the same
+        // continuation of every durable actor that is left.
+        let mut bare = sim::Replay::bare(sim::shard(log.config));
+        for event in &log.events {
+            bare.apply(event);
+        }
+        assert_eq!(bare.settle(), rested, "seed {seed}");
+        assert!(stored.sequence == bare.sequence, "seed {seed} differs");
+        for pid in stored.alive().collect::<Vec<_>>() {
+            let state = stored.shard.continuation(pid);
+            assert_eq!(state, bare.shard.continuation(pid), "seed {seed}, {pid:?}");
+            compared += usize::from(state.is_some());
+        }
+        // A run that came to rest left no transaction open.
+        assert!(!rested || !store.is_open(), "seed {seed}");
+        commits += store.commits();
+    }
+    assert!(compared > 0 && commits > 0, "{compared} {commits}");
+    // The logs reach every table a shard writes.
+    assert!(
+        tables.iter().map(String::as_str).eq([
+            "actor", "due", "mailbox", "name", "relation", "state", "volatile"
+        ]),
+        "{tables:?}"
+    );
+}
+
+#[test]
+fn a_failed_write_leaves_the_store_as_its_last_transaction() {
+    let mut stopped = 0;
+    for seed in 0..12 {
+        let log = sim::generate_durable(seed);
+        let writes = sim::run(&log).store.expect("a store").writes();
+        // The write that fails: some of all there are, the first and the
+        // last among them.
+        let step = usize::try_from((writes / 16).max(1)).expect("small");
+        for fails in (0..writes).step_by(step).chain(writes.checked_sub(1)) {
+            let mut replay = sim::Replay::new(log.config);
+            let store = replay.store.clone().expect("a store");
+            store.fail_after(fails);
+            let mut committed = store.rows();
+            // One slice at a time, so that every transaction is seen.
+            let slices: Vec<sim::Event> = log
+                .events
+                .iter()
+                .flat_map(|event| match event {
+                    sim::Event::Run(slices) => vec![sim::Event::Run(1); *slices as usize],
+                    other => vec![other.clone()],
+                })
+                .collect();
+            let inputs = slices.len();
+            // And then to rest, as a replay goes: a slice, or the time of
+            // the next timeout when nothing is runnable.
+            let rest = std::iter::repeat_n(sim::Event::Run(1), 20_000);
+            for (step, event) in slices.into_iter().chain(rest).enumerate() {
+                replay.apply(&event);
+                if replay.shard.stopped().is_some() {
+                    break;
+                }
+                if !store.is_open() {
+                    committed = store.rows();
+                }
+                // Past the log, time goes on to the next timeout, until
+                // there is none.
+                if step >= inputs && !replay.shard.is_runnable() {
+                    let Some(time) = replay.shard.next_timer() else {
+                        break;
+                    };
+                    replay.shard.advance(time);
+                }
+            }
+            if replay.shard.stopped().is_none() {
+                // What was left of the log did not write that much.
+                continue;
+            }
+            stopped += 1;
+            assert_eq!(replay.shard.run(), Progress::Stopped);
+            drop(replay);
+            store.lose();
+            assert!(
+                store.rows() == committed,
+                "seed {seed}, write {fails}: the store is not as it was"
+            );
+        }
+    }
+    assert!(stopped > 50, "{stopped}");
+}
