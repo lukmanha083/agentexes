@@ -595,7 +595,7 @@ Found when the actor is loaded, or when one of its messages is taken. This is th
 
 In each case the actor exits as one whose turn aborted: its links and monitors are told (05 §4.1), and its `relation`, `name` and `due` rows are deleted. Its `actor` row is moved to `quarantine`, behind the incarnation and the name of the error; its `state` and `mailbox` rows are left as they are, for diagnosis (P12). A `state` or `mailbox` row whose serial has no `actor` row belongs to an actor that was set aside, and is ignored; serials are never used again, so it can never be taken for another's.
 
-The shard and its other actors are not affected.
+The shard is not affected, and its other actors only as by any exit: an actor linked with this one that does not trap exits ends as well (05 §4.1).
 
 ### 9.4 A turn that takes the shard down
 

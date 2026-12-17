@@ -129,7 +129,7 @@ Verdicts: **Adopt** (same semantics), **Adapt** (same purpose, different mechani
 | External term format | Versioned serialisation | Adapt | RTF, a canonical encoding (§5.4) |
 | Process dictionary | Mutable per-process key/value store | Reject | Violates D2 |
 | ETS | Shared mutable tables in memory. A table belongs to a process and is deleted when its owner exits, unless an heir was named or the table was given away; all tables are lost with the node | Adapt | Tables of programs (§8.7): ordered, without an owner, written with the turn. A memory table is kept in the shard's memory, outside the actors', and is lost with it, as ETS is with the node; a stored table is the same in the shard's store. Not before M8 |
-| DETS | Tables in a file, at most 2 GB. A file that was not closed properly is repaired when it is next opened, by reading all of it | Reject | The tables above are stored already. The store commits a transaction as a whole and never needs a repair (contract 06 §2.2) |
+| DETS | Tables in a file, at most 2 GB. A file that was not closed properly is repaired when it is next opened, by reading all of it | Reject | The tables above are stored already. After a failure the store holds whole transactions only (contract 06 §2.2), so the shard has no repair of its own to do |
 | Mnesia | Transactions over ETS and DETS tables. A change to a table on disc goes to a log, which is written into the table files at intervals and read again at start | Reject | A turn is the transaction. A database is a program on the tables above, not a part of the VM |
 | `persistent_term` | Global read-mostly constants | Defer | Module constant pool covers the main use |
 
@@ -480,10 +480,10 @@ After the commit the actor's memory is what decoding those bytes gives, so that 
 
 ### 8.3 Commit protocol
 
-One SQLite transaction per event batch (several turns may share it; it ends only where the shard is settled, so an exit and all that follows from it are in one transaction: contract 06 §6):
+One SQLite transaction per event batch. It may hold the writes of several turns, one turn after another in the order in which they committed; it ends only where the shard is settled, so an exit and all that follows from it are in one transaction (contract 06 §6). For each turn:
 
 1. Delete consumed mailbox rows.
-2. Write the new continuation of each actor that completed a turn.
+2. Write the new continuation of the actor.
 3. Insert local deliveries into receivers' mailbox rows (durable receivers).
 4. Insert cross-shard messages into the outbox.
 5. Insert or delete timers; insert pending host-call requests.
@@ -491,7 +491,7 @@ One SQLite transaction per event batch (several turns may share it; it ends only
 
 Only after the transaction is durable are outbox messages transmitted and host calls started. Durable Objects hold outgoing network messages until pending writes are confirmed (output gates), which supports this ordering — **Verify** that it covers DO-to-DO RPC as well as responses.
 
-A continuation larger than the row limit is split into chunks of at most 1 MB. Very large state goes to R2 under a content-hash key, written before the transaction that refers to it. **Later:** write only the changed subtrees, which immutability makes possible through content addressing.
+A continuation larger than the row limit is split into chunks of at most 1 MB. A continuation over `max_state_bytes` is refused: the turn is aborted and the actor exits with `system_limit` (contract 06 §4.5). **Later:** very large state goes to R2 under a content-hash key, written before the transaction that refers to it; and write only the changed subtrees, which immutability makes possible through content addressing.
 
 ### 8.4 Recovery
 
@@ -507,7 +507,7 @@ Local volatile actors linked to durable ones: their links and monitors with dura
 
 ### 8.5 Passivation
 
-A durable actor that has waited longer than a threshold with nothing in its mailbox that it takes is dropped from memory; its rows are already current, but for what it has spent while waiting, which is written then. The next message loads it. This is the virtual-actor pattern, and it is what lets a shard own far more actors than fit in 128 MB.
+A durable actor that has waited longer than a threshold with nothing in its mailbox that it takes is dropped from memory; its rows are already current, but for what it has spent while waiting, which is written then. It is loaded again when it is needed: at the latest when a message arrives that its receive takes, or its timeout comes; a message it does not take can be stored without loading it (contract 06 §8.3). This is the virtual-actor pattern, and it is what lets a shard own far more actors than fit in 128 MB.
 
 Volatile actors cannot be passivated. They are the right tier for short-lived workers, not for millions of idle entities.
 

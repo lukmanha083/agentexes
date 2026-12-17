@@ -550,7 +550,7 @@ The gateway answers the caller with an error. No actor observes anything.
 
 ### 8.3 Stored state
 
-If a durable actor's continuation, or a message in its stored mailbox, cannot be decoded when the actor is loaded, the actor does not run. It exits with reason `state_corrupt`; links and monitors are notified as for any exit (§4.1). Its stored state and mailbox are kept for diagnosis (contract 06 §9.3). The shard and its other actors are unaffected.
+If a durable actor's continuation, or a message in its stored mailbox, cannot be decoded when the actor is loaded, the actor does not run. It exits with reason `state_corrupt`; links and monitors are notified as for any exit (§4.1). Its stored state and mailbox are kept for diagnosis (contract 06 §9.3). The shard is unaffected, and its other actors only as by any exit (§4.1).
 
 If the continuation decodes but its module cannot be loaded, the actor exits with reason `undef`.
 
