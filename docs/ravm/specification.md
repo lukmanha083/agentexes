@@ -826,8 +826,8 @@ Five crates, split further only when a boundary proves real. `ravm-format` is im
 | Crate | Content |
 |---|---|
 | `ravm-format` | Terms as owned values, RTF, module format, opcodes, validator, RASM |
-| `ravm-core` | Terms, arena, collector, interpreter, actors, scheduler, effects — no I/O, no platform types |
-| `ravm-host` | Host and storage traits; native host; simulation harness |
+| `ravm-core` | Terms, arena, collector, interpreter, actors, scheduler, effects, the storage trait and the in-memory store — no I/O, no platform types |
+| `ravm-host` | Host trait; native host and its SQLite store; simulation harness |
 | `ravm-std` | Standard-library modules and their build |
 | `ravm-cf` | Wasm entry point, DO adapter, gateway Worker |
 
@@ -837,7 +837,7 @@ Five crates, split further only when a boundary proves real. `ravm-format` is im
 |---|---|
 | Conformance suite (RASM programs with expected results) | Every host |
 | Property tests | Encodings, term order, collector (collect-anywhere equals never-collect), preempt-anywhere equals run-to-completion |
-| Fuzzing | Module decoder, validator, RTF and assembler (nightly since M1); the arena's RTF decoder against the one-call decoder (since M3, target `rtf_arena`); the interpreter on validated modules (nightly since M2, target `interp_run`); a shard running validated modules as actors under an event log (since M3, target `shard_run`); the decoder of continuations (since M5, target `continuation_restore`) |
+| Fuzzing | Module decoder, validator, RTF and assembler (nightly since M1); the arena's RTF decoder against the one-call decoder (since M3, target `rtf_arena`); the interpreter on validated modules (nightly since M2, target `interp_run`); a shard running validated modules as actors under an event log (since M3, target `shard_run`; since M5 over a store, which must hold the shard after every step); the decoder of continuations (since M5, target `continuation_restore`) |
 | Deterministic simulation | Scheduler and turns since M3: seeded event logs with kills, aborted turns, collections, full mailboxes and exhausted memory, replayed natively and in Wasm with the commit sequences compared (`engineering_setup.md` §6.3). Later: crash at every commit step (M5), message duplication and reordering between shards (M7) |
 | Benchmarks kept as regressions | Dispatch, calls, allocation, collection, send, spawn, commit, recovery |
 

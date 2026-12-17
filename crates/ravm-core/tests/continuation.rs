@@ -215,7 +215,7 @@ fn an_actor_in_front_of_receive_ref_is_stored_with_its_reference() {
         // A volatile actor's reference is the first the shard makes too.
         let mut reference = Id::new(SHARD, 1).expect("an id");
         if durable {
-            let bytes = shard.continuation(waiter).expect("stored").to_vec();
+            let bytes = shard.continuation(waiter).expect("stored");
             let restored = restore(&shard, &bytes, 3).expect("decodes");
             let Place::ReceiveRef(waits_for) = restored.place else {
                 panic!("{:?}", restored.place);

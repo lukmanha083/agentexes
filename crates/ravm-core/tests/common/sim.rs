@@ -23,6 +23,7 @@ use ravm_core::atoms::AtomTable;
 use ravm_core::code::{LoadedModule, Release};
 use ravm_core::interp::Class;
 use ravm_core::shard::{Config, Exit, Priority, Progress, Record, SendError, Shard, SpawnError};
+use ravm_core::store::MemoryStore;
 use ravm_format::module::DEFAULT_MAX_MODULE_BYTES;
 use ravm_format::rasm::assemble;
 use ravm_format::rtf::{Context, encode_document};
@@ -35,6 +36,17 @@ pub const WORLD: &str = r"
 module w abi 1
 const #{}
 const #{priority => high}
+const #{durable => true}
+
+; Spawns w:Function on Arguments as a durable actor, and returns.
+func durable/2 export locals 2 stack 4
+    ATOM w
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    CONST 2
+    SPAWN
+    RETURN
+end
 
 ; Takes messages for ever.
 func sink/0 export locals 0 stack 1
@@ -705,11 +717,17 @@ pub fn generate(seed: u64) -> Log {
         .map(|_| match rng.below(100) {
             0..30 => {
                 let (function, arguments) = rng.pick(&FUNCTIONS);
-                let arguments = arguments
+                let arguments: Vec<Term> = arguments
                     .iter()
                     .map(|arg| argument(&mut rng, *arg))
                     .collect();
-                Event::Spawn(function, arguments)
+                // Two in five are durable: an actor of the world spawns
+                // them, since one from outside is volatile.
+                if rng.below(5) < 2 {
+                    Event::Spawn("durable", vec![atom(function), Term::list(arguments)])
+                } else {
+                    Event::Spawn(function, arguments)
+                }
             }
             30..55 => Event::Send(1 + rng.below(SERIALS), any(&mut rng)),
             55..80 => Event::Run(1 + u32::try_from(rng.below(20)).expect("a count")),
@@ -736,6 +754,8 @@ pub struct Replay {
     /// The actors that ended, in order, with the reason of an exception
     /// or a signal. Whoever reads them may take them away.
     pub exits: Vec<(Id, Option<Term>)>,
+    /// The shard's store, if it has one.
+    pub store: Option<MemoryStore>,
     spawned: BTreeSet<Id>,
     exited: BTreeSet<Id>,
 }
@@ -745,11 +765,25 @@ impl Replay {
         Self::over(shard(config))
     }
 
-    /// A replay of what is done to `shard`, which holds any world.
-    pub fn over(mut shard: Shard) -> Self {
+    /// A replay of what is done to `shard`, which holds any world and has
+    /// no actors yet. It is given a store, and after every step what the
+    /// store holds is compared with the shard.
+    pub fn over(shard: Shard) -> Self {
+        let store = MemoryStore::new();
+        let shard = shard
+            .with_store(Box::new(store.clone()))
+            .expect("an empty store");
+        let mut replay = Self::bare(shard);
+        replay.store = Some(store);
+        replay
+    }
+
+    /// The same, of a shard as it is: without a store, unless it has one.
+    pub fn bare(mut shard: Shard) -> Self {
         shard.trace_slices(true);
         Self {
             shard,
+            store: None,
             sequence: Vec::new(),
             ends: [0; 10],
             exits: Vec::new(),
@@ -837,8 +871,15 @@ impl Replay {
                 }
             }
         }
+        // A shard that has stopped is to be dropped: nothing of it holds.
+        if self.shard.stopped().is_some() {
+            return;
+        }
         if let Err(what) = self.shard.check() {
             panic!("the shard does not agree with itself: {what}");
+        }
+        if let Err(what) = self.shard.check_stored() {
+            panic!("the store does not hold the shard: {what}");
         }
         // While the last turn of an actor commits, the records of what it
         // did are kept back, and so is that of its exit.
@@ -894,6 +935,7 @@ impl Replay {
                     Err(SpawnError::Undefined) => panic!("the world has no {function}"),
                     Err(SpawnError::BadArg) => u64::MAX,
                     Err(SpawnError::SystemLimit) => u64::MAX - 1,
+                    Err(SpawnError::Stopped) => u64::MAX - 2,
                 }
             }
             Event::Send(serial, message) => match self.shard.send(pid(*serial), message) {
@@ -901,6 +943,7 @@ impl Replay {
                 Err(SendError::SystemLimit) => 1,
                 Err(SendError::MailboxFull) => 2,
                 Err(SendError::NoActor) => 3,
+                Err(SendError::Stopped) => 4,
             },
             Event::Kill(serial) => u64::from(self.shard.kill(pid(*serial))),
             Event::Collect(serial) => u64::from(self.shard.request_collection(pid(*serial))),
@@ -915,7 +958,7 @@ impl Replay {
                     ran += 1;
                     let progress = self.shard.run();
                     self.record();
-                    if progress == Progress::Idle {
+                    if progress != Progress::More {
                         break;
                     }
                 }
@@ -947,9 +990,17 @@ impl Replay {
     }
 }
 
-/// Replays `log` to its end.
+/// Replays `log` to its end, over a store.
 pub fn run(log: &Log) -> Replay {
-    let mut replay = Replay::new(log.config);
+    finish(Replay::new(log.config), log)
+}
+
+/// Replays `log` to its end with a shard that has no store.
+pub fn run_bare(log: &Log) -> Replay {
+    finish(Replay::bare(shard(log.config)), log)
+}
+
+fn finish(mut replay: Replay, log: &Log) -> Replay {
     for event in &log.events {
         replay.apply(event);
     }

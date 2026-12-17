@@ -20,7 +20,7 @@ State: milestones M0 (contracts), M1 (bytecode toolchain, all of it in `ravm-for
 | `cargo lint` | Clippy, warnings are errors |
 | `cargo test --workspace` | Native tests |
 | `cargo wasm-check` / `cargo wasm-test` | Core crates on Wasm (needs `wasmtime`) |
-| `cargo run --release -p ravm-core --example simulate -- 0 2000` | Replays seeded event logs and prints a digest of each commit sequence; with `--target wasm32-wasip1` the output must be the same |
+| `cargo run --release -p ravm-core --example simulate -- 0 2000` | Replays seeded event logs, over a store and without one, and prints a digest of each commit sequence; with `--target wasm32-wasip1` the output must be the same |
 | `cargo run --release -p ravm-std --example supervise -- 0 2000` | Injects seeded faults into supervision trees and checks each tree after them; prints digests in the same way |
 
 Benchmarks: `cargo bench -p ravm-core` (Criterion, native). What a reduction costs is measured by `cargo run --release -p ravm-core --example calibrate` (add `--target wasm32-wasip1` for Wasm); a change to a charge needs `docs/ravm/calibration.md` and specification §9.3 updated with it.
@@ -28,6 +28,8 @@ Benchmarks: `cargo bench -p ravm-core` (Criterion, native). What a reduction cos
 Fuzz targets live in `fuzz/`, a separate workspace that needs a nightly compiler; how to run one is in `docs/engineering_setup.md` §6.2. They run nightly in CI and are not part of the checks before a pull request, but a change to a decoder, the validator, the assembler or the interpreter is worth a short run, and a change to the shard a run of `shard_run` and of the two simulations above (CI runs those on every pull request, as the check "Simulation").
 
 The semantic suite is `crates/ravm-core/tests/suite/`: RASM programs whose `func` lines say what they must do. A new instruction or error needs a case there; `tests/semantic.rs` fails if an instruction other than `HOST_CALL` is missing. Cases of `actors.rasm` run as actors of a shard. `crates/ravm-core/examples/actors/` holds RASM examples that `tests/examples.rs` runs and the benchmarks measure; `tests/charges.rs` pins what the actor instructions charge.
+
+What a shard writes to its store (contract 06 §5, §6) is in `ravm-core`'s `shard.rs`, through the trait of `store.rs`. `tests/store.rs` spells the rows out; the simulation and the fuzz target `shard_run` run over the in-memory store and compare it with the shard after every step (`Shard::check_stored`). A new write, or a change to what the shard holds of an actor, needs that check and the test changed with it, and a run of both. The fuzz workspace is not built by the commands above: a change to `Config`, `Exit`, `Progress` or to the shard's public functions is made in `fuzz/fuzz_targets/shard_run.rs` too (`cd fuzz && cargo +nightly fuzz build`).
 
 `tests/continuation.rs` covers the stored form of a durable actor (contract 06 §4). Its program, `tests/continuation.rasm`, is also that of the fuzz target `continuation_restore`, and the test fails when the target's seeds are not current: a change to the layout or to that program needs them written again (`cargo test -p ravm-core --test continuation -- --ignored`).
 

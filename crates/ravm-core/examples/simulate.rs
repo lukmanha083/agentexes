@@ -2,6 +2,11 @@
 //! each commit sequence (specification §9.7). The output must be the same
 //! on every platform: CI runs this natively and in Wasm and compares.
 //!
+//! Each log is replayed twice: by a shard over a store, which is compared
+//! with the shard after every step, and by one without. The two commit
+//! sequences must be the same (contract 06: a store changes nothing an
+//! actor can see), or the run ends there.
+//!
 //! ```sh
 //! cargo run --release -p ravm-core --example simulate -- 0 1000
 //! cargo run --release -p ravm-core --example simulate --target wasm32-wasip1 -- 0 1000
@@ -42,7 +47,12 @@ fn main() -> ExitCode {
         }
     };
     for seed in first..=last {
-        let sequence = sim::replay(&sim::generate(seed));
+        let log = sim::generate(seed);
+        let sequence = sim::replay(&log);
+        if sequence != sim::run_bare(&log).sequence {
+            eprintln!("simulate: seed {seed} differs between a shard with a store and one without");
+            return ExitCode::FAILURE;
+        }
         println!("{seed} {:016x} {}", sim::digest(&sequence), sequence.len());
     }
     ExitCode::SUCCESS

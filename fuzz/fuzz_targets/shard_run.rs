@@ -8,15 +8,18 @@
 //! one to collect, gives one a name, lets time pass, or runs shard slices.
 //!
 //! Nothing may panic. After every event and every slice the shard must
-//! agree with itself ([`Shard::check`]), no actor may end with a fault of
-//! the runtime, and the same log replayed must give the same sequence of
-//! actors beginning and ending and the same reductions in every slice.
+//! agree with itself ([`Shard::check`]) and its store must hold it
+//! ([`Shard::check_stored`]), no actor may end with a fault of the
+//! runtime, and the same log replayed by a shard without a store must
+//! give the same sequence of actors beginning and ending and the same
+//! reductions in every slice.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use ravm_core::atoms::AtomTable;
 use ravm_core::code::{LoadedModule, Release};
 use ravm_core::shard::{Config, Exit, Priority, Progress, Record, Shard};
+use ravm_core::store::MemoryStore;
 use ravm_format::module::Module;
 use ravm_format::term::{Id, Term};
 
@@ -58,8 +61,9 @@ fn message(choice: u8) -> Term {
 }
 
 impl World<'_> {
-    /// Replays the log. `None` if the module does not load.
-    fn replay(&self) -> Option<Vec<u64>> {
+    /// Replays the log, over a store or without one. `None` if the module
+    /// does not load.
+    fn replay(&self, stored: bool) -> Option<Vec<u64>> {
         let mut atoms = AtomTable::default();
         let loaded = LoadedModule::load(self.module, SHARD, &mut atoms).ok()?;
         let mut release = Release::new();
@@ -83,6 +87,12 @@ impl World<'_> {
             .collect();
 
         let mut shard = Shard::new(SHARD, self.config, atoms, release);
+        if stored {
+            // The store must hold the shard after every step.
+            shard = shard
+                .with_store(Box::new(MemoryStore::new()))
+                .expect("an empty store");
+        }
         shard.trace_slices(true);
         let mut sequence = Vec::new();
         let mut slices = 0;
@@ -121,6 +131,9 @@ impl World<'_> {
             }
             if let Err(what) = shard.check() {
                 panic!("the shard does not agree with itself: {what}");
+            }
+            if let Err(what) = shard.check_stored() {
+                panic!("the store does not hold the shard: {what}");
             }
         };
         for [kind, to] in self.events {
@@ -213,9 +226,10 @@ fuzz_target!(|data: &[u8]| {
         },
         events: events.as_chunks().0,
     };
-    let Some(first) = world.replay() else {
+    let Some(first) = world.replay(true) else {
         return;
     };
-    let second = world.replay().expect("it loaded before");
+    // A store changes nothing that can be seen.
+    let second = world.replay(false).expect("it loaded before");
     assert!(first == second, "two replays of one log differ");
 });

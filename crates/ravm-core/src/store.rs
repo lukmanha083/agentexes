@@ -1,0 +1,492 @@
+//! The store a shard keeps its durable state in (contract 06 §2), and one
+//! that holds everything in memory.
+//!
+//! A store is an ordered key-value store with named tables and one open
+//! transaction. The core asks little of it, so that any ordered engine
+//! fits under the trait (contract 06 §2.5): writes that give nothing
+//! back, reads of one key, seeks, and one `commit`.
+//!
+//! What the shard writes, and when, is in [`crate::shard`]; the layouts of
+//! its rows (contract 06 §5) are in [`rows`].
+
+use alloc::collections::BTreeMap;
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::cell::RefCell;
+use core::ops::Bound;
+
+/// The most bytes a key has (contract 06 §2.1). It has at least one.
+pub const MAX_KEY_BYTES: usize = 512;
+/// The most bytes a value has: 1 MiB and 1,024 bytes.
+pub const MAX_VALUE_BYTES: usize = (1 << 20) + 1024;
+/// The most bytes a table's name has. It has at least one.
+pub const MAX_TABLE_BYTES: usize = 32;
+
+/// Why an operation of a store did not happen. After either, the shard
+/// stops (contract 06 §9.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum StoreError {
+    /// The operation is not one the contract allows: the table's name, or
+    /// the size of the key or of the value.
+    #[error("the store was asked for what it does not hold")]
+    Refused,
+    /// The engine failed.
+    #[error("the store failed")]
+    Failed,
+}
+
+/// A row: its key and its value.
+pub type Row = (Vec<u8>, Vec<u8>);
+
+/// The store of one shard (contract 06 §2.1). Nothing but that shard
+/// writes to it.
+///
+/// It need not be `Send`: a shard with a store stays on the thread that
+/// made it, as a shard does in every host there is.
+///
+/// The writes since the last [`Store::commit`] are the open transaction; a
+/// read sees them. There is no way to undo them but to drop the store's
+/// memory and open it again (§2.2).
+///
+/// A table is there when it has a row. Its name is 1 to 32 bytes of
+/// `a`–`z`, `0`–`9` and `_` ([`is_table`]); keys are ordered as byte
+/// strings.
+pub trait Store: core::fmt::Debug {
+    /// The value under `key`.
+    fn get(&self, table: &str, key: &[u8]) -> Result<Option<Vec<u8>>, StoreError>;
+    /// The row is there afterwards, with this value.
+    fn put(&mut self, table: &str, key: &[u8], value: &[u8]) -> Result<(), StoreError>;
+    /// The row is not there afterwards. Deleting what is not there is no
+    /// error.
+    fn delete(&mut self, table: &str, key: &[u8]) -> Result<(), StoreError>;
+    /// No row with `from ≤ key < to` is there afterwards; without `to`, no
+    /// row with `from ≤ key`.
+    fn delete_range(
+        &mut self,
+        table: &str,
+        from: &[u8],
+        to: Option<&[u8]>,
+    ) -> Result<(), StoreError>;
+    /// The row with the least key that is `≥ from`.
+    fn next(&self, table: &str, from: &[u8]) -> Result<Option<Row>, StoreError>;
+    /// The row with the greatest key that is `< before`; without `before`,
+    /// the last row of the table.
+    fn prev(&self, table: &str, before: Option<&[u8]>) -> Result<Option<Row>, StoreError>;
+    /// Ends the open transaction: it is durable as a whole (§2.2, §2.3).
+    fn commit(&mut self) -> Result<(), StoreError>;
+}
+
+/// Whether `name` can be the name of a table.
+#[must_use]
+pub fn is_table(name: &str) -> bool {
+    (1..=MAX_TABLE_BYTES).contains(&name.len())
+        && name
+            .bytes()
+            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_'))
+}
+
+/// Whether `key` can be a key.
+#[must_use]
+pub fn is_key(key: &[u8]) -> bool {
+    (1..=MAX_KEY_BYTES).contains(&key.len())
+}
+
+type Table = BTreeMap<Vec<u8>, Vec<u8>>;
+
+#[derive(Debug, Default)]
+struct Memory {
+    tables: BTreeMap<String, Table>,
+    /// What the open transaction replaced or removed, oldest first: the
+    /// table, the key, and the value that was there.
+    undo: Vec<(String, Vec<u8>, Option<Vec<u8>>)>,
+    /// How many transactions have been committed.
+    commits: u64,
+    /// How many writes and commits have succeeded.
+    writes: u64,
+    /// How many writes and commits still succeed, if that is bounded.
+    fuse: Option<u64>,
+}
+
+impl Memory {
+    /// Begins a write or a commit: it fails if the fuse has burnt down.
+    fn burn(&mut self) -> Result<(), StoreError> {
+        match &mut self.fuse {
+            Some(0) => return Err(StoreError::Failed),
+            Some(left) => *left -= 1,
+            None => {}
+        }
+        self.writes += 1;
+        Ok(())
+    }
+
+    /// Begins a write to `table`.
+    fn write(&mut self, table: &str) -> Result<(), StoreError> {
+        named(table)?;
+        self.burn()
+    }
+
+    /// Sets the row, or removes it, and notes what was there.
+    fn set(&mut self, table: &str, key: &[u8], value: Option<&[u8]>) {
+        let was = match value {
+            Some(value) => self
+                .tables
+                .entry(String::from(table))
+                .or_default()
+                .insert(key.to_vec(), value.to_vec()),
+            None => self.tables.get_mut(table).and_then(|rows| rows.remove(key)),
+        };
+        if was.is_some() || value.is_some() {
+            self.undo.push((String::from(table), key.to_vec(), was));
+        }
+        if self.tables.get(table).is_some_and(Table::is_empty) {
+            self.tables.remove(table);
+        }
+    }
+}
+
+/// A store that holds everything in memory (contract 06 §2.4): for tests,
+/// the simulation and Wasm.
+///
+/// A clone is the same store: so one handle goes to the shard and another
+/// stays with whoever looks at what the shard wrote, or builds the shard
+/// again from it. [`MemoryStore::lose`] is what losing the shard's memory
+/// does to a store.
+#[derive(Debug, Clone, Default)]
+pub struct MemoryStore(Rc<RefCell<Memory>>);
+
+impl MemoryStore {
+    /// An empty store.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Drops the open transaction, as the loss of the shard's memory does
+    /// (contract 06 §2.2), and lets operations succeed again.
+    pub fn lose(&self) {
+        let mut memory = self.0.borrow_mut();
+        memory.fuse = None;
+        while let Some((table, key, was)) = memory.undo.pop() {
+            match was {
+                Some(value) => {
+                    memory.tables.entry(table).or_default().insert(key, value);
+                }
+                None => {
+                    if let Some(rows) = memory.tables.get_mut(&table) {
+                        rows.remove(&key);
+                        if rows.is_empty() {
+                            memory.tables.remove(&table);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Lets `writes` more writes and commits succeed. Every one after
+    /// them fails, until [`MemoryStore::lose`]. Reads go on.
+    pub fn fail_after(&self, writes: u64) {
+        self.0.borrow_mut().fuse = Some(writes);
+    }
+
+    /// How many writes and commits have succeeded.
+    #[must_use]
+    pub fn writes(&self) -> u64 {
+        self.0.borrow().writes
+    }
+
+    /// Whether a transaction is open: something was written since the
+    /// last commit.
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        !self.0.borrow().undo.is_empty()
+    }
+
+    /// How many transactions have been committed.
+    #[must_use]
+    pub fn commits(&self) -> u64 {
+        self.0.borrow().commits
+    }
+
+    /// Every row the store holds, the open transaction included: by table
+    /// and key, in order.
+    #[must_use]
+    pub fn rows(&self) -> Vec<(String, Vec<u8>, Vec<u8>)> {
+        let memory = self.0.borrow();
+        memory
+            .tables
+            .iter()
+            .flat_map(|(table, rows)| {
+                rows.iter()
+                    .map(move |(key, value)| (table.clone(), key.clone(), value.clone()))
+            })
+            .collect()
+    }
+}
+
+/// Refuses what cannot be the name of a table.
+fn named(table: &str) -> Result<(), StoreError> {
+    if is_table(table) {
+        Ok(())
+    } else {
+        Err(StoreError::Refused)
+    }
+}
+
+impl Store for MemoryStore {
+    fn get(&self, table: &str, key: &[u8]) -> Result<Option<Vec<u8>>, StoreError> {
+        named(table)?;
+        if !is_key(key) {
+            return Err(StoreError::Refused);
+        }
+        let memory = self.0.borrow();
+        Ok(memory
+            .tables
+            .get(table)
+            .and_then(|rows| rows.get(key))
+            .cloned())
+    }
+
+    fn put(&mut self, table: &str, key: &[u8], value: &[u8]) -> Result<(), StoreError> {
+        if !is_key(key) || value.len() > MAX_VALUE_BYTES {
+            return Err(StoreError::Refused);
+        }
+        let mut memory = self.0.borrow_mut();
+        memory.write(table)?;
+        memory.set(table, key, Some(value));
+        Ok(())
+    }
+
+    fn delete(&mut self, table: &str, key: &[u8]) -> Result<(), StoreError> {
+        if !is_key(key) {
+            return Err(StoreError::Refused);
+        }
+        let mut memory = self.0.borrow_mut();
+        memory.write(table)?;
+        memory.set(table, key, None);
+        Ok(())
+    }
+
+    fn delete_range(
+        &mut self,
+        table: &str,
+        from: &[u8],
+        to: Option<&[u8]>,
+    ) -> Result<(), StoreError> {
+        let mut memory = self.0.borrow_mut();
+        memory.write(table)?;
+        if to.is_some_and(|to| to <= from) {
+            return Ok(());
+        }
+        let upper = to.map_or(Bound::Unbounded, Bound::Excluded);
+        let keys: Vec<Vec<u8>> = memory.tables.get(table).map_or_else(Vec::new, |rows| {
+            rows.range::<[u8], _>((Bound::Included(from), upper))
+                .map(|(key, _)| key.clone())
+                .collect()
+        });
+        for key in keys {
+            memory.set(table, &key, None);
+        }
+        Ok(())
+    }
+
+    fn next(&self, table: &str, from: &[u8]) -> Result<Option<Row>, StoreError> {
+        named(table)?;
+        let memory = self.0.borrow();
+        Ok(memory.tables.get(table).and_then(|rows| {
+            rows.range::<[u8], _>((Bound::Included(from), Bound::Unbounded))
+                .next()
+                .map(|(key, value)| (key.clone(), value.clone()))
+        }))
+    }
+
+    fn prev(&self, table: &str, before: Option<&[u8]>) -> Result<Option<Row>, StoreError> {
+        named(table)?;
+        let memory = self.0.borrow();
+        let upper = before.map_or(Bound::Unbounded, Bound::Excluded);
+        Ok(memory.tables.get(table).and_then(|rows| {
+            rows.range::<[u8], _>((Bound::Unbounded, upper))
+                .next_back()
+                .map(|(key, value)| (key.clone(), value.clone()))
+        }))
+    }
+
+    fn commit(&mut self) -> Result<(), StoreError> {
+        let mut memory = self.0.borrow_mut();
+        memory.burn()?;
+        memory.undo.clear();
+        memory.commits += 1;
+        Ok(())
+    }
+}
+
+/// The rows a shard writes (contract 06 §5): the names of their tables,
+/// their keys and their values.
+///
+/// Integers in keys are big-endian and of fixed width, so that keys are in
+/// the order of the numbers; integers in values are `uleb`.
+pub mod rows {
+    use alloc::vec::Vec;
+
+    use ravm_format::term::Id;
+    use ravm_format::wire::write_uleb;
+
+    /// A row for every durable actor that is alive (§5.3).
+    pub const ACTOR: &str = "actor";
+    /// The continuations, in pieces (§5.4).
+    pub const STATE: &str = "state";
+    /// The messages in the mailboxes of durable actors (§5.5).
+    pub const MAILBOX: &str = "mailbox";
+    /// The links, monitors and names of durable actors (§5.6).
+    pub const RELATION: &str = "relation";
+    /// The links and monitors of volatile actors with durable ones.
+    pub const VOLATILE: &str = "volatile";
+    /// The registry of names, of durable actors.
+    pub const NAME: &str = "name";
+    /// When a stored actor has something to do (§5.7).
+    pub const DUE: &str = "due";
+
+    /// The tables of the rows of actors.
+    pub const TABLES: [&str; 7] = [ACTOR, STATE, MAILBOX, RELATION, VOLATILE, NAME, DUE];
+
+    /// The most bytes one piece of a continuation has.
+    pub const PIECE_BYTES: usize = 1 << 20;
+
+    /// A link with the actor the key names.
+    pub const LINK: u8 = 0x01;
+    /// A monitor the actor holds, under the reference the key names.
+    pub const MONITOR: u8 = 0x02;
+    /// A monitor on the actor, under the reference the key names.
+    pub const WATCHER: u8 = 0x03;
+    /// The actor's name.
+    pub const NAMED: u8 = 0x04;
+
+    /// The key of the `actor` row of `serial`, and the beginning of the
+    /// key of every other row that belongs to it.
+    #[must_use]
+    pub fn actor(serial: u64) -> Vec<u8> {
+        serial.to_be_bytes().to_vec()
+    }
+
+    /// The key that follows every row of `serial`, if there is one.
+    #[must_use]
+    pub fn after(serial: u64) -> Option<Vec<u8>> {
+        serial.checked_add(1).map(actor)
+    }
+
+    /// The key of piece `chunk` of the continuation of `serial`.
+    #[must_use]
+    pub fn state(serial: u64, chunk: u32) -> Vec<u8> {
+        let mut key = actor(serial);
+        key.extend_from_slice(&chunk.to_be_bytes());
+        key
+    }
+
+    /// How many pieces a continuation of `bytes` bytes is stored in.
+    #[must_use]
+    pub fn pieces(bytes: usize) -> u32 {
+        u32::try_from(bytes.div_ceil(PIECE_BYTES)).unwrap_or(u32::MAX)
+    }
+
+    /// The key of the message of `serial` that arrived as the shard's
+    /// `arrival`th.
+    #[must_use]
+    pub fn mailbox(serial: u64, arrival: u64) -> Vec<u8> {
+        let mut key = actor(serial);
+        key.extend_from_slice(&arrival.to_be_bytes());
+        key
+    }
+
+    /// The key of a row of `kind` of `serial`, without what follows the
+    /// kind.
+    #[must_use]
+    pub fn relation(serial: u64, kind: u8) -> Vec<u8> {
+        let mut key = actor(serial);
+        key.push(kind);
+        key
+    }
+
+    /// The key of the link of `serial` with `other`.
+    #[must_use]
+    pub fn link(serial: u64, other: Id) -> Vec<u8> {
+        let mut key = relation(serial, LINK);
+        key.extend_from_slice(&other.shard.to_be_bytes());
+        key.extend_from_slice(&other.serial.get().to_be_bytes());
+        key
+    }
+
+    /// The key of the monitor that `serial` holds under its reference
+    /// with the serial `reference`.
+    #[must_use]
+    pub fn monitor(serial: u64, reference: u64) -> Vec<u8> {
+        let mut key = relation(serial, MONITOR);
+        key.extend_from_slice(&reference.to_be_bytes());
+        key
+    }
+
+    /// The key of the monitor on `serial` under `reference`.
+    #[must_use]
+    pub fn watcher(serial: u64, reference: Id) -> Vec<u8> {
+        let mut key = relation(serial, WATCHER);
+        key.extend_from_slice(&reference.shard.to_be_bytes());
+        key.extend_from_slice(&reference.serial.get().to_be_bytes());
+        key
+    }
+
+    /// The key of the `due` row of `serial` at `time`.
+    #[must_use]
+    pub fn due(time: u64, serial: u64) -> Vec<u8> {
+        let mut key = time.to_be_bytes().to_vec();
+        key.extend_from_slice(&serial.to_be_bytes());
+        key
+    }
+
+    /// A Pid or a Reference in a value.
+    pub fn write_id(out: &mut Vec<u8>, id: Id) {
+        write_uleb(out, u64::from(id.shard));
+        write_uleb(out, id.serial.get());
+    }
+
+    /// A Pid or a Reference as a value.
+    #[must_use]
+    pub fn id(id: Id) -> Vec<u8> {
+        let mut value = Vec::new();
+        write_id(&mut value, id);
+        value
+    }
+
+    /// The value of an `actor` row whose wait record is that of a new
+    /// actor (§5.3). `priority` is 0 for max, 1 for high and 2 for normal.
+    #[must_use]
+    pub fn actor_value(priority: u8, trap_exit: bool, until: Option<u64>) -> Vec<u8> {
+        let mut value = alloc::vec![priority, u8::from(trap_exit)];
+        match until {
+            None => value.push(0),
+            Some(time) => {
+                value.push(1);
+                write_uleb(&mut value, time);
+            }
+        }
+        // The wait record: an incarnation, what was carried, what is
+        // unpaid.
+        value.extend_from_slice(&[0, 0, 0]);
+        value
+    }
+
+    /// The value of a `mailbox` row (§5.5), without the message's
+    /// document, which follows it.
+    #[must_use]
+    pub fn mailbox_head(stamp: u64, key: Option<Id>) -> Vec<u8> {
+        let mut value = Vec::new();
+        write_uleb(&mut value, stamp);
+        match key {
+            None => value.push(0),
+            Some(reference) => {
+                value.push(1);
+                write_id(&mut value, reference);
+            }
+        }
+        value
+    }
+}

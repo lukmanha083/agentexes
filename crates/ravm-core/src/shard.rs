@@ -95,9 +95,26 @@
 //! and again when the turn commits, against the registry as it is then;
 //! a name that can no longer be given aborts the turn, and its actor
 //! exits with `name_conflict`.
+//!
+//! # The store
+//!
+//! A shard may be given a store ([`Shard::with_store`]; contract 06).
+//! Then every change to what is stored of an actor (06 §3) is written
+//! where it is made in memory, in the order of 06 §6.2: the commit of a
+//! turn, each effect as it is applied, an exit, an input from outside.
+//! A volatile actor writes only the rows of its links and monitors with
+//! durable actors. The transaction ends when a [`Shard::run`] leaves the
+//! shard settled, or at [`Shard::persist`]; a store that fails stops the
+//! shard ([`Shard::stopped`]). With a store the continuations are kept
+//! there and not in memory. Without one nothing is written, and the
+//! shard does what it did before there were stores.
+//!
+//! Not written yet: the shard's own rows (`meta`, `atom`), with which
+//! serials are reserved; and nothing is read back, which is recovery.
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
+use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::num::NonZeroU64;
@@ -112,8 +129,9 @@ use crate::arena::Arena;
 use crate::atoms::{AtomTable, known};
 use crate::budget::{Budget, Step};
 use crate::code::Release;
-use crate::interp::{Class, Outcome, Process, Settle, SettleError, Timeout};
+use crate::interp::{Class, Outcome, Persist, Process, Settle, SettleError, Timeout};
 use crate::rtf::{Encode, EncodeError};
+use crate::store::{Store, StoreError, rows};
 use crate::word::{MAX_PAYLOAD, Word};
 
 /// Slices in a row that `high` may take while `normal` waits.
@@ -134,6 +152,15 @@ pub enum Priority {
 
 impl Priority {
     fn queue(self) -> usize {
+        match self {
+            Self::Max => 0,
+            Self::High => 1,
+            Self::Normal => 2,
+        }
+    }
+
+    /// The priority in an `actor` row (contract 06 §5.3).
+    fn stored(self) -> u8 {
         match self {
             Self::Max => 0,
             Self::High => 1,
@@ -461,6 +488,8 @@ enum After {
 #[derive(Debug)]
 struct Telling {
     pid: Id,
+    /// Whether it was durable.
+    durable: bool,
     reason: Reason,
     /// The actors it was linked with that have not been told.
     links: BTreeSet<Id>,
@@ -587,6 +616,9 @@ struct Message {
     /// arrived. A message cannot contain a reference of this shard with
     /// that serial or a greater one: it did not exist yet.
     stamp: u64,
+    /// For a durable actor's message: how many messages the shard had
+    /// stored before it, which is where its row is (contract 06 §5.5).
+    arrival: u64,
 }
 
 impl Message {
@@ -703,6 +735,11 @@ struct Actor {
     /// The continuation of the turn that is committing: it is the actor's
     /// when the commit is complete.
     written: Option<Vec<u8>>,
+    /// What the store holds of a durable actor.
+    stored: Stored,
+    /// Whether the process is as the actor's continuation has it: nothing
+    /// has run since that was written.
+    clean: bool,
     /// A durable actor whose turn has reached its receive: what the
     /// receive waits for, and the storing that is the turn's last work
     /// (contract 06 §4.5).
@@ -721,6 +758,8 @@ struct Actor {
     mailbox_bytes: usize,
     /// The size of the message the current turn took.
     taken: Option<usize>,
+    /// Where the row of that message is, if the actor is durable.
+    consumed: Option<u64>,
     /// What the turn in progress has changed of names and actors.
     changes: Changes,
     /// Messages that arrived while the actor waited and were looked at and
@@ -741,6 +780,102 @@ struct Actor {
     trap_exit: bool,
     /// The monitors the turn in progress has made.
     monitored: usize,
+}
+
+/// What the store holds of one actor, as far as the next write depends on
+/// it.
+#[derive(Debug, Clone, Copy, Default)]
+struct Stored {
+    /// How many pieces its continuation is stored in.
+    pieces: u32,
+    /// The time of its `due` row, if it has one.
+    due: Option<u64>,
+    /// The time its `actor` row says it waits until.
+    until: Option<u64>,
+    /// How many rows a volatile actor has: one for each link and monitor
+    /// with a durable actor of the shard.
+    rows: usize,
+}
+
+/// The shard's store, and what the shard knows of it.
+#[derive(Debug, Default)]
+struct Storage {
+    store: Option<Box<dyn Store>>,
+    /// Why the shard has stopped: an operation of the store failed
+    /// (contract 06 §9.1).
+    stopped: Option<StoreError>,
+    /// Whether a transaction is open.
+    open: bool,
+    /// How many messages the shard has ever stored.
+    arrivals: u64,
+}
+
+impl Storage {
+    /// Does one write, unless there is no store or the shard has
+    /// stopped. A failure stops the shard.
+    fn write(&mut self, write: impl FnOnce(&mut dyn Store) -> Result<(), StoreError>) {
+        if self.stopped.is_some() {
+            return;
+        }
+        if let Some(store) = &mut self.store {
+            self.open = true;
+            if let Err(error) = write(&mut **store) {
+                self.stopped = Some(error);
+            }
+        }
+    }
+
+    fn put(&mut self, table: &str, key: &[u8], value: &[u8]) {
+        self.write(|store| store.put(table, key, value));
+    }
+
+    fn delete(&mut self, table: &str, key: &[u8]) {
+        self.write(|store| store.delete(table, key));
+    }
+
+    /// Deletes every row of `table` that belongs to the actor `serial`.
+    fn delete_actor(&mut self, table: &str, serial: u64) {
+        let (from, to) = (rows::actor(serial), rows::after(serial));
+        self.write(|store| store.delete_range(table, &from, to.as_deref()));
+    }
+
+    /// Stores the continuation `state` of `serial`, which was stored in
+    /// `before` pieces (contract 06 §5.4). Returns how many it is in now.
+    fn put_state(&mut self, serial: u64, state: &[u8], before: u32) -> u32 {
+        let pieces = rows::pieces(state.len());
+        for (chunk, piece) in (0..).zip(state.chunks(rows::PIECE_BYTES)) {
+            self.put(rows::STATE, &rows::state(serial, chunk), piece);
+        }
+        if pieces < before {
+            let (from, to) = (rows::state(serial, pieces), rows::after(serial));
+            self.write(|store| store.delete_range(rows::STATE, &from, to.as_deref()));
+        }
+        pieces
+    }
+
+    /// Stores the `actor` row of `serial`.
+    fn put_actor(&mut self, serial: u64, priority: Priority, trap_exit: bool, until: Option<u64>) {
+        let value = rows::actor_value(priority.stored(), trap_exit, until);
+        self.put(rows::ACTOR, &rows::actor(serial), &value);
+    }
+
+    /// Ends the open transaction, if there is one.
+    fn commit(&mut self) {
+        if self.open {
+            self.write(|store| store.commit());
+            self.open = false;
+        }
+    }
+}
+
+/// The value of the `mailbox` row of `message` (contract 06 §5.5).
+fn mailbox_value(message: &Message) -> Vec<u8> {
+    let mut value = rows::mailbox_head(message.stamp, message.key);
+    value.extend_from_slice(&message.bytes);
+    if let Some(reason) = &message.reason {
+        value.extend_from_slice(&reason.0);
+    }
+    value
 }
 
 impl Actor {
@@ -901,6 +1036,9 @@ pub enum SpawnError {
     /// actor's memory.
     #[error("system_limit")]
     SystemLimit,
+    /// The shard has stopped ([`Shard::stopped`]).
+    #[error("stopped")]
+    Stopped,
 }
 
 /// Why [`Shard::send`] delivered nothing.
@@ -917,6 +1055,9 @@ pub enum SendError {
     /// No such actor is alive: the message is dropped (contract 05 §3.6).
     #[error("noproc")]
     NoActor,
+    /// The shard has stopped ([`Shard::stopped`]).
+    #[error("stopped")]
+    Stopped,
 }
 
 /// What is left to do after a shard slice.
@@ -926,6 +1067,9 @@ pub enum Progress {
     Idle,
     /// Actors are still runnable: call [`Shard::run`] again.
     More,
+    /// The shard has stopped ([`Shard::stopped`]): it runs no actor and
+    /// takes no input.
+    Stopped,
 }
 
 /// The actors of one shard and their scheduler.
@@ -967,6 +1111,7 @@ pub struct Shard {
     high_run: u32,
     records: Vec<Record>,
     trace: bool,
+    storage: Storage,
 }
 
 impl Shard {
@@ -1001,7 +1146,53 @@ impl Shard {
             high_run: 0,
             records: Vec::new(),
             trace: false,
+            storage: Storage::default(),
         }
+    }
+
+    /// The same shard, which keeps its durable actors in `store` (contract
+    /// 06). For a shard that has no actors yet, and a store that holds no
+    /// actors either: one that does is refused, since a shard is not built
+    /// again from its store yet and would give their serials to others.
+    /// `Err` also if the store cannot be read.
+    ///
+    /// A row holds a message and a little more (contract 06 §2.1): with a
+    /// store, `max_message_bytes` must not be above 1 MiB.
+    ///
+    /// The shard writes to the store as turns commit and as inputs are
+    /// taken, and ends the transaction at the end of a [`Shard::run`]
+    /// that leaves it settled, or when [`Shard::persist`] is called.
+    pub fn with_store(mut self, store: Box<dyn Store>) -> Result<Self, StoreError> {
+        for table in rows::TABLES {
+            if store.next(table, &[])?.is_some() {
+                return Err(StoreError::Refused);
+            }
+        }
+        self.storage.store = Some(store);
+        Ok(self)
+    }
+
+    /// Why the shard has stopped, if it has: an operation of its store
+    /// failed (contract 06 §9.1). It runs no actor and takes no input any
+    /// more. Its memory is to be dropped, and with it the open
+    /// transaction; what the store holds is the shard as of its last
+    /// transaction.
+    #[must_use]
+    pub fn stopped(&self) -> Option<StoreError> {
+        self.storage.stopped
+    }
+
+    /// Ends the open transaction of the store, if the shard is settled
+    /// (contract 06 §6.1). `true` if nothing is left open.
+    ///
+    /// [`Shard::run`] does this when it returns. A host calls it after an
+    /// input that it took between two runs, before it tells anybody that
+    /// the input was taken.
+    pub fn persist(&mut self) -> bool {
+        if self.is_settled() {
+            self.storage.commit();
+        }
+        !self.storage.open && self.storage.stopped.is_none()
     }
 
     /// The shard's index.
@@ -1033,7 +1224,8 @@ impl Shard {
     /// was runnable counts until the scheduler gets to it.
     #[must_use]
     pub fn is_runnable(&self) -> bool {
-        !self.is_settled() || self.queues.iter().any(|queue| !queue.is_empty())
+        self.storage.stopped.is_none()
+            && (!self.is_settled() || self.queues.iter().any(|queue| !queue.is_empty()))
     }
 
     /// Whether no commit and no exit is under way: every signal has been
@@ -1055,6 +1247,12 @@ impl Shard {
     /// While the last turn of an actor commits, what it has done so far is
     /// kept back: the record of the exit stands before it.
     pub fn take_records(&mut self) -> Vec<Record> {
+        // What a shard that has stopped did since its last transaction
+        // has not happened (contract 06 §9.1).
+        if self.storage.stopped.is_some() {
+            self.records.clear();
+            return Vec::new();
+        }
         if let Some(Commit {
             after: After::Exit { at, .. },
             ..
@@ -1093,6 +1291,9 @@ impl Shard {
         arguments: &[Term],
         priority: Priority,
     ) -> Result<Id, SpawnError> {
+        if self.storage.stopped.is_some() {
+            return Err(SpawnError::Stopped);
+        }
         let arity = u8::try_from(arguments.len()).map_err(|_| SpawnError::BadArg)?;
         let index = self.release.by_name(module).ok_or(SpawnError::Undefined)?;
         let function = self
@@ -1147,6 +1348,8 @@ impl Shard {
                 durable,
                 state: Vec::new(),
                 written: None,
+                stored: Stored::default(),
+                clean: false,
                 settling: None,
                 effects: Vec::new(),
                 turn_reductions: 0,
@@ -1155,6 +1358,7 @@ impl Shard {
                 mailbox: VecDeque::new(),
                 mailbox_bytes: 0,
                 taken: None,
+                consumed: None,
                 changes: Changes::default(),
                 unpaid: 0,
                 sent: (0, 0),
@@ -1196,14 +1400,34 @@ impl Shard {
     }
 
     /// One shard slice: runs actors until the slice's reductions are spent
-    /// or none is runnable.
+    /// or none is runnable. If that leaves the shard settled, the open
+    /// transaction of its store ends ([`Shard::persist`]).
     pub fn run(&mut self) -> Progress {
+        if self.storage.stopped.is_some() {
+            return Progress::Stopped;
+        }
+        let progress = self.slice();
+        self.persist();
+        if self.storage.stopped.is_some() {
+            Progress::Stopped
+        } else {
+            progress
+        }
+    }
+
+    fn slice(&mut self) -> Progress {
         let mut left = self.config.shard_slice.max(1);
         loop {
+            if self.storage.stopped.is_some() {
+                break;
+            }
             // What an exit or a commit has begun is finished before an
             // actor runs. A commit that leads to no signal is complete
             // before the slice ends, whatever is left of it.
             left = left.saturating_sub(self.settle(left));
+            if self.storage.stopped.is_some() {
+                break;
+            }
             if self.is_settled() {
                 // Timeouts whose time came while the shard was not
                 // settled fire now: after the exit, as if it had been
@@ -1249,6 +1473,7 @@ impl Shard {
                         ));
                         if let Some(message) = actor.mailbox.remove(index) {
                             actor.taken = Some(message.size());
+                            actor.consumed = actor.durable.then_some(message.arrival);
                             let mut document = message.bytes;
                             if let Some(reason) = message.reason {
                                 document.extend_from_slice(&reason.0);
@@ -1339,6 +1564,7 @@ impl Shard {
                     Ok(Step::Paused) => None,
                     Ok(Step::Done((process, state))) => {
                         actor.process = process;
+                        actor.clean = true;
                         actor.written = Some(state);
                         Some(Ok((settling.0, settling.1)))
                     }
@@ -1351,6 +1577,9 @@ impl Shard {
             }
             let durable = actor.durable;
             let turn_number = actor.turn;
+            if runs {
+                actor.clean = false;
+            }
             let outcome = if runs {
                 Some(
                     actor
@@ -1464,11 +1693,33 @@ impl Shard {
         if let Some(taken) = actor.taken.take() {
             actor.mailbox_bytes = actor.mailbox_bytes.saturating_sub(taken);
         }
+        let consumed = actor.consumed.take();
         let effects = core::mem::take(&mut actor.effects);
         if let Some(refused) = self.refused(serial, &effects) {
             self.abort(effects);
             self.exit(serial, refused);
             return;
+        }
+        // The turn commits. Of a durable actor the consumed message goes
+        // and the continuation is recorded (contract 06 §6.2, steps 1 and
+        // 2); with a store, the store is where it is kept.
+        if self.storage.store.is_some()
+            && let Some(actor) = self.actors.get_mut(&serial)
+            && actor.durable
+        {
+            if let Some(arrival) = consumed {
+                self.storage
+                    .delete(rows::MAILBOX, &rows::mailbox(serial.get(), arrival));
+            }
+            if let Some(state) = actor.written.take() {
+                actor.stored.pieces =
+                    self.storage
+                        .put_state(serial.get(), &state, actor.stored.pieces);
+            }
+            if let Some(time) = actor.stored.due.take() {
+                self.storage
+                    .delete(rows::DUE, &rows::due(time, serial.get()));
+            }
         }
         self.commit = Some(Commit {
             serial,
@@ -1499,6 +1750,24 @@ impl Shard {
             Timeout::After(wait) => Until::At(self.now.saturating_add(u64::from(wait))),
             Timeout::Infinity => Until::Never,
         };
+        if actor.durable && self.storage.store.is_some() {
+            // The commit is complete (contract 06 §6.2, step 4).
+            let time = match until {
+                Until::Now => Some(self.now),
+                Until::At(time) => Some(time),
+                Until::Never => None,
+            };
+            if time != actor.stored.until {
+                actor.stored.until = time;
+                self.storage
+                    .put_actor(serial.get(), actor.priority, actor.trap_exit, time);
+            }
+            if let Some(time) = time {
+                actor.stored.due = Some(time);
+                self.storage
+                    .put(rows::DUE, &rows::due(time, serial.get()), &[]);
+            }
+        }
         actor.phase = Phase::Looking {
             reference,
             until,
@@ -1639,11 +1908,40 @@ impl Shard {
             links,
             monitors,
             watchers,
+            durable,
+            stored,
+            mailbox,
+            consumed,
             ..
         } = actor;
         self.live.remove(&serial);
-        if let Some(name) = self.named.remove(&serial) {
+        let name = self.named.remove(&serial);
+        if let Some(name) = name {
             self.names.remove(&name);
+        }
+        // What an exit writes (contract 06 §6.2). The rows on the other
+        // side of its links and monitors go as their actors are told.
+        if self.storage.store.is_some() {
+            let related = !links.is_empty() || !monitors.is_empty() || !watchers.is_empty();
+            let own = serial.get();
+            if durable {
+                self.storage.delete(rows::ACTOR, &rows::actor(own));
+                self.storage.delete_actor(rows::STATE, own);
+                if !mailbox.is_empty() || consumed.is_some() {
+                    self.storage.delete_actor(rows::MAILBOX, own);
+                }
+                if related || name.is_some() {
+                    self.storage.delete_actor(rows::RELATION, own);
+                }
+                if let Some(name) = name.and_then(|name| self.atoms.name(name)) {
+                    self.storage.delete(rows::NAME, name.as_bytes());
+                }
+                if let Some(time) = stored.due {
+                    self.storage.delete(rows::DUE, &rows::due(time, own));
+                }
+            } else if stored.rows > 0 {
+                self.storage.delete_actor(rows::VOLATILE, own);
+            }
         }
         self.free += 1;
         let pid = self.pid(serial);
@@ -1657,6 +1955,7 @@ impl Shard {
             };
             self.telling = Some(Telling {
                 pid,
+                durable,
                 reason,
                 links,
                 watchers,
@@ -1711,7 +2010,7 @@ impl Shard {
     /// reductions spent. Returns what it spent.
     fn settle(&mut self, left: u64) -> u64 {
         let mut spent = 0u64;
-        while !self.is_settled() {
+        while !self.is_settled() && self.storage.stopped.is_none() {
             let costs = self.telling.is_some() || !self.signals.is_empty();
             if costs && spent >= left {
                 break;
@@ -1734,11 +2033,15 @@ impl Shard {
     fn step(&mut self) -> u64 {
         if let Some(telling) = &mut self.telling {
             let pid = telling.pid;
+            // The row on the other side that goes with what is undone.
+            let mut gone = None;
             if let Some(peer) = telling.links.pop_first() {
                 // Other shards are told over channels: M7.
                 if peer.shard == self.id {
-                    if let Some(peer) = self.actors.get_mut(&peer.serial) {
-                        peer.links.remove(&pid);
+                    if let Some(actor) = self.actors.get_mut(&peer.serial)
+                        && actor.links.remove(&pid)
+                    {
+                        gone = Some((peer.serial, rows::link(peer.serial.get(), pid)));
                     }
                     self.signals.push_back(Signal::Exit {
                         to: peer.serial,
@@ -1748,8 +2051,10 @@ impl Shard {
                     });
                 }
             } else if let Some((reference, watcher)) = telling.watchers.pop_first() {
-                if let Some(watcher) = self.actors.get_mut(&watcher) {
-                    watcher.monitors.remove(&reference);
+                if let Some(actor) = self.actors.get_mut(&watcher)
+                    && actor.monitors.remove(&reference).is_some()
+                {
+                    gone = Some((watcher, rows::monitor(watcher.get(), reference)));
                 }
                 if let Some(serial) = NonZeroU64::new(reference) {
                     self.signals.push_back(Signal::Down {
@@ -1764,11 +2069,23 @@ impl Shard {
                 }
             } else if let Some((reference, target)) = telling.monitors.pop_first()
                 && target.shard == self.id
-                && let Some(target) = self.actors.get_mut(&target.serial)
+                && let Some(actor) = self.actors.get_mut(&target.serial)
+                && actor.watchers.remove(&reference).is_some()
+                && let Some(reference) = NonZeroU64::new(reference)
             {
-                target.watchers.remove(&reference);
+                let reference = Id {
+                    shard: self.id,
+                    serial: reference,
+                };
+                gone = Some((target.serial, rows::watcher(target.serial.get(), reference)));
             }
-            if telling.links.is_empty()
+            // While the exit is still being told, so that the row is found
+            // where the actor that is gone was durable.
+            if let Some((owner, key)) = gone {
+                self.relate(owner, pid, &key, None);
+            }
+            if let Some(telling) = &self.telling
+                && telling.links.is_empty()
                 && telling.watchers.is_empty()
                 && telling.monitors.is_empty()
             {
@@ -1865,8 +2182,17 @@ impl Shard {
                 bond,
             } => {
                 self.admit(child, pid, *process, priority, durable, Some(serial));
-                if let Some(actor) = self.actors.get_mut(&child) {
-                    actor.state = state;
+                if durable && let Some(actor) = self.actors.get_mut(&child) {
+                    actor.clean = true;
+                    if self.storage.store.is_some() {
+                        let own = child.get();
+                        self.storage.put_actor(own, priority, false, None);
+                        actor.stored.pieces = self.storage.put_state(own, &state, 0);
+                        actor.stored.due = Some(0);
+                        self.storage.put(rows::DUE, &rows::due(0, own), &[]);
+                    } else {
+                        actor.state = state;
+                    }
                 }
                 self.bind(serial, child, bond);
             }
@@ -1883,11 +2209,13 @@ impl Shard {
                 {
                     self.names.insert(name, target);
                     self.named.insert(target, name);
+                    self.name(name, target, true);
                 }
             }
             Effect::Unregister(name) => {
                 if let Some(holder) = self.names.remove(&name) {
                     self.named.remove(&holder);
+                    self.name(name, holder, false);
                 }
             }
             Effect::Send { to, bytes, key } => {
@@ -1898,13 +2226,17 @@ impl Shard {
             }
             Effect::Link(peer) => self.link(serial, pid, peer),
             Effect::Unlink(peer) => {
-                if let Some(actor) = self.actors.get_mut(&serial) {
-                    actor.links.remove(&peer);
+                if let Some(actor) = self.actors.get_mut(&serial)
+                    && actor.links.remove(&peer)
+                {
+                    self.relate(serial, peer, &rows::link(serial.get(), peer), None);
                 }
                 if peer.shard == self.id
-                    && let Some(peer) = self.actors.get_mut(&peer.serial)
+                    && let Some(actor) = self.actors.get_mut(&peer.serial)
+                    && actor.links.remove(&pid)
                 {
-                    peer.links.remove(&pid);
+                    let key = rows::link(peer.serial.get(), pid);
+                    self.relate(peer.serial, pid, &key, None);
                 }
             }
             Effect::Monitor { reference, target } => {
@@ -1914,10 +2246,16 @@ impl Shard {
                 if reference.shard == self.id
                     && let Some(actor) = self.actors.get_mut(&serial)
                     && let Some(target) = actor.monitors.remove(&reference.serial.get())
-                    && target.shard == self.id
-                    && let Some(target) = self.actors.get_mut(&target.serial)
                 {
-                    target.watchers.remove(&reference.serial.get());
+                    let key = rows::monitor(serial.get(), reference.serial.get());
+                    self.relate(serial, target, &key, None);
+                    if target.shard == self.id
+                        && let Some(actor) = self.actors.get_mut(&target.serial)
+                        && actor.watchers.remove(&reference.serial.get()).is_some()
+                    {
+                        let key = rows::watcher(target.serial.get(), reference);
+                        self.relate(target.serial, pid, &key, None);
+                    }
                 }
             }
             Effect::Signal { to, reason } => {
@@ -1932,8 +2270,18 @@ impl Shard {
                 }
             }
             Effect::TrapExit(traps) => {
-                if let Some(actor) = self.actors.get_mut(&serial) {
+                if let Some(actor) = self.actors.get_mut(&serial)
+                    && actor.trap_exit != traps
+                {
                     actor.trap_exit = traps;
+                    if actor.durable {
+                        self.storage.put_actor(
+                            serial.get(),
+                            actor.priority,
+                            traps,
+                            actor.stored.until,
+                        );
+                    }
                 }
             }
         }
@@ -1948,7 +2296,10 @@ impl Shard {
         let alive = peer.shard != self.id
             || match self.actors.get_mut(&peer.serial) {
                 Some(actor) if !matches!(actor.phase, Phase::Ending) => {
-                    actor.links.insert(pid);
+                    if actor.links.insert(pid) {
+                        let key = rows::link(peer.serial.get(), pid);
+                        self.relate(peer.serial, pid, &key, Some(&[]));
+                    }
                     true
                 }
                 _ => false,
@@ -1960,8 +2311,67 @@ impl Shard {
                 reason: Reason::atom("noproc"),
                 sent: false,
             });
-        } else if let Some(actor) = self.actors.get_mut(&serial) {
-            actor.links.insert(peer);
+        } else if let Some(actor) = self.actors.get_mut(&serial)
+            && actor.links.insert(peer)
+        {
+            self.relate(serial, peer, &rows::link(serial.get(), peer), Some(&[]));
+        }
+    }
+
+    /// Writes the row `key` of the actor `owner` for a link or a monitor
+    /// whose other actor is `other`, with `value`, or deletes it (contract
+    /// 06 §5.6). A durable actor has a row for each; a volatile one only
+    /// where the other actor is a durable actor of this shard.
+    fn relate(&mut self, owner: NonZeroU64, other: Id, key: &[u8], value: Option<&[u8]>) {
+        if self.storage.store.is_none() {
+            return;
+        }
+        let durable = |serial: NonZeroU64| match self.actors.get(&serial) {
+            Some(actor) => actor.durable,
+            // It has exited, and this is its exit being told.
+            None => self
+                .telling
+                .as_ref()
+                .is_some_and(|telling| telling.pid.serial == serial && telling.durable),
+        };
+        let table = if durable(owner) {
+            rows::RELATION
+        } else if other.shard == self.id && durable(other.serial) {
+            let Some(actor) = self.actors.get_mut(&owner) else {
+                return;
+            };
+            actor.stored.rows = match value {
+                Some(_) => actor.stored.rows + 1,
+                None => actor.stored.rows.saturating_sub(1),
+            };
+            rows::VOLATILE
+        } else {
+            return;
+        };
+        match value {
+            Some(value) => self.storage.put(table, key, value),
+            None => self.storage.delete(table, key),
+        }
+    }
+
+    /// Writes that the actor `serial` has the name `name`, or that it has
+    /// it no more, if it is durable (contract 06 §5.6).
+    fn name(&mut self, name: u32, serial: NonZeroU64, given: bool) {
+        if !self.actors.get(&serial).is_some_and(|actor| actor.durable) {
+            return;
+        }
+        let Some(text) = self.atoms.name(name) else {
+            return;
+        };
+        let key = rows::relation(serial.get(), rows::NAMED);
+        if given {
+            let mut holder = Vec::new();
+            ravm_format::wire::write_uleb(&mut holder, serial.get());
+            self.storage.put(rows::NAME, text.as_bytes(), &holder);
+            self.storage.put(rows::RELATION, &key, text.as_bytes());
+        } else {
+            self.storage.delete(rows::NAME, text.as_bytes());
+            self.storage.delete(rows::RELATION, &key);
         }
     }
 
@@ -1972,20 +2382,30 @@ impl Shard {
         match bond {
             Bond::None => {}
             Bond::Link => {
-                if let Some(spawner) = self.actors.get_mut(&serial) {
-                    spawner.links.insert(born);
+                if let Some(spawner) = self.actors.get_mut(&serial)
+                    && spawner.links.insert(born)
+                {
+                    self.relate(serial, born, &rows::link(serial.get(), born), Some(&[]));
                 }
-                if let Some(actor) = self.actors.get_mut(&child) {
-                    actor.links.insert(parent);
+                if let Some(actor) = self.actors.get_mut(&child)
+                    && actor.links.insert(parent)
+                {
+                    self.relate(child, parent, &rows::link(child.get(), parent), Some(&[]));
                 }
             }
             Bond::Monitor(reference) => {
-                let reference = reference.serial.get();
-                if let Some(spawner) = self.actors.get_mut(&serial) {
-                    spawner.monitors.insert(reference, born);
+                let number = reference.serial.get();
+                if let Some(spawner) = self.actors.get_mut(&serial)
+                    && spawner.monitors.insert(number, born).is_none()
+                {
+                    let key = rows::monitor(serial.get(), number);
+                    self.relate(serial, born, &key, Some(&rows::id(born)));
                 }
-                if let Some(actor) = self.actors.get_mut(&child) {
-                    actor.watchers.insert(reference, serial);
+                if let Some(actor) = self.actors.get_mut(&child)
+                    && actor.watchers.insert(number, serial).is_none()
+                {
+                    let key = rows::watcher(child.get(), reference);
+                    self.relate(child, parent, &key, Some(&rows::id(parent)));
                 }
             }
         }
@@ -1997,7 +2417,15 @@ impl Shard {
         let alive = target.shard != self.id
             || match self.actors.get_mut(&target.serial) {
                 Some(actor) if !matches!(actor.phase, Phase::Ending) || target.serial == serial => {
-                    actor.watchers.insert(reference.serial.get(), serial);
+                    if actor
+                        .watchers
+                        .insert(reference.serial.get(), serial)
+                        .is_none()
+                    {
+                        let holder = self.pid(serial);
+                        let key = rows::watcher(target.serial.get(), reference);
+                        self.relate(target.serial, holder, &key, Some(&rows::id(holder)));
+                    }
                     true
                 }
                 _ => false,
@@ -2009,8 +2437,14 @@ impl Shard {
                 pid: target,
                 reason: Reason::atom("noproc"),
             });
-        } else if let Some(actor) = self.actors.get_mut(&serial) {
-            actor.monitors.insert(reference.serial.get(), target);
+        } else if let Some(actor) = self.actors.get_mut(&serial)
+            && actor
+                .monitors
+                .insert(reference.serial.get(), target)
+                .is_none()
+        {
+            let key = rows::monitor(serial.get(), reference.serial.get());
+            self.relate(serial, target, &key, Some(&rows::id(target)));
         }
     }
 
@@ -2039,12 +2473,24 @@ impl Shard {
         if let Some(last) = actor.mailbox.back() {
             stamp = stamp.max(last.stamp);
         }
-        let message = Message {
+        let mut message = Message {
             bytes,
             reason,
             key,
             stamp,
+            arrival: 0,
         };
+        if actor.durable {
+            message.arrival = self.storage.arrivals;
+            self.storage.arrivals += 1;
+            if self.storage.store.is_some() {
+                self.storage.put(
+                    rows::MAILBOX,
+                    &rows::mailbox(serial.get(), message.arrival),
+                    &mailbox_value(&message),
+                );
+            }
+        }
         actor.mailbox_bytes = actor.mailbox_bytes.saturating_add(message.size());
         actor.mailbox.push_back(message);
         // Only what arrives is looked at while an actor waits (contract 05
@@ -2125,6 +2571,9 @@ impl Shard {
     /// Sends `message` to the actor `to` of this shard from outside any
     /// actor, as a host or a test does. It arrives at once.
     pub fn send(&mut self, to: Id, message: &Term) -> Result<(), SendError> {
+        if self.storage.stopped.is_some() {
+            return Err(SendError::Stopped);
+        }
         let bytes = encode_document(message, Context::Storage, self.config.max_message_bytes)
             .map_err(|_| SendError::SystemLimit)?;
         let actor = match self.actors.get(&to.serial) {
@@ -2151,7 +2600,11 @@ impl Shard {
             .import(message, &mut self.atoms)
             .map_err(|_| SendError::SystemLimit)?;
         self.arrive(to.serial, bytes, None, key(message));
-        Ok(())
+        // A message whose row was not written was not taken.
+        match self.storage.stopped {
+            Some(_) => Err(SendError::Stopped),
+            None => Ok(()),
+        }
     }
 
     /// Tells the shard the time, in milliseconds since a moment of the
@@ -2178,6 +2631,9 @@ impl Shard {
     /// fires: those that have expired do when [`Shard::run`] has settled
     /// it, unless what was under way gave their actors a message first.
     pub fn advance(&mut self, now: u64) -> usize {
+        if self.storage.stopped.is_some() {
+            return 0;
+        }
         self.now = self.now.max(now);
         if self.is_settled() { self.fire() } else { 0 }
     }
@@ -2191,6 +2647,7 @@ impl Shard {
             self.timers.remove(&(time, serial));
             if let Some(actor) = self.actors.get_mut(&serial) {
                 actor.process.time_out();
+                actor.clean = false;
                 actor.phase = Phase::Running;
                 self.queues[actor.priority.queue()].push_back(serial);
                 fired += 1;
@@ -2220,6 +2677,7 @@ impl Shard {
     pub fn register(&mut self, name: &str, pid: Id) -> bool {
         // Only a name that is given is added to the atom table.
         let free = self.commit.is_none()
+            && self.storage.stopped.is_none()
             && pid.shard == self.id
             && self.actors.contains_key(&pid.serial)
             && !self.named.contains_key(&pid.serial);
@@ -2235,7 +2693,8 @@ impl Shard {
         };
         self.names.insert(name, pid.serial);
         self.named.insert(pid.serial, name);
-        true
+        self.name(name, pid.serial, true);
+        self.storage.stopped.is_none()
     }
 
     /// The actor that has the name `name`, as of the last commit.
@@ -2258,7 +2717,10 @@ impl Shard {
     ///
     /// This is an input event of the shard.
     pub fn kill(&mut self, pid: Id) -> bool {
-        if pid.shard != self.id || !self.actors.contains_key(&pid.serial) {
+        if self.storage.stopped.is_some()
+            || pid.shard != self.id
+            || !self.actors.contains_key(&pid.serial)
+        {
             return false;
         }
         let settled = self.is_settled();
@@ -2271,7 +2733,7 @@ impl Shard {
         if settled {
             self.step();
         }
-        true
+        self.storage.stopped.is_none()
     }
 
     /// Asks the actor `pid` to collect before its next instruction, as a
@@ -2279,7 +2741,7 @@ impl Shard {
     /// actor can see. `false` if there is no such actor.
     pub fn request_collection(&mut self, pid: Id) -> bool {
         match self.actors.get_mut(&pid.serial) {
-            Some(actor) if pid.shard == self.id => {
+            Some(actor) if pid.shard == self.id && self.storage.stopped.is_none() => {
                 actor.process.request_collection();
                 true
             }
@@ -2430,6 +2892,203 @@ impl Shard {
         )
     }
 
+    /// Whether the store holds what the shard's memory says it must
+    /// (contract 06 §3, §5), between two calls, settled or not, the open
+    /// transaction included: row by row, for every actor. `Ok` also when
+    /// there is no store. `Err` says what differs.
+    ///
+    /// What memory does not hold is not compared: the continuation of an
+    /// actor that has run since it was written, and the message a turn in
+    /// progress took. Every other continuation is encoded again and must
+    /// be the stored bytes. It reads the whole store, so it is for tests,
+    /// the simulation and fuzzing, and not for a host.
+    pub fn check_stored(&self) -> Result<(), String> {
+        use alloc::format;
+        let Some(store) = &self.storage.store else {
+            return Ok(());
+        };
+        if let Some(error) = self.storage.stopped {
+            return Err(format!("the shard has stopped: {error}"));
+        }
+        let failed = |error: StoreError| format!("a read failed: {error}");
+        let durable = |id: Id| {
+            id.shard == self.id
+                && match self.actors.get(&id.serial) {
+                    Some(actor) => actor.durable,
+                    None => self
+                        .telling
+                        .as_ref()
+                        .is_some_and(|telling| telling.pid == id && telling.durable),
+                }
+        };
+        let committing = self
+            .commit
+            .as_ref()
+            .filter(|commit| matches!(commit.after, After::Receive { .. }))
+            .map(|commit| commit.serial);
+        type Rows = BTreeMap<Vec<u8>, Vec<u8>>;
+        let mut expected: BTreeMap<&str, Rows> = BTreeMap::new();
+        let mut expect = |table: &'static str, key: Vec<u8>, value: Vec<u8>| {
+            expected.entry(table).or_default().insert(key, value);
+        };
+        for (&serial, actor) in &self.actors {
+            let own = serial.get();
+            let pid = self.pid(serial);
+            let table = if actor.durable {
+                rows::RELATION
+            } else {
+                rows::VOLATILE
+            };
+            let mut related = 0;
+            for &peer in &actor.links {
+                if actor.durable || durable(peer) {
+                    related += 1;
+                    expect(table, rows::link(own, peer), Vec::new());
+                }
+            }
+            for (&reference, &target) in &actor.monitors {
+                if actor.durable || durable(target) {
+                    related += 1;
+                    expect(table, rows::monitor(own, reference), rows::id(target));
+                }
+            }
+            for (&reference, &holder) in &actor.watchers {
+                let holder = self.pid(holder);
+                if let Some(reference) = NonZeroU64::new(reference)
+                    && (actor.durable || durable(holder))
+                {
+                    related += 1;
+                    let reference = Id {
+                        shard: self.id,
+                        serial: reference,
+                    };
+                    expect(table, rows::watcher(own, reference), rows::id(holder));
+                }
+            }
+            if !actor.durable {
+                if related != actor.stored.rows {
+                    return Err(format!(
+                        "{pid:?} counts {} rows and has {related}",
+                        actor.stored.rows
+                    ));
+                }
+                continue;
+            }
+            expect(
+                rows::ACTOR,
+                rows::actor(own),
+                rows::actor_value(actor.priority.stored(), actor.trap_exit, actor.stored.until),
+            );
+            // Where the phase says until when the actor waits, the rows
+            // must say the same. (A search that a message began has no
+            // time, whatever the receive had.)
+            let waits = match actor.phase {
+                Phase::Waiting { timer, .. } => Some(timer),
+                Phase::Looking {
+                    until: Until::At(time),
+                    ..
+                } => Some(Some(time)),
+                _ => None,
+            };
+            if let Some(until) = waits
+                && (until != actor.stored.until || until != actor.stored.due)
+            {
+                return Err(format!(
+                    "{pid:?} waits until {until:?} and is stored otherwise"
+                ));
+            }
+            if let Some(time) = actor.stored.due {
+                expect(rows::DUE, rows::due(time, own), Vec::new());
+            }
+            if let Some(name) = self
+                .named
+                .get(&serial)
+                .and_then(|name| self.atoms.name(*name))
+            {
+                let mut holder = Vec::new();
+                ravm_format::wire::write_uleb(&mut holder, own);
+                expect(rows::NAME, name.as_bytes().to_vec(), holder);
+                expect(
+                    rows::RELATION,
+                    rows::relation(own, rows::NAMED),
+                    name.as_bytes().to_vec(),
+                );
+            }
+            for message in &actor.mailbox {
+                expect(
+                    rows::MAILBOX,
+                    rows::mailbox(own, message.arrival),
+                    mailbox_value(message),
+                );
+            }
+            if let Some(arrival) = actor.consumed {
+                let key = rows::mailbox(own, arrival);
+                let Some(value) = store.get(rows::MAILBOX, &key).map_err(failed)? else {
+                    return Err(format!("the message {pid:?} took is not stored"));
+                };
+                expect(rows::MAILBOX, key, value);
+            }
+            // The continuation: what the process encodes to, if nothing
+            // has run since it was written; else the pieces as they are,
+            // which must be of the sizes of contract 06 §5.4.
+            if actor.stored.pieces == 0 {
+                return Err(format!("{pid:?} has no continuation"));
+            }
+            if actor.clean {
+                let turn = actor.turn + u64::from(committing == Some(serial));
+                let mut persist = Persist::new(turn, usize::MAX);
+                let mut budget = Budget::new(u64::MAX);
+                let Ok(Step::Done(state)) =
+                    persist.run(&actor.process, &self.release, &self.atoms, &mut budget)
+                else {
+                    return Err(format!("{pid:?} does not encode"));
+                };
+                if rows::pieces(state.len()) != actor.stored.pieces {
+                    return Err(format!("{pid:?} counts other pieces than it has"));
+                }
+                for (chunk, piece) in (0..).zip(state.chunks(rows::PIECE_BYTES)) {
+                    expect(rows::STATE, rows::state(own, chunk), piece.to_vec());
+                }
+            } else {
+                for chunk in 0..actor.stored.pieces {
+                    let key = rows::state(own, chunk);
+                    let piece = store.get(rows::STATE, &key).map_err(failed)?;
+                    let last = chunk + 1 == actor.stored.pieces;
+                    match piece {
+                        Some(piece)
+                            if piece.len() == rows::PIECE_BYTES
+                                || (last && (1..rows::PIECE_BYTES).contains(&piece.len())) =>
+                        {
+                            expect(rows::STATE, key, piece);
+                        }
+                        _ => {
+                            return Err(format!("{pid:?} lacks piece {chunk}, or its size is off"));
+                        }
+                    }
+                }
+            }
+        }
+        for table in rows::TABLES {
+            let mut expected = expected.remove(table).unwrap_or_default().into_iter();
+            let mut from = Vec::new();
+            loop {
+                let stored = store.next(table, &from).map_err(failed)?;
+                let expected = expected.next();
+                if stored != expected {
+                    return Err(format!(
+                        "{table}: the store has {stored:02x?} where memory has {expected:02x?}"
+                    ));
+                }
+                let Some((key, _)) = stored else {
+                    break;
+                };
+                from = key;
+                from.push(0);
+            }
+        }
+        Ok(())
+    }
+
     /// The modules the shard's actors run.
     #[must_use]
     pub fn release(&self) -> &Release {
@@ -2439,12 +3098,29 @@ impl Shard {
     /// The continuation of the durable actor `pid` as its last commit left
     /// it (contract 06 §4); `None` if no such actor is alive or it is
     /// volatile.
+    ///
+    /// With a store it is read from there, as the open transaction has
+    /// it: while a turn commits, that turn's already. It is `None` also
+    /// when the store fails or the shard has stopped.
     #[must_use]
-    pub fn continuation(&self, pid: Id) -> Option<&[u8]> {
-        match self.actors.get(&pid.serial) {
-            Some(actor) if pid.shard == self.id && actor.durable => Some(&actor.state),
-            _ => None,
+    pub fn continuation(&self, pid: Id) -> Option<Vec<u8>> {
+        let actor = match self.actors.get(&pid.serial) {
+            Some(actor)
+                if pid.shard == self.id && actor.durable && self.storage.stopped.is_none() =>
+            {
+                actor
+            }
+            _ => return None,
+        };
+        let Some(store) = &self.storage.store else {
+            return Some(actor.state.clone());
+        };
+        let mut state = Vec::new();
+        for chunk in 0..actor.stored.pieces {
+            let key = rows::state(pid.serial.get(), chunk);
+            state.extend_from_slice(&store.get(rows::STATE, &key).ok()??);
         }
+        Some(state)
     }
 
     /// How many messages the mailbox of `pid` holds; `None` if no such
