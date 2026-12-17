@@ -166,7 +166,7 @@ Decoding a Closure does **not** check that its module is available. The module i
 
 `size(t)` is the number of bytes in the encoding of term `t` under §3, not counting the document's version byte. Shared subterms count once per occurrence (contract 01 §5).
 
-**Every limit in this section is a limit on `size(t)`**, with one exception: `max_state_bytes` is a limit on the length of a whole persisted continuation, its frames and all their terms (contract 06 §4.2). It is checked where a continuation is written and never where one is read (contract 06 §4.3, §4.5), so §6.3 does not apply to it. Encoders and decoders use the same measure: a document is within a limit exactly when its length minus the one version byte is at most the limit. So a term that an encoder accepts is never rejected for size by a decoder using the same limit.
+**Every limit in this section is a limit on `size(t)`**, with one exception: `max_state_bytes` is a limit on the length of a whole persisted continuation, its frames and all their terms (contract 06 §4.2). It is checked where a continuation is written and never where one is read (contract 06 §4.3, §4.5), so §6.3 does not apply to it; its measure is every byte of the continuation, the version bytes included, and only the encoder checks it. For the other limits encoders and decoders use the same measure: a document is within a limit exactly when its length minus the one version byte is at most the limit. So a term that an encoder accepts is never rejected for size by a decoder using the same limit.
 
 ### 6.2 Limits by use
 

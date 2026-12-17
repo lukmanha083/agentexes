@@ -552,7 +552,7 @@ The gateway answers the caller with an error. No actor observes anything.
 
 If a durable actor's continuation, or a message in its stored mailbox, cannot be decoded when the actor is loaded, the actor does not run. It exits with reason `state_corrupt`; links and monitors are notified as for any exit (§4.1). Its stored state and mailbox are kept for diagnosis (contract 06 §9.3). The shard is unaffected, and its other actors only as by any exit (§4.1).
 
-If the continuation decodes but its module cannot be loaded, the actor exits with reason `undef`.
+If the continuation decodes but its module cannot be loaded, the actor exits with reason `undef`; if it decodes but no longer fits the actor's memory, with `system_limit`. Which finding gives which reason is contract 06 §9.3.
 
 Corruption of the shard's own metadata is a shard-level failure, outside this contract: contract 06 §9.2. Where the rows of an actor that was set aside are kept is contract 06 §9.3, which also adds one case: a continuation that no longer fits an actor's memory makes the actor exit with `system_limit`.
 

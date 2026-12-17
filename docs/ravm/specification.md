@@ -466,7 +466,7 @@ The exact rules are in `contracts/06-persistence.md`: the store, the bytes of a 
 | Tier | What is stored | Lost on eviction | Cost |
 |---|---|---|---|
 | **Volatile** | Only its links and monitors with durable actors and with other shards | State, mailbox | No write per turn |
-| **Durable** | Continuation, mailbox, relations, timers, pending effects | Nothing committed | One transaction per turn |
+| **Durable** | Continuation, mailbox, relations, timers, pending effects | Nothing committed | The writes of every turn, in a transaction that several turns may share (§8.3) |
 
 v0.1 had a third "checkpointed" tier. With turn commits it adds complexity without a clear use, so it is dropped (D8).
 
@@ -480,7 +480,7 @@ After the commit the actor's memory is what decoding those bytes gives, so that 
 
 ### 8.3 Commit protocol
 
-One SQLite transaction per event batch. It may hold the writes of several turns, one turn after another in the order in which they committed; it ends only where the shard is settled, so an exit and all that follows from it are in one transaction (contract 06 §6). For each turn:
+One transaction of the store per event batch (in SQLite, one SQL transaction). It may hold the writes of several turns, one turn after another in the order in which they committed; it ends only where the shard is settled, so an exit and all that follows from it are in one transaction (contract 06 §6). For each turn:
 
 1. Delete consumed mailbox rows.
 2. Write the new continuation of the actor.
