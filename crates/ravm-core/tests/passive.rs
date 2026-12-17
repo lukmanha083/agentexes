@@ -116,6 +116,18 @@ fn kept(shard: &mut Shard, pid: Id) -> Vec<Term> {
     }
 }
 
+/// Whether `notice` is the `'DOWN'` of `pid`, which ended with `reason`.
+fn is_down(notice: &Term, pid: Id, reason: &Term) -> bool {
+    let Term::Tuple(notice) = notice else {
+        return false;
+    };
+    matches!(
+        notice.elements(),
+        [tag, Term::Reference(_), Term::Pid(down), why]
+            if *tag == atom("DOWN") && *down == pid && why == reason
+    )
+}
+
 /// The slices of `records`: who had each, and what it cost.
 fn slices(records: &[Record]) -> Vec<(Id, u64, u64)> {
     records
@@ -197,7 +209,12 @@ fn a_signal_ends_an_actor_that_is_not_in_memory_without_running_it() {
     // It has the signal and the `'DOWN'`.
     let told = kept(&mut shard, watcher);
     assert_eq!(told.len(), 2);
-    assert!(told.contains(&tuple(vec![atom("EXIT"), Term::Pid(target), killed])));
+    assert!(told.contains(&tuple(vec![
+        atom("EXIT"),
+        Term::Pid(target),
+        killed.clone()
+    ])));
+    assert!(told.iter().any(|notice| is_down(notice, target, &killed)));
     for name in ["actor", "state", "mailbox", "relation", "name", "due"] {
         assert_eq!(table(&store, name), [], "{name}");
     }
@@ -324,7 +341,15 @@ fn an_actor_whose_rows_cannot_be_read_when_it_is_needed_exits() {
     assert_eq!(shard.actors(), 2);
     assert_eq!(table(&store, "quarantine").len(), 1);
     // The one that watched it was told, and the third knows nothing.
-    assert_eq!(kept(&mut shard, watcher).len(), 2);
+    let told = kept(&mut shard, watcher);
+    let corrupt = atom("state_corrupt");
+    assert_eq!(told.len(), 2);
+    assert!(told.contains(&tuple(vec![
+        atom("EXIT"),
+        Term::Pid(keeper),
+        corrupt.clone()
+    ])));
+    assert!(told.iter().any(|notice| is_down(notice, keeper, &corrupt)));
     assert_eq!(kept(&mut shard, other), []);
 }
 
