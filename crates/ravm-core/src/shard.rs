@@ -1318,9 +1318,23 @@ impl Shard {
             let mut settled = None;
             if let Some(settling) = &mut actor.settling {
                 runs = false;
-                let step = settling
-                    .2
-                    .run(&actor.process, &self.release, &self.atoms, &mut budget);
+                let mut step =
+                    settling
+                        .2
+                        .run(&actor.process, &self.release, &self.atoms, &mut budget);
+                // A turn that has spent exactly its ceiling has ended in
+                // time if nothing more is charged. What is left is tried:
+                // done for nothing, it is done; if it charges, the turn is
+                // over its ceiling by that.
+                let at_ceiling = budget.overdrawn() == 0
+                    && actor.turn_reductions.saturating_add(slice) == ceiling;
+                if matches!(step, Ok(Step::Paused)) && at_ceiling {
+                    let mut probe = Budget::new(1);
+                    step = settling
+                        .2
+                        .run(&actor.process, &self.release, &self.atoms, &mut probe);
+                    budget.charge((1 - probe.left()).saturating_add(probe.overdrawn()));
+                }
                 settled = Some(match step {
                     Ok(Step::Paused) => None,
                     Ok(Step::Done((process, state))) => {

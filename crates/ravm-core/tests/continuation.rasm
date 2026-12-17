@@ -56,3 +56,16 @@ none:
     MAKE_TUPLE 2
     RAISE exit
 end
+
+; Keeps the last message it was sent. One frame, whose only slot is the
+; last term of its continuation.
+func holder/1 export locals 1 stack 1
+loop:
+    ATOM infinity
+    RECEIVE @out
+    STORE_LOCAL 0
+    JUMP @loop
+out:
+    LOAD_LOCAL 0
+    RAISE exit
+end

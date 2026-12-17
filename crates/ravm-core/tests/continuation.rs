@@ -349,9 +349,9 @@ fn bytes_that_are_not_a_continuation_are_refused() {
     // turn 3, receive, one module: its hash begins at byte 5.
     assert_eq!(&bytes[2..5], &[3, 1, 1]);
     assert_eq!(with(5, bytes[5] ^ 1), Some(RestoreError::NoModule));
-    // Two frames; the first is module 0, function 1 (`server`), at the
+    // Two frames; the first is module 0, function 2 (`server`), at the
     // offset of its call.
-    assert_eq!(&bytes[37..40], &[2, 0, 1]);
+    assert_eq!(&bytes[37..40], &[2, 0, 2]);
     assert_eq!(with(39, 9), Some(RestoreError::BadFrame));
     assert_eq!(with(40, 0), Some(RestoreError::BadFrame));
     assert_eq!(with(41, 1), Some(RestoreError::BadFrame));
@@ -403,5 +403,56 @@ fn write_the_fuzz_seeds() {
     std::fs::create_dir_all(directory).expect("a directory");
     for (index, seed) in seeds().iter().enumerate() {
         std::fs::write(format!("{directory}/{index}.seed"), seed).expect("written");
+    }
+}
+
+/// What the turns of `pid` spent that these records show.
+fn spent(records: &[Record], pid: Id) -> u64 {
+    records
+        .iter()
+        .map(|record| match record {
+            Record::Slice {
+                pid: ran,
+                reductions,
+                beyond,
+            } if *ran == pid => reductions + beyond,
+            _ => 0,
+        })
+        .sum()
+}
+
+#[test]
+fn a_durable_turn_that_spends_exactly_its_ceiling_commits() {
+    // Large messages, so that the turn that takes one costs more than the
+    // turns before it; of several shapes, so that the last term stored,
+    // which is where the work ends, is a list, a tuple and a binary.
+    let long: Vec<Term> = (0..400).map(int).collect();
+    let large = [
+        list(long.clone()),
+        tuple(vec![atom("a"), list(long.clone())]),
+        list(vec![list(long), binary(&[7; 900])]),
+        binary(&[9; 4_000]),
+    ];
+    for message in &large {
+        // What the turn costs, with nothing in its way.
+        let turn = |ceiling: u64| {
+            let mut shard = shard_with(Config {
+                max_turn_reductions: ceiling,
+                actor_slice: u64::MAX,
+                shard_slice: u64::MAX,
+                ..Config::default()
+            });
+            let (server, _) = child(&mut shard, "holder", vec![list(vec![])], true);
+            shard.trace_slices(true);
+            shard.send(server, message).expect("sent");
+            let records = settle(&mut shard);
+            (spent(&records, server), ended(&shard, &records, server))
+        };
+        let (cost, end) = turn(Config::default().max_turn_reductions);
+        assert_eq!(end, None);
+        assert!(cost > 200, "{cost}");
+        // With exactly that, it commits; with one less, it does not.
+        assert_eq!(turn(cost), (cost, None), "{message:?}");
+        assert_eq!(turn(cost - 1).1, Some(Err(Exit::TurnLimit)), "{message:?}");
     }
 }
