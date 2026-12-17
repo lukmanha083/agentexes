@@ -566,6 +566,18 @@ pub mod rows {
     /// actor (§5.3). `priority` is 0 for max, 1 for high and 2 for normal.
     #[must_use]
     pub fn actor_value(priority: u8, trap_exit: bool, until: Option<u64>) -> Vec<u8> {
+        actor_value_with(priority, trap_exit, until, (0, 0, 0))
+    }
+
+    /// The value of an `actor` row (§5.3) with the wait record `wait`: an
+    /// incarnation, what was carried, and what is unpaid.
+    #[must_use]
+    pub fn actor_value_with(
+        priority: u8,
+        trap_exit: bool,
+        until: Option<u64>,
+        wait: (u64, u64, u64),
+    ) -> Vec<u8> {
         let mut value = alloc::vec![priority, u8::from(trap_exit)];
         match until {
             None => value.push(0),
@@ -574,10 +586,28 @@ pub mod rows {
                 write_uleb(&mut value, time);
             }
         }
-        // The wait record: an incarnation, what was carried, what is
-        // unpaid.
-        value.extend_from_slice(&[0, 0, 0]);
+        for number in [wait.0, wait.1, wait.2] {
+            write_uleb(&mut value, number);
+        }
         value
+    }
+
+    /// The wait record of the value of an `actor` row (§5.3), if it is
+    /// one: an incarnation, what was carried, and what is unpaid.
+    #[must_use]
+    pub fn read_wait(value: &[u8]) -> Option<(u64, u64, u64)> {
+        let mut reader = Reader::new(value);
+        reader.u8().ok()?;
+        reader.u8().ok()?;
+        if reader.u8().ok()? == 1 {
+            reader.uleb64().ok()?;
+        }
+        let wait = (
+            reader.uleb64().ok()?,
+            reader.uleb64().ok()?,
+            reader.uleb64().ok()?,
+        );
+        (reader.remaining() == 0).then_some(wait)
     }
 
     /// What the value of an `actor` row says (§5.3), if it is one: the

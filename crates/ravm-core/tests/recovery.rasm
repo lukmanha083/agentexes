@@ -91,3 +91,23 @@ none:
     NIL
     RETURN
 end
+
+; Waits Wait for a message with a reference of its own, which nobody
+; has, and ends with `timed_out`.
+func patient/1 export locals 1 stack 2
+    MAKE_REF
+    LOAD_LOCAL 0
+    RECEIVE_REF @late
+    RAISE exit
+late:
+    ATOM timed_out
+    RAISE exit
+end
+
+; Takes the name Name from whoever has it.
+func unnamer/1 export locals 1 stack 1
+    LOAD_LOCAL 0
+    UNREGISTER
+    NIL
+    RETURN
+end

@@ -731,6 +731,13 @@ fn log(seed: u64, durable: bool) -> Log {
         max_monitors: rng.pick(&[1, 4, 10_000]),
         max_state_bytes: rng.pick(&[96, 8 << 20]),
         load_bytes: 64,
+        // What is dropped from memory and when cannot be seen (contract
+        // 06 §8.3), so these are not drawn: a log is what it was before
+        // there were any. They follow the seed all the same: no actor
+        // kept that waits, a few, or all of them; dropped at once, after
+        // a while, or never.
+        max_loaded: [0, 3, usize::MAX][(seed % 3) as usize],
+        passivate_after: [0, 40, u64::MAX][(seed / 3 % 3) as usize],
     };
     let count = 20 + rng.below(100);
     let events = (0..count)
