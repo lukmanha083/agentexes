@@ -602,7 +602,7 @@ fn a_store_that_cannot_be_the_shards_is_refused_and_not_written() {
     let good = store.rows();
     // What is done to the store, and what the activation says of it.
     type Damage = fn(&mut MemoryStore);
-    let cases: [(Damage, OpenError); 10] = [
+    let cases: [(Damage, OpenError); 11] = [
         (
             |store| store.put("meta", b"format", &[2]).expect("put"),
             OpenError::Format(2),
@@ -648,6 +648,15 @@ fn a_store_that_cannot_be_the_shards_is_refused_and_not_written() {
                     .expect("put")
             },
             OpenError::Meta("shard"),
+        ),
+        (
+            // More messages than can have been counted.
+            |store| {
+                store
+                    .put("meta", b"clock", &rows::clock((0, u64::MAX, 0)))
+                    .expect("put")
+            },
+            OpenError::Meta("clock"),
         ),
         (
             |store| {
@@ -765,6 +774,25 @@ fn a_turn_that_needs_more_serials_than_are_reserved_goes_on() {
     assert_eq!(shard.stopped(), Some(StoreError::Failed));
     assert!(shard.next_serials()[1] <= 4097);
     assert!(shard.take_records().is_empty());
+    // Nor in a handler: the actor is not told of the failure, and is
+    // where it was.
+    let store = MemoryStore::new();
+    let mut shard = shard_over(
+        &store,
+        Config {
+            max_turn_reductions: u64::MAX,
+            ..Config::default()
+        },
+    );
+    let module = shard.atoms().lookup("s").expect("an atom");
+    let function = shard.atoms().lookup("careful").expect("an atom");
+    shard
+        .spawn(module, function, &[int(10_000)], Priority::Normal)
+        .expect("spawns");
+    store.fail_after(0);
+    while shard.run() == Progress::More {}
+    assert_eq!(shard.stopped(), Some(StoreError::Failed));
+    assert_eq!(shard.actors(), 1);
 }
 
 #[test]

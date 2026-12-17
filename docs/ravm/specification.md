@@ -489,7 +489,7 @@ One transaction of the store per event batch (in SQLite, one SQL transaction). I
 5. Insert or delete timers; insert pending host-call requests.
 6. Apply spawns, exits, link, monitor and name changes.
 
-An operation of the store that fails stops the shard: it runs no actor and takes no input, its memory is dropped with the open transaction, and the host activates it again from the store (contract 06 §9.1).
+An operation of the store that fails stops the shard: it runs no actor and takes no input, its memory is dropped with the open transaction, and the host activates it again from the store (contract 06 §9.1). An actor under which the store fails, where it reserved serials, runs no further: no handler of its sees the failure.
 
 The shard ends the transaction when a shard slice leaves it settled, and when the host asks after an input it took between two slices. What the shard records of its run (actors that began and ended, slices) is a trace of its memory and is there at once: the records of the open transaction are not durable, and a host lets nothing that follows from them out before the transaction has ended. Of a shard that has stopped, only the records of committed transactions are left.
 
@@ -503,7 +503,7 @@ Until recovery is written (M5, after the commit protocol), a shard is given only
 
 On activation the shard does the minimum, lazily (startup has a 1 s limit):
 
-1. Read shard metadata and bump the shard **incarnation** number.
+1. Read shard metadata and bump the shard **incarnation** number. A store whose format version the build does not read, that is another shard's, or whose rows of the shard itself are missing or cannot be read, is refused: no shard is activated and nothing is written (contract 06 §7.1, §9.2). The atom table is built from the stored atoms, and the shard goes on at the stored time.
 2. Arm the alarm for the earliest timer.
 3. Re-send the outbox; re-issue pending host calls (same idempotency keys).
 4. For every volatile actor recorded as having cross-shard watchers, emit `DOWN` / exit with reason `shard_restart`.
@@ -640,7 +640,7 @@ Time and randomness are host calls whose results are part of that input. The tim
 
 ### 10.1 PIDs
 
-A PID holds a shard index and a serial number taken from a per-shard counter that never repeats, including across restarts (`contracts/01-terms.md` §1.3). A PID is therefore never reused: after a restart, the PID of a lost volatile actor names nothing, a message to it is dropped, and a monitor on it answers `noproc`. Durable PIDs keep naming the same actor.
+A PID holds a shard index and a serial number taken from a per-shard counter that never repeats, including across restarts (`contracts/01-terms.md` §1.3). Serials are issued only below a bound that a committed transaction of the store holds, a block of 4,096 at a time, and an activation goes on from the stored bound (contract 06 §6.3). The next block is reserved ahead when fewer than half are left; when none is left, the shard ends a transaction where the serial is needed and the actor goes on with the same result. A spawn from outside that needs a Pid when none is reserved and the shard is not settled is refused with `system_limit`. A PID is therefore never reused: after a restart, the PID of a lost volatile actor names nothing, a message to it is dropped, and a monitor on it answers `noproc`. Durable PIDs keep naming the same actor.
 
 ### 10.2 Shard channels
 

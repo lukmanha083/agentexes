@@ -11,6 +11,7 @@ use proptest::collection::vec;
 use proptest::prelude::*;
 use ravm_core::interp::Class;
 use ravm_core::shard::{Config, Exit, Progress, Record, Shard};
+use ravm_core::store::Store;
 use ravm_format::term::{Id, Term};
 
 /// Seeds the tests replay. CI replays many more with the example.
@@ -476,11 +477,16 @@ fn a_shard_activated_again_at_any_point_repeats_no_serial() {
             for event in &events[..cut] {
                 first.apply(event);
             }
-            let (issued, time) = (first.shard.next_serials(), first.shard.now());
+            let issued = first.shard.next_serials();
             let before = first.spawned.clone();
             assert_eq!(first.shard.incarnation(), 1);
             drop(first);
             store.lose();
+            let clock = store
+                .get("meta", b"clock")
+                .expect("reads")
+                .and_then(|row| ravm_core::store::rows::numbers::<3>(&row))
+                .expect("a clock");
             // And the next, which does the rest of the log.
             let shard = sim::shard_over(log.config, &store);
             assert_eq!(shard.incarnation(), 2, "seed {seed}, cut {cut}");
@@ -492,7 +498,7 @@ fn a_shard_activated_again_at_any_point_repeats_no_serial() {
                 "seed {seed}, cut {cut}: {issued:?} were issued and {next:?} come next"
             );
             // The time is that of the last transaction.
-            assert!(shard.now() <= time);
+            assert_eq!(shard.now(), clock[0], "seed {seed}, cut {cut}");
             let mut second = sim::Replay::over(shard, store);
             for event in &events[cut..] {
                 second.apply(event);

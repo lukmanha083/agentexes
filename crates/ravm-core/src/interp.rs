@@ -195,6 +195,16 @@ enum Next {
     Receive(Option<Id>, Timeout),
 }
 
+/// Why there is no serial: the counter is at its end, which the actor is
+/// told; or the store failed, and then the actor runs no further.
+fn refused(turn: &Turn) -> Stop {
+    if turn.serials.has_stopped() {
+        Stop::Paused
+    } else {
+        error(known::SYSTEM_LIMIT)
+    }
+}
+
 fn error(reason: u32) -> Stop {
     Stop::Raise(Class::Error, Word::atom(reason))
 }
@@ -1383,7 +1393,7 @@ impl Process {
                 // contract 05 §7 allows.
                 let id = Id {
                     shard: self.arena.shard(),
-                    serial: turn.serials.reference().ok_or(error(known::SYSTEM_LIMIT))?,
+                    serial: turn.serials.reference().ok_or_else(|| refused(turn))?,
                 };
                 let reference = self.arena.reference(id).map_err(built)?;
                 self.push(reference)
@@ -1471,7 +1481,7 @@ impl Process {
                 // room for the reference.
                 let reference = Id {
                     shard: self.arena.shard(),
-                    serial: turn.serials.reference().ok_or(error(known::SYSTEM_LIMIT))?,
+                    serial: turn.serials.reference().ok_or_else(|| refused(turn))?,
                 };
                 let word = self.arena.reference(reference).map_err(built)?;
                 turn.effects.push(Effect::Monitor { reference, target });
@@ -1877,7 +1887,7 @@ impl Process {
         turn.effects
             .try_reserve(1)
             .map_err(|_| error(known::SYSTEM_LIMIT))?;
-        let serial = turn.serials.pid().ok_or(error(known::SYSTEM_LIMIT))?;
+        let serial = turn.serials.pid().ok_or_else(|| refused(turn))?;
         let pid = Word::local_pid(serial.get()).ok_or(error(known::SYSTEM_LIMIT))?;
         // As for `MONITOR`, serials are wasted if there is no room for
         // the reference and the pair.
@@ -1886,7 +1896,7 @@ impl Process {
             Opcode::SpawnMonitor => {
                 let reference = Id {
                     shard: self.arena.shard(),
-                    serial: turn.serials.reference().ok_or(error(known::SYSTEM_LIMIT))?,
+                    serial: turn.serials.reference().ok_or_else(|| refused(turn))?,
                 };
                 let word = self.arena.reference(reference).map_err(built)?;
                 let pair = self.arena.tuple(&[pid, word]).map_err(built)?;

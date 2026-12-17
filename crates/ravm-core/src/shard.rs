@@ -339,6 +339,13 @@ impl Issuer<'_> {
         self.issue(Kind::Reference)
     }
 
+    /// Whether the store has failed, here or before: then there is no
+    /// serial because the shard has stopped, and the actor that asked
+    /// runs no further (contract 06 §9.1).
+    pub(crate) fn has_stopped(&self) -> bool {
+        self.storage.stopped.is_some()
+    }
+
     /// The next serial of a counter. With a store it is below a bound
     /// that a committed transaction holds: if none is reserved, the next
     /// block is, in a transaction that ends here. That cannot be while
@@ -1414,6 +1421,11 @@ impl Shard {
             }
             let [now, arrivals, actors] =
                 rows::numbers(&read(rows::CLOCK)?).ok_or(OpenError::Meta(rows::CLOCK))?;
+            // No count of messages comes to this: one that did would
+            // soon give a message the number of another.
+            if arrivals > u64::MAX / 2 {
+                return Err(OpenError::Meta(rows::CLOCK));
+            }
             clock = (now, arrivals, actors);
             let mut from = Vec::new();
             while let Some((key, value)) = store.next(rows::ATOM, &from)? {
@@ -1952,6 +1964,11 @@ impl Shard {
             } else {
                 None
             };
+            if self.storage.stopped.is_some() {
+                // The store failed under the actor, where it reserved
+                // serials: nothing follows from what it did.
+                break;
+            }
             let priority = actor.priority;
             let phase = actor.phase;
             // An actor that is given a slice pays for at least one
@@ -3610,6 +3627,7 @@ mod tests {
 
     use super::*;
     use crate::code::LoadedModule;
+    use crate::store::MemoryStore;
 
     const SHARD: u32 = 1;
 
@@ -3732,5 +3750,88 @@ end
         }
         // Both happen: some sizes are too small for the frame.
         assert!(0 < fits && fits < 64, "{fits}");
+    }
+
+    /// A reservation that the store fails is not `system_limit`, which a
+    /// handler could catch: the actor runs no further (contract 06 §9.1).
+    #[test]
+    fn a_failed_reservation_reaches_no_handler() {
+        const CAREFUL: &str = "
+module c abi 1
+func careful/0 export locals 0 stack 3
+try:
+    MAKE_REF
+    RETURN
+caught:
+    POP
+    POP
+    ATOM caught
+    RETURN
+    handler @try @caught @caught
+end
+";
+        let mut atoms = AtomTable::default();
+        let module = assemble(CAREFUL, DEFAULT_MAX_MODULE_BYTES).expect("assembles");
+        let loaded = LoadedModule::load(&module, SHARD, &mut atoms).expect("loads");
+        let mut release = Release::new();
+        release.add(loaded).expect("a new name");
+        let index = release
+            .by_name(atoms.lookup("c").expect("atom"))
+            .expect("module");
+        let careful = release
+            .module(index)
+            .and_then(|module| module.exported(atoms.lookup("careful").expect("atom"), 0))
+            .expect("exported");
+        // What the actor gets when the store fails, and when the counter
+        // is at its end.
+        let run = |fails: bool| {
+            let store = MemoryStore::new();
+            if fails {
+                store.fail_after(0);
+            }
+            let mut storage = Storage {
+                store: Some(Box::new(store)),
+                ..Storage::default()
+            };
+            let mut serials = Serials::new();
+            if !fails {
+                serials.references = Counter::new(7, 7);
+            }
+            let mut process = Process::new(SHARD, 1 << 12);
+            process
+                .start(&release, index, careful, &[])
+                .expect("starts");
+            let mut turn = Turn {
+                pid: Word::local_pid(1).expect("a Pid"),
+                serials: Issuer {
+                    serials: &mut serials,
+                    storage: &mut storage,
+                    atoms: &atoms,
+                    now: 0,
+                    records: 0,
+                    settled: true,
+                },
+                effects: &mut Vec::new(),
+                free: &mut 0,
+                child_words: 0,
+                max_state_bytes: usize::MAX,
+                names: &BTreeMap::new(),
+                named: &BTreeMap::new(),
+                live: &BTreeSet::new(),
+                changes: &mut Changes::default(),
+                max_message_bytes: 1 << 20,
+                sent: &mut (0, 0),
+                max_sent: (usize::MAX, usize::MAX),
+                monitored: &mut 0,
+                max_monitored: usize::MAX,
+            };
+            let outcome = process.run_in(&release, &atoms, &mut Budget::new(1 << 20), &mut turn);
+            (outcome, storage.stopped)
+        };
+        assert!(matches!(run(false), (Outcome::Returned(_), None)));
+        assert!(matches!(
+            run(true),
+            (Outcome::Paused, Some(StoreError::Failed))
+        ));
     }
 }
