@@ -752,7 +752,16 @@ impl Decode {
             self.started = true;
         }
         loop {
-            if budget.is_spent() {
+            // A term inside a longer input is one step of its reader's
+            // work: passing it on when it is complete, which charges
+            // nothing, does not wait for another slice.
+            let free = self.prefix
+                && match &self.task {
+                    Some(Task::Deliver(_)) => true,
+                    Some(Task::Atoms { .. }) => self.pending.is_empty(),
+                    _ => false,
+                };
+            if !free && budget.is_spent() {
                 return Ok(Step::Paused);
             }
             match self.task.take() {

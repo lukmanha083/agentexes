@@ -472,7 +472,7 @@ v0.1 had a third "checkpointed" tier. With turn commits it adds complexity witho
 
 ### 8.2 What a continuation is
 
-For a waiting actor: module hash, frame stack, and every term reachable from the frames, encoded in RTF. Because the heap is acyclic and immutable, this is a plain tree walk — the same walk the collector does. For a durable actor, **turn-end persistence and turn-end collection are one pass**.
+For a waiting actor: module hash, frame stack, and every term reachable from the frames, encoded in RTF. Because the heap is acyclic and immutable, this is a plain tree walk — the same walk the collector does. For a durable actor, **turn-end persistence is also the turn-end collection**: the memory the actor goes on with is built from what was written, so nothing unreachable is left in it.
 
 For the common case — a standard-library server loop waiting in its receive — the continuation is one frame and one state term.
 

@@ -21,7 +21,7 @@ The specification left these open. They are binding like the rest of the contrac
 |---|---|---|
 | P1 | **The store is an ordered key-value store with named tables**: a key and a value are byte strings, keys of a table are ordered byte by byte. Every layout is defined here, in the core, once; an adapter only gets, puts, deletes and finds the next key. The same bytes are stored natively, under Wasmtime and in a Durable Object | §2, §5 |
 | P2 | **A transaction ends only where the shard is settled** (05 §4.10). An exit and all that follows from it are in one transaction, or in none | §6.1 |
-| P3 | **After a durable actor's commit its memory is what decoding its continuation gives.** Writing the continuation and collecting are one walk (specification §8.2), and its result is the same whether the actor stays in memory or is loaded later | §4.4 |
+| P3 | **After a durable actor's commit its memory is what decoding its continuation gives.** The result is the same whether the actor stays in memory or is loaded later; what the turn is charged for it is in §4.5 | §4.4 |
 | P4 | A term that the continuation reaches twice is **written twice**, and is twice in memory after the commit. RTF has no sharing (contract 02 §6.1) | §4.4 |
 | P5 | The continuation is **encoded at the end of the turn, and the memory built again from it, at the actor's cost**: both count for the turn's ceiling and may be cut. A durable child's first continuation is encoded at `SPAWN`, at the spawner's cost | §4.5 |
 | P6 | **Atoms are stored by their text**, everywhere. No numbering of atoms outlives a shard's memory. The *set* of atoms the shard knows is stored, because it decides what an outside request may contain and when the table is full | §5.2 |
@@ -252,10 +252,10 @@ A decoder is strict: for every input `b` it accepts, `encode(decode(b)) = b`, an
 | Rule | Error |
 |---|---|
 | `version` and `rtf` are versions the build reads | `bad_version` |
-| Every `uleb` is minimal and in its range; nothing follows the last frame; the input does not end early. Inside a term these are the RTF decoder's to find, and give its error | `malformed` |
+| Outside the terms: every `uleb` is minimal and in its range, and the input does not end early. Nothing follows the last frame | `malformed` |
 | The hashes are distinct, each is used by a frame, and they are in the order in which the frames first use them | `malformed` |
 | At the start: `turn` is 0, there is one frame, its `position` is 0 and its `height` is 0. At a receive: `turn` is at least 1 | `malformed` |
-| Every term is accepted by the RTF decoder in the Storage context, and holds no atom the shard's table does not (§5.2): that one is `unknown_atom` | The RTF error (contract 02 §8) |
+| Every term is accepted by the RTF decoder in the Storage context (an input that ends inside a term is its `truncated`), and holds no atom the shard's table does not (§5.2): that one is `unknown_atom` | The RTF error (contract 02 §8) |
 | Every module is in the shard's release | `no_module` |
 | `function` names a function of its module | `bad_frame` |
 | `position` is the offset of an instruction: in the newest frame `RECEIVE` for place `0x01` and `RECEIVE_REF` for `0x02`; in every other frame a call that is not a tail call | `bad_frame` |
