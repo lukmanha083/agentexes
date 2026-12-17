@@ -12,7 +12,10 @@
 //! ([`Shard::check_stored`]), no actor may end with a fault of the
 //! runtime, and the same log replayed by a shard without a store must
 //! give the same sequence of actors beginning and ending and the same
-//! reductions in every slice.
+//! reductions in every slice. A third replay loses the shard's memory
+//! after half of the events and goes on with a shard that is activated
+//! over the same store and recovers (contract 06 §7), under the same
+//! checks.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
@@ -42,6 +45,18 @@ struct World<'a> {
     events: &'a [[u8; 2]],
 }
 
+/// How a log is replayed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Life {
+    /// By a shard without a store.
+    Bare,
+    /// By a shard over a store.
+    Stored,
+    /// Over a store, by two shards: the memory of the first is lost
+    /// after half of the events.
+    Twice,
+}
+
 fn pid(serial: u64) -> Id {
     Id::new(SHARD, serial).expect("a serial that is not 0")
 }
@@ -61,13 +76,16 @@ fn message(choice: u8) -> Term {
 }
 
 impl World<'_> {
-    /// Replays the log, over a store or without one. `None` if the module
-    /// does not load.
-    fn replay(&self, stored: bool) -> Option<Vec<u64>> {
-        let mut atoms = AtomTable::default();
-        let loaded = LoadedModule::load(self.module, SHARD, &mut atoms).ok()?;
-        let mut release = Release::new();
-        release.add(loaded).expect("the first module of a release");
+    /// Replays the log. `None` if the module does not load.
+    fn replay(&self, life: Life) -> Option<Vec<u64>> {
+        let load = || {
+            let mut atoms = AtomTable::default();
+            let loaded = LoadedModule::load(self.module, SHARD, &mut atoms).ok()?;
+            let mut release = Release::new();
+            release.add(loaded).expect("the first module of a release");
+            Some((atoms, release))
+        };
+        let (atoms, release) = load()?;
         let parts = self.module.parts();
         let atom = |index: u32| {
             let name = parts.atoms.get(usize::try_from(index).ok()?)?;
@@ -86,12 +104,13 @@ impl World<'_> {
             })
             .collect();
 
-        let mut shard = if stored {
-            // The store must hold the shard after every step.
-            Shard::open(SHARD, self.config, atoms, release, Box::new(MemoryStore::new()))
-                .expect("a new store")
-        } else {
+        let store = MemoryStore::new();
+        let mut shard = if life == Life::Bare {
             Shard::new(SHARD, self.config, atoms, release)
+        } else {
+            // The store must hold the shard after every step.
+            Shard::open(SHARD, self.config, atoms, release, Box::new(store.clone()))
+                .expect("a new store")
         };
         shard.trace_slices(true);
         let mut sequence = Vec::new();
@@ -136,7 +155,16 @@ impl World<'_> {
                 panic!("the store does not hold the shard: {what}");
             }
         };
-        for [kind, to] in self.events {
+        for (index, [kind, to]) in self.events.iter().enumerate() {
+            if life == Life::Twice && index == self.events.len() / 2 {
+                // The memory is lost, and with it the open transaction.
+                // The next life recovers under the events that follow.
+                store.lose();
+                let (atoms, release) = load()?;
+                shard = Shard::open(SHARD, self.config, atoms, release, Box::new(store.clone()))
+                    .expect("the store of this shard");
+                shard.trace_slices(true);
+            }
             let serial = 1 + u64::from(*to) % SERIALS;
             let came_to = match kind % 7 {
                 0 if !entries.is_empty() => {
@@ -223,13 +251,16 @@ fuzz_target!(|data: &[u8]| {
             max_turn_message_bytes: if small(5) { 64 } else { 1 << 20 },
             max_monitors: if small(6) { 1 } else { 1_000 },
             max_state_bytes: if small(7) { 96 } else { 1 << 20 },
+            load_bytes: 64,
         },
         events: events.as_chunks().0,
     };
-    let Some(first) = world.replay(true) else {
+    let Some(first) = world.replay(Life::Stored) else {
         return;
     };
     // A store changes nothing that can be seen.
-    let second = world.replay(false).expect("it loaded before");
+    let second = world.replay(Life::Bare).expect("it loaded before");
     assert!(first == second, "two replays of one log differ");
+    // A shard that is built again from its store holds together.
+    world.replay(Life::Twice).expect("it loaded before");
 });

@@ -334,17 +334,6 @@ fn a_durable_actor_is_stored_row_by_row() {
     assert_eq!(table(&store, "mailbox"), []);
     assert!(shard.continuation(keeper).is_none());
 
-    // A store that holds actors is not given to another shard.
-    let Vm { atoms, release } = vm(&[SOURCE]);
-    let another = Shard::open(
-        SHARD,
-        Config::default(),
-        atoms,
-        release,
-        Box::new(store.clone()),
-    );
-    assert_eq!(another.err(), Some(OpenError::Actors));
-
     // The last durable actor ends by itself: nothing of it is left.
     shard.send(ties, &atom("go")).expect("sent");
     settle(&mut shard);
@@ -602,7 +591,7 @@ fn a_store_that_cannot_be_the_shards_is_refused_and_not_written() {
     let good = store.rows();
     // What is done to the store, and what the activation says of it.
     type Damage = fn(&mut MemoryStore);
-    let cases: [(Damage, OpenError); 11] = [
+    let cases: [(Damage, OpenError); 10] = [
         (
             |store| store.put("meta", b"format", &[2]).expect("put"),
             OpenError::Format(2),
@@ -657,14 +646,6 @@ fn a_store_that_cannot_be_the_shards_is_refused_and_not_written() {
                     .expect("put")
             },
             OpenError::Meta("clock"),
-        ),
-        (
-            |store| {
-                store
-                    .put("actor", &rows::actor(9), &[2, 0, 0, 0, 0, 0])
-                    .expect("put")
-            },
-            OpenError::Actors,
         ),
     ];
     for (damage, error) in cases {

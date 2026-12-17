@@ -730,6 +730,7 @@ fn log(seed: u64, durable: bool) -> Log {
         max_turn_message_bytes: rng.pick(&[128, 8 << 20]),
         max_monitors: rng.pick(&[1, 4, 10_000]),
         max_state_bytes: rng.pick(&[96, 8 << 20]),
+        load_bytes: 64,
     };
     let count = 20 + rng.below(100);
     let events = (0..count)
@@ -790,6 +791,23 @@ impl Replay {
     pub fn over(shard: Shard, store: MemoryStore) -> Self {
         let mut replay = Self::bare(shard);
         replay.store = Some(store);
+        replay
+    }
+
+    /// A replay of the next life of a shard, activated over the `store`
+    /// an earlier life left. The actors it knows are those of the rows:
+    /// the durable ones, and the lost volatile ones that a recovery ends.
+    pub fn recovering(shard: Shard, store: MemoryStore) -> Self {
+        let known: BTreeSet<Id> = store
+            .rows()
+            .into_iter()
+            .filter(|(table, _, _)| table == "actor" || table == "volatile")
+            .filter_map(|(_, key, _)| {
+                ravm_core::store::rows::split(&key).map(|(serial, _)| pid(serial))
+            })
+            .collect();
+        let mut replay = Self::over(shard, store);
+        replay.spawned = known;
         replay
     }
 
@@ -897,8 +915,9 @@ impl Replay {
             panic!("the store does not hold the shard: {what}");
         }
         // While the last turn of an actor commits, the records of what it
-        // did are kept back, and so is that of its exit.
-        if !self.shard.is_settled() {
+        // did are kept back, and so is that of its exit. While a recovery
+        // is under way, not every actor is in memory.
+        if !self.shard.is_settled() || self.shard.is_recovering() {
             return;
         }
         // The actors are those that began and did not end: as many, and

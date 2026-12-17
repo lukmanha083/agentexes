@@ -499,7 +499,7 @@ A continuation larger than the row limit is split into chunks of at most 1 MB. A
 
 ### 8.4 Recovery
 
-Until recovery is written (M5, after the commit protocol), a shard is given only a store that holds no actors: one that does is refused, because the shard would give their serials to new actors.
+For one shard this is written (what concerns other shards, the outbox and host calls, is M7 and M8). Until passivation is (M5), a recovery loads every stored actor before any actor runs, in pieces of the host's size (`load_bytes`), and step 5 is not there yet: no actor is left in the store to be loaded when it is needed.
 
 On activation the shard does the minimum, lazily (startup has a 1 s limit):
 
@@ -508,6 +508,8 @@ On activation the shard does the minimum, lazily (startup has a 1 s limit):
 3. Re-send the outbox; re-issue pending host calls (same idempotency keys).
 4. For every volatile actor recorded as having cross-shard watchers, emit `DOWN` / exit with reason `shard_restart`.
 5. Load actors on demand: when a message arrives or a timer fires.
+
+An actor whose rows cannot be read exits when the actors are loaded, with `state_corrupt`, `undef` or `system_limit`; its `actor` row is set aside and the others are affected only as by any exit (contract 06 §9.3). Until the recovery is finished no actor runs and no timeout fires, and an input is only stored (contract 06 §7.3).
 
 Local volatile actors linked to durable ones: their links and monitors with durable actors are stored, and after activation, before any actor runs, each lost volatile actor is ended with `shard_restart` and the durable actors are told, in pieces like any exit (contract 06 §7.2). The order in which actors stood in their run queues is not stored: after a recovery those with something to do join in a fixed order (contract 06 §7.3).
 

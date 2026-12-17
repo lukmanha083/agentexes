@@ -169,6 +169,18 @@ impl MemoryStore {
         Self::default()
     }
 
+    /// Another store that holds what this one holds now, the open
+    /// transaction included as if it were committed: a copy, which
+    /// shares nothing with this one. It counts and keeps nothing yet.
+    #[must_use]
+    pub fn copy(&self) -> Self {
+        let tables = self.0.borrow().tables.clone();
+        Self(Rc::new(RefCell::new(Memory {
+            tables,
+            ..Memory::default()
+        })))
+    }
+
     /// Drops the open transaction, as the loss of the shard's memory does
     /// (contract 06 §2.2), and lets operations succeed again.
     pub fn lose(&self) {
@@ -368,6 +380,7 @@ impl Store for MemoryStore {
 /// the order of the numbers; integers in values are `uleb`.
 pub mod rows {
     use alloc::vec::Vec;
+    use core::num::NonZeroU64;
 
     use ravm_format::term::Id;
     use ravm_format::wire::{Reader, write_uleb};
@@ -564,6 +577,88 @@ pub mod rows {
         // The wait record: an incarnation, what was carried, what is
         // unpaid.
         value.extend_from_slice(&[0, 0, 0]);
+        value
+    }
+
+    /// What the value of an `actor` row says (§5.3), if it is one: the
+    /// priority, `trap_exit`, and until when the actor waits. The wait
+    /// record must be there and is not given.
+    #[must_use]
+    pub fn read_actor(value: &[u8]) -> Option<(u8, bool, Option<u64>)> {
+        let mut reader = Reader::new(value);
+        let priority = reader.u8().ok().filter(|priority| *priority <= 2)?;
+        let flags = reader.u8().ok().filter(|flags| *flags <= 1)?;
+        let until = match reader.u8().ok()? {
+            0 => None,
+            1 => Some(reader.uleb64().ok()?),
+            _ => return None,
+        };
+        for _ in 0..3 {
+            reader.uleb64().ok()?;
+        }
+        (reader.remaining() == 0).then_some((priority, flags == 1, until))
+    }
+
+    /// A Pid or a Reference in a value.
+    fn read_id(reader: &mut Reader<'_>) -> Option<Id> {
+        let shard = reader.uleb32().ok()?;
+        let serial = NonZeroU64::new(reader.uleb64().ok()?)?;
+        Some(Id { shard, serial })
+    }
+
+    /// The Pid or the Reference a value is, if it is exactly one.
+    #[must_use]
+    pub fn read_one_id(value: &[u8]) -> Option<Id> {
+        let mut reader = Reader::new(value);
+        let id = read_id(&mut reader)?;
+        (reader.remaining() == 0).then_some(id)
+    }
+
+    /// What the value of a `mailbox` row says (§5.5), if it is one: the
+    /// stamp, the key, and the message's document, which is not looked
+    /// at.
+    #[must_use]
+    pub fn read_mailbox(value: &[u8]) -> Option<(u64, Option<Id>, &[u8])> {
+        let mut reader = Reader::new(value);
+        let stamp = reader.uleb64().ok()?;
+        let key = match reader.u8().ok()? {
+            0 => None,
+            1 => Some(read_id(&mut reader)?),
+            _ => return None,
+        };
+        Some((stamp, key, value.get(reader.position()..)?))
+    }
+
+    /// The serial a key begins with, and the rest of the key.
+    #[must_use]
+    pub fn split(key: &[u8]) -> Option<(u64, &[u8])> {
+        let (serial, rest) = key.split_first_chunk::<8>()?;
+        Some((u64::from_be_bytes(*serial), rest))
+    }
+
+    /// The shard and the serial that the rest of the key of a link or of
+    /// a monitor on an actor is.
+    #[must_use]
+    pub fn key_id(rest: &[u8]) -> Option<Id> {
+        let (shard, rest) = rest.split_first_chunk::<4>()?;
+        let serial: [u8; 8] = rest.try_into().ok()?;
+        Some(Id {
+            shard: u32::from_be_bytes(*shard),
+            serial: NonZeroU64::new(u64::from_be_bytes(serial))?,
+        })
+    }
+
+    /// The value of a `quarantine` row (§5): the incarnation in which
+    /// the actor was set aside, the name of the error, and the bytes its
+    /// `actor` row had, or the first 1,048,576 of them.
+    #[must_use]
+    pub fn quarantine(incarnation: u64, error: &str, actor: &[u8]) -> Vec<u8> {
+        let mut value = number(incarnation);
+        let name = &error.as_bytes()[..error.len().min(255)];
+        value.push(u8::try_from(name.len()).unwrap_or(u8::MAX));
+        value.extend_from_slice(name);
+        // As much of it as a value takes with what stands before it.
+        value.extend_from_slice(&actor[..actor.len().min(PIECE_BYTES)]);
         value
     }
 

@@ -306,7 +306,7 @@ Integers **in keys** are big-endian and of fixed width, so that the order of the
 | `volatile` | The same as `relation` | The same |
 | `name` | The name's text | `serial:uleb(64)` of the actor that holds it |
 | `due` | `time:u64be serial:u64be` | Empty |
-| `quarantine` | `serial:u64be` | `incarnation:uleb(64) length:u8`, an error name of that many bytes of UTF-8, then the bytes the `actor` row had (§9.3) |
+| `quarantine` | `serial:u64be` | `incarnation:uleb(64) length:u8`, an error name of that many bytes of UTF-8, then the bytes the `actor` row had, at most 1,048,576 (§9.3) |
 
 `serial` is always the serial of a Pid of this shard.
 
@@ -486,6 +486,8 @@ This is the shard's work, done in pieces and counted against the shard slice lik
 
 A lost actor without such rows had nothing a durable actor could observe, and is gone without a trace. A name it held is free: it was never stored.
 
+Who is told is read from the rows of the durable actors, which hold their side of every link and monitor (§5.6): a `volatile` row that no row of a durable actor bears out tells nobody, and a link or a monitor of a durable actor with an actor of this shard of which there is no `actor` row is one with a lost actor, whether a `volatile` row says so or not. When the last lost actor has exited, the table `volatile` is empty.
+
 ### 7.3 The actors after a recovery
 
 When §7.2 is finished, **every durable actor stands where its last commit left it** (§4.1): at its start, or in front of its receive with its stored mailbox, its search not begun, with nothing spent and nothing unpaid (P10). The effects of every committed turn are there; nothing of an uncommitted one is.
@@ -592,10 +594,16 @@ Found when the actor is loaded, or when one of its messages is taken. This is th
 | The continuation is rejected as `no_room` | `system_limit` |
 | A `mailbox` row does not decode, or its document is rejected by the RTF decoder | `state_corrupt` |
 | A row of §5.6 does not decode | `state_corrupt` |
+| Its serial is one the shard has not issued (§6.3): nothing of it is kept, since the serial may be issued. Or a `mailbox` row is beyond the messages the shard has counted (§5.2) | `state_corrupt` |
+| Its row of kind 4 gives it a name that is no atom of the table, that another actor has, or that the table `name` does not give it | `state_corrupt` |
 
-In each case the actor exits as one whose turn aborted: its links and monitors are told (05 §4.1), and its `relation`, `name` and `due` rows are deleted. Its `actor` row is moved to `quarantine`, behind the incarnation and the name of the error; its `state` and `mailbox` rows are left as they are, for diagnosis (P12). A `state` or `mailbox` row whose serial has no `actor` row belongs to an actor that was set aside, and is ignored; serials are never used again, so it can never be taken for another's.
+Those found by a recovery exit when every stored actor is loaded, in the order of their serials, before the lost volatile actors are ended (§7.2).
+
+In each case the actor exits as one whose turn aborted: its links and monitors are told (05 §4.1), and its `relation`, `name` and `due` rows are deleted. Who is told is read from the rows of the other actors, as in §7.2, since its own cannot be relied on. Its `actor` row is moved to `quarantine`, behind the incarnation and the name of the error, cut to 1,048,576 bytes if it is longer; its `state` and `mailbox` rows are left as they are, for diagnosis (P12). A `state` or `mailbox` row whose serial has no `actor` row belongs to an actor that was set aside, and is ignored; serials are never used again, so it can never be taken for another's.
 
 The shard is not affected, and its other actors only as by any exit: an actor linked with this one that does not trap exits ends as well (05 §4.1).
+
+Rows that are nobody's are deleted by the recovery that finds them, and no actor exits for them: a row of `actor` whose key is no serial; a link or a monitor between two stored actors that only one of them has; a row of `name` whose holder does not have the name; a row of `due` of an actor that is not there or is not due then; a second monitor under one Reference.
 
 ### 9.4 A turn that takes the shard down
 
