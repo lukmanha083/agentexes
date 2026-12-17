@@ -128,7 +128,9 @@ Verdicts: **Adopt** (same semantics), **Adapt** (same purpose, different mechani
 | References | `make_ref`, unique per node | Adopt | Needed for call/reply and monitors |
 | External term format | Versioned serialisation | Adapt | RTF, a canonical encoding (§5.4) |
 | Process dictionary | Mutable per-process key/value store | Reject | Violates D2 |
-| ETS | Shared mutable tables | Reject as a VM feature | Use a table-owner actor, or host storage calls |
+| ETS | Shared mutable tables in memory. A table belongs to a process and is deleted when its owner exits, unless an heir was named or the table was given away; all tables are lost with the node | Adapt | Tables of programs (§8.7): ordered, without an owner, written with the turn. A memory table is kept in the shard's memory, outside the actors', and is lost with it, as ETS is with the node; a stored table is the same in the shard's store. Not before M8 |
+| DETS | Tables in a file, at most 2 GB. A file that was not closed properly is repaired when it is next opened, by reading all of it | Reject | The tables above are stored already. After a failure the store holds whole transactions only (contract 06 §2.2), so the shard has no repair of its own to do |
+| Mnesia | Transactions over ETS and DETS tables. A change to a table on disc goes to a log, which is written into the table files at intervals and read again at start | Reject | A turn is the transaction. A database is a program on the tables above, not a part of the VM |
 | `persistent_term` | Global read-mostly constants | Defer | Module constant pool covers the main use |
 
 ### 4.3 Processes and signals
@@ -457,12 +459,14 @@ Because Wasm memory never shrinks, the shard tracks the gap between memory size 
 
 ## 8. Persistence
 
+The exact rules are in `contracts/06-persistence.md`: the store, the bytes of a continuation, the tables, what a commit writes, recovery and passivation. This section says what persistence is for and how it is shaped.
+
 ### 8.1 Tiers
 
 | Tier | What is stored | Lost on eviction | Cost |
 |---|---|---|---|
-| **Volatile** | Only identity, links and monitors that cross shards | State, mailbox | No write per turn |
-| **Durable** | Continuation, mailbox, relations, timers, pending effects | Nothing committed | One transaction per turn |
+| **Volatile** | Only its links and monitors with durable actors and with other shards | State, mailbox | No write per turn |
+| **Durable** | Continuation, mailbox, relations, timers, pending effects | Nothing committed | The writes of every turn, in a transaction that several turns may share (§8.3) |
 
 v0.1 had a third "checkpointed" tier. With turn commits it adds complexity without a clear use, so it is dropped (D8).
 
@@ -472,12 +476,14 @@ For a waiting actor: module hash, frame stack, and every term reachable from the
 
 For the common case — a standard-library server loop waiting in its receive — the continuation is one frame and one state term.
 
+After the commit the actor's memory is what decoding those bytes gives, so that an actor loaded from the store cannot be told from one that never left memory (contract 06 §4.4). A term the continuation reaches twice is written twice.
+
 ### 8.3 Commit protocol
 
-One SQLite transaction per event batch (several turns may share it):
+One transaction of the store per event batch (in SQLite, one SQL transaction). It may hold the writes of several turns, one turn after another in the order in which they committed; it ends only where the shard is settled, so an exit and all that follows from it are in one transaction (contract 06 §6). For each turn:
 
 1. Delete consumed mailbox rows.
-2. Write the new continuation of each actor that completed a turn.
+2. Write the new continuation of the actor.
 3. Insert local deliveries into receivers' mailbox rows (durable receivers).
 4. Insert cross-shard messages into the outbox.
 5. Insert or delete timers; insert pending host-call requests.
@@ -485,7 +491,7 @@ One SQLite transaction per event batch (several turns may share it):
 
 Only after the transaction is durable are outbox messages transmitted and host calls started. Durable Objects hold outgoing network messages until pending writes are confirmed (output gates), which supports this ordering — **Verify** that it covers DO-to-DO RPC as well as responses.
 
-A continuation larger than the row limit is split into chunks of at most 1 MB. Very large state goes to R2 under a content-hash key, written before the transaction that refers to it. **Later:** write only the changed subtrees, which immutability makes possible through content addressing.
+A continuation larger than the row limit is split into chunks of at most 1 MB. A continuation over `max_state_bytes` is refused: the turn is aborted and the actor exits with `system_limit` (contract 06 §4.5). **Later:** very large state goes to R2 under a content-hash key, written before the transaction that refers to it; and write only the changed subtrees, which immutability makes possible through content addressing.
 
 ### 8.4 Recovery
 
@@ -497,32 +503,45 @@ On activation the shard does the minimum, lazily (startup has a 1 s limit):
 4. For every volatile actor recorded as having cross-shard watchers, emit `DOWN` / exit with reason `shard_restart`.
 5. Load actors on demand: when a message arrives or a timer fires.
 
-Local volatile actors linked to durable ones: the durable actor's row records the link, and on reload it receives the exit signal.
+Local volatile actors linked to durable ones: their links and monitors with durable actors are stored, and after activation, before any actor runs, each lost volatile actor is ended with `shard_restart` and the durable actors are told, in pieces like any exit (contract 06 §7.2). The order in which actors stood in their run queues is not stored: after a recovery those with something to do join in a fixed order (contract 06 §7.3).
 
 ### 8.5 Passivation
 
-A durable actor that has waited longer than a threshold with an empty mailbox is dropped from memory; its row is already current. The next message loads it. This is the virtual-actor pattern, and it is what lets a shard own far more actors than fit in 128 MB.
+A durable actor that has waited longer than a threshold with nothing in its mailbox that it takes is dropped from memory; its rows are already current, but for what it has spent while waiting, which is written then. It is loaded again when it is needed: at the latest when a message arrives that its receive takes, or its timeout comes; a message it does not take can be stored without loading it (contract 06 §8.3). This is the virtual-actor pattern, and it is what lets a shard own far more actors than fit in 128 MB.
 
 Volatile actors cannot be passivated. They are the right tier for short-lived workers, not for millions of idle entities.
 
-### 8.6 SQLite schema (outline)
+When an actor is dropped and loaded is the host's policy; it cannot be observed (contract 06 §8).
+
+### 8.6 The tables
+
+The store is an ordered key-value store with named tables: a key and a value are byte strings, and in SQLite each table is `(k BLOB PRIMARY KEY, v BLOB NOT NULL)`. The layouts are defined once, in the core, so that the same bytes are stored natively, under Wasmtime and in a Durable Object, and an adapter is a few operations. Keys and values, byte for byte, are in contract 06 §5.
 
 | Table | Key | Content |
 |---|---|---|
-| `shard_meta` | — | Incarnation, format versions, counters |
-| `actors` | local id | Module hash, tier, flags, continuation (or chunk count), turn number |
-| `actor_chunks` | actor, index | Continuation chunks |
-| `mailbox` | actor, sequence | RTF message |
-| `relations` | actor, kind, peer | Links, monitors, remote watchers |
-| `names` | name | Actor |
-| `timers` | due time, id | Actor, payload |
-| `outbox` | destination shard, sequence | RTF envelope |
-| `inbox_marks` | source shard | Highest sequence applied |
-| `host_calls` | actor, turn, index | Request, status |
-| `modules` | hash | Cached bytes or R2 key |
-| `atoms` | id | Text |
+| `meta` | Name | Format version, shard index, incarnation, bounds of the serials, the shard's time, its count of stored messages and the number of its durable actors |
+| `atom` | Text | The atoms the shard knows. Atoms are stored by text everywhere; their numbers are not kept |
+| `actor` | Local id | Priority, `trap_exit`, until when it waits, and what an actor dropped from memory had spent while it waited |
+| `state` | Actor, index | The continuation, in chunks of 1 MiB: turn number, the receive it stands in front of, module hashes, frames |
+| `mailbox` | Actor, arrival | RTF message |
+| `relation` | Actor, kind, peer | Links, monitors and the name of a durable actor |
+| `volatile` | Actor, kind, peer | The links and monitors of a volatile actor with durable ones |
+| `name` | Name | Actor |
+| `due` | Time, actor | Nothing: the actor has something to do then |
+| `quarantine` | Local id | An actor whose stored state could not be read |
+| `outbox`, `inbox` | — | Channels to other shards (M7) |
+| `host_call`, `module` | — | Host calls and cached modules (M8) |
+| `db_…` | — | The tables of programs (§8.7) |
 
-Column-level design is an M5 deliverable.
+### 8.7 The tables of programs, and storage engines
+
+**Proposed.** The exact rules are in contract 06 §2.5 and §2.6. Nothing of this is built in M5; M5 only keeps it possible.
+
+- **Tables of programs**, in two tiers like the actors' (§8.1). A **memory table** is kept in the shard's memory, outside every actor's memory: it is the shard's in-memory database, and it is empty after the shard's memory was lost, which on Cloudflare is after every eviction of an idle object. A **stored table** is a table of the store whose name begins with `db_`. Either is ordered by its keys and belongs to the shard: no actor's exit deletes it. A write is an effect of a turn and is applied with the turn's commit; a read sees what is committed and the turn's own writes. This is RAVM's form of ETS (§4.2), and because a table can be stored and is written with a turn there is no counterpart of DETS or Mnesia. A table is not kept in an actor's memory: terms are immutable (D2), a collection would walk all of it, and a durable actor's memory is written whole at every turn (§8.2).
+- **Storage engines are programs.** A log-structured merge tree is written in RAVM on these tables: its memtable is a memory table, its log, its segments and its manifest are rows of stored tables, and making a flush or a compaction live is one turn, so it is atomic. A wide-column database, a queue or a stream is built on that engine, or directly on the tables. None of it is part of the VM.
+- **Another engine under the store.** Separately, the core's own use of the store is kept to what any ordered engine gives cheaply, so that a native host can put something other than SQLite under it. On Cloudflare the engine stays the Durable Object's SQLite.
+
+Stored actor state is not such a table, and is not what a supervisor's restart brings back: an actor's stored state ends with the actor, as a process's heap does on BEAM (contract 06 §3.1). It is for the loss of the shard's memory.
 
 ---
 
@@ -588,15 +607,15 @@ Any built-in whose cost depends on input size (binary concat, map operations on 
 
 A Durable Object runs only when an event arrives. The shard needs something to keep it running while actors are runnable:
 
-- **Within an event:** after a shard slice, commit, then yield to the JS event loop and continue. Incoming events are admitted during the yield. **Verify** the cheapest yield that admits events.
+- **Within an event:** after a shard slice, commit if the shard is settled (contract 06 §6.1), then yield to the JS event loop and continue. Incoming events are admitted during the yield. **Verify** the cheapest yield that admits events.
 - **Across events and evictions:** if runnable durable work remains, an alarm is armed for "now". Alarms are retried by the platform, so durable work cannot be stranded.
 - **Idle:** no runnable actors — the alarm is armed for the earliest timer, or cleared. The DO can then be evicted, and billing stops.
 
 ### 9.6 Timers
 
-Receive timeouts (the only timers in v1; there is no separate timer effect) are entries in memory, kept in the order in which they expire, and mirrored in the `timers` table for durable actors. As implemented in M3 they are an ordered set of (time, actor): setting and cancelling one is logarithmic in their number, and the earliest is read directly, which is what the alarm needs. A timer wheel makes setting and cancelling constant and finding the earliest harder; whether it is worth that is decided by the measurements of M3 and M6.
+Receive timeouts (the only timers in v1; there is no separate timer effect) are entries in memory, kept in the order in which they expire, and mirrored in the `due` table for durable actors (contract 06 §5.7). As implemented in M3 they are an ordered set of (time, actor): setting and cancelling one is logarithmic in their number, and the earliest is read directly, which is what the alarm needs. A timer wheel makes setting and cancelling constant and finding the earliest harder; whether it is worth that is decided by the measurements of M3 and M6.
 
-The shard has no clock. Its time is the time it was last told, in milliseconds, by an input event (§9.7); that time never goes back. A timeout is set when an actor that found nothing to take begins to wait, for the time of the commit before plus its length, and is removed when a message the actor takes arrives or the actor exits. When the shard is told a time, the timeouts up to that time fire, in the order of their times and, for one time, of their actors' PIDs; each actor becomes runnable at the target of its receive. A timeout that has expired while its actor still searched its mailbox fires when the search ends with nothing. The host tells the shard the time before it gives it other events or lets it run, since a timeout is measured from the time the shard knows. The shard reports the earliest time, which the host turns into an alarm (M6). The single alarm always points at the earliest durable entry. Timer resolution is whatever alarms deliver — **Verify**; expect milliseconds, not microseconds. Volatile timers die with the shard.
+The shard has no clock. Its time is the time it was last told, in milliseconds, by an input event (§9.7); that time never goes back. A timeout is set when an actor that found nothing to take begins to wait, for the time at which the commit before was complete plus its length, and is removed when a message the actor takes arrives or the actor exits. When the shard is told a time, the timeouts up to that time fire, in the order of their times and, for one time, of their actors' PIDs; each actor becomes runnable at the target of its receive. A timeout that has expired while its actor still searched its mailbox fires when the search ends with nothing. The host tells the shard the time before it gives it other events or lets it run, since a timeout is measured from the time the shard knows. The shard reports the earliest time, which the host turns into an alarm (M6). The single alarm always points at the earliest durable entry. Timer resolution is whatever alarms deliver — **Verify**; expect milliseconds, not microseconds. Volatile timers die with the shard.
 
 ### 9.7 Determinism
 
@@ -889,4 +908,8 @@ These are deferred by decision D15. Until then the design uses the conservative 
 - Dynamic Workers open beta — https://developers.cloudflare.com/changelog/post/2026-03-24-dynamic-workers-open-beta/
 - Dynamic Workers getting started — https://developers.cloudflare.com/dynamic-workers/getting-started/
 
-BEAM behaviour described in §4 is from my own knowledge of the Erlang runtime (the BEAM Book, ERTS documentation), not from a fresh search; check any detail you intend to rely on.
+- ETS, owners and heirs — https://www.erlang.org/doc/apps/stdlib/ets.html
+- Mnesia system information (log, dump, files) — https://www.erlang.org/doc/apps/mnesia/mnesia_chap7
+- Supervision principles (restart intensity) — https://www.erlang.org/doc/design_principles/sup_princ
+
+BEAM behaviour described in §4 is from my own knowledge of the Erlang runtime (the BEAM Book, ERTS documentation), not from a fresh search, except the rows on ETS, DETS and Mnesia, which were checked against the three pages above on 17 December 2026 (the DETS size limit and repair are from memory); check any detail you intend to rely on.
