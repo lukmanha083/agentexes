@@ -98,7 +98,7 @@
 //!
 //! # The store
 //!
-//! A shard may be given a store ([`Shard::with_store`]; contract 06).
+//! A shard may be activated over a store ([`Shard::open`]; contract 06).
 //! Then every change to what is stored of an actor (06 §3) is written
 //! where it is made in memory, in the order of 06 §6.2: the commit of a
 //! turn, each effect as it is applied, an exit, an input from outside.
@@ -109,14 +109,23 @@
 //! there and not in memory. Without one nothing is written, and the
 //! shard does what it did before there were stores.
 //!
-//! Not written yet: the shard's own rows (`meta`, `atom`), with which
-//! serials are reserved; and nothing is read back, which is recovery.
+//! Of itself the shard stores its format and index, its incarnation, its
+//! atoms, its time and counts, and the bounds of its serials (06 §5.1,
+//! §5.2). An activation reads them ([`Shard::open`], 06 §7.1) and goes on
+//! from them. A serial is issued only below a bound that a committed
+//! transaction holds (06 §6.3): the next block is reserved ahead in a
+//! transaction that is committed anyway, and when none is left, in one
+//! that ends where the serial is needed.
+//!
+//! Not done yet: the actors of an earlier life are not built again, which
+//! is recovery; a store that holds any is refused.
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::cell::Cell;
 use core::num::NonZeroU64;
 
 use ravm_format::instr::Opcode;
@@ -126,7 +135,7 @@ use ravm_format::rtf::{
 use ravm_format::term::{Id, Term, TermType};
 
 use crate::arena::Arena;
-use crate::atoms::{AtomTable, known};
+use crate::atoms::{AtomError, AtomTable, known};
 use crate::budget::{Budget, Step};
 use crate::code::Release;
 use crate::interp::{Class, Outcome, Persist, Process, Settle, SettleError, Timeout};
@@ -225,7 +234,7 @@ impl Default for Config {
 }
 
 /// One counter of serial numbers (contract 05 §7). Serials are issued from
-/// a reserved block; `bound` is what a host must have stored before any
+/// a reserved block; `bound` is what the store must hold before any
 /// serial below it is issued.
 #[derive(Debug, Clone, Copy)]
 struct Counter {
@@ -245,41 +254,120 @@ impl Counter {
         }
     }
 
-    fn issue(&mut self) -> Option<NonZeroU64> {
-        if self.next >= self.end {
-            return None;
-        }
-        if self.next == self.bound {
-            // Storage arrives in M5; until then a reservation holds as
-            // soon as it is made.
-            self.bound = self.bound.saturating_add(SERIAL_BLOCK).min(self.end);
-        }
-        let serial = NonZeroU64::new(self.next)?;
-        self.next += 1;
-        Some(serial)
+    /// The bound after the next block.
+    fn further(&self) -> u64 {
+        self.bound.saturating_add(SERIAL_BLOCK).min(self.end)
+    }
+
+    /// Whether less than half a block is reserved, and there is more to
+    /// reserve.
+    fn is_low(&self) -> bool {
+        self.bound < self.end && self.bound.saturating_sub(self.next) < SERIAL_BLOCK / 2
     }
 }
 
-/// The shard's serial numbers for Pids and References.
+/// The shard's serial numbers for Pids, References and Capabilities. No
+/// capability is made yet (M8); its counter is reserved like the others.
 #[derive(Debug)]
 pub(crate) struct Serials {
     pids: Counter,
     references: Counter,
+    capabilities: Counter,
 }
 
+/// The counters, in the order of [`Serials::counters`], by the names of
+/// their rows (contract 06 §5.1).
+const COUNTERS: [&str; 3] = ["pids", "references", "capabilities"];
+
 impl Serials {
-    pub(crate) fn pid(&mut self) -> Option<NonZeroU64> {
-        self.pids.issue()
+    /// Counters that begin at 1. A local Pid is held in a word with its
+    /// serial, so Pid serials end where a word's payload does.
+    fn new() -> Self {
+        Self {
+            pids: Counter::new(1, MAX_PAYLOAD),
+            references: Counter::new(1, u64::MAX),
+            capabilities: Counter::new(1, u64::MAX),
+        }
     }
 
-    pub(crate) fn reference(&mut self) -> Option<NonZeroU64> {
-        self.references.issue()
+    fn counter(&mut self, kind: Kind) -> &mut Counter {
+        match kind {
+            Kind::Pid => &mut self.pids,
+            Kind::Reference => &mut self.references,
+        }
+    }
+
+    fn counters(&mut self) -> [&mut Counter; 3] {
+        [&mut self.pids, &mut self.references, &mut self.capabilities]
     }
 
     /// The serial the next reference gets. Every reference that exists has
     /// a smaller one.
     fn next_reference(&self) -> u64 {
         self.references.next
+    }
+}
+
+/// Which counter a serial is taken from.
+#[derive(Debug, Clone, Copy)]
+enum Kind {
+    Pid,
+    Reference,
+}
+
+/// Where serials come from, for a turn or for an input: the counters, and
+/// the store their bounds are reserved in (contract 06 §6.3).
+#[derive(Debug)]
+pub(crate) struct Issuer<'a> {
+    serials: &'a mut Serials,
+    storage: &'a mut Storage,
+    atoms: &'a AtomTable,
+    /// The shard's time, and how many records it holds: what a commit
+    /// writes and notes.
+    now: u64,
+    records: usize,
+    /// Whether the shard is settled, so that a transaction can end here.
+    settled: bool,
+}
+
+impl Issuer<'_> {
+    pub(crate) fn pid(&mut self) -> Option<NonZeroU64> {
+        self.issue(Kind::Pid)
+    }
+
+    pub(crate) fn reference(&mut self) -> Option<NonZeroU64> {
+        self.issue(Kind::Reference)
+    }
+
+    /// The next serial of a counter. With a store it is below a bound
+    /// that a committed transaction holds: if none is reserved, the next
+    /// block is, in a transaction that ends here. That cannot be while
+    /// the shard is not settled; then, and when the counter has come to
+    /// its end or the store fails, there is no serial.
+    fn issue(&mut self, kind: Kind) -> Option<NonZeroU64> {
+        let Counter { next, bound, end } = *self.serials.counter(kind);
+        if next >= end {
+            return None;
+        }
+        if next >= bound {
+            if self.storage.store.is_none() {
+                // Without a store a reservation holds as soon as it is
+                // made.
+                for counter in self.serials.counters() {
+                    if counter.next >= counter.bound {
+                        counter.bound = counter.further();
+                    }
+                }
+            } else if self.settled {
+                self.storage
+                    .commit(self.serials, self.atoms, self.now, self.records, true);
+            }
+            if next >= self.serials.counter(kind).bound || self.storage.stopped.is_some() {
+                return None;
+            }
+        }
+        self.serials.counter(kind).next += 1;
+        NonZeroU64::new(next)
     }
 }
 
@@ -504,7 +592,7 @@ struct Telling {
 pub(crate) struct Turn<'a> {
     /// The running actor's Pid.
     pub(crate) pid: Word,
-    pub(crate) serials: &'a mut Serials,
+    pub(crate) serials: Issuer<'a>,
     pub(crate) effects: &'a mut Vec<Effect>,
     /// Actors the shard can still admit.
     pub(crate) free: &'a mut usize,
@@ -797,6 +885,11 @@ struct Stored {
     rows: usize,
 }
 
+/// The names of the atoms of `atoms` from index `from` on, in order.
+fn names(atoms: &AtomTable, from: usize) -> impl Iterator<Item = &str> {
+    (from..atoms.len()).filter_map(|index| atoms.name(u32::try_from(index).ok()?))
+}
+
 /// The shard's store, and what the shard knows of it.
 #[derive(Debug, Default)]
 struct Storage {
@@ -811,6 +904,18 @@ struct Storage {
     /// How many of the shard's records that nobody has taken yet are of
     /// transactions that were committed.
     recorded: usize,
+    /// How many durable actors are alive.
+    durable: u64,
+    /// How often the shard has been activated over its store.
+    incarnation: u64,
+    /// How many of the atoms of the shard's table have a row.
+    atoms: usize,
+    /// How many of those [`Shard::check_stored`] has found there: no row
+    /// of an atom is ever deleted, so it looks at each once.
+    checked: Cell<usize>,
+    /// The `clock` row as it was last written: the time, the messages
+    /// ever stored, the durable actors.
+    clock: (u64, u64, u64),
 }
 
 impl Storage {
@@ -862,12 +967,71 @@ impl Storage {
         self.put(rows::ACTOR, &rows::actor(serial), &value);
     }
 
-    /// Ends the open transaction, if there is one.
-    fn commit(&mut self) {
-        if self.open {
-            self.write(|store| store.commit());
-            self.open = false;
+    /// Whether there is something to commit: a transaction is open, or
+    /// the shard's own rows are behind its memory.
+    fn is_behind(&self, atoms: &AtomTable, now: u64) -> bool {
+        self.store.is_some()
+            && (self.open
+                || self.atoms != atoms.len()
+                || self.clock != (now, self.arrivals, self.durable))
+    }
+
+    /// Ends the open transaction, if there is something to commit, with
+    /// what is written once in a transaction (contract 06 §6.2, step 5):
+    /// the atoms that were added, and the time and the counts if they
+    /// changed. The next block of each counter that is low is reserved in
+    /// it (§6.3), and of each that has none left if `reserve` says that
+    /// one is needed: then there is a transaction also when nothing else
+    /// is to be committed. `records` is how many records the shard holds.
+    fn commit(
+        &mut self,
+        serials: &mut Serials,
+        atoms: &AtomTable,
+        now: u64,
+        records: usize,
+        reserve: bool,
+    ) {
+        if self.store.is_none() || self.stopped.is_some() {
+            return;
         }
+        // A counter that is low is reason enough: so one is reserved
+        // ahead also where nothing else is written.
+        let low = serials
+            .counters()
+            .into_iter()
+            .any(|counter| counter.is_low());
+        if !(reserve || low || self.is_behind(atoms, now)) {
+            // Nothing is open: what was recorded so far is durable.
+            self.recorded = records;
+            return;
+        }
+        for name in names(atoms, self.atoms) {
+            self.put(rows::ATOM, name.as_bytes(), &[]);
+        }
+        let clock = (now, self.arrivals, self.durable);
+        if clock != self.clock {
+            self.put(rows::META, rows::CLOCK.as_bytes(), &rows::clock(clock));
+        }
+        for (counter, name) in serials.counters().into_iter().zip(COUNTERS) {
+            if counter.is_low() {
+                let further = rows::number(counter.further());
+                self.put(rows::META, name.as_bytes(), &further);
+            }
+        }
+        self.write(|store| store.commit());
+        if self.stopped.is_some() {
+            return;
+        }
+        // The transaction is durable: so are the bounds in it.
+        for counter in serials.counters() {
+            if counter.is_low() {
+                counter.bound = counter.further();
+            }
+        }
+        self.open = false;
+        self.atoms = atoms.len();
+        self.clock = clock;
+        self.recorded = records;
     }
 }
 
@@ -1044,6 +1208,36 @@ pub enum SpawnError {
     Stopped,
 }
 
+/// Why [`Shard::open`] activated no shard (contract 06 §9.2). Nothing was
+/// written, unless the store failed while it was: then the transaction
+/// that is open goes with the store's memory, as after any failure
+/// (§9.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum OpenError {
+    /// An operation of the store failed.
+    #[error("the store failed: {0}")]
+    Store(#[from] StoreError),
+    /// The store is of this format, which the build does not read.
+    #[error("the store has format {0}")]
+    Format(u32),
+    /// The store is that of the shard with this index.
+    #[error("the store is that of shard {0}")]
+    Shard(u32),
+    /// This row of `meta` is missing or does not decode.
+    #[error("the row `{0}` of the shard is missing or cannot be read")]
+    Meta(&'static str),
+    /// A key of `atom` is not the text of an atom, or its row has a
+    /// value.
+    #[error("a stored atom is not an atom")]
+    Atom,
+    /// There are more atoms than the atom table takes.
+    #[error("there are more stored atoms than the table takes")]
+    Atoms,
+    /// The store holds actors, which are not built again yet.
+    #[error("the store holds actors")]
+    Actors,
+}
+
 /// Why [`Shard::send`] delivered nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SendError {
@@ -1122,12 +1316,7 @@ impl Shard {
     /// atoms are in `atoms`. It has no actors.
     #[must_use]
     pub fn new(id: u32, config: Config, atoms: AtomTable, release: Release) -> Self {
-        // A local Pid is held in a word with its serial, so Pid serials end
-        // where a word's payload does.
-        let serials = Serials {
-            pids: Counter::new(1, MAX_PAYLOAD),
-            references: Counter::new(1, u64::MAX),
-        };
+        let serials = Serials::new();
         Self {
             id,
             config,
@@ -1153,11 +1342,20 @@ impl Shard {
         }
     }
 
-    /// The same shard, which keeps its durable actors in `store` (contract
-    /// 06). For a shard that has no actors yet, and a store that holds no
-    /// actors either: one that does is refused, since a shard is not built
-    /// again from its store yet and would give their serials to others.
-    /// `Err` also if the store cannot be read.
+    /// Activates a shard over `store` (contract 06 §7.1): one like
+    /// [`Shard::new`], which keeps its durable actors, its atoms and the
+    /// bounds of its serials there.
+    ///
+    /// A store that holds nothing is new, and is made the store of shard
+    /// `id`. One that was a shard's store before must be of the format
+    /// this build reads and of shard `id`: its atoms are added to `atoms`,
+    /// its counters go on from their stored bounds, so that no serial an
+    /// earlier life may have issued is issued again, and its incarnation
+    /// is raised by one. If anything of that cannot be read, the shard is
+    /// not activated and nothing is written (§9.2).
+    ///
+    /// The actors of an earlier life are not built again yet: a store
+    /// that holds any is refused ([`OpenError::Actors`]).
     ///
     /// A row holds a message and a little more (contract 06 §2.1): with a
     /// store, `max_message_bytes` must not be above 1 MiB.
@@ -1165,14 +1363,141 @@ impl Shard {
     /// The shard writes to the store as turns commit and as inputs are
     /// taken, and ends the transaction at the end of a [`Shard::run`]
     /// that leaves it settled, or when [`Shard::persist`] is called.
-    pub fn with_store(mut self, store: Box<dyn Store>) -> Result<Self, StoreError> {
-        for table in rows::TABLES {
-            if store.next(table, &[])?.is_some() {
-                return Err(StoreError::Refused);
+    pub fn open(
+        id: u32,
+        config: Config,
+        mut atoms: AtomTable,
+        release: Release,
+        mut store: Box<dyn Store>,
+    ) -> Result<Self, OpenError> {
+        let mut is_new = true;
+        for table in rows::ALL {
+            is_new &= store.next(table, &[])?.is_none();
+        }
+        let read = |name: &'static str| -> Result<Vec<u8>, OpenError> {
+            store
+                .get(rows::META, name.as_bytes())?
+                .ok_or(OpenError::Meta(name))
+        };
+        // One number, and nothing after it.
+        let number = |name: &'static str| -> Result<u64, OpenError> {
+            rows::numbers(&read(name)?)
+                .map(|[number]| number)
+                .ok_or(OpenError::Meta(name))
+        };
+        // The same, of 32 bits.
+        let small = |name: &'static str| -> Result<u32, OpenError> {
+            u32::try_from(number(name)?).map_err(|_| OpenError::Meta(name))
+        };
+        // Everything is read and checked before anything is written.
+        let mut serials = Serials::new();
+        let (mut incarnation, mut clock) = (0, (0, 0, 0));
+        let mut stored = BTreeSet::new();
+        if !is_new {
+            let format = small(rows::FORMAT)?;
+            if u64::from(format) != rows::FORMAT_VERSION {
+                return Err(OpenError::Format(format));
+            }
+            let shard = small(rows::SHARD)?;
+            if shard != id {
+                return Err(OpenError::Shard(shard));
+            }
+            incarnation = number(rows::INCARNATION)?;
+            for (counter, name) in serials.counters().into_iter().zip(COUNTERS) {
+                // A bound is a serial that could be issued, or the end.
+                let bound = number(name)?;
+                if bound == 0 || bound > counter.end {
+                    return Err(OpenError::Meta(name));
+                }
+                counter.next = bound;
+                counter.bound = bound;
+            }
+            let [now, arrivals, actors] =
+                rows::numbers(&read(rows::CLOCK)?).ok_or(OpenError::Meta(rows::CLOCK))?;
+            clock = (now, arrivals, actors);
+            let mut from = Vec::new();
+            while let Some((key, value)) = store.next(rows::ATOM, &from)? {
+                if !value.is_empty() {
+                    return Err(OpenError::Atom);
+                }
+                let name = core::str::from_utf8(&key).map_err(|_| OpenError::Atom)?;
+                atoms.intern(name).map_err(|error| match error {
+                    AtomError::Limit => OpenError::Atoms,
+                    _ => OpenError::Atom,
+                })?;
+                stored.insert(String::from(name));
+                from = key;
+                from.push(0);
+            }
+            let mut holds_actors = actors > 0;
+            for table in rows::TABLES {
+                holds_actors |= store.next(table, &[])?.is_some();
+            }
+            if holds_actors {
+                return Err(OpenError::Actors);
             }
         }
-        self.storage.store = Some(store);
-        Ok(self)
+        let incarnation = incarnation
+            .checked_add(1)
+            .ok_or(OpenError::Meta(rows::INCARNATION))?;
+        if is_new {
+            store.put(
+                rows::META,
+                rows::FORMAT.as_bytes(),
+                &rows::number(rows::FORMAT_VERSION),
+            )?;
+            store.put(
+                rows::META,
+                rows::SHARD.as_bytes(),
+                &rows::number(u64::from(id)),
+            )?;
+            store.put(rows::META, rows::CLOCK.as_bytes(), &rows::clock(clock))?;
+        }
+        store.put(
+            rows::META,
+            rows::INCARNATION.as_bytes(),
+            &rows::number(incarnation),
+        )?;
+        for name in names(&atoms, 0).filter(|name| !stored.contains(*name)) {
+            store.put(rows::ATOM, name.as_bytes(), &[])?;
+        }
+        for (counter, name) in serials.counters().into_iter().zip(COUNTERS) {
+            let further = counter.further();
+            store.put(rows::META, name.as_bytes(), &rows::number(further))?;
+            counter.bound = further;
+        }
+        store.commit()?;
+        let mut shard = Self::new(id, config, atoms, release);
+        shard.serials = serials;
+        shard.now = clock.0;
+        shard.storage = Storage {
+            store: Some(store),
+            arrivals: clock.1,
+            durable: clock.2,
+            incarnation,
+            atoms: shard.atoms.len(),
+            clock,
+            ..Storage::default()
+        };
+        Ok(shard)
+    }
+
+    /// How often the shard has been activated over its store, this time
+    /// included (contract 06 §5.1); 0 without a store.
+    #[must_use]
+    pub fn incarnation(&self) -> u64 {
+        self.storage.incarnation
+    }
+
+    /// The serial that each counter gives next: of Pids, of References
+    /// and of Capabilities. Every serial the shard has issued is smaller.
+    #[must_use]
+    pub fn next_serials(&self) -> [u64; 3] {
+        [
+            self.serials.pids.next,
+            self.serials.references.next,
+            self.serials.capabilities.next,
+        ]
     }
 
     /// Why the shard has stopped, if it has: an operation of its store
@@ -1193,12 +1518,15 @@ impl Shard {
     /// the input was taken.
     pub fn persist(&mut self) -> bool {
         if self.is_settled() {
-            self.storage.commit();
-            if !self.storage.open && self.storage.stopped.is_none() {
-                self.storage.recorded = self.records.len();
-            }
+            self.storage.commit(
+                &mut self.serials,
+                &self.atoms,
+                self.now,
+                self.records.len(),
+                false,
+            );
         }
-        !self.storage.open && self.storage.stopped.is_none()
+        !self.storage.is_behind(&self.atoms, self.now) && self.storage.stopped.is_none()
     }
 
     /// The shard's index.
@@ -1333,7 +1661,20 @@ impl Shard {
         process
             .start(&self.release, index, function, &words)
             .map_err(|_| SpawnError::SystemLimit)?;
-        let serial = self.serials.pid().ok_or(SpawnError::SystemLimit)?;
+        let settled = self.is_settled();
+        let serial = Issuer {
+            serials: &mut self.serials,
+            storage: &mut self.storage,
+            atoms: &self.atoms,
+            now: self.now,
+            records: self.records.len(),
+            settled,
+        }
+        .pid();
+        if self.storage.stopped.is_some() {
+            return Err(SpawnError::Stopped);
+        }
+        let serial = serial.ok_or(SpawnError::SystemLimit)?;
         let pid = Word::local_pid(serial.get()).ok_or(SpawnError::SystemLimit)?;
         self.free -= 1;
         self.admit(serial, pid, process, priority, false, None);
@@ -1531,7 +1872,15 @@ impl Shard {
             }
             let mut turn = Turn {
                 pid: actor.pid,
-                serials: &mut self.serials,
+                // Actors run only while the shard is settled.
+                serials: Issuer {
+                    serials: &mut self.serials,
+                    storage: &mut self.storage,
+                    atoms: &self.atoms,
+                    now: self.now,
+                    records: self.records.len(),
+                    settled: true,
+                },
                 effects: &mut actor.effects,
                 free: &mut self.free,
                 child_words: self.config.actor_words,
@@ -1933,6 +2282,9 @@ impl Shard {
             ..
         } = actor;
         self.live.remove(&serial);
+        if durable {
+            self.storage.durable = self.storage.durable.saturating_sub(1);
+        }
         let name = self.named.remove(&serial);
         if let Some(name) = name {
             self.names.remove(&name);
@@ -2201,6 +2553,7 @@ impl Shard {
             } => {
                 self.admit(child, pid, *process, priority, durable, Some(serial));
                 if durable && let Some(actor) = self.actors.get_mut(&child) {
+                    self.storage.durable += 1;
                     actor.clean = true;
                     if self.storage.store.is_some() {
                         let own = child.get();
@@ -2944,6 +3297,78 @@ impl Shard {
             .as_ref()
             .filter(|commit| matches!(commit.after, After::Receive { .. }))
             .map(|commit| commit.serial);
+        // The shard's own rows. Its bounds are in a committed transaction
+        // before a serial below them is issued, so they are never behind;
+        // the atoms and the clock are written when a transaction ends.
+        let number = |name: &str| -> Result<Option<u64>, String> {
+            let value = store.get(rows::META, name.as_bytes()).map_err(failed)?;
+            Ok(value.and_then(|value| rows::numbers::<1>(&value).map(|[number]| number)))
+        };
+        if number(rows::FORMAT)? != Some(rows::FORMAT_VERSION)
+            || number(rows::SHARD)? != Some(u64::from(self.id))
+            || number(rows::INCARNATION)? != Some(self.storage.incarnation)
+        {
+            return Err(String::from(
+                "the format, the shard or the incarnation is not stored",
+            ));
+        }
+        let counters = [
+            self.serials.pids,
+            self.serials.references,
+            self.serials.capabilities,
+        ];
+        for (counter, name) in counters.into_iter().zip(COUNTERS) {
+            let stored = number(name)?;
+            if counter.next > counter.bound || stored != Some(counter.bound) {
+                return Err(format!(
+                    "{name}: {stored:?} is stored, {} is reserved and {} is next",
+                    counter.bound, counter.next
+                ));
+            }
+        }
+        let clock = store
+            .get(rows::META, rows::CLOCK.as_bytes())
+            .map_err(failed)?
+            .and_then(|value| rows::numbers::<3>(&value));
+        // The row is what was last written, and when nothing is to be
+        // committed that is what memory has.
+        let behind = self.storage.is_behind(&self.atoms, self.now);
+        let memory = [self.now, self.storage.arrivals, self.storage.durable];
+        let (now, arrivals, actors) = self.storage.clock;
+        if clock != Some([now, arrivals, actors]) || (!behind && clock != Some(memory)) {
+            return Err(format!(
+                "the clock is stored as {clock:?} and is {memory:?}"
+            ));
+        }
+        let alive = self.actors.values().filter(|actor| actor.durable).count();
+        if u64::try_from(alive) != Ok(self.storage.durable) {
+            return Err(format!(
+                "{alive} durable actors are counted as {}",
+                self.storage.durable
+            ));
+        }
+        // The atoms that were in the table at the last commit have their
+        // rows, and when nothing is to be committed those are all.
+        if self.storage.atoms > self.atoms.len()
+            || (!behind && self.storage.atoms != self.atoms.len())
+        {
+            return Err(format!(
+                "{} atoms count as stored and the table has {}",
+                self.storage.atoms,
+                self.atoms.len()
+            ));
+        }
+        for index in self.storage.checked.get()..self.storage.atoms {
+            let name = u32::try_from(index)
+                .ok()
+                .and_then(|index| self.atoms.name(index))
+                .unwrap_or_default();
+            let row = store.get(rows::ATOM, name.as_bytes()).map_err(failed)?;
+            if row.is_none_or(|value| !value.is_empty()) {
+                return Err(format!("the atom {name} is not stored, or has a value"));
+            }
+        }
+        self.storage.checked.set(self.storage.atoms);
         type Rows = BTreeMap<Vec<u8>, Vec<u8>>;
         let mut expected: BTreeMap<&str, Rows> = BTreeMap::new();
         let mut expect = |table: &'static str, key: Vec<u8>, value: Vec<u8>| {
@@ -3231,15 +3656,21 @@ end
             .expect("exported");
         let mut process = Process::new(SHARD, 1 << 12);
         process.start(release, module, parent, &[]).expect("starts");
-        let mut serials = Serials {
-            pids: Counter::new(2, MAX_PAYLOAD),
-            references: Counter::new(1, u64::MAX),
-        };
+        let mut serials = Serials::new();
+        serials.pids = Counter::new(2, MAX_PAYLOAD);
+        let mut storage = Storage::default();
         let mut effects = Vec::new();
         let mut free = 1;
         let mut turn = Turn {
             pid: Word::local_pid(1).expect("a Pid"),
-            serials: &mut serials,
+            serials: Issuer {
+                serials: &mut serials,
+                storage: &mut storage,
+                atoms,
+                now: 0,
+                records: 0,
+                settled: true,
+            },
             effects: &mut effects,
             free: &mut free,
             child_words: words,

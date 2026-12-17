@@ -86,13 +86,13 @@ impl World<'_> {
             })
             .collect();
 
-        let mut shard = Shard::new(SHARD, self.config, atoms, release);
-        if stored {
+        let mut shard = if stored {
             // The store must hold the shard after every step.
-            shard = shard
-                .with_store(Box::new(MemoryStore::new()))
-                .expect("an empty store");
-        }
+            Shard::open(SHARD, self.config, atoms, release, Box::new(MemoryStore::new()))
+                .expect("a new store")
+        } else {
+            Shard::new(SHARD, self.config, atoms, release)
+        };
         shard.trace_slices(true);
         let mut sequence = Vec::new();
         let mut slices = 0;

@@ -43,6 +43,7 @@ use std::sync::OnceLock;
 use ravm_core::atoms::AtomTable;
 use ravm_core::code::{LoadedModule, Release};
 use ravm_core::shard::{Config, Shard};
+use ravm_core::store::MemoryStore;
 use ravm_format::module::{DEFAULT_MAX_MODULE_BYTES, Module};
 use ravm_format::rasm::assemble;
 use ravm_format::term::{Id, Term};
@@ -189,8 +190,16 @@ impl Run {
     /// Starts the tree of `spec`, and runs nothing yet.
     pub fn start(spec: Spec, config: Config) -> Self {
         let (atoms, release) = world();
-        let shard = Shard::new(SHARD, config, atoms.clone(), release.clone());
-        let mut replay = Replay::over(shard);
+        let store = MemoryStore::new();
+        let shard = Shard::open(
+            SHARD,
+            config,
+            atoms.clone(),
+            release.clone(),
+            Box::new(store.clone()),
+        )
+        .expect("activates");
+        let mut replay = Replay::over(shard, store);
         let boot = replay.spawn("tree", "boot", &[spec.term()]);
         Self {
             replay,

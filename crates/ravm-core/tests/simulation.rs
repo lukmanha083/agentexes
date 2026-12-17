@@ -360,7 +360,7 @@ fn a_store_changes_nothing_and_holds_every_durable_actor() {
         let store = stored.store.clone().expect("a store");
         for event in &log.events {
             stored.apply(event);
-            tables.extend(store.rows().into_iter().map(|(table, _, _)| table));
+            tables.extend(store.tables());
         }
         let rested = stored.settle();
         // Without one: the same commit sequence, and the same
@@ -384,7 +384,7 @@ fn a_store_changes_nothing_and_holds_every_durable_actor() {
     // The logs reach every table a shard writes.
     assert!(
         tables.iter().map(String::as_str).eq([
-            "actor", "due", "mailbox", "name", "relation", "state", "volatile"
+            "actor", "atom", "due", "mailbox", "meta", "name", "relation", "state", "volatile"
         ]),
         "{tables:?}"
     );
@@ -395,7 +395,12 @@ fn a_failed_write_leaves_the_store_as_its_last_transaction() {
     let mut stopped = 0;
     for seed in 0..12 {
         let log = sim::generate_durable(seed);
-        let writes = sim::run(&log).store.expect("a store").writes();
+        // How many writes the replay makes, after those of the activation.
+        let activation = sim::Replay::new(log.config)
+            .store
+            .expect("a store")
+            .writes();
+        let writes = sim::run(&log).store.expect("a store").writes() - activation;
         // The write that fails: some of all there are, the first and the
         // last among them.
         let step = usize::try_from((writes / 16).max(1)).expect("small");
@@ -403,7 +408,8 @@ fn a_failed_write_leaves_the_store_as_its_last_transaction() {
             let mut replay = sim::Replay::new(log.config);
             let store = replay.store.clone().expect("a store");
             store.fail_after(fails);
-            let mut committed = store.rows();
+            // A copy at every commit, also one in the middle of a slice.
+            store.keep_committed();
             // One slice at a time, so that every transaction is seen.
             let slices: Vec<sim::Event> = log
                 .events
@@ -422,9 +428,6 @@ fn a_failed_write_leaves_the_store_as_its_last_transaction() {
                 if replay.shard.stopped().is_some() {
                     break;
                 }
-                if !store.is_open() {
-                    committed = store.rows();
-                }
                 // Past the log, time goes on to the next timeout, until
                 // there is none.
                 if step >= inputs && !replay.shard.is_runnable() {
@@ -441,6 +444,7 @@ fn a_failed_write_leaves_the_store_as_its_last_transaction() {
             stopped += 1;
             assert_eq!(replay.shard.run(), Progress::Stopped);
             drop(replay);
+            let committed = store.committed().expect("kept");
             store.lose();
             assert!(
                 store.rows() == committed,
@@ -449,4 +453,55 @@ fn a_failed_write_leaves_the_store_as_its_last_transaction() {
         }
     }
     assert!(stopped > 50, "{stopped}");
+}
+
+#[test]
+fn a_shard_activated_again_at_any_point_repeats_no_serial() {
+    for seed in 0..2 {
+        // The logs without durable actors: the actors of a life are not
+        // built again yet, and a store that holds any is refused.
+        let log = sim::generate(seed);
+        let events: Vec<sim::Event> = log
+            .events
+            .iter()
+            .flat_map(|event| match event {
+                sim::Event::Run(slices) => vec![sim::Event::Run(1); *slices as usize],
+                other => vec![other.clone()],
+            })
+            .collect();
+        for cut in 0..=events.len() {
+            // One life up to the cut, also in the middle of a commit.
+            let mut first = sim::Replay::new(log.config);
+            let store = first.store.clone().expect("a store");
+            for event in &events[..cut] {
+                first.apply(event);
+            }
+            let (issued, time) = (first.shard.next_serials(), first.shard.now());
+            let before = first.spawned.clone();
+            assert_eq!(first.shard.incarnation(), 1);
+            drop(first);
+            store.lose();
+            // And the next, which does the rest of the log.
+            let shard = sim::shard_over(log.config, &store);
+            assert_eq!(shard.incarnation(), 2, "seed {seed}, cut {cut}");
+            let next = shard.next_serials();
+            assert!(
+                next.iter()
+                    .zip(issued)
+                    .all(|(next, issued)| *next >= issued),
+                "seed {seed}, cut {cut}: {issued:?} were issued and {next:?} come next"
+            );
+            // The time is that of the last transaction.
+            assert!(shard.now() <= time);
+            let mut second = sim::Replay::over(shard, store);
+            for event in &events[cut..] {
+                second.apply(event);
+            }
+            second.settle();
+            assert!(
+                second.spawned.is_disjoint(&before),
+                "seed {seed}, cut {cut}: a Pid of the first life was given again"
+            );
+        }
+    }
 }
