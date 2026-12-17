@@ -612,6 +612,8 @@ fn rows_that_say_what_no_other_row_does_harm_nobody_else() {
     let mut shard = open(&store, Config::default());
     let records = settle(&mut shard);
     let (restart, corrupt) = (atom("shard_restart"), atom("state_corrupt"));
+    // Of the actor under a serial that may still be issued there is
+    // nothing: it never was.
     // In the order of the serials: those that could not be read, then
     // those that are lost, and with each the actors it takes along. The peer is linked with nobody that is
     // there, and does not trap exits.
@@ -619,8 +621,7 @@ fn rows_that_say_what_no_other_row_does_harm_nobody_else() {
         ends(&shard, &records),
         [
             (named, corrupt.clone()),
-            (late, corrupt.clone()),
-            (Id::new(SHARD, beyond).expect("an id"), corrupt),
+            (late, corrupt),
             (lost, restart.clone()),
             (nobody, restart.clone()),
             (peer, restart),
@@ -701,4 +702,91 @@ fn a_row_too_large_to_set_aside_whole_is_cut() {
         rows::quarantine(shard.incarnation(), "state_corrupt", &huge)
     );
     assert!(aside[0].1.len() < huge.len());
+}
+
+#[test]
+fn rows_under_a_serial_of_this_life_are_not_those_of_its_actor() {
+    let store = MemoryStore::new();
+    let mut shard = open(&store, Config::default());
+    let keeper = child(&mut shard, "keeper", vec![list(vec![int(1)])], true);
+    let waiting = child(&mut shard, "timed", vec![int(50)], true);
+    shard.send(keeper, &atom("m")).expect("sent");
+    assert!(shard.persist());
+    drop(shard);
+    store.lose();
+    let get = |table: &str, key: Vec<u8>| store.get(table, &key).expect("reads").expect("a row");
+    // The next life begins at the bound: its first serial is that of
+    // the actor that starts the child, the second the child's.
+    let [bound] = rows::numbers(&get("meta", b"pids".to_vec())).expect("a number");
+    let bound = bound + 1;
+    let own = keeper.serial.get();
+    let message = store
+        .next("mailbox", &rows::actor(own))
+        .expect("reads")
+        .expect("a message");
+    let there = Id::new(SHARD, bound).expect("an id");
+    let due = table(&store, "due");
+    let [(wait, _)] = &due[..] else {
+        panic!("one actor waits: {due:?}");
+    };
+    damage(
+        &store,
+        &[
+            // An actor that never was, where this life begins; and what
+            // an actor of before says of it.
+            ("actor", rows::actor(bound), get("actor", rows::actor(own))),
+            (
+                "state",
+                rows::state(bound, 0),
+                get("state", rows::state(own, 0)),
+            ),
+            ("mailbox", rows::mailbox(bound, 0), message.1.clone()),
+            ("relation", rows::link(bound, keeper), vec![]),
+            ("relation", rows::link(own, there), vec![]),
+        ],
+        // The one that waits has lost its `due` row.
+        &[("due", wait.clone())],
+    );
+
+    let mut shard = open(&store, Config::default());
+    // An actor that begins before the recovery has run gets that serial.
+    let new = child(&mut shard, "keeper", vec![list(vec![])], true);
+    assert_eq!(new, there);
+    let records = settle(&mut shard);
+    // Nobody ended, and the new actor has nothing of the rows.
+    assert_eq!(ends(&shard, &records), []);
+    assert_eq!(shard.mailbox(new), Some(0));
+    assert_eq!(table(&store, "quarantine"), []);
+    assert_eq!(table(&store, "relation"), []);
+    assert_eq!(table(&store, "due"), due);
+    assert_eq!(shard.mailbox(waiting), Some(0));
+    assert_eq!(kept(&mut shard, new), list(vec![]));
+    assert_eq!(kept(&mut shard, keeper), list(vec![atom("m"), int(1)]));
+}
+
+#[test]
+fn a_message_stamped_before_its_key_and_a_turn_count_at_its_end_are_corrupt() {
+    let store = MemoryStore::new();
+    let mut shard = open(&store, Config::default());
+    let keeper = child(&mut shard, "keeper", vec![list(vec![])], true);
+    assert!(shard.persist());
+    drop(shard);
+    store.lose();
+    // A message with a Reference of this shard as its key, stamped at
+    // the Reference itself.
+    let reference = Id::new(SHARD, 5).expect("an id");
+    let term = tuple(vec![atom("answer"), Term::Reference(reference)]);
+    let mut value = rows::mailbox_head(5, Some(reference));
+    value.extend_from_slice(
+        &ravm_format::rtf::encode_document(&term, ravm_format::rtf::Context::Storage, usize::MAX)
+            .expect("a document"),
+    );
+    damage(
+        &store,
+        &[("mailbox", rows::mailbox(keeper.serial.get(), 0), value)],
+        &[],
+    );
+    let mut shard = open(&store, Config::default());
+    let records = settle(&mut shard);
+    assert_eq!(ends(&shard, &records), [(keeper, atom("state_corrupt"))]);
 }

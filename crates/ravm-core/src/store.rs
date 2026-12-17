@@ -654,7 +654,7 @@ pub mod rows {
     #[must_use]
     pub fn quarantine(incarnation: u64, error: &str, actor: &[u8]) -> Vec<u8> {
         let mut value = number(incarnation);
-        let name = &error.as_bytes()[..error.len().min(255)];
+        let name = &error.as_bytes()[..error.floor_char_boundary(255)];
         value.push(u8::try_from(name.len()).unwrap_or(u8::MAX));
         value.extend_from_slice(name);
         // As much of it as a value takes with what stands before it.

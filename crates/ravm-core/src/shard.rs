@@ -370,7 +370,7 @@ impl Issuer<'_> {
     /// serial because the shard has stopped, and the actor that asked
     /// runs no further (contract 06 §9.1).
     pub(crate) fn has_stopped(&self) -> bool {
-        self.storage.stopped.is_some()
+        self.storage.stopped.get().is_some()
     }
 
     /// The next serial of a counter. With a store it is below a bound
@@ -396,7 +396,7 @@ impl Issuer<'_> {
                 self.storage
                     .commit(self.serials, self.atoms, self.now, self.records, true);
             }
-            if next >= self.serials.counter(kind).bound || self.storage.stopped.is_some() {
+            if next >= self.serials.counter(kind).bound || self.storage.stopped.get().is_some() {
                 return None;
             }
         }
@@ -1034,7 +1034,7 @@ struct Storage {
     store: Option<Box<dyn Store>>,
     /// Why the shard has stopped: an operation of the store failed
     /// (contract 06 §9.1).
-    stopped: Option<StoreError>,
+    stopped: Cell<Option<StoreError>>,
     /// Whether a transaction is open.
     open: bool,
     /// How many messages the shard has ever stored.
@@ -1060,13 +1060,13 @@ impl Storage {
     /// Does one write, unless there is no store or the shard has
     /// stopped. A failure stops the shard.
     fn write(&mut self, write: impl FnOnce(&mut dyn Store) -> Result<(), StoreError>) {
-        if self.stopped.is_some() {
+        if self.stopped.get().is_some() {
             return;
         }
         if let Some(store) = &mut self.store {
             self.open = true;
             if let Err(error) = write(&mut **store) {
-                self.stopped = Some(error);
+                self.stopped.set(Some(error));
             }
         }
     }
@@ -1075,25 +1075,32 @@ impl Storage {
         self.write(|store| store.put(table, key, value));
     }
 
+    /// The shard stops for `error`, if it has not stopped yet.
+    fn fail(&self, error: StoreError) {
+        if self.stopped.get().is_none() {
+            self.stopped.set(Some(error));
+        }
+    }
+
     /// Does one read. A failure stops the shard, like that of a write
     /// (contract 06 §9.1).
     fn read<T>(
-        &mut self,
+        &self,
         read: impl FnOnce(&dyn Store) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
-        let result = match (&self.store, self.stopped) {
+        let result = match (&self.store, self.stopped.get()) {
             (_, Some(error)) => Err(error),
             (Some(store), None) => read(&**store),
             (None, None) => Err(StoreError::Failed),
         };
         if let Err(error) = result {
-            self.stopped.get_or_insert(error);
+            self.fail(error);
         }
         result
     }
 
     /// The first row of `table` at or after `from`.
-    fn next(&mut self, table: &str, from: &[u8]) -> Result<Option<Row>, StoreError> {
+    fn next(&self, table: &str, from: &[u8]) -> Result<Option<Row>, StoreError> {
         self.read(|store| store.next(table, from))
     }
 
@@ -1167,7 +1174,7 @@ impl Storage {
         records: usize,
         reserve: bool,
     ) {
-        if self.store.is_none() || self.stopped.is_some() {
+        if self.store.is_none() || self.stopped.get().is_some() {
             return;
         }
         // A counter that is low is reason enough: so one is reserved
@@ -1195,7 +1202,7 @@ impl Storage {
             }
         }
         self.write(|store| store.commit());
-        if self.stopped.is_some() {
+        if self.stopped.get().is_some() {
             return;
         }
         // The transaction is durable: so are the bounds in it.
@@ -1655,6 +1662,15 @@ impl Shard {
             store.put(rows::META, name.as_bytes(), &rows::number(further))?;
             counter.bound = further;
         }
+        if recovers {
+            // No actor was given a serial that this life may issue: rows
+            // under one are nobody's, and must not become the rows of
+            // the actor that gets it.
+            let first = rows::actor(serials.pids.next);
+            for table in [rows::ACTOR, rows::STATE, rows::MAILBOX, rows::RELATION] {
+                store.delete_range(table, &first, None)?;
+            }
+        }
         store.commit()?;
         let mut shard = Self::new(id, config, atoms, release);
         shard.serials = serials;
@@ -1707,7 +1723,7 @@ impl Shard {
     /// transaction.
     #[must_use]
     pub fn stopped(&self) -> Option<StoreError> {
-        self.storage.stopped
+        self.storage.stopped.get()
     }
 
     /// Ends the open transaction of the store, if the shard is settled
@@ -1726,7 +1742,7 @@ impl Shard {
                 false,
             );
         }
-        !self.storage.is_behind(&self.atoms, self.now) && self.storage.stopped.is_none()
+        !self.storage.is_behind(&self.atoms, self.now) && self.storage.stopped.get().is_none()
     }
 
     /// The shard's index.
@@ -1758,7 +1774,7 @@ impl Shard {
     /// was runnable counts until the scheduler gets to it.
     #[must_use]
     pub fn is_runnable(&self) -> bool {
-        self.storage.stopped.is_none()
+        self.storage.stopped.get().is_none()
             && (!self.is_settled()
                 || self.recovery.is_some()
                 || self.queues.iter().any(|queue| !queue.is_empty()))
@@ -1791,7 +1807,7 @@ impl Shard {
     /// were committed are left: the rest has not happened (contract 06
     /// §9.1).
     pub fn take_records(&mut self) -> Vec<Record> {
-        if self.storage.stopped.is_some() {
+        if self.storage.stopped.get().is_some() {
             self.records.truncate(self.storage.recorded);
             self.storage.recorded = 0;
             return core::mem::take(&mut self.records);
@@ -1835,7 +1851,7 @@ impl Shard {
         arguments: &[Term],
         priority: Priority,
     ) -> Result<Id, SpawnError> {
-        if self.storage.stopped.is_some() {
+        if self.storage.stopped.get().is_some() {
             return Err(SpawnError::Stopped);
         }
         let arity = u8::try_from(arguments.len()).map_err(|_| SpawnError::BadArg)?;
@@ -1873,7 +1889,7 @@ impl Shard {
             settled,
         }
         .pid();
-        if self.storage.stopped.is_some() {
+        if self.storage.stopped.get().is_some() {
             return Err(SpawnError::Stopped);
         }
         let serial = serial.ok_or(SpawnError::SystemLimit)?;
@@ -1985,14 +2001,16 @@ impl Shard {
     /// bytes of rows were read or none is left.
     fn load_some(&mut self, limit: usize) {
         let mut read = 0usize;
-        while self.storage.stopped.is_none() {
+        while self.storage.stopped.get().is_none() {
             let Some(Recovery {
                 stage: Stage::Load(from),
+                first,
                 ..
             }) = &mut self.recovery
             else {
                 return;
             };
+            let first = *first;
             let Ok(found) = self.storage.next(rows::ACTOR, from.as_slice()) else {
                 return;
             };
@@ -2003,6 +2021,12 @@ impl Shard {
             let serial = <[u8; 8]>::try_from(key.as_slice())
                 .ok()
                 .and_then(|serial| NonZeroU64::new(u64::from_be_bytes(serial)));
+            // The rows from the first serial of this life on are those of
+            // actors that began in it.
+            if serial.is_some_and(|serial| serial.get() >= first) {
+                self.loaded();
+                return;
+            }
             from.clone_from(&key);
             from.push(0);
             match serial {
@@ -2041,7 +2065,8 @@ impl Shard {
             &self.atoms,
             &mut Budget::new(u64::MAX),
         ) {
-            Ok(Step::Done(restored)) => Ok(restored),
+            // A count of turns that cannot go up is none.
+            Ok(Step::Done(restored)) if restored.turn < u64::MAX => Ok(restored),
             Err(RestoreError::NoModule) => Err("undef"),
             Err(RestoreError::NoRoom) => Err("system_limit"),
             _ => Err("state_corrupt"),
@@ -2067,7 +2092,11 @@ impl Shard {
             let later = mailbox
                 .back()
                 .is_none_or(|last: &Message| last.stamp <= stamp);
+            // A message with a key of this shard is stamped after it, as
+            // an arrival stamps it.
+            let early = found.is_some_and(|key| key.shard == self.id && stamp <= key.serial.get());
             if !later
+                || early
                 || arrival >= arrivals
                 || key(&term) != found
                 || new_atoms(&term, &self.atoms) != 0
@@ -2110,12 +2139,10 @@ impl Shard {
             .saturating_add(bytes(&related))
             .saturating_add(bytes(&pieces))
             .saturating_add(bytes(&messages));
-        let (first, arrivals) = self
+        let arrivals = self
             .recovery
             .as_ref()
-            .map_or((u64::MAX, u64::MAX), |recovery| {
-                (recovery.first, recovery.arrivals)
-            });
+            .map_or(u64::MAX, |recovery| recovery.arrivals);
         let relations = Relations::read(pid, &related);
         // The name must be an atom that may be a name, free, and this
         // actor's in the registry.
@@ -2142,10 +2169,7 @@ impl Shard {
         };
         let restored = self.restore(&pieces);
         let mailbox = self.stored_mailbox(&messages, arrivals);
-        // A serial this life may issue is no stored actor's.
-        let stored = rows::read_actor(row)
-            .zip(Word::local_pid(own))
-            .filter(|_| own < first);
+        let stored = rows::read_actor(row).zip(Word::local_pid(own));
         // An actor at its start waits for nothing.
         let sound = relations.sound
             && !matches!(
@@ -2253,6 +2277,8 @@ impl Shard {
             return;
         };
         recovery.stage = Stage::End;
+        // No actor of an earlier life has a serial from this one on.
+        let first = recovery.first;
         let unreadable = recovery.unreadable.len();
         let durable = self.actors.values().filter(|actor| actor.durable).count();
         self.storage.durable =
@@ -2270,6 +2296,9 @@ impl Shard {
                 match self.actors.get(&peer.serial) {
                     Some(other) if other.links.contains(&pid) => {}
                     Some(_) => dropped.push((serial, rows::link(own, peer))),
+                    None if peer.serial.get() >= first => {
+                        dropped.push((serial, rows::link(own, peer)));
+                    }
                     None => {
                         gone.entry(peer.serial).or_default().links.insert(pid);
                     }
@@ -2282,6 +2311,9 @@ impl Shard {
                 match self.actors.get(&target.serial) {
                     Some(other) if other.watchers.get(&reference) == Some(&serial) => {}
                     Some(_) => dropped.push((serial, rows::monitor(own, reference))),
+                    None if target.serial.get() >= first => {
+                        dropped.push((serial, rows::monitor(own, reference)));
+                    }
                     None => {
                         // A reference is one actor's.
                         let lost = gone.entry(target.serial).or_default();
@@ -2304,11 +2336,19 @@ impl Shard {
                 match self.actors.get(&holder) {
                     Some(other) if other.monitors.get(&reference) == Some(&pid) => {}
                     Some(_) => dropped.push((serial, rows::watcher(own, id))),
+                    None if holder.get() >= first => {
+                        dropped.push((serial, rows::watcher(own, id)));
+                    }
                     None => {
-                        gone.entry(holder)
-                            .or_default()
-                            .monitors
-                            .insert(reference, pid);
+                        let lost = gone.entry(holder).or_default();
+                        match lost.monitors.entry(reference) {
+                            Entry::Vacant(free) => {
+                                free.insert(pid);
+                            }
+                            Entry::Occupied(_) => {
+                                dropped.push((serial, rows::watcher(own, id)));
+                            }
+                        }
                     }
                 }
             }
@@ -2360,23 +2400,35 @@ impl Shard {
             from = name;
             from.push(0);
         }
-        // A `due` row is that of an actor that is loaded and is due then.
+        // A `due` row is that of an actor that is loaded and is due then,
+        // and every such actor has its row.
+        let mut due = BTreeSet::new();
         let mut from = Vec::new();
-        while let Ok(Some((key, _))) = self.storage.next(rows::DUE, &from) {
-            let held = key.split_at_checked(8).is_some_and(|(time, serial)| {
-                let number = |bytes: &[u8]| <[u8; 8]>::try_from(bytes).ok().map(u64::from_be_bytes);
-                number(serial)
-                    .and_then(NonZeroU64::new)
-                    .and_then(|serial| self.actors.get(&serial))
-                    .is_some_and(|actor| {
-                        actor.stored.due.is_some() && actor.stored.due == number(time)
-                    })
-            });
-            if !held {
-                self.storage.delete(rows::DUE, &key);
+        while let Ok(Some((key, value))) = self.storage.next(rows::DUE, &from) {
+            let number = |bytes: &[u8]| <[u8; 8]>::try_from(bytes).ok().map(u64::from_be_bytes);
+            let holder = key
+                .split_at_checked(8)
+                .filter(|_| value.is_empty())
+                .and_then(|(time, serial)| {
+                    let serial = number(serial).and_then(NonZeroU64::new)?;
+                    let actor = self.actors.get(&serial)?;
+                    (actor.stored.due.is_some() && actor.stored.due == number(time))
+                        .then_some(serial)
+                });
+            match holder {
+                Some(serial) => {
+                    due.insert(serial);
+                }
+                None => self.storage.delete(rows::DUE, &key),
             }
             from = key;
             from.push(0);
+        }
+        for (serial, actor) in &self.actors {
+            if let Some(time) = actor.stored.due.filter(|_| !due.contains(serial)) {
+                self.storage
+                    .put(rows::DUE, &rows::due(time, serial.get()), &[]);
+            }
         }
         if let Some(recovery) = &mut self.recovery {
             // An actor that could not be read exits also if nobody
@@ -2459,19 +2511,8 @@ impl Shard {
         let own = serial.get();
         let actor = rows::actor(own);
         let Unreadable { error, row, name } = unreadable;
-        if self
-            .recovery
-            .as_ref()
-            .is_none_or(|recovery| own < recovery.first)
-        {
-            let value = rows::quarantine(self.storage.incarnation, error, &row);
-            self.storage.put(rows::QUARANTINE, &actor, &value);
-        } else {
-            // A serial that may still be issued: nothing is kept under
-            // it for the actor that gets it.
-            self.storage.delete_actor(rows::STATE, own);
-            self.storage.delete_actor(rows::MAILBOX, own);
-        }
+        let value = rows::quarantine(self.storage.incarnation, error, &row);
+        self.storage.put(rows::QUARANTINE, &actor, &value);
         self.storage.delete(rows::ACTOR, &actor);
         self.storage.delete_actor(rows::RELATION, own);
         // The name, if the registry says it is this actor's.
@@ -2573,12 +2614,12 @@ impl Shard {
     /// or none is runnable. If that leaves the shard settled, the open
     /// transaction of its store ends ([`Shard::persist`]).
     pub fn run(&mut self) -> Progress {
-        if self.storage.stopped.is_some() {
+        if self.storage.stopped.get().is_some() {
             return Progress::Stopped;
         }
         let progress = self.slice();
         self.persist();
-        if self.storage.stopped.is_some() {
+        if self.storage.stopped.get().is_some() {
             Progress::Stopped
         } else {
             progress
@@ -2594,14 +2635,14 @@ impl Shard {
         }
         let mut left = self.config.shard_slice.max(1);
         loop {
-            if self.storage.stopped.is_some() {
+            if self.storage.stopped.get().is_some() {
                 break;
             }
             // What an exit or a commit has begun is finished before an
             // actor runs. A commit that leads to no signal is complete
             // before the slice ends, whatever is left of it.
             left = left.saturating_sub(self.settle(left));
-            if self.storage.stopped.is_some() {
+            if self.storage.stopped.get().is_some() {
                 break;
             }
             if self.is_settled() && self.recovery.is_none() {
@@ -2785,7 +2826,7 @@ impl Shard {
             } else {
                 None
             };
-            if self.storage.stopped.is_some() {
+            if self.storage.stopped.get().is_some() {
                 // The store failed under the actor, where it reserved
                 // serials: nothing follows from what it did.
                 break;
@@ -3218,7 +3259,7 @@ impl Shard {
     /// reductions spent. Returns what it spent.
     fn settle(&mut self, left: u64) -> u64 {
         let mut spent = 0u64;
-        while !self.is_settled() && self.storage.stopped.is_none() {
+        while !self.is_settled() && self.storage.stopped.get().is_none() {
             let costs = self.telling.is_some() || !self.signals.is_empty();
             if costs && spent >= left {
                 break;
@@ -3781,7 +3822,7 @@ impl Shard {
     /// actor, as a host or a test does. It arrives at once.
     pub fn send(&mut self, to: Id, message: &Term) -> Result<(), SendError> {
         self.load_all();
-        if self.storage.stopped.is_some() {
+        if self.storage.stopped.get().is_some() {
             return Err(SendError::Stopped);
         }
         let bytes = encode_document(message, Context::Storage, self.config.max_message_bytes)
@@ -3811,7 +3852,7 @@ impl Shard {
             .map_err(|_| SendError::SystemLimit)?;
         self.arrive(to.serial, bytes, None, key(message));
         // A message whose row was not written was not taken.
-        match self.storage.stopped {
+        match self.storage.stopped.get() {
             Some(_) => Err(SendError::Stopped),
             None => Ok(()),
         }
@@ -3841,7 +3882,7 @@ impl Shard {
     /// fires: those that have expired do when [`Shard::run`] has settled
     /// it, unless what was under way gave their actors a message first.
     pub fn advance(&mut self, now: u64) -> usize {
-        if self.storage.stopped.is_some() {
+        if self.storage.stopped.get().is_some() {
             return 0;
         }
         self.now = self.now.max(now);
@@ -3893,7 +3934,7 @@ impl Shard {
         self.load_all();
         // Only a name that is given is added to the atom table.
         let free = self.commit.is_none()
-            && self.storage.stopped.is_none()
+            && self.storage.stopped.get().is_none()
             && pid.shard == self.id
             && self.actors.contains_key(&pid.serial)
             && !self.named.contains_key(&pid.serial);
@@ -3910,7 +3951,7 @@ impl Shard {
         self.names.insert(name, pid.serial);
         self.named.insert(pid.serial, name);
         self.name(name, pid.serial, true);
-        self.storage.stopped.is_none()
+        self.storage.stopped.get().is_none()
     }
 
     /// The actor that has the name `name`, as of the last commit.
@@ -3923,8 +3964,12 @@ impl Shard {
             return None;
         }
         // Its actor may not be loaded yet: the registry is stored.
-        let store = self.storage.store.as_ref()?;
-        let holder = store.get(rows::NAME, name.as_bytes()).ok().flatten()?;
+        // A read that fails stops the shard (06 §9.1).
+        let holder = self
+            .storage
+            .read(|store| store.get(rows::NAME, name.as_bytes()))
+            .ok()
+            .flatten()?;
         let [serial] = rows::numbers(&holder)?;
         Some(self.pid(NonZeroU64::new(serial)?))
     }
@@ -3943,7 +3988,7 @@ impl Shard {
     /// This is an input event of the shard.
     pub fn kill(&mut self, pid: Id) -> bool {
         self.load_all();
-        if self.storage.stopped.is_some()
+        if self.storage.stopped.get().is_some()
             || pid.shard != self.id
             || !self.actors.contains_key(&pid.serial)
         {
@@ -3959,7 +4004,7 @@ impl Shard {
         if settled {
             self.step();
         }
-        self.storage.stopped.is_none()
+        self.storage.stopped.get().is_none()
     }
 
     /// Asks the actor `pid` to collect before its next instruction, as a
@@ -3968,7 +4013,7 @@ impl Shard {
     pub fn request_collection(&mut self, pid: Id) -> bool {
         self.load_all();
         match self.actors.get_mut(&pid.serial) {
-            Some(actor) if pid.shard == self.id && self.storage.stopped.is_none() => {
+            Some(actor) if pid.shard == self.id && self.storage.stopped.get().is_none() => {
                 actor.process.request_collection();
                 true
             }
@@ -4155,7 +4200,7 @@ impl Shard {
         let Some(store) = &self.storage.store else {
             return Ok(());
         };
-        if let Some(error) = self.storage.stopped {
+        if let Some(error) = self.storage.stopped.get() {
             return Err(format!("the shard has stopped: {error}"));
         }
         let failed = |error: StoreError| format!("a read failed: {error}");
@@ -4475,7 +4520,9 @@ impl Shard {
         self.load_all();
         let actor = match self.actors.get(&pid.serial) {
             Some(actor)
-                if pid.shard == self.id && actor.durable && self.storage.stopped.is_none() =>
+                if pid.shard == self.id
+                    && actor.durable
+                    && self.storage.stopped.get().is_none() =>
             {
                 actor
             }
@@ -4491,7 +4538,7 @@ impl Shard {
                 Ok(piece) => state.extend_from_slice(&piece?),
                 // A read that fails stops the shard as a write does.
                 Err(error) => {
-                    self.storage.stopped = Some(error);
+                    self.storage.stopped.set(Some(error));
                     return None;
                 }
             }
@@ -4716,7 +4763,7 @@ end
                 max_monitored: usize::MAX,
             };
             let outcome = process.run_in(&release, &atoms, &mut Budget::new(1 << 20), &mut turn);
-            (outcome, storage.stopped)
+            (outcome, storage.stopped.get())
         };
         assert!(matches!(run(false), (Outcome::Returned(_), None)));
         assert!(matches!(

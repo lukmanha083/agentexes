@@ -476,7 +476,7 @@ The shard's time is the stored one until it is told a later one (05 C19). A host
 
 ### 7.2 Lost volatile actors
 
-After activation, and before any actor runs, every lost actor that left rows in `volatile` is ended. They are taken in the order of their serials, which is the order of the rows. For each:
+After activation, and before any actor runs, every lost actor that a durable actor is linked with or monitors, or that monitors one, is ended. They are taken in the order of their serials, which is the order of the rows. For each:
 
 1. It exits with the reason `shard_restart`, as an actor whose last turn aborted (05 §4.1, §4.9): the durable actors linked with it are sent the exit signal, in the order of their Pids; the durable actors that monitor it are sent `{'DOWN', Ref, Pid, shard_restart}`, in the order of their References; the monitors it held are removed from their targets.
 2. Its `volatile` rows and the rows on the other side are deleted.
@@ -484,9 +484,9 @@ After activation, and before any actor runs, every lost actor that left rows in 
 
 This is the shard's work, done in pieces and counted against the shard slice like 05 §4.10. Between two lost actors the shard is settled and may commit; a failure then leaves the rest for the next activation, which goes on in the same order.
 
-A lost actor without such rows had nothing a durable actor could observe, and is gone without a trace. A name it held is free: it was never stored.
+A lost actor with no link and no monitor to a durable actor had nothing a durable actor could observe, and is gone without a trace. A name it held is free: it was never stored.
 
-Who is told is read from the rows of the durable actors, which hold their side of every link and monitor (§5.6): a `volatile` row that no row of a durable actor bears out tells nobody, and a link or a monitor of a durable actor with an actor of this shard of which there is no `actor` row is one with a lost actor, whether a `volatile` row says so or not. When the last lost actor has exited, the table `volatile` is empty.
+Which actors are lost, and who is told, is read from the rows of the durable actors, which hold their side of every link and monitor (§5.6): a link or a monitor of a durable actor with an actor of this shard of which there is no `actor` row is one with a lost actor. The rows of `volatile` are the other side of the same, and are evidence of nothing by themselves: a `volatile` row that no row of a durable actor bears out is deleted and tells nobody, and a lost actor exits also when its `volatile` rows are missing. When the last lost actor has exited, the table `volatile` is empty.
 
 ### 7.3 The actors after a recovery
 
@@ -497,7 +497,7 @@ The actors that have something to do join their run queues in this order (P9):
 1. those with a row in `due` whose time is at or before the shard's time, in the order of the rows;
 2. then those with at least one row in `mailbox` that are not among the first, in the order of their serials.
 
-Every other actor waits. A later `due` row fires when the shard is told its time, as 05 §3.4 says. An actor is loaded when it is first needed, not before.
+Every other actor waits. A later `due` row fires when the shard is told its time, as 05 §3.4 says. Until passivation is implemented a recovery loads every stored actor before any actor runs (specification §8.4); with it, an actor is loaded when it is first needed, not before.
 
 Finding the actors of the second group is work that grows with their number. It is the shard's work, done in pieces before any actor runs, like §7.2.
 
@@ -594,7 +594,7 @@ Found when the actor is loaded, or when one of its messages is taken. This is th
 | The continuation is rejected as `no_room` | `system_limit` |
 | A `mailbox` row does not decode, or its document is rejected by the RTF decoder | `state_corrupt` |
 | A row of §5.6 does not decode | `state_corrupt` |
-| Its serial is one the shard has not issued (§6.3): nothing of it is kept, since the serial may be issued. Or a `mailbox` row is beyond the messages the shard has counted (§5.2) | `state_corrupt` |
+| A `mailbox` row is beyond the arrivals the shard has counted (`clock`, §5.1; §5.5), a message with a key of this shard is not stamped after it, or the continuation's count of turns is the largest there is | `state_corrupt` |
 | Its row of kind 4 gives it a name that is no atom of the table, that another actor has, or that the table `name` does not give it | `state_corrupt` |
 
 Those found by a recovery exit when every stored actor is loaded, in the order of their serials, before the lost volatile actors are ended (§7.2).
@@ -603,7 +603,7 @@ In each case the actor exits as one whose turn aborted: its links and monitors a
 
 The shard is not affected, and its other actors only as by any exit: an actor linked with this one that does not trap exits ends as well (05 §4.1).
 
-Rows that are nobody's are deleted by the recovery that finds them, and no actor exits for them: a row of `actor` whose key is no serial; a link or a monitor between two stored actors that only one of them has; a row of `name` whose holder does not have the name; a row of `due` of an actor that is not there or is not due then; a second monitor under one Reference.
+Rows that are nobody's are deleted by the recovery that finds them, and no actor exits for them: every row of `actor`, `state`, `mailbox` and `relation` under a serial the shard has not issued (§6.3), at activation, so that nothing is kept under a serial for the actor that gets it; a link or a monitor with such a serial; a row of `actor` whose key is no serial; a link or a monitor between two stored actors that only one of them has; a row of `name` whose holder does not have the name; a row of `due` of an actor that is not there or is not due then; a second monitor under one Reference. A stored actor that is due and has no `due` row is given it.
 
 ### 9.4 A turn that takes the shard down
 
