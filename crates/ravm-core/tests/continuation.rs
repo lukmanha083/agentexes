@@ -138,16 +138,16 @@ fn serve(config: Config, durable: bool) -> (Vec<Vec<u8>>, Result<Term, Exit>, Sh
     let mut shard = shard_with(config);
     let (server, _) = child(&mut shard, "server", vec![list(vec![])], durable);
     let mut states = Vec::new();
-    let keep = |shard: &Shard, states: &mut Vec<Vec<u8>>| {
+    let keep = |shard: &mut Shard, states: &mut Vec<Vec<u8>>| {
         if let Some(bytes) = shard.continuation(server) {
-            states.push(bytes.to_vec());
+            states.push(bytes);
         }
     };
-    keep(&shard, &mut states);
+    keep(&mut shard, &mut states);
     for message in messages() {
         shard.send(server, &message).expect("sent");
         settle(&mut shard);
-        keep(&shard, &mut states);
+        keep(&mut shard, &mut states);
     }
     shard.send(server, &atom("stop")).expect("sent");
     let records = settle(&mut shard);

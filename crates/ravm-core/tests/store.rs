@@ -8,7 +8,7 @@
 mod common;
 
 use common::vm::*;
-use ravm_core::shard::{Config, Priority, Progress, Record, SendError, Shard, SpawnError};
+use ravm_core::shard::{Config, Exit, Priority, Progress, Record, SendError, Shard, SpawnError};
 use ravm_core::store::{
     MAX_KEY_BYTES, MAX_VALUE_BYTES, MemoryStore, Store, StoreError, is_table, rows,
 };
@@ -397,8 +397,21 @@ fn a_store_that_fails_stops_the_shard() {
     let store = MemoryStore::new();
     let mut shard = shard_over(&store, Config::default());
     let keeper = child(&mut shard, "keeper", vec![list(vec![])], true);
-    let committed = store.rows();
     assert_eq!(shard.stopped(), None);
+    // Records of a transaction that was committed, which nobody has taken
+    // yet.
+    let (module, boss) = (
+        shard.atoms().lookup("s").expect("an atom"),
+        shard.atoms().lookup("boss").expect("an atom"),
+    );
+    let options = Term::map(vec![(atom("durable"), atom("true"))]).expect("a map");
+    let arguments = [atom("keeper"), list(vec![list(vec![])]), options];
+    shard
+        .spawn(module, boss, &arguments, Priority::Normal)
+        .expect("spawns");
+    while shard.run() != Progress::Idle {}
+    assert!(!store.is_open());
+    let committed = store.rows();
 
     // A message whose row is not written is not taken.
     store.fail_after(0);
@@ -423,6 +436,13 @@ fn a_store_that_fails_stops_the_shard() {
     assert!(!shard.kill(keeper));
     assert!(!shard.register("name", keeper));
     assert_eq!(shard.advance(1_000), 0);
+    // What was committed is still told, and nothing else.
+    let records = shard.take_records();
+    assert!(
+        records
+            .iter()
+            .any(|record| matches!(record, Record::Spawned { durable: true, .. }))
+    );
     assert!(shard.take_records().is_empty());
     // Its memory is dropped, and the store is as its last transaction
     // left it.
@@ -455,4 +475,27 @@ fn a_write_that_fails_in_a_commit_ends_it_there() {
     drop(shard);
     store.lose();
     assert_eq!(store.rows(), committed);
+}
+
+#[test]
+fn a_turn_that_is_refused_leaves_no_row_of_its_actor() {
+    let store = MemoryStore::new();
+    let config = Config {
+        max_mailbox_messages: 1,
+        ..Config::default()
+    };
+    let mut shard = shard_over(&store, config);
+    let peer = child(&mut shard, "keeper", vec![list(vec![])], false);
+    let pusher = child(&mut shard, "pusher", vec![Term::Pid(peer)], true);
+    assert_eq!(keys(&store, "actor"), [rows::actor(pusher.serial.get())]);
+    // It takes its only message and sends two to a mailbox that holds
+    // one: the turn does not commit, and the actor exits with the row of
+    // the message it took still there.
+    shard.send(pusher, &atom("a")).expect("sent");
+    let records = settle(&mut shard);
+    assert!(records.iter().any(|record| matches!(
+        record,
+        Record::Exited { pid, exit: Exit::MailboxFull, .. } if *pid == pusher
+    )));
+    assert_eq!(store.rows(), []);
 }

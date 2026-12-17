@@ -102,6 +102,9 @@ struct Memory {
     undo: Vec<(String, Vec<u8>, Option<Vec<u8>>)>,
     /// How many transactions have been committed.
     commits: u64,
+    /// Whether something was written since the last commit, also what
+    /// changed nothing.
+    open: bool,
     /// How many writes and commits have succeeded.
     writes: u64,
     /// How many writes and commits still succeed, if that is bounded.
@@ -123,7 +126,9 @@ impl Memory {
     /// Begins a write to `table`.
     fn write(&mut self, table: &str) -> Result<(), StoreError> {
         named(table)?;
-        self.burn()
+        self.burn()?;
+        self.open = true;
+        Ok(())
     }
 
     /// Sets the row, or removes it, and notes what was there.
@@ -167,6 +172,7 @@ impl MemoryStore {
     pub fn lose(&self) {
         let mut memory = self.0.borrow_mut();
         memory.fuse = None;
+        memory.open = false;
         while let Some((table, key, was)) = memory.undo.pop() {
             match was {
                 Some(value) => {
@@ -200,7 +206,7 @@ impl MemoryStore {
     /// last commit.
     #[must_use]
     pub fn is_open(&self) -> bool {
-        !self.0.borrow().undo.is_empty()
+        self.0.borrow().open
     }
 
     /// How many transactions have been committed.
@@ -316,6 +322,7 @@ impl Store for MemoryStore {
         let mut memory = self.0.borrow_mut();
         memory.burn()?;
         memory.undo.clear();
+        memory.open = false;
         memory.commits += 1;
         Ok(())
     }

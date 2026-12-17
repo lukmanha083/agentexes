@@ -808,6 +808,9 @@ struct Storage {
     open: bool,
     /// How many messages the shard has ever stored.
     arrivals: u64,
+    /// How many of the shard's records that nobody has taken yet are of
+    /// transactions that were committed.
+    recorded: usize,
 }
 
 impl Storage {
@@ -1191,6 +1194,9 @@ impl Shard {
     pub fn persist(&mut self) -> bool {
         if self.is_settled() {
             self.storage.commit();
+            if !self.storage.open && self.storage.stopped.is_none() {
+                self.storage.recorded = self.records.len();
+            }
         }
         !self.storage.open && self.storage.stopped.is_none()
     }
@@ -1246,13 +1252,21 @@ impl Shard {
     ///
     /// While the last turn of an actor commits, what it has done so far is
     /// kept back: the record of the exit stands before it.
+    ///
+    /// The records are a trace of the shard's memory, for tests and for
+    /// whoever watches a shard, and are there at once. With a store, those
+    /// of the open transaction are not durable yet: a host lets nothing
+    /// that follows from them out before [`Shard::persist`] gives `true`.
+    /// Of a shard that has stopped, only the records of transactions that
+    /// were committed are left: the rest has not happened (contract 06
+    /// §9.1).
     pub fn take_records(&mut self) -> Vec<Record> {
-        // What a shard that has stopped did since its last transaction
-        // has not happened (contract 06 §9.1).
         if self.storage.stopped.is_some() {
-            self.records.clear();
-            return Vec::new();
+            self.records.truncate(self.storage.recorded);
+            self.storage.recorded = 0;
+            return core::mem::take(&mut self.records);
         }
+        self.storage.recorded = 0;
         if let Some(Commit {
             after: After::Exit { at, .. },
             ..
@@ -1693,13 +1707,17 @@ impl Shard {
         if let Some(taken) = actor.taken.take() {
             actor.mailbox_bytes = actor.mailbox_bytes.saturating_sub(taken);
         }
-        let consumed = actor.consumed.take();
         let effects = core::mem::take(&mut actor.effects);
         if let Some(refused) = self.refused(serial, &effects) {
+            // Its row goes with the actor's others, at the exit.
             self.abort(effects);
             self.exit(serial, refused);
             return;
         }
+        let consumed = self
+            .actors
+            .get_mut(&serial)
+            .and_then(|actor| actor.consumed.take());
         // The turn commits. Of a durable actor the consumed message goes
         // and the continuation is recorded (contract 06 §6.2, steps 1 and
         // 2); with a store, the store is where it is kept.
@@ -2997,6 +3015,24 @@ impl Shard {
                     "{pid:?} waits until {until:?} and is stored otherwise"
                 ));
             }
+            // A receive that does not wait is due at the time of its
+            // commit, and an actor that has not committed a turn at 0.
+            let now = matches!(
+                actor.phase,
+                Phase::Looking {
+                    until: Until::Now,
+                    ..
+                }
+            );
+            if now && (actor.stored.until.is_none() || actor.stored.until != actor.stored.due) {
+                return Err(format!("{pid:?} does not wait and is not due"));
+            }
+            if actor.turn == 0
+                && committing != Some(serial)
+                && (actor.stored.until.is_some() || actor.stored.due != Some(0))
+            {
+                return Err(format!("{pid:?} is at its start and is not due at 0"));
+            }
             if let Some(time) = actor.stored.due {
                 expect(rows::DUE, rows::due(time, own), Vec::new());
             }
@@ -3101,9 +3137,10 @@ impl Shard {
     ///
     /// With a store it is read from there, as the open transaction has
     /// it: while a turn commits, that turn's already. It is `None` also
-    /// when the store fails or the shard has stopped.
+    /// when the shard has stopped, which it does if the store fails
+    /// here.
     #[must_use]
-    pub fn continuation(&self, pid: Id) -> Option<Vec<u8>> {
+    pub fn continuation(&mut self, pid: Id) -> Option<Vec<u8>> {
         let actor = match self.actors.get(&pid.serial) {
             Some(actor)
                 if pid.shard == self.id && actor.durable && self.storage.stopped.is_none() =>
@@ -3118,7 +3155,14 @@ impl Shard {
         let mut state = Vec::new();
         for chunk in 0..actor.stored.pieces {
             let key = rows::state(pid.serial.get(), chunk);
-            state.extend_from_slice(&store.get(rows::STATE, &key).ok()??);
+            match store.get(rows::STATE, &key) {
+                Ok(piece) => state.extend_from_slice(&piece?),
+                // A read that fails stops the shard as a write does.
+                Err(error) => {
+                    self.storage.stopped = Some(error);
+                    return None;
+                }
+            }
         }
         Some(state)
     }

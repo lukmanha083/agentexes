@@ -697,7 +697,20 @@ fn argument(rng: &mut Rng, arg: Arg) -> Term {
 
 /// The log of `seed`.
 pub fn generate(seed: u64) -> Log {
+    log(seed, false)
+}
+
+/// The log of `seed` with two in five of its spawns made durable: an
+/// actor of the world spawns them, since one from outside is volatile.
+/// Which they are is drawn apart from the rest, so that the events are
+/// otherwise those of [`generate`].
+pub fn generate_durable(seed: u64) -> Log {
+    log(seed, true)
+}
+
+fn log(seed: u64, durable: bool) -> Log {
     let mut rng = Rng::new(seed);
+    let mut kept = Rng::new(seed ^ 0x6475_7261_626c_6521);
     let config = Config {
         actor_slice: rng.pick(&[1, 3, 17, 100, 2_000]),
         shard_slice: rng.pick(&[1, 50, 1_000, 150_000]),
@@ -721,9 +734,7 @@ pub fn generate(seed: u64) -> Log {
                     .iter()
                     .map(|arg| argument(&mut rng, *arg))
                     .collect();
-                // Two in five are durable: an actor of the world spawns
-                // them, since one from outside is volatile.
-                if rng.below(5) < 2 {
+                if durable && kept.below(5) < 2 {
                     Event::Spawn("durable", vec![atom(function), Term::list(arguments)])
                 } else {
                     Event::Spawn(function, arguments)
@@ -977,8 +988,10 @@ impl Replay {
         for _ in 0..SETTLE {
             let progress = self.shard.run();
             self.record();
-            if progress == Progress::More {
-                continue;
+            match progress {
+                Progress::More => continue,
+                Progress::Stopped => return false,
+                Progress::Idle => {}
             }
             let Some(time) = self.shard.next_timer() else {
                 return true;

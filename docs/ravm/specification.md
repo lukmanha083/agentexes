@@ -489,6 +489,8 @@ One transaction of the store per event batch (in SQLite, one SQL transaction). I
 5. Insert or delete timers; insert pending host-call requests.
 6. Apply spawns, exits, link, monitor and name changes.
 
+An operation of the store that fails stops the shard: it runs no actor and takes no input, its memory is dropped with the open transaction, and the host activates it again from the store (contract 06 §9.1).
+
 Only after the transaction is durable are outbox messages transmitted and host calls started. Durable Objects hold outgoing network messages until pending writes are confirmed (output gates), which supports this ordering — **Verify** that it covers DO-to-DO RPC as well as responses.
 
 A continuation larger than the row limit is split into chunks of at most 1 MB. A continuation over `max_state_bytes` is refused: the turn is aborted and the actor exits with `system_limit` (contract 06 §4.5). **Later:** very large state goes to R2 under a content-hash key, written before the transaction that refers to it; and write only the changed subtrees, which immutability makes possible through content addressing.

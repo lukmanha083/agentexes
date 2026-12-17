@@ -353,7 +353,7 @@ fn a_store_changes_nothing_and_holds_every_durable_actor() {
     let mut tables = std::collections::BTreeSet::new();
     let (mut compared, mut commits) = (0, 0);
     for seed in 0..SEEDS {
-        let log = sim::generate(seed);
+        let log = sim::generate_durable(seed);
         // Over a store, which the replay compares with the shard after
         // every event and every slice (`Shard::check_stored`).
         let mut stored = sim::Replay::new(log.config);
@@ -371,7 +371,7 @@ fn a_store_changes_nothing_and_holds_every_durable_actor() {
         }
         assert_eq!(bare.settle(), rested, "seed {seed}");
         assert!(stored.sequence == bare.sequence, "seed {seed} differs");
-        for pid in stored.alive() {
+        for pid in stored.alive().collect::<Vec<_>>() {
             let state = stored.shard.continuation(pid);
             assert_eq!(state, bare.shard.continuation(pid), "seed {seed}, {pid:?}");
             compared += usize::from(state.is_some());
@@ -394,7 +394,7 @@ fn a_store_changes_nothing_and_holds_every_durable_actor() {
 fn a_failed_write_leaves_the_store_as_its_last_transaction() {
     let mut stopped = 0;
     for seed in 0..12 {
-        let log = sim::generate(seed);
+        let log = sim::generate_durable(seed);
         let writes = sim::run(&log).store.expect("a store").writes();
         // The write that fails: some of all there are, the first and the
         // last among them.
@@ -405,14 +405,19 @@ fn a_failed_write_leaves_the_store_as_its_last_transaction() {
             store.fail_after(fails);
             let mut committed = store.rows();
             // One slice at a time, so that every transaction is seen.
-            let slices = log.events.iter().flat_map(|event| match event {
-                sim::Event::Run(slices) => vec![sim::Event::Run(1); *slices as usize],
-                other => vec![other.clone()],
-            });
+            let slices: Vec<sim::Event> = log
+                .events
+                .iter()
+                .flat_map(|event| match event {
+                    sim::Event::Run(slices) => vec![sim::Event::Run(1); *slices as usize],
+                    other => vec![other.clone()],
+                })
+                .collect();
+            let inputs = slices.len();
             // And then to rest, as a replay goes: a slice, or the time of
             // the next timeout when nothing is runnable.
             let rest = std::iter::repeat_n(sim::Event::Run(1), 20_000);
-            for event in slices.chain(rest) {
+            for (step, event) in slices.into_iter().chain(rest).enumerate() {
                 replay.apply(&event);
                 if replay.shard.stopped().is_some() {
                     break;
@@ -420,12 +425,13 @@ fn a_failed_write_leaves_the_store_as_its_last_transaction() {
                 if !store.is_open() {
                     committed = store.rows();
                 }
-                if !replay.shard.is_runnable() {
-                    match replay.shard.next_timer() {
-                        Some(time) => replay.shard.advance(time),
-                        None if matches!(event, sim::Event::Run(_)) => break,
-                        None => 0,
+                // Past the log, time goes on to the next timeout, until
+                // there is none.
+                if step >= inputs && !replay.shard.is_runnable() {
+                    let Some(time) = replay.shard.next_timer() else {
+                        break;
                     };
+                    replay.shard.advance(time);
                 }
             }
             if replay.shard.stopped().is_none() {

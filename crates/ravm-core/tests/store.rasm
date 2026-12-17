@@ -65,3 +65,18 @@ none:
     NIL
     RETURN
 end
+
+; Sends each message it takes to Peer, twice.
+func pusher/1 export locals 2 stack 2
+loop:
+    ATOM infinity
+    RECEIVE @loop
+    STORE_LOCAL 1
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    SEND
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    SEND
+    JUMP @loop
+end

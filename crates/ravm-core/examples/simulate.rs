@@ -2,10 +2,12 @@
 //! each commit sequence (specification §9.7). The output must be the same
 //! on every platform: CI runs this natively and in Wasm and compares.
 //!
-//! Each log is replayed twice: by a shard over a store, which is compared
-//! with the shard after every step, and by one without. The two commit
-//! sequences must be the same (contract 06: a store changes nothing an
-//! actor can see), or the run ends there.
+//! A line is the seed; the digest and the length of the commit sequence of
+//! its log; and the same of its log with durable actors
+//! (`sim::generate_durable`). Each log is replayed twice: by a shard over
+//! a store, which is compared with the shard after every step, and by one
+//! without. The two commit sequences must be the same (contract 06: a
+//! store changes nothing an actor can see), or the run ends there.
 //!
 //! ```sh
 //! cargo run --release -p ravm-core --example simulate -- 0 1000
@@ -47,13 +49,18 @@ fn main() -> ExitCode {
         }
     };
     for seed in first..=last {
-        let log = sim::generate(seed);
-        let sequence = sim::replay(&log);
-        if sequence != sim::run_bare(&log).sequence {
-            eprintln!("simulate: seed {seed} differs between a shard with a store and one without");
-            return ExitCode::FAILURE;
+        let mut line = format!("{seed}");
+        for log in [sim::generate(seed), sim::generate_durable(seed)] {
+            let sequence = sim::replay(&log);
+            if sequence != sim::run_bare(&log).sequence {
+                eprintln!(
+                    "simulate: seed {seed} differs between a shard with a store and one without"
+                );
+                return ExitCode::FAILURE;
+            }
+            line += &format!(" {:016x} {}", sim::digest(&sequence), sequence.len());
         }
-        println!("{seed} {:016x} {}", sim::digest(&sequence), sequence.len());
+        println!("{line}");
     }
     ExitCode::SUCCESS
 }
