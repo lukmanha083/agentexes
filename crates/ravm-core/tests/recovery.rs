@@ -8,6 +8,8 @@
 mod common;
 
 use common::vm::*;
+use ravm_core::budget::{Budget, Step};
+use ravm_core::interp::{Persist, Restore};
 use ravm_core::shard::{Config, Exit, Priority, Progress, Record, Shard};
 use ravm_core::store::{MemoryStore, Store, StoreError, rows};
 use ravm_format::term::{Id, Term};
@@ -765,7 +767,7 @@ fn rows_under_a_serial_of_this_life_are_not_those_of_its_actor() {
 }
 
 #[test]
-fn a_message_stamped_before_its_key_and_a_turn_count_at_its_end_are_corrupt() {
+fn a_message_stamped_before_its_key_is_corrupt() {
     let store = MemoryStore::new();
     let mut shard = open(&store, Config::default());
     let keeper = child(&mut shard, "keeper", vec![list(vec![])], true);
@@ -789,4 +791,59 @@ fn a_message_stamped_before_its_key_and_a_turn_count_at_its_end_are_corrupt() {
     let mut shard = open(&store, Config::default());
     let records = settle(&mut shard);
     assert_eq!(ends(&shard, &records), [(keeper, atom("state_corrupt"))]);
+}
+
+#[test]
+fn a_count_of_turns_that_cannot_go_up_is_corrupt() {
+    let store = MemoryStore::new();
+    let mut shard = open(&store, Config::default());
+    let keeper = child(&mut shard, "keeper", vec![list(vec![])], true);
+    assert!(shard.persist());
+    // Its continuation, as it is, but for the count of its turns.
+    let key = rows::state(keeper.serial.get(), 0);
+    let state = store.get("state", &key).expect("reads").expect("its state");
+    let mut budget = Budget::new(u64::MAX);
+    let Ok(Step::Done(restored)) = Restore::new(SHARD, Config::default().actor_words).run(
+        &state,
+        shard.release(),
+        shard.atoms(),
+        &mut budget,
+    ) else {
+        panic!("its state is read");
+    };
+    let Ok(Step::Done(last)) = Persist::new(u64::MAX, usize::MAX).run(
+        &restored.process,
+        shard.release(),
+        shard.atoms(),
+        &mut budget,
+    ) else {
+        panic!("it is written");
+    };
+    drop(shard);
+    store.lose();
+    damage(&store, &[("state", key, last)], &[]);
+    let mut shard = open(&store, Config::default());
+    let records = settle(&mut shard);
+    assert_eq!(ends(&shard, &records), [(keeper, atom("state_corrupt"))]);
+}
+
+#[test]
+fn rows_under_a_serial_of_this_life_go_when_no_actor_is_stored() {
+    let store = MemoryStore::new();
+    drop(open(&store, Config::default()));
+    let bound = store.get("meta", b"pids").expect("reads").expect("a bound");
+    let [bound] = rows::numbers(&bound).expect("a number");
+    let there = Id::new(SHARD, bound).expect("an id");
+    damage(
+        &store,
+        &[
+            ("mailbox", rows::mailbox(bound, 0), vec![1, 2, 3]),
+            ("relation", rows::link(bound, there), vec![]),
+        ],
+        &[],
+    );
+    let shard = open(&store, Config::default());
+    assert!(!shard.is_recovering());
+    assert_eq!(table(&store, "mailbox"), []);
+    assert_eq!(table(&store, "relation"), []);
 }

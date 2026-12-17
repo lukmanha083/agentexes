@@ -1662,13 +1662,15 @@ impl Shard {
             store.put(rows::META, name.as_bytes(), &rows::number(further))?;
             counter.bound = further;
         }
-        if recovers {
+        if !is_new {
             // No actor was given a serial that this life may issue: rows
             // under one are nobody's, and must not become the rows of
             // the actor that gets it.
             let first = rows::actor(serials.pids.next);
             for table in [rows::ACTOR, rows::STATE, rows::MAILBOX, rows::RELATION] {
-                store.delete_range(table, &first, None)?;
+                if store.next(table, &first)?.is_some() {
+                    store.delete_range(table, &first, None)?;
+                }
             }
         }
         store.commit()?;
@@ -2094,7 +2096,9 @@ impl Shard {
                 .is_none_or(|last: &Message| last.stamp <= stamp);
             // A message with a key of this shard is stamped after it, as
             // an arrival stamps it.
-            let early = found.is_some_and(|key| key.shard == self.id && stamp <= key.serial.get());
+            let early = found.is_some_and(|key| {
+                key.shard == self.id && stamp < key.serial.get().saturating_add(1)
+            });
             if !later
                 || early
                 || arrival >= arrivals
