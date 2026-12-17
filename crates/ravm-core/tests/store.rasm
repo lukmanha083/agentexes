@@ -80,3 +80,36 @@ loop:
     SEND
     JUMP @loop
 end
+
+; As refs/1, and catches what stops it: then it ends with `caught`.
+func careful/1 export locals 1 stack 3
+try:
+    LOAD_LOCAL 0
+    CALL refs/1
+    RETURN
+caught:
+    POP
+    POP
+    ATOM caught
+    RAISE exit
+    handler @try @caught @caught
+end
+
+; Makes N references in one turn and ends with the last.
+func refs/1 export locals 2 stack 2
+loop:
+    MAKE_REF
+    STORE_LOCAL 1
+    LOAD_LOCAL 0
+    INT 1
+    SUB
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    INT 0
+    EQ
+    JUMP_IF_TRUE @done
+    JUMP @loop
+done:
+    LOAD_LOCAL 1
+    RAISE exit
+end

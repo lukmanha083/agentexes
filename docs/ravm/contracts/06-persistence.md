@@ -328,7 +328,7 @@ The key is the name in ASCII.
 
 One row for every atom the shard's table holds (contract 02 §6.2), written in the transaction in which the atom was added. The pre-registered atoms (05 §11) and those of the release's modules are among them: an activation writes the rows of those that are not stored yet.
 
-At activation the table is built from the build's pre-registered atoms, the stored rows in key order, and the modules of the release. Which number an atom gets is not stored and may differ from one activation to the next: nothing depends on it (contract 01 §3.4).
+At activation the table is built from the build's pre-registered atoms, the modules of the release as the host loaded them, and then the stored rows in key order. Which number an atom gets is not stored and may differ from one activation to the next: nothing depends on it (contract 01 §3.4).
 
 ### 5.3 `actor`
 
@@ -441,7 +441,7 @@ Each of the three counters of 05 §7 has its bound in `meta`. The block size is 
 
 - A serial is issued only below a bound whose transaction has been committed (§2.3).
 - A new store has the bound 1 for each counter: nothing is reserved. Every activation takes each counter's stored bound as the first serial it issues and writes that bound plus one block (§7.1), so what an earlier life may have issued is never issued again.
-- **Ahead** (P15): whenever a transaction is committed and fewer than half a block of a counter is left, the next bound is written in it.
+- **Ahead** (P15): whenever a transaction is committed and fewer than half a block of a counter is left, the next bound is written in it. A counter that low is itself a reason to commit when the shard is settled, also where nothing else was written: so the next block is reserved before the last is used up.
 - When an actor needs a serial and none is reserved, the shard writes the next bound and commits. Actors run only while the shard is settled (05 C30), so the open transaction can be ended there (§6.1). With a store whose `commit` returns, the suspension of 05 §7 is never seen by an actor.
 - A spawn from outside that needs a Pid when none is reserved **and the shard is not settled** is refused with `system_limit`: the transaction cannot be ended there (P2). It takes more than half a block of spawns from outside during one exit to get there.
 

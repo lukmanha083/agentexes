@@ -105,6 +105,8 @@ struct Memory {
     /// Whether something was written since the last commit, also what
     /// changed nothing.
     open: bool,
+    /// The tables as the last commit left them, if they are kept.
+    kept: Option<BTreeMap<String, Table>>,
     /// How many writes and commits have succeeded.
     writes: u64,
     /// How many writes and commits still succeed, if that is bounded.
@@ -215,20 +217,48 @@ impl MemoryStore {
         self.0.borrow().commits
     }
 
+    /// The tables that have a row, in order.
+    #[must_use]
+    pub fn tables(&self) -> Vec<String> {
+        self.0.borrow().tables.keys().cloned().collect()
+    }
+
     /// Every row the store holds, the open transaction included: by table
     /// and key, in order.
     #[must_use]
-    pub fn rows(&self) -> Vec<(String, Vec<u8>, Vec<u8>)> {
-        let memory = self.0.borrow();
-        memory
-            .tables
-            .iter()
-            .flat_map(|(table, rows)| {
-                rows.iter()
-                    .map(move |(key, value)| (table.clone(), key.clone(), value.clone()))
-            })
-            .collect()
+    pub fn rows(&self) -> Vec<TableRow> {
+        flat(&self.0.borrow().tables)
     }
+
+    /// From now on a copy of the store is kept at every commit, for
+    /// [`MemoryStore::committed`]. It costs a copy of everything each
+    /// time: for tests. To be called while no transaction is open.
+    pub fn keep_committed(&self) {
+        let mut memory = self.0.borrow_mut();
+        memory.kept = Some(memory.tables.clone());
+    }
+
+    /// The rows as the last commit left them, from the copy made then:
+    /// what must be there after the open transaction is lost. `None` if
+    /// no copies are kept.
+    #[must_use]
+    pub fn committed(&self) -> Option<Vec<TableRow>> {
+        self.0.borrow().kept.as_ref().map(flat)
+    }
+}
+
+/// A row with its table: the table, the key and the value.
+pub type TableRow = (String, Vec<u8>, Vec<u8>);
+
+/// The rows of `tables`, by table and key.
+fn flat(tables: &BTreeMap<String, Table>) -> Vec<TableRow> {
+    tables
+        .iter()
+        .flat_map(|(table, rows)| {
+            rows.iter()
+                .map(move |(key, value)| (table.clone(), key.clone(), value.clone()))
+        })
+        .collect()
 }
 
 /// Refuses what cannot be the name of a table.
@@ -324,6 +354,9 @@ impl Store for MemoryStore {
         memory.undo.clear();
         memory.open = false;
         memory.commits += 1;
+        if memory.kept.is_some() {
+            memory.kept = Some(memory.tables.clone());
+        }
         Ok(())
     }
 }
@@ -337,7 +370,7 @@ pub mod rows {
     use alloc::vec::Vec;
 
     use ravm_format::term::Id;
-    use ravm_format::wire::write_uleb;
+    use ravm_format::wire::{Reader, write_uleb};
 
     /// A row for every durable actor that is alive (§5.3).
     pub const ACTOR: &str = "actor";
@@ -354,8 +387,61 @@ pub mod rows {
     /// When a stored actor has something to do (§5.7).
     pub const DUE: &str = "due";
 
+    /// What the shard stores of itself (§5.1).
+    pub const META: &str = "meta";
+    /// The atoms the shard knows (§5.2).
+    pub const ATOM: &str = "atom";
+    /// The actors whose rows could not be read (§9.3).
+    pub const QUARANTINE: &str = "quarantine";
+
     /// The tables of the rows of actors.
     pub const TABLES: [&str; 7] = [ACTOR, STATE, MAILBOX, RELATION, VOLATILE, NAME, DUE];
+    /// Every table of the core: a store in which none has a row is new
+    /// (§7.1).
+    pub const ALL: [&str; 10] = [
+        META, ATOM, ACTOR, STATE, MAILBOX, RELATION, VOLATILE, NAME, DUE, QUARANTINE,
+    ];
+
+    /// The rows of `meta`: the format of the store.
+    pub const FORMAT: &str = "format";
+    /// The format this contract defines.
+    pub const FORMAT_VERSION: u64 = 1;
+    /// The index of the shard.
+    pub const SHARD: &str = "shard";
+    /// How often the shard has been activated.
+    pub const INCARNATION: &str = "incarnation";
+    /// The time the shard was last told, the messages it has ever stored
+    /// and the durable actors that are alive.
+    pub const CLOCK: &str = "clock";
+
+    /// One number as a value.
+    #[must_use]
+    pub fn number(value: u64) -> Vec<u8> {
+        let mut out = Vec::new();
+        write_uleb(&mut out, value);
+        out
+    }
+
+    /// The value of the `clock` row.
+    #[must_use]
+    pub fn clock((now, arrivals, actors): (u64, u64, u64)) -> Vec<u8> {
+        let mut out = number(now);
+        write_uleb(&mut out, arrivals);
+        write_uleb(&mut out, actors);
+        out
+    }
+
+    /// The `N` numbers a value is, if it is exactly that: each minimal,
+    /// and nothing after them.
+    #[must_use]
+    pub fn numbers<const N: usize>(value: &[u8]) -> Option<[u64; N]> {
+        let mut reader = Reader::new(value);
+        let mut numbers = [0; N];
+        for number in &mut numbers {
+            *number = reader.uleb64().ok()?;
+        }
+        (reader.remaining() == 0).then_some(numbers)
+    }
 
     /// The most bytes one piece of a continuation has.
     pub const PIECE_BYTES: usize = 1 << 20;

@@ -556,6 +556,12 @@ pub fn shard(config: Config) -> Shard {
     Shard::new(SHARD, config, atoms, release)
 }
 
+/// The same, activated over `store`.
+pub fn shard_over(config: Config, store: &MemoryStore) -> Shard {
+    let (atoms, release) = world();
+    Shard::open(SHARD, config, atoms, release, Box::new(store.clone())).expect("activates")
+}
+
 /// Spawns `w:function` on `arguments` from outside.
 pub fn spawn(shard: &mut Shard, function: &str, arguments: &[Term]) -> Result<Id, SpawnError> {
     let module = shard.atoms().lookup("w").expect("module atom");
@@ -767,29 +773,27 @@ pub struct Replay {
     pub exits: Vec<(Id, Option<Term>)>,
     /// The shard's store, if it has one.
     pub store: Option<MemoryStore>,
-    spawned: BTreeSet<Id>,
+    pub spawned: BTreeSet<Id>,
     exited: BTreeSet<Id>,
 }
 
 impl Replay {
+    /// A replay over a new store. After every step what the store holds is
+    /// compared with the shard.
     pub fn new(config: Config) -> Self {
-        Self::over(shard(config))
+        let store = MemoryStore::new();
+        Self::over(shard_over(config, &store), store)
     }
 
-    /// A replay of what is done to `shard`, which holds any world and has
-    /// no actors yet. It is given a store, and after every step what the
-    /// store holds is compared with the shard.
-    pub fn over(shard: Shard) -> Self {
-        let store = MemoryStore::new();
-        let shard = shard
-            .with_store(Box::new(store.clone()))
-            .expect("an empty store");
+    /// A replay of what is done to `shard`, which holds any world and was
+    /// activated over `store`.
+    pub fn over(shard: Shard, store: MemoryStore) -> Self {
         let mut replay = Self::bare(shard);
         replay.store = Some(store);
         replay
     }
 
-    /// The same, of a shard as it is: without a store, unless it has one.
+    /// The same, of a shard without a store.
     pub fn bare(mut shard: Shard) -> Self {
         shard.trace_slices(true);
         Self {
