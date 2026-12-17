@@ -1,0 +1,58 @@
+module k abi 1
+
+; Spawns k:Function with Arguments under Options, and returns.
+func boss/3 export locals 3 stack 4
+    ATOM k
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    LOAD_LOCAL 2
+    SPAWN
+    RETURN
+end
+
+; Keeps a list of what it is sent, the newest first. Each message is
+; taken inside a call, so that two frames are stored.
+func server/1 export locals 1 stack 1
+loop:
+    LOAD_LOCAL 0
+    CALL step/1
+    STORE_LOCAL 0
+    JUMP @loop
+end
+
+; Takes one message and gives State with it in front; at `stop`, ends
+; with {stopped, State}.
+func step/1 locals 2 stack 2
+    ATOM infinity
+    RECEIVE @out
+    STORE_LOCAL 1
+    LOAD_LOCAL 1
+    ATOM stop
+    EQ
+    JUMP_IF_TRUE @out
+    LOAD_LOCAL 1
+    LOAD_LOCAL 0
+    CONS
+    RETURN
+out:
+    ATOM stopped
+    LOAD_LOCAL 0
+    MAKE_TUPLE 2
+    RAISE exit
+end
+
+; Makes a reference and ends with the message that holds it, or with
+; `timeout` after Wait.
+func waiter/2 export locals 3 stack 2
+    MAKE_REF
+    STORE_LOCAL 2
+    LOAD_LOCAL 2
+    LOAD_LOCAL 1
+    RECEIVE_REF @none
+    RAISE exit
+none:
+    ATOM timeout
+    LOAD_LOCAL 0
+    MAKE_TUPLE 2
+    RAISE exit
+end

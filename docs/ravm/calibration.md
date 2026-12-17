@@ -260,3 +260,15 @@ What the library costs in reductions, from the same runs:
 | A restart by a supervisor: the child ended, the restart counted and its timer started, the child started under its name and its `init` run | about 1,109 |
 | A task that sums 100 numbers: started, run, waited for | about 1,661, of which about 1,000 are the sum |
 
+## 11. Continuations (M5)
+
+A durable actor's turn ends with its continuation written and its memory built again from it (contract 06 §4.4, §4.5); a durable child's first continuation is written at `SPAWN`. Nothing here was measured apart. The terms are encoded and decoded by the RTF codec of the arena, at its charges (§3, §8.1). What is added is small and per frame:
+
+| Work | Charge |
+|---|---|
+| A frame's module looked at, before anything is written | 1 |
+| A module hash written; read and looked up | 1 each |
+| The head (versions, turn, place, counts), written; read | 2 each |
+| A frame's four fields, written; read and checked against its function | 2 each |
+
+So a durable turn costs about what sending the whole state as a message and taking it again would cost. What that is in time on the reference machine and under Wasm is measured with the examples of M5 (issue #91); the charges may change then.

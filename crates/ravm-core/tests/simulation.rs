@@ -18,7 +18,7 @@ const SEEDS: u64 = 60;
 
 #[test]
 fn the_same_log_gives_the_same_commit_sequence() {
-    let mut ends = [0u64; 9];
+    let mut ends = [0u64; 10];
     for seed in 0..SEEDS {
         let log = sim::generate(seed);
         // The replay checks the shard after every event and every slice.
@@ -34,11 +34,13 @@ fn the_same_log_gives_the_same_commit_sequence() {
     }
     // The logs reach the ways an actor can end, so the faults are real.
     // `name_conflict` needs two turns that overlap in the right way and is
-    // rare: `tests/names.rs` has it.
+    // rare: `tests/names.rs` has it. A continuation over its limit needs a
+    // durable actor that grows after it was spawned:
+    // `tests/continuation.rs` has it.
     let reached = ends
         .iter()
         .enumerate()
-        .all(|(kind, count)| kind == 7 || *count > 0);
+        .all(|(kind, count)| kind == 7 || kind == 9 || *count > 0);
     assert!(reached, "{ends:?}");
 }
 

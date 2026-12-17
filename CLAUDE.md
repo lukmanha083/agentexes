@@ -29,6 +29,8 @@ Fuzz targets live in `fuzz/`, a separate workspace that needs a nightly compiler
 
 The semantic suite is `crates/ravm-core/tests/suite/`: RASM programs whose `func` lines say what they must do. A new instruction or error needs a case there; `tests/semantic.rs` fails if an instruction other than `HOST_CALL` is missing. Cases of `actors.rasm` run as actors of a shard. `crates/ravm-core/examples/actors/` holds RASM examples that `tests/examples.rs` runs and the benchmarks measure; `tests/charges.rs` pins what the actor instructions charge.
 
+`tests/continuation.rs` covers the stored form of a durable actor (contract 06 §4). Its program, `tests/continuation.rasm`, is also that of the fuzz target `continuation_restore`, and the test fails when the target's seeds are not current: a change to the layout or to that program needs them written again (`cargo test -p ravm-core --test continuation -- --ignored`).
+
 The standard library is RASM in `crates/ravm-std/rasm/`, one file for each module, assembled by the crate's build script; what its functions take and give follows `docs/ravm/library-conventions.md`. Its suite is `crates/ravm-std/tests/suite/`, in the manner of the semantic suite: a new exported function needs a case there, and `tests/library.rs` fails without one. `crates/ravm-std/examples/` holds RASM examples that `tests/examples.rs` runs and the benchmarks of `ravm-core` measure. `tests/supervision.rs` is the fault-injection suite over supervision trees (`tests/common/tree.rs`): a change to `supervisor`, `server`, `call` or `timer`, or to how the shard ends actors, is worth a run of it and of the `supervise` example.
 
 ## Workflow

@@ -148,6 +148,16 @@ impl Encode {
         }
     }
 
+    /// Prepares to encode `term` alone, after the bytes of `out`.
+    /// `max_bytes` limits `out` and the term together.
+    #[must_use]
+    pub(crate) fn onto(out: Vec<u8>, term: Word, context: Context, max_bytes: usize) -> Self {
+        Self {
+            out,
+            ..Self::term(term, context, max_bytes)
+        }
+    }
+
     /// Bytes of the term that the limit still allows.
     fn room(&self) -> usize {
         self.max_bytes
@@ -585,6 +595,9 @@ pub struct Decode {
     context: Context,
     max_bytes: usize,
     document: bool,
+    /// The term is not the whole input: it begins at `position` and what
+    /// follows it is not looked at.
+    prefix: bool,
     started: bool,
     ended: bool,
     /// Bytes of the input read so far.
@@ -622,11 +635,30 @@ impl Decode {
         Self::new(context, max_bytes, false)
     }
 
+    /// Prepares to decode one term that begins at byte `position` of the
+    /// input, with no version byte. Bytes after the term are left alone;
+    /// [`Decode::position`] says where they begin.
+    #[must_use]
+    pub(crate) fn within_input(context: Context, position: usize) -> Self {
+        Self {
+            prefix: true,
+            position,
+            ..Self::new(context, usize::MAX, false)
+        }
+    }
+
+    /// Bytes of the input read so far.
+    #[must_use]
+    pub(crate) fn position(&self) -> usize {
+        self.position
+    }
+
     fn new(context: Context, max_bytes: usize, document: bool) -> Self {
         Self {
             context,
             max_bytes,
             document,
+            prefix: false,
             started: false,
             ended: false,
             position: 0,
@@ -1124,7 +1156,7 @@ impl Decode {
     /// must be the whole input.
     fn deliver(&mut self, word: Word, length: usize) -> Result<(), DecodeFailure> {
         let Some(top) = self.open.last() else {
-            if self.position != length {
+            if !self.prefix && self.position != length {
                 return Err(DecodeError::TrailingBytes.into());
             }
             self.task = Some(Task::Atoms {

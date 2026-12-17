@@ -698,6 +698,7 @@ pub fn generate(seed: u64) -> Log {
         max_turn_messages: rng.pick(&[3, 100_000]),
         max_turn_message_bytes: rng.pick(&[128, 8 << 20]),
         max_monitors: rng.pick(&[1, 4, 10_000]),
+        max_state_bytes: rng.pick(&[96, 8 << 20]),
     };
     let count = 20 + rng.below(100);
     let events = (0..count)
@@ -731,7 +732,7 @@ pub struct Replay {
     /// How many actors ended in each way: `normal`, the three classes of
     /// an exception, `heap_limit`, `turn_limit`, `mailbox_full`,
     /// `name_conflict`, and by a signal.
-    pub ends: [u64; 9],
+    pub ends: [u64; 10],
     /// The actors that ended, in order, with the reason of an exception
     /// or a signal. Whoever reads them may take them away.
     pub exits: Vec<(Id, Option<Term>)>,
@@ -750,7 +751,7 @@ impl Replay {
         Self {
             shard,
             sequence: Vec::new(),
-            ends: [0; 9],
+            ends: [0; 10],
             exits: Vec::new(),
             spawned: BTreeSet::new(),
             exited: BTreeSet::new(),
@@ -801,6 +802,7 @@ impl Replay {
                         Exit::MailboxFull => 6,
                         Exit::NameConflict => 7,
                         Exit::Signal(_) => 8,
+                        Exit::SystemLimit => 9,
                         // The world is valid code that uses what exists.
                         Exit::Unsupported(_) | Exit::Fault(_) => {
                             panic!("{pid:?} ended with {exit:?}")
