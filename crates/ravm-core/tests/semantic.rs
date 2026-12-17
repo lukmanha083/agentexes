@@ -183,6 +183,7 @@ fn actor(vm: &Vm, function: &str, actor_slice: u64, collect: bool) -> Res {
         Exit::Normal => Res::Ended("normal"),
         Exit::TurnLimit => Res::Ended("turn_limit"),
         Exit::MailboxFull => Res::Ended("mailbox_full"),
+        Exit::SystemLimit => Res::Ended("system_limit"),
         Exit::NameConflict => Res::Ended("name_conflict"),
         Exit::Unsupported(opcode) => Res::Unsupported(*opcode),
         Exit::Fault(what) => Res::Fault(what),

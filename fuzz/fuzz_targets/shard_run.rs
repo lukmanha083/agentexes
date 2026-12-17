@@ -105,6 +105,7 @@ impl World<'_> {
                             Exit::Signal(_) => 8,
                             // `HOST_CALL` has no host yet.
                             Exit::Unsupported(_) => 9,
+                            Exit::SystemLimit => 10,
                             Exit::Fault(what) => panic!("the runtime reports a fault: {what}"),
                         };
                         sequence.extend([2, pid.serial.get(), kind]);
@@ -208,6 +209,7 @@ fuzz_target!(|data: &[u8]| {
             max_turn_messages: if small(4) { 2 } else { 1_000 },
             max_turn_message_bytes: if small(5) { 64 } else { 1 << 20 },
             max_monitors: if small(6) { 1 } else { 1_000 },
+            max_state_bytes: if small(7) { 96 } else { 1 << 20 },
         },
         events: events.as_chunks().0,
     };

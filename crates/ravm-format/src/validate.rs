@@ -118,6 +118,18 @@ fn check_operands(parts: &ModuleParts, slots: u64, instr: &Instr) -> Result<u32,
 
 /// Validates one function body against the tables of its module.
 pub fn validate_function(parts: &ModuleParts, function: &Function) -> Result<(), (u32, CodeError)> {
+    stack_heights(parts, function).map(|_| ())
+}
+
+/// Validates one function body, and gives for each of its instructions, in
+/// the order of the code, the height of the operand stack under the
+/// operands the instruction takes: the height before it, less what it
+/// pops. It is what a frame's stack holds while a call it made is running,
+/// or while its actor waits in front of a receive (contract 06 §4.2).
+pub fn stack_heights(
+    parts: &ModuleParts,
+    function: &Function,
+) -> Result<Vec<u32>, (u32, CodeError)> {
     let code = &function.code;
     let code_length = table_len(code.len());
     let slots = u64::from(function.arity) + u64::from(function.locals);
@@ -242,7 +254,16 @@ pub fn validate_function(parts: &ModuleParts, function: &Function) -> Result<(),
             return Err((*offset, CodeError::Unreachable));
         }
     }
-    Ok(())
+    Ok(body
+        .instrs
+        .iter()
+        .zip(&flow.heights)
+        .zip(&arities)
+        .map(|(((_, instr), height), arity)| {
+            let pops = u32::try_from(instr.effect(*arity).0).unwrap_or(NONE);
+            height.saturating_sub(pops)
+        })
+        .collect())
 }
 
 /// The height of the operand stack before each instruction, as far as it is

@@ -44,6 +44,11 @@ use crate::walk::{
 };
 use crate::word::Word;
 
+mod persist;
+
+pub use persist::{Persist, PersistError, Place, Restore, RestoreError, Restored};
+pub(crate) use persist::{Settle, SettleError};
+
 /// Words a frame is counted as, besides its slots and operand stack.
 const FRAME_WORDS: usize = 4;
 /// The least the young region grows to before it is collected unasked.
@@ -279,6 +284,10 @@ struct Spawning {
     function: u32,
     priority: Priority,
     durable: bool,
+    /// The child's first frame has been entered and paid for.
+    started: bool,
+    /// The storing of a durable child that has begun (contract 06 §4.5).
+    settle: Option<Settle>,
 }
 
 /// The operation an instruction was cut in, or a new one.
@@ -321,6 +330,9 @@ pub struct Process {
     raising: Option<(Class, Word)>,
     walk: Option<Walk>,
     incoming: Option<Incoming>,
+    /// What the receive the process stands in front of waits for, from the
+    /// run that reached it until it is given what it takes.
+    waiting: Option<(Option<Id>, Timeout)>,
     scratch: Vec<Word>,
     finished: Option<Outcome>,
     /// Where the current turn's terms begin. A collection leaves the words
@@ -349,6 +361,7 @@ impl Process {
             raising: None,
             walk: None,
             incoming: None,
+            waiting: None,
             scratch: Vec::new(),
             finished: None,
             floor: 0,
@@ -587,6 +600,7 @@ impl Process {
                 }
                 Ok(Next::Stay) => {}
                 Ok(Next::Receive(reference, timeout)) => {
+                    self.waiting = Some((reference, timeout));
                     return Outcome::Receive { reference, timeout };
                 }
                 Ok(Next::Yield) => {
@@ -1611,6 +1625,7 @@ impl Process {
             Some(Incoming::Timeout) => {
                 let rest = self.stack.len().checked_sub(operands).ok_or(UNDERFLOW)?;
                 self.stack.truncate(rest);
+                self.waiting = None;
                 Ok(Next::Goto(label))
             }
             Some(Incoming::Message(bytes)) => {
@@ -1620,7 +1635,10 @@ impl Process {
                     Box::new(Decode::document(Context::Storage, usize::MAX))
                 );
                 match decode.run_known(&bytes, &mut self.arena, atoms, budget) {
-                    Ok(Step::Done(message)) => self.replace(operands, message),
+                    Ok(Step::Done(message)) => {
+                        self.waiting = None;
+                        self.replace(operands, message)
+                    }
                     Ok(Step::Paused) => {
                         self.incoming = Some(Incoming::Message(bytes));
                         self.walk = Some(Walk::Take(decode));
@@ -1636,6 +1654,12 @@ impl Process {
                 }
             }
             None => {
+                // Run again with nothing to take, it waits as before. A
+                // process built from its continuation has no operands to
+                // read that from.
+                if let Some((reference, timeout)) = self.waiting {
+                    return Ok(Next::Receive(reference, timeout));
+                }
                 let timeout = match self.arena.view(self.one()?) {
                     View::Atom(known::INFINITY) => Timeout::Infinity,
                     View::Integer(milliseconds) => match u32::try_from(milliseconds) {
@@ -1758,6 +1782,8 @@ impl Process {
                     function,
                     priority,
                     durable,
+                    started: false,
+                    settle: None,
                 })
             }
         };
@@ -1790,29 +1816,59 @@ impl Process {
                 }
             }
         }
+        if !spawning.started {
+            match spawning.child.start(
+                release,
+                spawning.module,
+                spawning.function,
+                &spawning.copied,
+            ) {
+                Ok(()) => {}
+                Err(StartError::HeapLimit) => return Err(error(known::SYSTEM_LIMIT)),
+                Err(_) => return Err(Stop::Fault("a child could not be started")),
+            }
+            // The first frame is part of what the spawn costs, as for a
+            // call.
+            let child = &spawning.child;
+            let words = child
+                .frames
+                .last()
+                .map_or(0, |frame| frame.extent - child.under(true));
+            budget
+                .charge(SPAWN_REDUCTIONS.saturating_add(
+                    u64::try_from(words / WORDS_PER_REDUCTION).unwrap_or(u64::MAX),
+                ));
+            spawning.started = true;
+        }
+        // A durable child is stored as it is at its start, at the
+        // spawner's cost, and is from then on what its continuation gives
+        // (contract 06 §4.5).
+        let mut state = Vec::new();
+        if spawning.durable {
+            let mut settle = spawning
+                .settle
+                .take()
+                .unwrap_or_else(|| Settle::new(0, turn.max_state_bytes));
+            match settle.run(&spawning.child, release, atoms, budget) {
+                Ok(Step::Done((child, bytes))) => {
+                    spawning.child = child;
+                    state = bytes;
+                }
+                Ok(Step::Paused) => {
+                    spawning.settle = Some(settle);
+                    self.walk = Some(Walk::Spawn(spawning));
+                    return Err(Stop::Paused);
+                }
+                Err(SettleError::SystemLimit) => return Err(error(known::SYSTEM_LIMIT)),
+                Err(SettleError::Fault(what)) => return Err(Stop::Fault(what)),
+            }
+        }
         let Spawning {
-            mut child,
-            copied,
-            module,
-            function,
+            child,
             priority,
             durable,
             ..
         } = *spawning;
-        match child.start(release, module, function, &copied) {
-            Ok(()) => {}
-            Err(StartError::HeapLimit) => return Err(error(known::SYSTEM_LIMIT)),
-            Err(_) => return Err(Stop::Fault("a child could not be started")),
-        }
-        // The first frame is part of what the spawn costs, as for a call.
-        let words = child
-            .frames
-            .last()
-            .map_or(0, |frame| frame.extent - child.under(true));
-        budget.charge(
-            SPAWN_REDUCTIONS
-                .saturating_add(u64::try_from(words / WORDS_PER_REDUCTION).unwrap_or(u64::MAX)),
-        );
         // Checked again: the copy may have been cut, and other actors
         // spawned in between.
         if full(turn) {
@@ -1847,6 +1903,7 @@ impl Process {
             child: Box::new(child),
             priority,
             durable,
+            state,
             bond,
         });
         self.replace(4, result)

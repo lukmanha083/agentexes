@@ -71,3 +71,10 @@ path = "fuzz_targets/shard_run.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "continuation_restore"
+path = "fuzz_targets/continuation_restore.rs"
+test = false
+doc = false
+bench = false

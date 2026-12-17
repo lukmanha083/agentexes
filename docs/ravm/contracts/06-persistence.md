@@ -21,9 +21,9 @@ The specification left these open. They are binding like the rest of the contrac
 |---|---|---|
 | P1 | **The store is an ordered key-value store with named tables**: a key and a value are byte strings, keys of a table are ordered byte by byte. Every layout is defined here, in the core, once; an adapter only gets, puts, deletes and finds the next key. The same bytes are stored natively, under Wasmtime and in a Durable Object | §2, §5 |
 | P2 | **A transaction ends only where the shard is settled** (05 §4.10). An exit and all that follows from it are in one transaction, or in none | §6.1 |
-| P3 | **After a durable actor's commit its memory is what decoding its continuation gives.** Writing the continuation and collecting are one walk (specification §8.2), and its result is the same whether the actor stays in memory or is loaded later | §4.4 |
+| P3 | **After a durable actor's commit its memory is what decoding its continuation gives.** The result is the same whether the actor stays in memory or is loaded later; what the turn is charged for it is in §4.5 | §4.4 |
 | P4 | A term that the continuation reaches twice is **written twice**, and is twice in memory after the commit. RTF has no sharing (contract 02 §6.1) | §4.4 |
-| P5 | The continuation is **encoded at the end of the turn, at the actor's cost**: it counts for the turn's ceiling and may be cut. A durable child's first continuation is encoded at `SPAWN`, at the spawner's cost | §4.5 |
+| P5 | The continuation is **encoded at the end of the turn, and the memory built again from it, at the actor's cost**: both count for the turn's ceiling and may be cut. A durable child's first continuation is encoded at `SPAWN`, at the spawner's cost | §4.5 |
 | P6 | **Atoms are stored by their text**, everywhere. No numbering of atoms outlives a shard's memory. The *set* of atoms the shard knows is stored, because it decides what an outside request may contain and when the table is full | §5.2 |
 | P7 | A volatile actor writes nothing of its own. What is stored of it is **only its links and monitors with durable actors**, so that those can be told when it is lost | §5.6 |
 | P8 | **Recovery ends every lost volatile actor as an exit with the reason `shard_restart`**, one after another in the order of their Pids, each told as any exit is (05 §4.1). It is the shard's work, done in pieces, and no actor runs before it is finished | §7.2 |
@@ -252,10 +252,10 @@ A decoder is strict: for every input `b` it accepts, `encode(decode(b)) = b`, an
 | Rule | Error |
 |---|---|
 | `version` and `rtf` are versions the build reads | `bad_version` |
-| Every `uleb` is minimal and in its range; nothing follows the last frame; the input does not end early | `malformed` |
+| Outside the terms: every `uleb` is minimal and in its range, and the input does not end early. Nothing follows the last frame | `malformed` |
 | The hashes are distinct, each is used by a frame, and they are in the order in which the frames first use them | `malformed` |
 | At the start: `turn` is 0, there is one frame, its `position` is 0 and its `height` is 0. At a receive: `turn` is at least 1 | `malformed` |
-| Every term is accepted by the RTF decoder in the Storage context | The RTF error (contract 02 §8) |
+| Every term is accepted by the RTF decoder in the Storage context (an input that ends inside a term is its `truncated`), and holds no atom the shard's table does not (§5.2): that one is `unknown_atom` | The RTF error (contract 02 §8) |
 | Every module is in the shard's release | `no_module` |
 | `function` names a function of its module | `bad_frame` |
 | `position` is the offset of an instruction: in the newest frame `RECEIVE` for place `0x01` and `RECEIVE_REF` for `0x02`; in every other frame a call that is not a tail call | `bad_frame` |
@@ -272,7 +272,7 @@ A slot or stack term is not checked against what the code expects of it: instruc
 
 When a turn of a durable actor commits, the actor's memory becomes **what decoding the continuation just written gives**: its frames, and for each slot and stack entry the term as the RTF decoder builds it. Nothing else of the turn is left: no term that is no longer reachable, and no sharing between two places that reach the same term (P4).
 
-So everything that decides what the actor does and what it is charged from then on is a function of its stored rows. An implementation may reach that memory by a collection and never look at the bytes again; it must be the same memory. A collection that was asked for from outside and has not begun is done by this.
+So everything that decides what the actor does and what it is charged from then on is a function of its stored rows. An implementation may reach that memory by a collection and never look at the bytes again; it must be the same memory, and the turn is charged as if the bytes had been decoded (§4.5). Decoding the same bytes later, to load the actor, is charged to nobody (§8.3). A collection that was asked for from outside and has not begun is done by this.
 
 This is what a durable actor costs besides its writes: every turn walks all the actor has. Writing only what changed is a later step (specification §8.3).
 
@@ -280,7 +280,7 @@ This is what a durable actor costs besides its writes: every turn walks all the 
 
 | Step | Rule |
 |---|---|
-| End of a turn at a receive | The continuation is encoded as the last work of the turn: charged to the actor like an RTF encoding (specification §9.3), counted for the turn's ceiling (05 §2.7), and cut and taken up again like any instruction that walks a term |
+| End of a turn at a receive | The continuation is encoded, and the actor's memory built from it (§4.4), as the last work of the turn: charged to the actor like an RTF encoding and an RTF decoding (specification §9.3), counted for the turn's ceiling (05 §2.7), and cut and taken up again like any instruction that walks a term. Until it is done the turn has not ended: the actor is runnable and in its turn, and what arrives for it waits in its mailbox |
 | Its length is over `max_state_bytes`, or its decoded form does not fit `actor_words` | Commit-time check 1 of 05 §2.4 fails: the turn is aborted and the actor exits with `system_limit`. The encoder stops as soon as the limit is passed. The second case is real: a term reached twice is counted twice (P4) |
 | `SPAWN` with `durable` true | The child's continuation at the start is encoded at the instruction, after the arguments are copied, at the spawner's cost, and the child's memory becomes what decoding it gives (§4.4). If it is over `max_state_bytes`, or its decoded form does not fit `actor_words`, the instruction raises `system_limit` in the spawner (05 §5.2): no child is made that could not be loaded |
 | A final turn | Nothing is encoded: the actor's rows are deleted (§6.2) |

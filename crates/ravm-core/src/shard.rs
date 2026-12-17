@@ -112,7 +112,7 @@ use crate::arena::Arena;
 use crate::atoms::{AtomTable, known};
 use crate::budget::{Budget, Step};
 use crate::code::Release;
-use crate::interp::{Class, Outcome, Process, Timeout};
+use crate::interp::{Class, Outcome, Process, Settle, SettleError, Timeout};
 use crate::rtf::{Encode, EncodeError};
 use crate::word::{MAX_PAYLOAD, Word};
 
@@ -171,6 +171,9 @@ pub struct Config {
     pub max_turn_message_bytes: usize,
     /// The most monitors one actor holds (contract 05 §4.5).
     pub max_monitors: usize,
+    /// The most bytes a durable actor's continuation encodes to (contract
+    /// 06 §4.5).
+    pub max_state_bytes: usize,
 }
 
 impl Default for Config {
@@ -189,6 +192,7 @@ impl Default for Config {
             max_turn_messages: 100_000,
             max_turn_message_bytes: 8 << 20,
             max_monitors: 10_000,
+            max_state_bytes: 8 << 20,
         }
     }
 }
@@ -264,6 +268,8 @@ pub(crate) enum Effect {
         child: Box<Process>,
         priority: Priority,
         durable: bool,
+        /// A durable child's continuation at its start; empty otherwise.
+        state: Vec<u8>,
         /// What joins the child to its spawner from the start.
         bond: Bond,
     },
@@ -475,6 +481,8 @@ pub(crate) struct Turn<'a> {
     pub(crate) free: &'a mut usize,
     /// The memory limit of a new actor.
     pub(crate) child_words: usize,
+    /// The most bytes a durable child's continuation encodes to.
+    pub(crate) max_state_bytes: usize,
     /// The registry of names, as the actor sees it (contract 05 §6).
     pub(crate) names: &'a BTreeMap<u32, NonZeroU64>,
     /// The same, by actor.
@@ -687,6 +695,18 @@ struct Actor {
     pid: Word,
     process: Process,
     priority: Priority,
+    /// Whether it is durable (contract 05 §5.1).
+    durable: bool,
+    /// A durable actor's continuation as its last commit left it (contract
+    /// 06 §4). Empty for a volatile actor.
+    state: Vec<u8>,
+    /// The continuation of the turn that is committing: it is the actor's
+    /// when the commit is complete.
+    written: Option<Vec<u8>>,
+    /// A durable actor whose turn has reached its receive: what the
+    /// receive waits for, and the storing that is the turn's last work
+    /// (contract 06 §4.5).
+    settling: Option<Box<(Option<Id>, Timeout, Settle)>>,
     /// The effects of the turn in progress.
     effects: Vec<Effect>,
     /// Reductions the turn in progress has spent, over all its slices.
@@ -801,6 +821,10 @@ pub enum Exit {
     /// A name the turn gave could not be given when the turn was to
     /// commit (contract 05 §6). The exit reason is `name_conflict`.
     NameConflict,
+    /// Its continuation was over [`Config::max_state_bytes`] when the turn
+    /// was to commit, or did not fit its memory when decoded (contract 06
+    /// §4.5). The exit reason is `system_limit`.
+    SystemLimit,
     /// An exit signal ended it (contract 05 §4.2, §4.3). The exit reason
     /// is the signal's, or `killed`.
     Signal(Reason),
@@ -837,8 +861,8 @@ pub enum Record {
         parent: Option<Id>,
         /// Its run queue.
         priority: Priority,
-        /// Whether it is durable (contract 05 §5.1). Nothing differs for
-        /// a durable actor until storage exists (M5).
+        /// Whether it is durable (contract 05 §5.1): its continuation is
+        /// written at each of its commits (contract 06 §4).
         durable: bool,
     },
     /// An actor ended.
@@ -1120,6 +1144,10 @@ impl Shard {
                 pid,
                 process,
                 priority,
+                durable,
+                state: Vec::new(),
+                written: None,
+                settling: None,
                 effects: Vec::new(),
                 turn_reductions: 0,
                 turn: 0,
@@ -1268,6 +1296,7 @@ impl Shard {
                 effects: &mut actor.effects,
                 free: &mut self.free,
                 child_words: self.config.actor_words,
+                max_state_bytes: self.config.max_state_bytes,
                 names: &self.names,
                 named: &self.named,
                 live: &self.live,
@@ -1284,6 +1313,44 @@ impl Shard {
                     .max_monitors
                     .saturating_sub(actor.monitors.len()),
             };
+            // A durable actor whose turn has reached its receive writes its
+            // continuation, which is still part of the turn.
+            let mut settled = None;
+            if let Some(settling) = &mut actor.settling {
+                runs = false;
+                let mut step =
+                    settling
+                        .2
+                        .run(&actor.process, &self.release, &self.atoms, &mut budget);
+                // A turn that has spent exactly its ceiling has ended in
+                // time if nothing more is charged. What is left is tried:
+                // done for nothing, it is done; if it charges, the turn is
+                // over its ceiling by that.
+                let at_ceiling = budget.overdrawn() == 0
+                    && actor.turn_reductions.saturating_add(slice) == ceiling;
+                if matches!(step, Ok(Step::Paused)) && at_ceiling {
+                    let mut probe = Budget::new(1);
+                    step = settling
+                        .2
+                        .run(&actor.process, &self.release, &self.atoms, &mut probe);
+                    budget.charge((1 - probe.left()).saturating_add(probe.overdrawn()));
+                }
+                settled = Some(match step {
+                    Ok(Step::Paused) => None,
+                    Ok(Step::Done((process, state))) => {
+                        actor.process = process;
+                        actor.written = Some(state);
+                        Some(Ok((settling.0, settling.1)))
+                    }
+                    Err(SettleError::SystemLimit) => Some(Err(Exit::SystemLimit)),
+                    Err(SettleError::Fault(what)) => Some(Err(Exit::Fault(what))),
+                });
+                if !matches!(settled, Some(None)) {
+                    actor.settling = None;
+                }
+            }
+            let durable = actor.durable;
+            let turn_number = actor.turn;
             let outcome = if runs {
                 Some(
                     actor
@@ -1315,6 +1382,23 @@ impl Shard {
                     beyond,
                 });
             }
+            if let Some(settled) = settled {
+                match settled {
+                    None if turn_reductions >= ceiling => self.exit(serial, Exit::TurnLimit),
+                    None => self.queues[priority.queue()].push_back(serial),
+                    Some(Ok(_)) if turn_reductions > ceiling => self.exit(serial, Exit::TurnLimit),
+                    Some(Ok((reference, timeout))) => self.end_turn(serial, reference, timeout),
+                    // As for any other end of a turn: over its ceiling, it
+                    // did not end in time; a defect is reported as what it
+                    // is.
+                    Some(Err(exit @ Exit::Fault(_))) => self.exit(serial, exit),
+                    Some(Err(_)) if turn_reductions > ceiling => {
+                        self.exit(serial, Exit::TurnLimit);
+                    }
+                    Some(Err(exit)) => self.exit(serial, exit),
+                }
+                continue;
+            }
             let Some(outcome) = outcome else {
                 // Still searching, or waiting for a message to arrive. The
                 // search is part of the turn and of what it may spend.
@@ -1327,6 +1411,15 @@ impl Shard {
             };
             let exit = match outcome {
                 Outcome::Receive { .. } if turn_reductions > ceiling => Exit::TurnLimit,
+                Outcome::Receive { reference, timeout } if durable => {
+                    let settle =
+                        Settle::new(turn_number.saturating_add(1), self.config.max_state_bytes);
+                    if let Some(actor) = self.actors.get_mut(&serial) {
+                        actor.settling = Some(Box::new((reference, timeout, settle)));
+                    }
+                    self.queues[priority.queue()].push_back(serial);
+                    continue;
+                }
                 Outcome::Receive { reference, timeout } => {
                     self.end_turn(serial, reference, timeout);
                     continue;
@@ -1393,6 +1486,9 @@ impl Shard {
             return;
         };
         actor.turn += 1;
+        if let Some(state) = actor.written.take() {
+            actor.state = state;
+        }
         actor.turn_reductions = 0;
         actor.sent = (0, 0);
         actor.monitored = 0;
@@ -1585,6 +1681,7 @@ impl Shard {
             Exit::TurnLimit => return Reason::atom("turn_limit"),
             Exit::MailboxFull => return Reason::atom("mailbox_full"),
             Exit::NameConflict => return Reason::atom("name_conflict"),
+            Exit::SystemLimit => return Reason::atom("system_limit"),
             Exit::Signal(reason) => return reason.clone(),
             // A defect of the runtime, which no contract names.
             Exit::Unsupported(_) | Exit::Fault(_) => return Reason::atom("system_limit"),
@@ -1764,9 +1861,13 @@ impl Shard {
                 child: process,
                 priority,
                 durable,
+                state,
                 bond,
             } => {
                 self.admit(child, pid, *process, priority, durable, Some(serial));
+                if let Some(actor) = self.actors.get_mut(&child) {
+                    actor.state = state;
+                }
                 self.bind(serial, child, bond);
             }
             // What `refused` could not foresee is an exit signal of
@@ -2329,6 +2430,23 @@ impl Shard {
         )
     }
 
+    /// The modules the shard's actors run.
+    #[must_use]
+    pub fn release(&self) -> &Release {
+        &self.release
+    }
+
+    /// The continuation of the durable actor `pid` as its last commit left
+    /// it (contract 06 §4); `None` if no such actor is alive or it is
+    /// volatile.
+    #[must_use]
+    pub fn continuation(&self, pid: Id) -> Option<&[u8]> {
+        match self.actors.get(&pid.serial) {
+            Some(actor) if pid.shard == self.id && actor.durable => Some(&actor.state),
+            _ => None,
+        }
+    }
+
     /// How many messages the mailbox of `pid` holds; `None` if no such
     /// actor is alive.
     #[must_use]
@@ -2405,6 +2523,7 @@ end
             effects: &mut effects,
             free: &mut free,
             child_words: words,
+            max_state_bytes: usize::MAX,
             names: &BTreeMap::new(),
             named: &BTreeMap::new(),
             live: &BTreeSet::new(),

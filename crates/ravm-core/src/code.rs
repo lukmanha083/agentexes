@@ -15,8 +15,9 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use ravm_format::instr::{Args, Instr, Layout, Opcode};
-use ravm_format::module::Module;
+use ravm_format::module::{Module, ModuleParts};
 use ravm_format::term::HASH_BYTES;
+use ravm_format::validate::stack_heights;
 use ravm_format::wire::Reader;
 
 use crate::arena::Arena;
@@ -76,6 +77,12 @@ pub(crate) struct Function {
     pub(crate) locals: usize,
     pub(crate) max_stack: usize,
     pub(crate) ops: Vec<Op>,
+    /// For each instruction, its byte offset in the module's code: what a
+    /// stored continuation names it by (contract 06 §4.2).
+    pub(crate) offsets: Vec<u32>,
+    /// For each instruction, the height of the operand stack under its
+    /// operands (contract 04 §3).
+    pub(crate) under: Vec<u32>,
     /// Innermost first, as in the module.
     pub(crate) handlers: Vec<Handler>,
 }
@@ -151,7 +158,7 @@ impl LoadedModule {
                 (atom(function.name)?, function.arity),
                 (index, function.exported),
             );
-            functions.push(decode(function, &atom)?);
+            functions.push(decode(parts, function, &atom)?);
         }
         Ok(Self {
             name: atom(parts.name)?,
@@ -209,9 +216,11 @@ impl LoadedModule {
 
 /// Decodes one function body into instructions.
 fn decode(
+    parts: &ModuleParts,
     function: &ravm_format::module::Function,
     atom: &impl Fn(u32) -> Result<u32, LoadError>,
 ) -> Result<Function, LoadError> {
+    let under = stack_heights(parts, function).map_err(|_| LoadError::Code)?;
     let mut reader = Reader::new(&function.code);
     let mut offsets = Vec::new();
     let mut instrs = Vec::new();
@@ -281,6 +290,11 @@ fn decode(
         locals: size(function.locals)?,
         max_stack: size(function.max_stack)?,
         ops,
+        offsets: offsets
+            .iter()
+            .map(|offset| u32::try_from(*offset).map_err(|_| LoadError::Code))
+            .collect::<Result<_, _>>()?,
+        under,
         handlers,
     })
 }
