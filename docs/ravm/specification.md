@@ -4,7 +4,7 @@
 
 **Document version:** 0.3
 **Date:** 14 December 2026
-**Status:** Design baseline, recommendations accepted on 14 December 2026. The contracts (M0) are merged, the bytecode toolchain (M1) is released as `ravm-v0.1.0`, the sequential VM (M2) as `ravm-v0.2.0`, actors and the scheduler (M3) as `ravm-v0.3.0`, and the standard library (M4) as `ravm-v0.4.0`. M5, persistence, is next (§15).
+**Status:** Design baseline, recommendations accepted on 14 December 2026. The contracts (M0) are merged, the bytecode toolchain (M1) is released as `ravm-v0.1.0`, the sequential VM (M2) as `ravm-v0.2.0`, actors and the scheduler (M3) as `ravm-v0.3.0`, the standard library (M4) as `ravm-v0.4.0`, and persistence (M5) as `ravm-v0.5.0`. M6a, platform validation, is next (§15).
 **Companion:** `../engineering_setup.md` (tooling, dependencies, CI/CD).
 **Supersedes:** the VM-related sections (4–8, 11.4, 17) of `rustactor_detailed_project_specification_v0.1.md`. The Cloudflare responsibility split (Workers / DO / D1 / R2) from v0.1 still stands.
 
@@ -800,7 +800,7 @@ Written in RAVM bytecode, shipped as modules: in RASM at first, and in the sourc
 
 Native first. Nothing touches Cloudflare until M6. Each milestone ends with tests that stay in CI permanently.
 
-**Current position:** S0, M0, M1, M2, M3, M4 and M5 are complete. M0's documents are in `contracts/` (tag `ravm-m0`); M1 is released as `ravm-v0.1.0`, M2 as `ravm-v0.2.0`, M3 as `ravm-v0.3.0` and M4 as `ravm-v0.4.0`; M5 is in `main` and not released yet. M6a is next.
+**Current position:** S0, M0, M1, M2, M3, M4 and M5 are complete. M0's documents are in `contracts/` (tag `ravm-m0`); M1 is released as `ravm-v0.1.0`, M2 as `ravm-v0.2.0`, M3 as `ravm-v0.3.0`, M4 as `ravm-v0.4.0` and M5 as `ravm-v0.5.0`. M6a is next.
 
 | # | Milestone | Deliverables | Exit criteria |
 |---|---|---|---|
