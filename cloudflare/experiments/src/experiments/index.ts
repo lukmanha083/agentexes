@@ -1,8 +1,12 @@
 import type { Experiment } from "../experiment";
+import { bulk } from "./bulk";
+import { commit } from "./commit";
+import { limit } from "./limit";
 import { row } from "./row";
+import { transaction } from "./transaction";
 
 /** Every experiment, by the name it is asked for. */
-const EXPERIMENTS: Record<string, Experiment> = { row };
+const EXPERIMENTS: Record<string, Experiment> = { row, limit, commit, transaction, bulk };
 
 /** The experiment of that name, if there is one: a name such as
  *  `constructor` is not one because an object has it. */

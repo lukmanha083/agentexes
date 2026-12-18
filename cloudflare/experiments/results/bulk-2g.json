@@ -1,0 +1,21 @@
+{
+  "experiment": "bulk",
+  "fact": null,
+  "about": "Many rows written in one transaction of the object's database",
+  "ran_at": "2026-12-18T14:23:32.206Z",
+  "compatibility_date": "2026-12-01",
+  "version": "74b2f6e9-d583-4b31-8348-c1e5194ae7b9",
+  "params": {
+    "rows": "2000",
+    "bytes": "1048576"
+  },
+  "measured": {
+    "rows": 2000,
+    "bytes_each": 1048576,
+    "bytes_in_all": 2097152000,
+    "rows_written": 2000,
+    "rows_there": 2000,
+    "database_bytes": 2109095936,
+    "clock_ms_over_the_sync": 33237
+  }
+}
