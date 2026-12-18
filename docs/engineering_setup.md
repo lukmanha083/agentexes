@@ -226,7 +226,7 @@ Two rules specific to RAVM:
 
 ### 7.1 Platform validation (step M6a)
 
-The 12 unconfirmed platform facts (specification §18) are tested on Cloudflare before the DO adapter is built, with a small experiments Worker in `cloudflare/experiments/`: TypeScript, one Durable Object class over SQLite, one experiment for each request. It is deployed by hand with `wrangler` and answers only a request that carries the deployment's token; it is outside the Cargo workspace, and no check of a pull request deploys it or needs an account. Its tools are `wrangler` and `typescript`, development dependencies of that folder alone (`package.json`, with a lock file that Dependabot keeps), which no crate sees. How it is run, the form of a result and what was found are in `ravm/platform.md`; results are written into the specification before M6 starts.
+The 12 unconfirmed platform facts (specification §18) are tested on Cloudflare before the DO adapter is built, with a small experiments Worker in `cloudflare/experiments/`: TypeScript, one Durable Object class over SQLite, one experiment for each request. It is deployed by hand with `wrangler` and answers only a request that carries the deployment's token; it is outside the Cargo workspace, and no check of a pull request deploys it or needs an account. Its tools are `wrangler` and `typescript`, development dependencies of that folder alone (`package.json`, with a lock file; Dependabot does not update them: the Worker is a tool for M6a that is run by hand, and its updates are not worth the runs of CI they cost), which no crate sees. How it is run, the form of a result and what was found are in `ravm/platform.md`; results are written into the specification before M6 starts.
 
 ## 8. Code review with CodeRabbit
 
