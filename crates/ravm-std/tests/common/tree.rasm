@@ -3,11 +3,15 @@
 ;
 ;   Spec is {Strategy, Intensity, Period, [Desc]}
 ;   Desc is {Id, Restart, plain | trap} for a server,
+;           {Id, Restart, durable} for a durable actor,
 ;           {Id, Restart, Spec} for a supervisor
 ;
 ; A server takes `crash`, which raises the error `crashed`, and {stop,
 ; Reason}. One of the kind `trap` traps exits and stops on an 'EXIT'.
+; A durable actor takes the same two, and is no server: it is in the
+; store, and its supervisor is not.
 module tree abi 1
+const #{durable => true}
 
 func init/1 locals 0 stack 2
     slots kind
@@ -60,9 +64,50 @@ func terminate/2 locals 0 stack 1
     ATOM ok
     RETURN
 end
-; The Start of a server, with its kind captured.
+; A durable child: `crash` raises the error `crashed`, and {stop,
+; Reason} ends it with Reason.
+func worker/0 export locals 1 stack 2
+    slots message
+    ATOM infinity
+    RECEIVE @again
+    STORE_LOCAL message
+    LOAD_LOCAL message
+    ATOM crash
+    EQ
+    JUMP_IF_FALSE @stop
+    ATOM crashed
+    RAISE error
+stop:
+    LOAD_LOCAL message
+    TEST_ARITY 2 @again
+    LOAD_LOCAL message
+    GET_ELEMENT 0
+    ATOM stop
+    EQ
+    JUMP_IF_FALSE @again
+    LOAD_LOCAL message
+    GET_ELEMENT 1
+    RAISE exit
+again:
+    TAIL_CALL worker/0
+end
+; The Start of a server, with its kind captured; of a durable actor if
+; the kind is `durable`.
 func start_server/1 locals 0 stack 7
     slots kind
+    LOAD_LOCAL kind
+    ATOM durable
+    EQ
+    JUMP_IF_FALSE @server
+    ATOM ok
+    ATOM tree
+    ATOM worker
+    NIL
+    CONST 0
+    SPAWN_LINK
+    MAKE_TUPLE 2
+    RETURN
+server:
     ATOM server
     MAKE_CLOSURE init/1 0
     MAKE_CLOSURE handle/2 0

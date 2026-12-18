@@ -30,6 +30,16 @@
 //! a seed has a commit sequence, which must be the same on every run,
 //! natively and in Wasm (`examples/supervise.rs`).
 //!
+//! A seed has a second run, **with lives** (`run_lives`): some of the
+//! servers of its tree are durable actors, the shard drops actors that
+//! wait from its memory, and among the faults the process is lost and
+//! the store fails (contract 06 §6.4). The supervisors are volatile, so a
+//! loss takes the tree with it, and one more rule holds: **a tree that
+//! is lost leaves nothing.** Every durable child ends with the
+//! supervisor it was linked with (06 §7.2), and when the shard has
+//! recovered no actor is left. The tree is started again then, and the
+//! rules above hold of it as of the first.
+//!
 //! This file is used by `tests/supervision.rs` and by
 //! `examples/supervise.rs`.
 #![allow(dead_code)] // Each user takes a part of this.
@@ -61,6 +71,8 @@ pub enum Kind {
     Plain,
     /// A server that traps exits and stops on an `'EXIT'`.
     Trap,
+    /// A durable actor, which is no server.
+    Durable,
     /// A supervisor.
     Supervisor(Spec),
 }
@@ -102,6 +114,7 @@ impl Spec {
                 let kind = match &child.kind {
                     Kind::Plain => atom("plain"),
                     Kind::Trap => atom("trap"),
+                    Kind::Durable => atom("durable"),
                     Kind::Supervisor(spec) => spec.term(),
                 };
                 tuple(vec![atom(&child.id), atom(child.restart), kind])
@@ -143,6 +156,25 @@ impl Spec {
     }
 }
 
+impl Spec {
+    /// Makes two in five of the servers durable actors, here and below.
+    /// Returns how many.
+    fn keep(&mut self, rng: &mut Rng) -> u64 {
+        let mut kept = 0;
+        for child in &mut self.children {
+            match &mut child.kind {
+                Kind::Supervisor(inner) => kept += inner.keep(rng),
+                kind if rng.below(5) < 2 => {
+                    *kind = Kind::Durable;
+                    kept += 1;
+                }
+                _ => {}
+            }
+        }
+        kept
+    }
+}
+
 /// The library and `tree.rasm`, loaded once.
 fn world() -> &'static (AtomTable, Release) {
     static WORLD: OnceLock<(AtomTable, Release)> = OnceLock::new();
@@ -175,6 +207,10 @@ pub struct Run {
     pub pids: BTreeMap<String, Id>,
     /// How often the tree was found to be one its specifications allow.
     pub checked: u64,
+    /// How many shards were lost when the tree was last started.
+    lost: usize,
+    /// How often a tree was lost and nothing of it was left.
+    pub gone: u64,
 }
 
 fn elements(term: &Term) -> &[Term] {
@@ -199,7 +235,20 @@ impl Run {
             Box::new(store.clone()),
         )
         .expect("activates");
-        let mut replay = Replay::over(shard, store);
+        Self::of(Replay::over(shard, store), spec)
+    }
+
+    /// The same, in a replay with lives.
+    pub fn start_lives(spec: Spec, config: Config) -> Self {
+        let (atoms, release) = world();
+        let store = MemoryStore::new();
+        let replay = Replay::living(sim::memory(&store), move |store| {
+            Shard::open(SHARD, config, atoms.clone(), release.clone(), store)
+        });
+        Self::of(replay, spec)
+    }
+
+    fn of(mut replay: Replay, spec: Spec) -> Self {
         let boot = replay.spawn("tree", "boot", &[spec.term()]);
         Self {
             replay,
@@ -208,7 +257,29 @@ impl Run {
             over: None,
             pids: BTreeMap::new(),
             checked: 0,
+            lost: 0,
+            gone: 0,
         }
+    }
+
+    /// After a shard was lost and the next has come to rest: nothing of
+    /// the tree is left, and it is started again. `false` if no shard was
+    /// lost since the tree was started.
+    fn lost(&mut self) -> bool {
+        if self.replay.lost() == self.lost {
+            return false;
+        }
+        self.lost = self.replay.lost();
+        let left = self.alive();
+        assert!(left.is_empty(), "the tree was lost and left {left:?}");
+        self.gone += 1;
+        self.replay.exits.clear();
+        self.pids.clear();
+        // A tree that had ended before is not started again.
+        if self.over.is_none() {
+            self.boot = self.replay.spawn("tree", "boot", &[self.spec.term()]);
+        }
+        true
     }
 
     /// Runs `slices` shard slices, or until nothing is runnable.
@@ -273,7 +344,16 @@ impl Run {
     /// is, and panics if one of the three lines at the head of this file
     /// does not hold.
     pub fn check(&mut self) {
+        // Again from here whenever a shard is lost on the way.
+        while !self.checked_once() {}
+    }
+
+    /// `false` if a shard was lost, and nothing was found out.
+    fn checked_once(&mut self) -> bool {
         assert!(self.replay.settle(), "the tree did not come to rest");
+        if self.lost() {
+            return false;
+        }
         if self.over.is_none()
             && let Some(reason) = self.ended(self.boot)
         {
@@ -287,10 +367,13 @@ impl Run {
                 left.is_empty(),
                 "the tree is gone ({how:?}) and left {left:?}"
             );
-            return;
+            return true;
         }
         let probe = self.replay.spawn("tree", "probe", &[self.spec.term()]);
         assert!(self.replay.settle(), "the tree did not answer");
+        if self.replay.lost() != self.lost {
+            return false;
+        }
         let said = self
             .ended(probe)
             .flatten()
@@ -314,6 +397,7 @@ impl Run {
             "the actors of the shard are not those of the tree: {said:?}"
         );
         self.checked += 1;
+        true
     }
 
     /// Whether `nodes` is what `spec` allows; adds its actors to `actors`.
@@ -369,6 +453,13 @@ pub struct Outcome {
     /// How the tree ended, if it did.
     pub over: Option<Term>,
     pub checked: u64,
+    /// How often a tree was lost with its shard, and left nothing.
+    pub gone: u64,
+    /// How many of the tree's children are durable actors.
+    pub durable: u64,
+    /// How many durable actors the store held when a shard was lost, all
+    /// losses together.
+    pub stored: u64,
 }
 
 /// The run of `seed`: a tree, and rounds of faults with a check after
@@ -400,5 +491,59 @@ pub fn run(seed: u64) -> Outcome {
         spec: run.spec,
         over: run.over,
         checked: run.checked,
+        gone: 0,
+        durable: 0,
+        stored: 0,
+    }
+}
+
+/// The run of `seed` with lives: its tree with some servers made durable
+/// actors, in a shard that drops actors from memory, and among the
+/// faults the loss of the process and a store that fails. What is
+/// durable and what is lost is drawn apart from the rest.
+pub fn run_lives(seed: u64) -> Outcome {
+    let mut rng = Rng::new(seed);
+    let mut lives = Rng::new(seed ^ 0x6c69_7665_735f_6f66);
+    let mut spec = Spec::draw(&mut rng, 2, &mut 0);
+    let durable = spec.keep(&mut lives);
+    let actor_slice = rng.pick(&[7, 40, 300, 2_000]);
+    let config = Config {
+        actor_slice,
+        shard_slice: actor_slice * rng.pick(&[1, 4]),
+        max_loaded: [0, 3, usize::MAX][(seed % 3) as usize],
+        passivate_after: [0, 40, u64::MAX][(seed / 3 % 3) as usize],
+        ..Config::default()
+    };
+    let mut run = Run::start_lives(spec, config);
+    for _ in 0..4 + rng.below(8) {
+        for _ in 0..1 + rng.below(3) {
+            let slices = u32::try_from(rng.below(20)).expect("few");
+            run.step(slices);
+            run.fault(&mut rng);
+            match lives.below(12) {
+                0 => run.replay.apply(&Event::Crash),
+                1 => run.replay.apply(&Event::Fail(lives.below(40))),
+                _ => {}
+            }
+        }
+        run.check();
+        if run.over.is_some() {
+            break;
+        }
+    }
+    let losses = &run.replay.lives.as_ref().expect("lives").losses;
+    let stored = losses
+        .iter()
+        .flat_map(|loss| &loss.rows)
+        .filter(|(table, _, _)| table == "actor")
+        .count();
+    Outcome {
+        stored: stored as u64,
+        sequence: run.replay.sequence,
+        spec: run.spec,
+        over: run.over,
+        checked: run.checked,
+        gone: run.gone,
+        durable,
     }
 }

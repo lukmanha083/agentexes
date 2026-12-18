@@ -75,6 +75,34 @@ fn a_tree_is_as_it_was_specified_after_every_fault() {
 }
 
 #[test]
+fn a_tree_with_durable_children_that_is_lost_leaves_nothing() {
+    let (mut gone, mut durable, mut stored, mut checked, mut lived) = (0, 0, 0, 0, 0);
+    for seed in 0..SEEDS {
+        let outcome = std::panic::catch_unwind(|| tree::run_lives(seed))
+            .unwrap_or_else(|_| panic!("seed {seed} breaks a rule"));
+        gone += outcome.gone;
+        durable += outcome.durable;
+        stored += outcome.stored;
+        checked += outcome.checked;
+        lived += u64::from(outcome.over.is_none());
+        if seed < 20 {
+            let again = tree::run_lives(seed);
+            assert!(outcome.sequence == again.sequence, "seed {seed} differs");
+        }
+    }
+    // The seeds reach what this is for: trees with durable children,
+    // lost with their shard, started again and found whole.
+    assert!(gone > SEEDS / 2, "only {gone} trees were lost");
+    assert!(durable > SEEDS, "only {durable} durable children");
+    assert!(
+        stored > SEEDS,
+        "only {stored} durable actors in the stores of the lost shards"
+    );
+    assert!(checked > SEEDS, "only {checked} trees were found whole");
+    assert!(lived > SEEDS / 10, "only {lived} trees lived to the end");
+}
+
+#[test]
 fn a_seed_gives_the_same_commit_sequence_each_time() {
     for seed in 0..20 {
         let (first, second) = (tree::run(seed), tree::run(seed));

@@ -12,9 +12,11 @@
 //! ([`Shard::check_stored`]), no actor may end with a fault of the
 //! runtime, and the same log replayed by a shard without a store must
 //! give the same sequence of actors beginning and ending and the same
-//! reductions in every slice. A third replay loses the shard's memory
-//! after half of the events and goes on with a shard that is activated
-//! over the same store and recovers (contract 06 §7), under the same
+//! reductions in every slice. A third replay loses shards (contract 06
+//! §6.4): after half of the events, and where the first byte of an event
+//! says so, the shard's memory is lost, or its store fails some writes
+//! later and the shard stops. Each time it goes on with a shard that is
+//! activated over the same store and recovers (06 §7), under the same
 //! checks.
 #![no_main]
 
@@ -52,9 +54,10 @@ enum Life {
     Bare,
     /// By a shard over a store.
     Stored,
-    /// Over a store, by two shards: the memory of the first is lost
-    /// after half of the events.
-    Twice,
+    /// Over a store, by one shard after another: a shard's memory is
+    /// lost after half of the events and where the log says, and a shard
+    /// stops where the log lets its store fail.
+    Lives,
 }
 
 fn pid(serial: u64) -> Id {
@@ -148,6 +151,11 @@ impl World<'_> {
                     }
                 }
             }
+            // A shard that has stopped is to be dropped: nothing of it
+            // holds.
+            if shard.stopped().is_some() {
+                return;
+            }
             if let Err(what) = shard.check() {
                 panic!("the shard does not agree with itself: {what}");
             }
@@ -155,17 +163,31 @@ impl World<'_> {
                 panic!("the store does not hold the shard: {what}");
             }
         };
+        // The memory is lost, and with it the open transaction. The next
+        // life recovers under the events that follow.
+        // The first serial of the life: a later life issues far larger
+        // ones (contract 06 §6.3), and half of the events are about its
+        // actors.
+        let first = std::cell::Cell::new(1);
+        let revive = |shard: &mut Shard| {
+            store.lose();
+            let (atoms, release) = load().expect("it loaded before");
+            *shard = Shard::open(SHARD, self.config, atoms, release, Box::new(store.clone()))
+                .expect("the store of this shard");
+            shard.trace_slices(true);
+            first.set(shard.next_serials()[0]);
+        };
         for (index, [kind, to]) in self.events.iter().enumerate() {
-            if life == Life::Twice && index == self.events.len() / 2 {
-                // The memory is lost, and with it the open transaction.
-                // The next life recovers under the events that follow.
-                store.lose();
-                let (atoms, release) = load()?;
-                shard = Shard::open(SHARD, self.config, atoms, release, Box::new(store.clone()))
-                    .expect("the store of this shard");
-                shard.trace_slices(true);
+            if life == Life::Lives {
+                match kind / 7 {
+                    _ if index == self.events.len() / 2 => revive(&mut shard),
+                    1 => revive(&mut shard),
+                    2 => store.fail_after(u64::from(to % 16)),
+                    _ => {}
+                }
             }
-            let serial = 1 + u64::from(*to) % SERIALS;
+            let from = if to & 0x80 == 0 { 1 } else { first.get() };
+            let serial = from + u64::from(*to) % SERIALS;
             let came_to = match kind % 7 {
                 0 if !entries.is_empty() => {
                     let entry = &entries[usize::from(*to) % entries.len()];
@@ -197,7 +219,7 @@ impl World<'_> {
                         slices += 1;
                         let progress = shard.run();
                         note(&mut shard, &mut sequence);
-                        if progress == Progress::Idle {
+                        if progress != Progress::More {
                             break;
                         }
                     }
@@ -206,6 +228,11 @@ impl World<'_> {
             };
             sequence.extend([0, came_to]);
             note(&mut shard, &mut sequence);
+            // A shard whose store failed is dropped, and the next
+            // activated (contract 06 §9.1).
+            if shard.stopped().is_some() {
+                revive(&mut shard);
+            }
         }
         // To rest, or as far as the slices allowed go.
         while slices < SLICES {
@@ -213,6 +240,10 @@ impl World<'_> {
             let progress = shard.run();
             note(&mut shard, &mut sequence);
             if progress == Progress::More {
+                continue;
+            }
+            if shard.stopped().is_some() {
+                revive(&mut shard);
                 continue;
             }
             match shard.next_timer() {
@@ -265,5 +296,5 @@ fuzz_target!(|data: &[u8]| {
     let second = world.replay(Life::Bare).expect("it loaded before");
     assert!(first == second, "two replays of one log differ");
     // A shard that is built again from its store holds together.
-    world.replay(Life::Twice).expect("it loaded before");
+    world.replay(Life::Lives).expect("it loaded before");
 });
