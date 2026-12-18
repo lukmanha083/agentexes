@@ -1,0 +1,22 @@
+{
+  "experiment": "busy",
+  "fact": 3,
+  "about": "Other events of an object while one event computes for seconds: which memory answers them",
+  "ran_at": "2026-12-18T16:36:22.175Z",
+  "compatibility_date": "2026-12-01",
+  "version": "7c24e64a-3058-49bc-9c30-83d4bd9738ba",
+  "params": {
+    "events": "300",
+    "rounds": "10000000"
+  },
+  "measured": {
+    "slices": 10,
+    "slice_ms_asked": 1000,
+    "asked_every_ms": 500,
+    "events": 300,
+    "rounds_in_each": 10000000,
+    "ms_for_all": 8183,
+    "memories": 2,
+    "each_memory": "a3f63139 from event 0, at 61 ms; e6fda7fd from event 47, at 1643 ms"
+  }
+}

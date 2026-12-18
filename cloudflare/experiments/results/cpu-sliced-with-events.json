@@ -1,0 +1,21 @@
+{
+  "experiment": "cpu",
+  "fact": 3,
+  "about": "The limit on an object's computing time, across yields and across other events",
+  "ran_at": "2026-12-18T16:47:40.350Z",
+  "compatibility_date": "2026-12-01",
+  "version": "e9cc17f2-6a80-40fa-8059-0304f5b7cfc4",
+  "params": {
+    "how": "sliced, with events"
+  },
+  "measured": {
+    "how": "sliced, with events",
+    "seconds_asked": 45,
+    "rounds_in_a_second": 539083558,
+    "ended": "Durable Object exceeded its CPU time limit and was reset.",
+    "ms_until_it_ended": 32699,
+    "other_events_asked": 7,
+    "other_events_answered_by_the_object_that_works": 0,
+    "what_each_found": "failed (asked at 2000 ms): Durable Object reset because its code was updated.; -1 (asked at 14000 ms, answered at 15250); -1 (asked at 17250 ms, answered at 18899); -1 (asked at 20899 ms, answered at 22550); -1 (asked at 24550 ms, answered at 26199); -1 (asked at 28199 ms, answered at 29849); -1 (asked at 31849 ms, answered at 32699)"
+  }
+}

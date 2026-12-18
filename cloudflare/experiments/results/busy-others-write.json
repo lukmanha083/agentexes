@@ -1,0 +1,34 @@
+{
+  "experiment": "busy",
+  "fact": 3,
+  "about": "Other events of an object while one event computes for seconds: which memory answers them",
+  "ran_at": "2026-12-18T16:36:43.257Z",
+  "compatibility_date": "2026-12-01",
+  "version": "7c24e64a-3058-49bc-9c30-83d4bd9738ba",
+  "params": {
+    "rounds": "5000000",
+    "slices": "400",
+    "work_writes": "no",
+    "every_ms": "250"
+  },
+  "measured": {
+    "slices": 400,
+    "slice_ms_asked": 1000,
+    "asked_every_ms": 250,
+    "rounds_in_a_slice": 5000000,
+    "rested_ms": 0,
+    "memory_before_the_work": "598c7204",
+    "version_before_the_work": "7c24e64a-3058-49bc-9c30-83d4bd9738ba",
+    "work_writes": "no",
+    "work_syncs": "no",
+    "others_write": "yes",
+    "pause_ms": "0",
+    "the_work": "done in memory 598c7204, 400 slices",
+    "ms_for_the_work": 3465,
+    "other_events": 11,
+    "what_each_found": "598c7204 (working) saw slice -1 at 288 ms; 598c7204 (working) saw slice -1 at 573 ms; 598c7204 (working) saw slice -1 at 865 ms; 48254ead saw slice -1 at 1382 ms; 48254ead saw slice -1 at 1669 ms; 48254ead saw slice -1 at 1956 ms; 48254ead saw slice -1 at 2242 ms; 48254ead saw slice -1 at 2536 ms; 48254ead saw slice -1 at 2824 ms; 48254ead saw slice -1 at 3110 ms; 48254ead saw slice -1 at 3404 ms",
+    "memory_after_the_work": "48254ead",
+    "version_after_the_work": "7c24e64a-3058-49bc-9c30-83d4bd9738ba",
+    "rows_in_the_order_written": "598c7204:asked:- 598c7204:asked:- 598c7204:asked:- 598c7204:asked:- 48254ead:asked:- 48254ead:asked:- 48254ead:asked:- 48254ead:asked:- 48254ead:asked:- 48254ead:asked:- 48254ead:asked:- 48254ead:asked:- 48254ead:asked:-"
+  }
+}

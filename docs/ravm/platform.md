@@ -1,12 +1,12 @@
 # RAVM on Cloudflare: what was measured (M6a)
 
-**Status:** M6a in progress. The frame is in place (§4); facts 1 and 11, and what contract 06 left to be verified of a store, are measured (§5); the other ten facts are open (§6).
+**Status:** M6a in progress. The frame is in place (§4); facts 1 and 11, and what contract 06 left to be verified of a store, are measured (§5), and so are facts 3 and 4 (§6); the other eight facts are open (§7).
 
 The design of RAVM rests on facts about Cloudflare that were not confirmed when it was written. Specification §18 lists them, and until each is tested the design uses the conservative assumption (decision D15). This document says how they are tested and what was found. A result that changes a limit or a rule is written into the specification and the contracts too (issue #111).
 
 ## 1. The experiments Worker
 
-`cloudflare/experiments/` holds a Worker with one Durable Object class over SQLite, `Lab`. A request names an experiment; the Worker makes a new object for it, the object runs the experiment and its storage is deleted afterwards, so no run finds what another left. An experiment is either one event of its object (`run`), or it is driven from the Worker (`drive`), which asks the object for the experiment's steps as it needs them: that is how two events of one object at once, or an object that is ended and asked again, are tested.
+`cloudflare/experiments/` holds a Worker with one Durable Object class over SQLite, `Lab`. A request names an experiment; the Worker makes a new object for it, the object runs the experiment and its storage is deleted afterwards, so no run finds what another left. An experiment is either one event of its object (`run`), or it is driven from the Worker (`drive`), which asks the object for the experiment's steps as it needs them: that is how two events of one object at once, or an object that is ended and asked again, are tested. An experiment may also be given the object's alarm (`alarm`).
 
 | Part | File |
 |---|---|
@@ -204,7 +204,115 @@ What a commit of one durable turn waits until it is durable, from the 200 turns 
 
 The clock of an object has a resolution of a millisecond, and these are of one run each at one place and time. Within that, a commit that is waited for takes about 2 to 3 ms and does not depend on what the actor holds up to 64 KiB: the same order as the SQLite file that is synced at every commit (`calibration.md` §11.4, 3.45 ms), and far more than the turn itself (about 4 µs in Wasm for a small actor, `calibration.md` §11.2). A shard that waits for every turn to be durable does a few hundred turns a second; one transaction for many turns (contract 06 §6.1) is what the design already has for this.
 
-## 6. The facts
+## 6. Events and time (issue #107)
+
+Run on 18 December 2026 with compatibility date 2026-12-01; the results are in `results/` under the names given.
+
+### 6.1 Fact 3: yielding inside an event
+
+Experiment `yield` (`yield.json`) has one event of an object stop a thousand times in each way with no work between, timed by the Worker that asked for it, and then work in 40 slices with a stop after each while five other events are asked of the same object.
+
+| The event stops by | 1,000 stops | Each, over not stopping | Other events let in during the work |
+|---|---|---|---|
+| Does not stop | 8 ms | — | none |
+| `await` of a promise that is settled | 15 ms | 7 µs | none |
+| `await scheduler.wait(0)` | 24 ms | 16 µs | all 5, from slice 2 |
+| `await` of `setTimeout(…, 0)` | 31 ms | 23 µs | all 5, from slice 2 |
+| `await scheduler.wait(1)` | 483 ms | 475 µs | all 5, from slice 2 |
+| `await storage.sync()`, nothing written | 23 ms | 15 µs | none |
+| `await storage.get(…)` of a key that is not there | 17 ms | 9 µs | none |
+| A row written, then `await scheduler.wait(0)` | 168 ms | 160 µs | all 5, from slice 2 |
+
+The time of each stop is what the thousand took more than the event that does not stop, whose 8 ms are the call itself. These are of one run, on a clock of whole milliseconds: they give the order of each, not its figure.
+
+- **`scheduler.wait(0)` is the cheapest stop that lets other events in**, at about 16 µs. `setTimeout` does the same for a little more.
+- **Waiting for a promise, for the storage, or for `sync()` with nothing to write lets nobody in.** An event that only does these keeps the object to itself however long it runs.
+- **A stop after a write costs ten times as much** (160 µs): the write is committed there (§5.3).
+- `wrangler dev` let other events in during `sync()`, where Cloudflare did not: what the local runtime shows of this is not to be relied on.
+
+Against the design: a shard slice of 2,000 reductions is 30 to 65 µs in Wasm (`calibration.md` §2). A stop of 16 µs after every slice would add a quarter to a half to the time of a shard that is busy, so the adapter stops after several slices, by a count of reductions: it cannot go by the clock, which stands still while the object computes (§4).
+
+### 6.2 Fact 3: the limit on computing time
+
+Experiment `cpu` has an object compute for longer than the 30 seconds that are documented as the limit of one request, in slices of about a second (`cpu-*.json`). The limit is not configured in `wrangler.jsonc`; it is documented as configurable up to 5 minutes.
+
+| The computing is done | Asked | Outcome | After |
+|---|---|---|---|
+| In one event, without stopping | 45 s | `Durable Object exceeded its CPU time limit and was reset.` | 33.8 s |
+| In one event, with `scheduler.wait(0)` after each second | 45 s | the same | 32.6 s |
+| The same, while another event is asked of the object every two seconds. Of seven, none was answered by the object that computed: the first failed with `Durable Object reset because its code was updated`, and six were answered by an object that knew of no work (§6.4) | 45 s | the same | 32.7 s |
+| Each second as an event of its own, asked for by the Worker one after another | 90 slices | all 90 done | 75.5 s |
+| Each second as an alarm of the object, which arms the next | 90 slices | all 90 done | 123.3 s |
+
+So **the limit counts what one event computes**. Stopping inside the event does not begin a new count, and neither does another event that is asked for meanwhile. Work that is spread over events is not limited in sum: 75 seconds of it were done in one object.
+
+For the adapter: an event runs slices up to a count of reductions that is safely within the limit and then ends; what is left is run by a later event. Which event that is, is for M6. An alarm armed for now is one way and was seen to work; it comes about 10 ms later (§6.3) and is billed as a row written. A call of the object to itself was not tried.
+
+### 6.3 Fact 4: alarms
+
+Experiment `alarm`. An alarm is armed for a time in milliseconds, and an object has one.
+
+How late an alarm fires after the time it was armed for, each of ten armed by the one before (`alarm-late.json`):
+
+| Armed for | Least | Median | Most |
+|---|---|---|---|
+| A second before now | 1006 | 1012 | 1016 |
+| Now | 7 | 11 | 12 |
+| 1 ms from now | 4 | 10 | 26 |
+| 10 ms from now | 0 | 1 | 2 |
+| 100 ms from now | 0 | 0 | 0 |
+| 1 s from now | 0 | 0 | 0 |
+
+An alarm armed for now, or for the past, fires about 10 ms after it was armed (the row of a second before now is that second and the same 10 ms). One armed for 10 ms or more from now is on time to within 2 ms.
+
+| Question | Found | Result |
+|---|---|---|
+| Armed for now again and again: each alarm arms the next | 200 of 200 fired, in 2926 ms from the first to the last: one every 14.7 ms. Late by 7 ms at least, 12 in the middle, 76 at most; none was a retry | `alarm-chain.json` |
+| Armed for 2 s from now and then, in the same event, for 0.2 s | Fired once, 0 ms after the second time; no alarm is armed afterwards. The second arming replaces the first | `alarm-twice.json` |
+| Armed for 2 s from now, and the object ended at once | Fired, 13 ms late, in an object whose memory was new | `alarm-lost.json` |
+| Armed for 150 s from now, and nothing asked of the object meanwhile | Fired, 0 ms late, in an object whose memory was new: the object had been dropped from memory while it waited, and its alarm brought it back | `alarm-idle.json` |
+
+What follows for the `due` rows of a shard (contract 06 §5.7):
+
+- **An alarm outlives the object's memory**, and it is what brings a shard back that has timers and nothing else to do. The adapter arms it for the earliest row of `due`, and arms it again when that changes: there is one alarm, and a new arming replaces the old.
+- **About 10 ms is the least an alarm takes.** A timeout shorter than that, in a shard that is in memory, is met by the shard's own run and not by an alarm. Alarms that follow each other take about 15 ms each: an alarm is not a way to run slice after slice at speed.
+- **An object that nothing is asked of is dropped from memory within 150 seconds.** When exactly was not measured. The shard's memory is then built again from its store, which is the recovery of contract 06 §7.
+- Each arming is billed as a row written (documented, §5.2).
+
+### 6.4 Not expected: an object that computes is moved, once
+
+The run with other events in §6.2 answered them from an object that knew nothing of the work. Experiment `busy` looks at that. It marks the memory its code is loaded in (another mark is another isolate), has one event compute in slices of about 9 ms with a stop after each, and asks the object who it is every 250 ms meanwhile (`busy-*.json`). The same version of the Worker was in every memory, and nothing was deployed for minutes before.
+
+| The object | Found | Result |
+|---|---|---|
+| Computes in one event for 3.5 s, `scheduler.wait(0)` after each slice | Other events are answered by the memory that computes until 0.8 s, and from 1.3 s on by **another memory**, which knows of no work. The first goes on and finishes all its slices | `busy-one-event.json` |
+| The same, with 10 ms of waiting after each slice of 9 ms | The same, later: the first memory answers until 1.6 s, the other from 2.0 s | `busy-half.json` |
+| Waits 100 ms thirty times and computes nothing | One memory throughout | `busy-waiting.json` |
+| Computes as in the first row, and writes a row after each slice | Ended after 1.06 s with `Durable Object reset because its code was updated`, where the other memory began to answer | `busy-writing.json` |
+| Computes as in the first row and writes nothing; the other events write a row each | Both memories wrote: the first while it answered, the second afterwards. The first finished its slices | `busy-others-write.json` |
+| Computes in 300 events of about 20 ms, one after another | One change of memory, at the 47th event, after 1.6 s; none in the 6.5 s after it | `busy-events-short.json` |
+| Computes in 120 events of about 0.45 s | One change, at the 3rd event; none in the 54 s after it | `busy-events-long.json` |
+| Computes for 0.2 s to 0.9 s in one event first, then in events of about 25 ms | One change, later the less was computed first: after 1.4 s to 1.5 s of computing in all, each time | `busy-warm-300.json` to `busy-warm-1200.json` |
+| Computes for 1.4 s in one event first, then in 150 events | No change: the first of the events is in another memory already | `busy-warm-2000.json` |
+| Computes in 150 events, is left alone for 200 s, or 270 s, and computes in 150 again | One change in the first 150. After the rest the object was built anew, in the memory it was in before, and that did not change in 3.5 s of computing | `busy-idle-200.json`, `busy-idle-270.json` |
+| Computes in 200 events, is ended (`abort`), and does so twice more | One change in the first 200. After each end the object is in the same memory as before it, and that does not change | `busy-started-again.json` |
+
+What this shows:
+
+- **About 1.4 s of computing after an object is first used, it is started again in another isolate, once.** It is the computing that counts, not the time: an object that only waits is left where it is, and one that computes half the time is moved after twice as long. It does not matter whether the second is one event or fifty. Afterwards the object stays, for as long as was watched (54 s of computing).
+- **What the object had in memory is gone with the move.** If an event is running at that moment it goes on in the old isolate, while events that arrive are run by the new one, with a memory that is new: for a while there are two.
+- **The old one cannot write.** Its next write ends it, with a message that speaks of code that was updated, though no code was. So the database has one writer at every moment; what the old event computed after the move is lost.
+- Why the platform does this was not found out, and it is not in what Cloudflare documents of Durable Objects as far as was read. It may be that an object begins in an isolate it shares and is given its own once it is seen to compute; that is a guess.
+- **An object that was dropped for being idle is not moved again**, as far as was watched: after 200 s and after 270 s without an event it was built anew in the isolate it had been moved to, and stayed. Whether that holds after hours, when that isolate may be gone too, was not measured: one run of the Worker cannot wait that long. Issue #110 (restarts) takes it up.
+- **The move comes after about 1.4 s of computing, in whatever events**, and an object that computes that long before it takes work has it behind it.
+
+For the shard this is a loss of memory like any other (contract 06 §7): the store is what counts, and a shard that is moved recovers from it. Three things follow for the adapter, and are for issue #111 and M6:
+
+1. **A shard loses its memory about 1.4 s of computing after it first runs.** Volatile actors that were spawned by then are lost with it, as at any eviction. An adapter can get this behind it before it takes work, by computing for about 1.5 s when the object is made, once in the object's life as far as was measured.
+2. **An event must not rely on being the only one alive.** What an event does after the object was moved is done by an object that can no longer write: the adapter learns of it at its next write, which fails, and must then stop as contract 06 §9.1 says.
+3. **Short events do not avoid it**, so it is no reason for one length of event or another.
+
+## 7. The facts
 
 The numbers are those of specification §18.
 
@@ -212,8 +320,8 @@ The numbers are those of specification §18.
 |---|---|---|---|
 | 1 | Row and blob size limit of SQLite in a Durable Object | #106 | 8 MiB for a whole row (§5.1) |
 | 2 | Bundle size limit, and the compressed size of the runtime | #109 | Open |
-| 3 | The cheapest yield inside an event, and how CPU limits count across it | #107 | Open |
-| 4 | Alarms: resolution, smallest delay, armed for "now" repeatedly | #107 | Open |
+| 3 | The cheapest yield inside an event, and how CPU limits count across it | #107 | `scheduler.wait(0)`; the limit counts one event, whatever stops in it (§6.1, §6.2). An object is moved to another isolate once, after about 1.4 s of computing (§6.4) |
+| 4 | Alarms: resolution, smallest delay, armed for "now" repeatedly | #107 | Milliseconds; about 10 ms at least; one every 15 ms; they outlive the object's memory (§6.3) |
 | 5 | Whether output gates hold a call between objects until writes are durable | #108 | Open |
 | 6 | Order of concurrent calls between two objects | #108 | Open |
 | 7 | Largest payload of a call | #108 | Open |

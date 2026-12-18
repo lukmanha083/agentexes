@@ -25,6 +25,32 @@ export interface Experiment {
   run?: Step;
   drive?(ask: Ask, params: Params): Promise<Measured>;
   steps?: Record<string, Step>;
+  /** What the object does when its alarm fires, once a step has named
+   *  this experiment as the alarm's (`owns_alarm`). */
+  alarm?(state: DurableObjectState, retry: number): Promise<void>;
+}
+
+/** Names `experiment` as the one whose `alarm` runs when the alarm of this
+ *  object fires. */
+export async function owns_alarm(state: DurableObjectState, experiment: string): Promise<void> {
+  await state.storage.put(ALARM_OF, experiment);
+}
+
+export const ALARM_OF = "alarm-of";
+
+/** The version of the Worker that the object in this memory was made by:
+ *  set when the object is made. */
+export const deployed = { version: "" };
+
+/** The least, the middle and the greatest of `values`, under names that
+ *  begin with `name`. */
+export function spread(name: string, values: number[]): Measured {
+  const sorted = [...values].sort((a, b) => a - b);
+  return {
+    [`${name}: least`]: sorted[0] ?? null,
+    [`${name}: median`]: sorted[Math.floor(sorted.length / 2)] ?? null,
+    [`${name}: most`]: sorted[sorted.length - 1] ?? null,
+  };
 }
 
 /** The answer to one request: what was run, when and on what, and what was

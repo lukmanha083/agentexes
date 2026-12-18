@@ -1,0 +1,36 @@
+{
+  "experiment": "busy",
+  "fact": 3,
+  "about": "Other events of an object while one event computes for seconds: which memory answers them",
+  "ran_at": "2026-12-18T16:36:38.240Z",
+  "compatibility_date": "2026-12-01",
+  "version": "7c24e64a-3058-49bc-9c30-83d4bd9738ba",
+  "params": {
+    "rounds": "1",
+    "slices": "30",
+    "pause_ms": "100",
+    "work_writes": "no",
+    "others_write": "no",
+    "every_ms": "250"
+  },
+  "measured": {
+    "slices": 30,
+    "slice_ms_asked": 1000,
+    "asked_every_ms": 250,
+    "rounds_in_a_slice": 1,
+    "rested_ms": 0,
+    "memory_before_the_work": "4115b3f6",
+    "version_before_the_work": "7c24e64a-3058-49bc-9c30-83d4bd9738ba",
+    "work_writes": "no",
+    "work_syncs": "no",
+    "others_write": "no",
+    "pause_ms": "100",
+    "the_work": "done in memory 4115b3f6, 30 slices",
+    "ms_for_the_work": 3019,
+    "other_events": 11,
+    "what_each_found": "4115b3f6 (working) saw slice -1 at 262 ms; 4115b3f6 (working) saw slice -1 at 522 ms; 4115b3f6 (working) saw slice -1 at 783 ms; 4115b3f6 (working) saw slice -1 at 1043 ms; 4115b3f6 (working) saw slice -1 at 1300 ms; 4115b3f6 (working) saw slice -1 at 1558 ms; 4115b3f6 (working) saw slice -1 at 1818 ms; 4115b3f6 (working) saw slice -1 at 2076 ms; 4115b3f6 (working) saw slice -1 at 2337 ms; 4115b3f6 (working) saw slice -1 at 2596 ms; 4115b3f6 (working) saw slice -1 at 2854 ms",
+    "memory_after_the_work": "4115b3f6",
+    "version_after_the_work": "7c24e64a-3058-49bc-9c30-83d4bd9738ba",
+    "rows_in_the_order_written": "4115b3f6:asked:- 4115b3f6:asked:-"
+  }
+}
