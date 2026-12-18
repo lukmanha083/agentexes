@@ -36,6 +36,7 @@ Everything CI runs can be run locally. What a development machine needs:
 | Nightly toolchain and `cargo-fuzz` | `rustup toolchain install nightly --profile minimal` and `cargo install cargo-fuzz --locked`. The pinned toolchain stays the default | For fuzzing (§6.2) |
 | `cargo-deny` | `cargo install cargo-deny --locked` | No: the audit runs in CI |
 | CodeRabbit CLI | See §8 | For the local review |
+| Node.js 22.19 or later, and a Cloudflare account | `npm ci` in `cloudflare/experiments/` installs `wrangler` and `typescript` at the versions of its lock file | Only to run the experiments of M6a (§7.1) |
 
 ## 3. Crates
 
@@ -45,7 +46,7 @@ Everything CI runs can be run locally. What a development machine needs:
 | `ravm-core` | Yes | `ravm-format`; to measure the library, `ravm-std` (a development dependency) | M2 |
 | `ravm-host` | No | `ravm-core`, `ravm-format`; `rusqlite` | M5 |
 | `ravm-std` | Yes | `ravm-format`; to build it, `ravm-format` again (its assembler); to test it, `ravm-core` | M4 |
-| `ravm-cf` | No | `ravm-core`, `ravm-host` | M6 |
+| `ravm-cf` | No | `ravm-core` | M6 |
 
 `ravm-host` (since M5) holds the store of a shard in a SQLite file (`sqlite`) and the native host, which runs one shard over such a file and goes on at the next start where it was (`native`, and the program `ravm-host`). Its tests run the conformance checks of a store (`ravm_core::conformance`, which every adapter runs: contract 06 §2.4) against the file, replay logs of the simulation of `ravm-core` over the file and over memory and compare commit sequences and rows, also across the loss of the shard's memory, stop and start the host on `examples/counter.rasm`, and run the examples of durable actors (`examples/durable_counter.rasm`, `examples/idle_actors.rasm`) over both stores. They write their files under Cargo's directory for test files.
 
@@ -225,7 +226,7 @@ Two rules specific to RAVM:
 
 ### 7.1 Platform validation (step M6a)
 
-The 11 unconfirmed platform facts (specification §18) are tested on Cloudflare at the start of M6, with a small experiments Worker deployed through the Preview path. Their results are written into the specification before the DO adapter is built.
+The 12 unconfirmed platform facts (specification §18) are tested on Cloudflare before the DO adapter is built, with a small experiments Worker in `cloudflare/experiments/`: TypeScript, one Durable Object class over SQLite, one experiment for each request. It is deployed by hand with `wrangler` and answers only a request that carries the deployment's token; it is outside the Cargo workspace, and no check of a pull request deploys it or needs an account. Its tools are `wrangler` and `typescript`, development dependencies of that folder alone (`package.json`, with a lock file that Dependabot keeps), which no crate sees. How it is run, the form of a result and what was found are in `ravm/platform.md`; results are written into the specification before M6 starts.
 
 ## 8. Code review with CodeRabbit
 
@@ -257,11 +258,11 @@ Every pull request carries a component label and a type label. They are applied 
 
 | Kind | Label | Applied when |
 |---|---|---|
-| Component | `ravm` | Changes under `crates/ravm-*`, `fuzz/` or `docs/ravm/` |
+| Component | `ravm` | Changes under `crates/ravm-*`, `fuzz/`, `cloudflare/` or `docs/ravm/` |
 | Component | `repo` | Changes to `.github/`, CodeRabbit config, root files (including `Cargo.lock`), top-level docs |
 | Type | `design` | Changes under `docs/` |
 | Type | `ci` | Changes to workflows, labeler, release or Dependabot config |
-| Type | `deps` | Changes to `Cargo.lock` or `fuzz/Cargo.lock`; any Dependabot branch |
+| Type | `deps` | Changes to `Cargo.lock`, `fuzz/Cargo.lock` or a `package-lock.json` under `cloudflare/`; any Dependabot branch |
 | Type | `feature` | Branch name starts with `feat/` |
 | Type | `fix` | Branch name starts with `fix/` |
 | Type | `chore` | Branch name starts with `chore/` |

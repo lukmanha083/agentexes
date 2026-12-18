@@ -9,6 +9,7 @@ reviews:
     profile: assertive
     path_filters:
       - "!Cargo.lock"
+      - "!**/package-lock.json"
       - "!target/**"
       - "!fuzz/corpus/**"
       - "!fuzz/artifacts/**"

@@ -1,0 +1,19 @@
+{
+  "name": "ravm-experiments",
+  "private": true,
+  "type": "module",
+  "description": "The experiments Worker of RAVM M6a: one experiment for each platform fact of specification \u00a718.",
+  "scripts": {
+    "types": "wrangler types",
+    "check": "wrangler types && tsc --noEmit",
+    "deploy": "wrangler deploy",
+    "experiment": "node scripts/run.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.0",
+    "wrangler": "^4.173.1"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  }
+}

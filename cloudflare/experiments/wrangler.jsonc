@@ -1,0 +1,17 @@
+// The experiments Worker of M6a (docs/ravm/platform.md). Deployed by hand:
+// no account id, token or address of the deployment is kept here.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "ravm-experiments",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "version_metadata": { "binding": "VERSION" },
+  "vars": { "COMPATIBILITY_DATE": "2026-12-01" },
+  "durable_objects": {
+    "bindings": [{ "name": "LAB", "class_name": "Lab" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Lab"] }]
+}

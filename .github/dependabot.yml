@@ -16,6 +16,14 @@ updates:
     groups:
       fuzz:
         patterns: ["*"]
+  - package-ecosystem: npm
+    directory: /cloudflare/experiments
+    schedule:
+      interval: weekly
+    labels: [deps, ravm]
+    groups:
+      experiments:
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
