@@ -318,7 +318,8 @@ fn a_kill_from_outside_cannot_be_trapped_and_tells_killed() {
 /// cargo test -p ravm-core --test simulation -- --ignored`. A seed is four
 /// bytes that choose the configuration, the number of events, the events
 /// (two bytes each), and a module file: the world of the simulation, and
-/// the actors of the semantic suite.
+/// the actors of the semantic suite. Each is there a second time under a
+/// log that loses shards and lets the store fail.
 #[test]
 #[ignore = "writes files; run it to refresh the fuzz seeds"]
 #[cfg(not(target_family = "wasm"))]
@@ -335,17 +336,25 @@ fn write_fuzz_seeds() {
         let module = assemble(source, DEFAULT_MAX_MODULE_BYTES).expect("assembles");
         // Spawn a function, send its actor a message, run: for the first
         // functions of the module, with different arguments.
-        let events: Vec<u8> = (0u8..80).flat_map(|n| [0, n, 1, n, 6, 7]).collect();
-        let mut seed = vec![
-            31,
-            6,
-            5,
-            0,
-            u8::try_from(events.len() / 2).expect("few events"),
-        ];
-        seed.extend_from_slice(&events);
-        seed.extend_from_slice(module.as_bytes());
-        std::fs::write(format!("{directory}/{name}.seed"), seed).expect("writes");
+        let whole: Vec<u8> = (0u8..80).flat_map(|n| [0, n, 1, n, 6, 7]).collect();
+        // The same, with a shard lost before every second run of slices,
+        // and a store that fails some writes into the others: 7 and 14
+        // more than the 6 of a run.
+        let lost: Vec<u8> = (0u8..60)
+            .flat_map(|n| [0, n, 1, n, if n % 2 == 0 { 13 } else { 20 }, n])
+            .collect();
+        for (name, events) in [(name.to_string(), whole), (format!("{name}-lives"), lost)] {
+            let mut seed = vec![
+                31,
+                6,
+                5,
+                0,
+                u8::try_from(events.len() / 2).expect("few events"),
+            ];
+            seed.extend_from_slice(&events);
+            seed.extend_from_slice(module.as_bytes());
+            std::fs::write(format!("{directory}/{name}.seed"), seed).expect("writes");
+        }
     }
 }
 

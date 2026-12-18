@@ -11,19 +11,31 @@
 //! any reduction; and the configuration is drawn so that turns run into
 //! their ceiling, mailboxes fill and memory runs out.
 //!
-//! This file is used by `tests/simulation.rs` and by
+//! A replay **with lives** goes on after its shard is lost (contract 06
+//! §6.4, §7): the process is lost between two events ([`Event::Crash`]),
+//! or the store fails at a write ([`Event::Fail`], [`Fuse`]) and the shard
+//! stops; the next shard is activated over what was committed, and
+//! recovers. [`drive`] is a host that gives again what was not committed,
+//! and [`sweep`] loses a shard at one write after another and holds what
+//! each loss led to against the others.
+//!
+//! This file is used by `tests/simulation.rs`, `tests/crash.rs` and by
 //! `examples/simulate.rs`, and has no other file of the tests in it. The
 //! fault-injection suite of `ravm-std` uses its replay over a world of its
 //! own (`crates/ravm-std/tests/common/tree.rs`).
 #![allow(dead_code)] // Each user takes a part of this.
 
-use std::collections::BTreeSet;
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::rc::Rc;
 
 use ravm_core::atoms::AtomTable;
 use ravm_core::code::{LoadedModule, Release};
 use ravm_core::interp::Class;
-use ravm_core::shard::{Config, Exit, Priority, Progress, Record, SendError, Shard, SpawnError};
-use ravm_core::store::MemoryStore;
+use ravm_core::shard::{
+    Config, Exit, OpenError, Priority, Progress, Record, SendError, Shard, SpawnError,
+};
+use ravm_core::store::{MemoryStore, Row, Store, StoreError, TableRow, rows};
 use ravm_format::module::DEFAULT_MAX_MODULE_BYTES;
 use ravm_format::rasm::assemble;
 use ravm_format::rtf::{Context, encode_document};
@@ -558,8 +570,211 @@ pub fn shard(config: Config) -> Shard {
 
 /// The same, activated over `store`.
 pub fn shard_over(config: Config, store: &MemoryStore) -> Shard {
+    shard_on(config, Box::new(store.clone())).expect("activates")
+}
+
+/// The same, over any store.
+pub fn shard_on(config: Config, store: Box<dyn Store>) -> Result<Shard, OpenError> {
     let (atoms, release) = world();
-    Shard::open(SHARD, config, atoms, release, Box::new(store.clone())).expect("activates")
+    Shard::open(SHARD, config, atoms, release, store)
+}
+
+/// Every row of the tables a shard writes, by table and key.
+pub fn stored(store: &dyn Store) -> Vec<TableRow> {
+    let mut all = Vec::new();
+    let mut tables = rows::ALL;
+    tables.sort_unstable();
+    for table in tables {
+        let mut from = Vec::new();
+        while let Some((key, value)) = store.next(table, &from).expect("reads") {
+            from.clone_from(&key);
+            from.push(0);
+            all.push((String::from(table), key, value));
+        }
+    }
+    all
+}
+
+/// The actors the rows know: the durable ones, and the volatile ones
+/// that a recovery ends.
+pub fn known(rows: &[TableRow]) -> BTreeSet<Id> {
+    rows.iter()
+        .filter(|(table, _, _)| table == "actor" || table == "volatile")
+        .filter_map(|(_, key, _)| rows::split(key).map(|(serial, _)| pid(serial)))
+        .collect()
+}
+
+/// How many writes and commits a [`Fused`] store still lets through, and
+/// what it has let through: in the hand of whoever makes it fail.
+#[derive(Debug, Clone, Default)]
+pub struct Fuse(Rc<Meter>);
+
+#[derive(Debug, Default)]
+struct Meter {
+    left: Cell<Option<u64>>,
+    late: Cell<bool>,
+    writes: Cell<u64>,
+    commits: Cell<u64>,
+    open: Cell<bool>,
+}
+
+impl Fuse {
+    /// Lets `writes` more writes and commits succeed. Every one after
+    /// them fails. Reads go on.
+    pub fn fail_after(&self, writes: u64) {
+        self.0.left.set(Some(writes));
+    }
+
+    /// If the operation that burns the fuse is a commit, it is made, and
+    /// then said to have failed: the loss of the process while `commit`
+    /// returns (contract 06 §6.4, step 2).
+    pub fn late(&self, late: bool) {
+        self.0.late.set(late);
+    }
+
+    /// How many writes and commits have succeeded since the last reset.
+    pub fn writes(&self) -> u64 {
+        self.0.writes.get()
+    }
+
+    /// How many commits have, since the last reset.
+    pub fn commits(&self) -> u64 {
+        self.0.commits.get()
+    }
+
+    /// Whether something was written since the last commit.
+    pub fn is_open(&self) -> bool {
+        self.0.open.get()
+    }
+
+    /// For the next store: nothing counted, and failing after `writes`,
+    /// if that is a number.
+    fn reset(&self, writes: Option<u64>) {
+        self.0.left.set(writes);
+        self.0.late.set(false);
+        self.0.writes.set(0);
+        self.0.commits.set(0);
+        self.0.open.set(false);
+    }
+
+    fn burn(&self) -> Result<(), StoreError> {
+        match self.0.left.get() {
+            Some(0) => return Err(StoreError::Failed),
+            Some(left) => self.0.left.set(Some(left - 1)),
+            None => {}
+        }
+        self.0.writes.set(self.0.writes.get() + 1);
+        Ok(())
+    }
+
+    fn write(&self) -> Result<(), StoreError> {
+        self.burn()?;
+        self.0.open.set(true);
+        Ok(())
+    }
+}
+
+/// Any store, with a fuse: it fails when its [`Fuse`] has burnt down,
+/// whatever the store below would have done.
+#[derive(Debug)]
+pub struct Fused {
+    inner: Box<dyn Store>,
+    fuse: Fuse,
+}
+
+impl Fused {
+    pub fn new(inner: Box<dyn Store>, fuse: &Fuse) -> Self {
+        Self {
+            inner,
+            fuse: fuse.clone(),
+        }
+    }
+}
+
+impl Store for Fused {
+    fn get(&self, table: &str, key: &[u8]) -> Result<Option<Vec<u8>>, StoreError> {
+        self.inner.get(table, key)
+    }
+
+    fn put(&mut self, table: &str, key: &[u8], value: &[u8]) -> Result<(), StoreError> {
+        self.fuse.write()?;
+        self.inner.put(table, key, value)
+    }
+
+    fn delete(&mut self, table: &str, key: &[u8]) -> Result<(), StoreError> {
+        self.fuse.write()?;
+        self.inner.delete(table, key)
+    }
+
+    fn delete_range(
+        &mut self,
+        table: &str,
+        from: &[u8],
+        to: Option<&[u8]>,
+    ) -> Result<(), StoreError> {
+        self.fuse.write()?;
+        self.inner.delete_range(table, from, to)
+    }
+
+    fn next(&self, table: &str, from: &[u8]) -> Result<Option<Row>, StoreError> {
+        self.inner.next(table, from)
+    }
+
+    fn prev(&self, table: &str, before: Option<&[u8]>) -> Result<Option<Row>, StoreError> {
+        self.inner.prev(table, before)
+    }
+
+    fn commit(&mut self) -> Result<(), StoreError> {
+        let burnt = self.fuse.burn();
+        if burnt.is_ok() || self.fuse.0.late.get() {
+            self.inner.commit()?;
+            self.fuse.0.commits.set(self.fuse.0.commits.get() + 1);
+            self.fuse.0.open.set(false);
+        }
+        burnt
+    }
+}
+
+/// What the loss of a shard left, as the next life found it.
+#[derive(Debug, Clone)]
+pub struct Loss {
+    /// The rows of the store.
+    pub rows: Vec<TableRow>,
+    /// How many transactions the lost life had committed, as far as it
+    /// was told.
+    pub commits: u64,
+    /// How long the commit sequence was, and how many exits there were.
+    pub sequence: usize,
+    pub exits: usize,
+}
+
+/// Builds the shard of a world over a store.
+type Build = Box<dyn Fn(Box<dyn Store>) -> Result<Shard, OpenError>>;
+
+/// What a replay needs to go on after its shard is lost.
+pub struct Lives {
+    /// Opens the store as the next life finds it, with what was not
+    /// committed gone. The shard of the last life is dropped before.
+    open: Box<dyn FnMut() -> Box<dyn Store>>,
+    /// The world over a store.
+    build: Build,
+    pub fuse: Fuse,
+    /// After how many writes each of the next lives fails, the first of
+    /// them first. A life beyond these does not fail by itself.
+    pub fuses: VecDeque<u64>,
+    /// Whether the last of the fuses is late ([`Fuse::late`]).
+    pub late: bool,
+    /// Every loss so far.
+    pub losses: Vec<Loss>,
+}
+
+/// The store in memory, as each life of a replay finds it.
+pub fn memory(store: &MemoryStore) -> impl FnMut() -> Box<dyn Store> + use<> {
+    let store = store.clone();
+    move || {
+        store.lose();
+        Box::new(store.clone())
+    }
 }
 
 /// Spawns `w:function` on `arguments` from outside.
@@ -612,6 +827,12 @@ pub enum Event {
     Advance(u64),
     /// Run this many shard slices.
     Run(u32),
+    /// Lose the process: the shard's memory and the open transaction. The
+    /// next shard is activated over the store.
+    Crash,
+    /// Let the store fail after this many more writes and commits. The
+    /// shard stops there, and the next is activated.
+    Fail(u64),
 }
 
 /// A configuration and what is done to a shard that has it.
@@ -714,6 +935,40 @@ pub fn generate_durable(seed: u64) -> Log {
     log(seed, true)
 }
 
+/// The log of [`generate_durable`] with the loss of the process, and a
+/// store that fails, after some of its events. Where is drawn apart from
+/// the rest again.
+pub fn generate_crashing(seed: u64) -> Log {
+    let mut log = log(seed, true);
+    let mut faults = Rng::new(seed ^ 0x6372_6173_6865_7321);
+    log.events = log
+        .events
+        .into_iter()
+        .flat_map(|event| {
+            let fault = match faults.below(24) {
+                0 | 1 => Some(Event::Crash),
+                2 | 3 => Some(Event::Fail(faults.below(30))),
+                _ => None,
+            };
+            [Some(event), fault]
+        })
+        .flatten()
+        .collect();
+    log
+}
+
+/// The events of `log` with every run of shard slices as single slices:
+/// so that something can be done between any two.
+pub fn steps(log: &Log) -> Vec<Event> {
+    log.events
+        .iter()
+        .flat_map(|event| match event {
+            Event::Run(slices) => vec![Event::Run(1); *slices as usize],
+            other => vec![other.clone()],
+        })
+        .collect()
+}
+
 fn log(seed: u64, durable: bool) -> Log {
     let mut rng = Rng::new(seed);
     let mut kept = Rng::new(seed ^ 0x6475_7261_626c_6521);
@@ -781,6 +1036,16 @@ pub struct Replay {
     pub exits: Vec<(Id, Option<Term>)>,
     /// The shard's store, if it has one.
     pub store: Option<MemoryStore>,
+    /// What it takes to go on after the shard is lost, if the replay can.
+    pub lives: Option<Lives>,
+    /// Whether, after a loss, an event about a serial is about one of
+    /// the actors there are then: the serials of a log are those of the
+    /// first actors of a run, and a later life issues far larger ones
+    /// (contract 06 §6.3), so that its events would find none of the
+    /// actors it spawned.
+    pub follow: bool,
+    /// Whether this is not the first life.
+    again: bool,
     pub spawned: BTreeSet<Id>,
     exited: BTreeSet<Id>,
 }
@@ -805,17 +1070,112 @@ impl Replay {
     /// an earlier life left. The actors it knows are those of the rows:
     /// the durable ones, and the lost volatile ones that a recovery ends.
     pub fn recovering(shard: Shard, store: MemoryStore) -> Self {
-        let known: BTreeSet<Id> = store
-            .rows()
-            .into_iter()
-            .filter(|(table, _, _)| table == "actor" || table == "volatile")
-            .filter_map(|(_, key, _)| {
-                ravm_core::store::rows::split(&key).map(|(serial, _)| pid(serial))
-            })
-            .collect();
+        let known = known(&store.rows());
         let mut replay = Self::over(shard, store);
         replay.spawned = known;
         replay
+    }
+
+    /// A replay with lives, of the world over a new store in memory.
+    pub fn with_lives(config: Config) -> Self {
+        let store = MemoryStore::new();
+        let mut replay = Self::living(memory(&store), move |store| shard_on(config, store));
+        replay.store = Some(store);
+        replay.follow = true;
+        replay
+    }
+
+    /// A replay with lives: `open` gives the store as each life finds
+    /// it, and `build` a shard over it, which holds any world.
+    pub fn living(
+        mut open: impl FnMut() -> Box<dyn Store> + 'static,
+        build: impl Fn(Box<dyn Store>) -> Result<Shard, OpenError> + 'static,
+    ) -> Self {
+        let fuse = Fuse::default();
+        let store = Fused::new(open(), &fuse);
+        let mut replay = Self::bare(build(Box::new(store)).expect("activates"));
+        replay.lives = Some(Lives {
+            open: Box::new(open),
+            build: Box::new(build),
+            fuse,
+            fuses: VecDeque::new(),
+            late: false,
+            losses: Vec::new(),
+        });
+        replay
+    }
+
+    /// How many shards the replay has lost.
+    pub fn lost(&self) -> usize {
+        self.lives.as_ref().map_or(0, |lives| lives.losses.len())
+    }
+
+    /// Loses the shard: its memory, and what it had not committed. The
+    /// next is activated over the store and has recovered nothing yet.
+    /// The actors of the replay are those of the rows from here on.
+    pub fn crash(&mut self) {
+        let lives = self.lives.as_mut().expect("a replay with lives");
+        // Dropped before the store is opened again: a file is the store
+        // of one shard at a time.
+        self.shard = Shard::new(
+            SHARD,
+            Config::default(),
+            AtomTable::default(),
+            Release::new(),
+        );
+        loop {
+            // Of the life that is lost here: the last shard, or an
+            // activation that was cut off.
+            let commits = lives.fuse.commits();
+            let fuse = lives.fuses.pop_front();
+            lives.fuse.reset(fuse);
+            lives
+                .fuse
+                .late(lives.late && fuse.is_some() && lives.fuses.is_empty());
+            let store = (lives.open)();
+            let rows = stored(&*store);
+            let actors = known(&rows);
+            lives.losses.push(Loss {
+                rows,
+                commits,
+                sequence: self.sequence.len(),
+                exits: self.exits.len(),
+            });
+            match (lives.build)(Box::new(Fused::new(store, &lives.fuse))) {
+                Ok(shard) => {
+                    self.shard = shard;
+                    self.spawned = actors;
+                    break;
+                }
+                // The activation is a transaction too, and was cut off.
+                Err(OpenError::Store(StoreError::Failed)) if fuse.is_some() => {}
+                Err(error) => panic!("the store a life left is not activated: {error}"),
+            }
+        }
+        self.shard.trace_slices(true);
+        self.exited.clear();
+        self.again = true;
+        self.sequence.push(4);
+        let incarnation = self.shard.incarnation();
+        self.number(incarnation);
+        self.record();
+    }
+
+    /// Goes on with another shard if this one has stopped and the replay
+    /// has lives.
+    fn revive(&mut self) -> bool {
+        let stopped = self.shard.stopped().is_some() && self.lives.is_some();
+        if stopped {
+            self.crash();
+        }
+        stopped
+    }
+
+    /// The rows the replay leaves: what the next life would find.
+    pub fn into_rows(mut self) -> Vec<TableRow> {
+        let mut lives = self.lives.take().expect("a replay with lives");
+        drop(self);
+        stored(&*(lives.open)())
     }
 
     /// The same, of a shard without a store.
@@ -824,6 +1184,9 @@ impl Replay {
         Self {
             shard,
             store: None,
+            lives: None,
+            follow: false,
+            again: false,
             sequence: Vec::new(),
             ends: [0; 10],
             exits: Vec::new(),
@@ -964,7 +1327,21 @@ impl Replay {
         self.sequence.push(0);
         self.number(pid.serial.get());
         self.record();
+        self.revive();
         pid
+    }
+
+    /// The actor an event about `serial` is about.
+    fn about(&self, serial: u64) -> Id {
+        if self.follow && self.again {
+            let alive = self.spawned.difference(&self.exited);
+            let count = alive.clone().count();
+            if count > 0 {
+                let nth = usize::try_from(serial).expect("a small serial") % count;
+                return *alive.clone().nth(nth).expect("one of them");
+            }
+        }
+        pid(serial)
     }
 
     /// Does `event` to the shard.
@@ -979,16 +1356,18 @@ impl Replay {
                     Err(SpawnError::Stopped) => u64::MAX - 2,
                 }
             }
-            Event::Send(serial, message) => match self.shard.send(pid(*serial), message) {
+            Event::Send(serial, message) => match self.shard.send(self.about(*serial), message) {
                 Ok(()) => 0,
                 Err(SendError::SystemLimit) => 1,
                 Err(SendError::MailboxFull) => 2,
                 Err(SendError::NoActor) => 3,
                 Err(SendError::Stopped) => 4,
             },
-            Event::Kill(serial) => u64::from(self.shard.kill(pid(*serial))),
-            Event::Collect(serial) => u64::from(self.shard.request_collection(pid(*serial))),
-            Event::Register(name, serial) => u64::from(self.shard.register(name, pid(*serial))),
+            Event::Kill(serial) => u64::from(self.shard.kill(self.about(*serial))),
+            Event::Collect(serial) => u64::from(self.shard.request_collection(self.about(*serial))),
+            Event::Register(name, serial) => {
+                u64::from(self.shard.register(name, self.about(*serial)))
+            }
             Event::Advance(by) => {
                 let now = self.shard.now() + by;
                 self.shard.advance(now) as u64
@@ -1005,10 +1384,22 @@ impl Replay {
                 }
                 ran
             }
+            Event::Crash => {
+                self.crash();
+                self.lost() as u64
+            }
+            Event::Fail(writes) => {
+                let lives = self.lives.as_ref().expect("a replay with lives");
+                lives.fuse.fail_after(*writes);
+                0
+            }
         };
         self.sequence.push(0);
         self.number(came_to);
         self.record();
+        // A shard whose store failed is dropped, and the next activated
+        // (contract 06 §9.1).
+        self.revive();
     }
 
     /// Runs until nothing is runnable and no timeout is left, or
@@ -1020,6 +1411,7 @@ impl Replay {
             self.record();
             match progress {
                 Progress::More => continue,
+                Progress::Stopped if self.revive() => continue,
                 Progress::Stopped => return false,
                 Progress::Idle => {}
             }
@@ -1028,6 +1420,7 @@ impl Replay {
             };
             self.shard.advance(time);
             self.record();
+            self.revive();
         }
         false
     }
@@ -1046,6 +1439,263 @@ pub fn run_bare(log: &Log) -> Replay {
 /// Replays `log` to its end with `shard`, over whatever store it has.
 pub fn run_in(shard: Shard, log: &Log) -> Replay {
     finish(Replay::bare(shard), log)
+}
+
+/// Replays `log` to its end over a store in memory, with a shard after
+/// each that is lost.
+pub fn run_lives(log: &Log) -> Replay {
+    finish(Replay::with_lives(log.config), log)
+}
+
+/// Replays `log` to its end with `replay`.
+pub fn run_in_replay(replay: Replay, log: &Log) -> Replay {
+    finish(replay, log)
+}
+
+/// Replays `events` as a host that gives again what was not committed
+/// when a shard is lost (contract 06 §6.1): the events since the last one
+/// after which something had been committed and no transaction was open.
+/// An event that wrote nothing is so given again too: a spawn from
+/// outside, whose actor is volatile. Then to rest, in the same way. The
+/// first shard fails after `fuses[0]` more writes, the next after
+/// `fuses[1]` of its own, its activation among them, and so on. A run of
+/// shard slices must be of one: with more, a slice could commit and the
+/// next be lost in one event.
+///
+/// An event that is given again is about the actor it was about: the
+/// replay does not follow the actors of a later life here.
+///
+/// Returns the replay with only the exits that were committed, and
+/// whether it came to rest.
+pub fn drive(mut replay: Replay, events: &[Event], fuses: &[u64]) -> (Replay, bool) {
+    replay.follow = false;
+    let fuse = {
+        let lives = replay.lives.as_mut().expect("a replay with lives");
+        lives.fuses = fuses.iter().skip(1).copied().collect();
+        lives.fuse.late(lives.late && fuses.len() == 1);
+        lives.fuse.clone()
+    };
+    if let Some(first) = fuses.first() {
+        fuse.fail_after(*first);
+    }
+    // The events before `durable` are committed, and so are the first
+    // `exits` exits: as of commit number `commits` of this life.
+    let (mut at, mut durable, mut exits, mut past) = (0, 0, 0, 0);
+    let mut commits = fuse.commits();
+    let rested = loop {
+        let lost = replay.lost();
+        if let Some(event) = events.get(at) {
+            assert!(
+                !matches!(event, Event::Crash | Event::Fail(_)),
+                "what is given again would be lost again"
+            );
+            assert!(!matches!(event, Event::Run(slices) if *slices != 1));
+            replay.apply(event);
+            at += 1;
+        } else if !replay.shard.is_runnable() {
+            // Past the log, time goes on to the next timeout.
+            let Some(time) = replay.shard.next_timer() else {
+                break true;
+            };
+            replay.apply(&Event::Advance(time.saturating_sub(replay.shard.now())));
+        } else if past == SETTLE {
+            break false;
+        } else {
+            past += 1;
+            replay.apply(&Event::Run(1));
+        }
+        if replay.lost() != lost {
+            // What the lost life said and did not commit was not said.
+            let lives = replay.lives.as_ref().expect("lives");
+            let until = lives.losses[lost].exits;
+            replay.exits.drain(exits..until);
+            at = durable;
+            commits = fuse.commits();
+        } else if !fuse.is_open() && fuse.commits() != commits {
+            durable = at;
+            exits = replay.exits.len();
+            commits = fuse.commits();
+        }
+    };
+    (replay, rested)
+}
+
+/// What the loss of a shard at one write led to.
+pub struct Lost {
+    /// What the loss left.
+    pub loss: Loss,
+    /// The commit sequence from the loss on.
+    pub tail: Vec<u8>,
+    /// The rows at the end.
+    pub end: Vec<TableRow>,
+}
+
+/// Replays `events` with [`drive`], by the replay of `make`, and loses
+/// the shards as `fuses` say. `None` if the last of them never burnt:
+/// that life did not write as much.
+pub fn lose(make: &dyn Fn() -> Replay, events: &[Event], fuses: &[u64]) -> Option<Lost> {
+    let (replay, _) = drive(make(), events, fuses);
+    let loss = replay.lives.as_ref()?.losses.get(fuses.len() - 1)?.clone();
+    let tail = replay.sequence[loss.sequence..].to_vec();
+    let end = replay.into_rows();
+    Some(Lost { loss, tail, end })
+}
+
+/// How many shards a [`sweep`] lost; between how many pairs of commits;
+/// and how many commits it also lost as they returned.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Swept {
+    pub losses: usize,
+    pub between: usize,
+    pub late: usize,
+}
+
+/// Loses a shard at each of `writes`, in the life after those that
+/// `before` ends, and holds the losses against each other (contract 06
+/// §6.4): what a loss leaves is the last transaction that was committed,
+/// so every loss between the same two commits must leave the same rows
+/// and lead to the same commit sequence and the same rows at the end.
+/// With `commits`, each commit is also made and said to have failed,
+/// which must leave the rows of a loss after it; `writes` must then be
+/// every write from 0 up.
+///
+/// This holds of any shard over a store whose transactions are whole
+/// and whose recovery is the same each time: it is what catches a store
+/// that keeps half a transaction. That the state a loss leaves is one
+/// the shard can go on from is for the checks of the replay, which
+/// every life of every loss here is under, and for what the actors come
+/// to (`tests/crash.rs`).
+///
+/// Returns what was lost, or what differed.
+pub fn sweep(
+    make: &dyn Fn() -> Replay,
+    events: &[Event],
+    before: &[u64],
+    writes: impl Iterator<Item = u64>,
+    commits: bool,
+) -> Result<Swept, String> {
+    let at = |write: u64| -> Vec<u64> { before.iter().copied().chain([write]).collect() };
+    // The first loss after each number of commits, and the last write
+    // that was one: the commit itself.
+    let mut firsts: BTreeMap<u64, (Lost, u64)> = BTreeMap::new();
+    let mut losses = 0;
+    for write in writes {
+        let Some(lost) = lose(make, events, &at(write)) else {
+            break;
+        };
+        losses += 1;
+        let commits = lost.loss.commits;
+        let Some((first, last)) = firsts.get_mut(&commits) else {
+            firsts.insert(commits, (lost, write));
+            continue;
+        };
+        *last = write;
+        let differs = if first.loss.rows != lost.loss.rows {
+            "leaves other rows than"
+        } else if first.tail != lost.tail {
+            "leads to another commit sequence than"
+        } else if first.end != lost.end {
+            "ends with other rows than"
+        } else {
+            continue;
+        };
+        return Err(format!(
+            "a loss at write {write}, after {commits} commits, {differs} the first after them"
+        ));
+    }
+    let mut late = 0;
+    if commits {
+        for (commits, (_, last)) in &firsts {
+            let Some((next, _)) = firsts.get(&(commits + 1)) else {
+                continue;
+            };
+            // The same replay, but the commit at this write is made. Its
+            // host does not know that, and gives again what the commit
+            // held: only the rows are compared.
+            let made = || {
+                let mut replay = make();
+                replay.lives.as_mut().expect("lives").late = true;
+                replay
+            };
+            let lost = lose(&made, events, &at(*last)).expect("it burnt before");
+            if lost.loss.commits != commits + 1 {
+                return Err(format!(
+                    "write {last} is the last after {commits} commits and is no commit"
+                ));
+            }
+            late += 1;
+            if lost.loss.rows != next.loss.rows {
+                return Err(format!(
+                    "commit {} was made, and the loss as it returned does not leave its rows",
+                    commits + 1
+                ));
+            }
+        }
+    }
+    Ok(Swept {
+        losses,
+        between: firsts.len(),
+        late,
+    })
+}
+
+/// Loses the shard of `log` after every event of the run that committed
+/// something, to its rest: each time a second shard is activated over a
+/// store that holds what was committed then, recovers, and takes the
+/// events that were still to come. Every other time it takes them while
+/// it recovers (contract 06 §7.3). All of it under the checks of a
+/// replay.
+///
+/// Returns the digest of the commit sequences of the second lives, and
+/// how many there were.
+pub fn lose_at_every_commit(log: &Log) -> (u64, u64) {
+    let events = steps(log);
+    let mut first = Replay::new(log.config);
+    let store = first.store.clone().expect("a store");
+    store.keep_committed();
+    let (mut commits, mut lives, mut all) = (store.commits(), 0, Vec::new());
+    let (mut at, mut past) = (0, 0);
+    loop {
+        if let Some(event) = events.get(at) {
+            first.apply(event);
+            at += 1;
+        } else if !first.shard.is_runnable() {
+            let Some(time) = first.shard.next_timer() else {
+                break;
+            };
+            first.apply(&Event::Advance(time.saturating_sub(first.shard.now())));
+        } else if past == SETTLE {
+            break;
+        } else {
+            past += 1;
+            first.apply(&Event::Run(1));
+        }
+        if store.commits() == commits {
+            continue;
+        }
+        commits = store.commits();
+        let mut left = MemoryStore::new();
+        for (table, key, value) in store.committed().expect("kept") {
+            left.put(&table, &key, &value).expect("puts");
+        }
+        left.commit().expect("commits");
+        let mut second = Replay::recovering(shard_over(log.config, &left), left);
+        (second.follow, second.again) = (true, true);
+        lives += 1;
+        if lives % 2 == 0 {
+            while second.shard.is_recovering() {
+                second.apply(&Event::Run(1));
+            }
+        }
+        for event in &events[at..] {
+            second.apply(event);
+        }
+        while second.shard.is_recovering() {
+            second.apply(&Event::Run(1));
+        }
+        all.extend_from_slice(&digest(&second.sequence).to_le_bytes());
+    }
+    (digest(&all), lives)
 }
 
 fn finish(mut replay: Replay, log: &Log) -> Replay {

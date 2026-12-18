@@ -81,16 +81,20 @@ jobs:
   # Deterministic simulation (docs/engineering_setup.md §6.3): the event
   # logs of a range of seeds are replayed natively and in Wasm, and the
   # commit sequences must be the same. Each replay checks the shard after
-  # every event and every slice.
+  # every event and every slice, also the shards that go on after one was
+  # lost: at faults of the log, and after every commit of a run.
   simulation:
     name: Simulation
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
       # A pull request replays the same 2,000 logs each time. A night
-      # replays 100,000 that no earlier night has.
+      # replays 100,000 that no earlier night has. Losing the shard after
+      # every commit of a log takes most of the time: a pull request does
+      # it for every seed, a night for one in 25.
       NIGHT: ${{ github.event_name == 'schedule' && github.run_number || '0' }}
       SEEDS: ${{ github.event_name == 'schedule' && '100000' || '2000' }}
+      EVERY: ${{ github.event_name == 'schedule' && '25' || '1' }}
     steps:
       - uses: actions/checkout@v7
       - name: Install the pinned toolchain
@@ -102,11 +106,11 @@ jobs:
       - name: Replay the logs natively
         run: |
           cargo run --release --locked -p ravm-core --example simulate -- \
-            "$((NIGHT * 100000))" "$SEEDS" > native.txt
+            "$((NIGHT * 100000))" "$SEEDS" "$EVERY" > native.txt
       - name: Replay the logs in Wasm
         run: |
           cargo run --release --locked -p ravm-core --example simulate \
-            --target wasm32-wasip1 -- "$((NIGHT * 100000))" "$SEEDS" > wasm.txt
+            --target wasm32-wasip1 -- "$((NIGHT * 100000))" "$SEEDS" "$EVERY" > wasm.txt
       - name: The commit sequences are the same
         run: cmp native.txt wasm.txt
       # The fault-injection suite over supervision trees (specification

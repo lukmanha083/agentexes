@@ -51,10 +51,15 @@ fn main() -> ExitCode {
     for seed in (first..).take(usize::try_from(count).unwrap_or(usize::MAX)) {
         SEED.store(seed, Ordering::Relaxed);
         let outcome = tree::run(seed);
+        // And with durable children, in a shard that is lost.
+        let lives = tree::run_lives(seed);
         println!(
-            "{seed} {:016x} {}",
+            "{seed} {:016x} {} {:016x} {} {}",
             tree::sim::digest(&outcome.sequence),
-            outcome.sequence.len()
+            outcome.sequence.len(),
+            tree::sim::digest(&lives.sequence),
+            lives.sequence.len(),
+            lives.gone
         );
     }
     ExitCode::SUCCESS

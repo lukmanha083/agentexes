@@ -463,6 +463,8 @@ The exit criterion of M5 speaks of "every commit step". The steps are:
 | 4 | While what was held leaves | With the transaction; some of it was seen outside (M7 and M8 make that safe to repeat) |
 | 5 | Any of 1 to 3 during a recovery (§7) | In a state from which recovery begins again |
 
+Steps 1, 2 and 5 are what the simulation loses a shard at (`engineering_setup.md` §6.3): at every operation that writes, at `commit` before it is made and as it returns, and at the same of an activation and a recovery. It does not let a read fail. Step 3 is the state after a commit, which a loss at the first write after it leaves. Step 4 has nothing to lose yet: nothing leaves a shard before M7.
+
 ---
 
 ## 7. Recovery
