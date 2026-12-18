@@ -123,10 +123,15 @@ impl SqliteStore {
         // one that writes nothing takes it.
         connection.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
         connection.execute_batch("BEGIN EXCLUSIVE; COMMIT")?;
+        let store = Self::over(connection, durability)?;
         // The journal beside the file, which a commit syncs: not a log
-        // that another tool may have left the file with.
-        connection.pragma_update(None, "journal_mode", "DELETE")?;
-        Self::over(connection, durability)
+        // that another tool may have left the file with. The file
+        // keeps what is set here, so it is set only in what is, or may
+        // become, a store.
+        store
+            .connection
+            .pragma_update(None, "journal_mode", "DELETE")?;
+        Ok(store)
     }
 
     /// A store in a database that is in memory and gone with the store:
@@ -153,22 +158,27 @@ impl SqliteStore {
         let application: i64 =
             connection.query_row("PRAGMA application_id", [], |row| row.get(0))?;
         let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        let names = connection
-            .prepare("SELECT name FROM sqlite_schema WHERE type = 'table'")?
-            .query_map([], |row| row.get::<_, String>(0))?
+        // Everything the database has, a view or an index as much as a
+        // table.
+        let schema = connection
+            .prepare("SELECT type, name FROM sqlite_schema")?
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
             .collect::<Result<Vec<_>, _>>()?;
         // A database with nothing in it becomes a store at its first
         // write. Any other must be one already.
         let marked = application == APPLICATION;
-        if !marked && (application != 0 || version != 0 || !names.is_empty()) {
+        if !marked && (application != 0 || version != 0 || !schema.is_empty()) {
             return Err(OpenError::NotAStore);
         }
         if marked && version != VERSION {
             return Err(OpenError::Version(version));
         }
-        let tables = names
+        let tables = schema
             .iter()
-            .filter_map(|name| name.strip_prefix("t_"))
+            .filter(|(kind, _)| kind == "table")
+            .filter_map(|(_, name)| name.strip_prefix("t_"))
             .filter(|name| is_table(name))
             .map(String::from)
             .collect();

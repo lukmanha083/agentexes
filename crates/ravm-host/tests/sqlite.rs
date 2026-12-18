@@ -64,6 +64,41 @@ fn a_database_of_something_else_is_not_opened() {
         Err(OpenError::NotAStore)
     ));
 
+    // Nor one that has no table, but something else.
+    let path = file("view");
+    let connection = rusqlite::Connection::open(&path).expect("opens");
+    connection
+        .execute_batch("CREATE VIEW seen AS SELECT 1")
+        .expect("creates");
+    drop(connection);
+    assert!(matches!(
+        SqliteStore::open(&path),
+        Err(OpenError::NotAStore)
+    ));
+
+    // What is refused is left as it was: its journal is still the log
+    // it was made with.
+    let path = file("logged");
+    let mode = |connection: &rusqlite::Connection| {
+        connection
+            .query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))
+            .expect("reads")
+    };
+    let connection = rusqlite::Connection::open(&path).expect("opens");
+    connection
+        .execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE other (a)")
+        .expect("creates");
+    assert_eq!(mode(&connection), "wal");
+    drop(connection);
+    assert!(matches!(
+        SqliteStore::open(&path),
+        Err(OpenError::NotAStore)
+    ));
+    assert_eq!(
+        mode(&rusqlite::Connection::open(&path).expect("opens")),
+        "wal"
+    );
+
     // Nor is what is not a database.
     let path = file("text");
     std::fs::write(&path, "this is not a database, whatever its name says").expect("writes");
