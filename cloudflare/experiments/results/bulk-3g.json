@@ -1,0 +1,14 @@
+{
+  "experiment": "bulk",
+  "fact": null,
+  "about": "Many rows written in one transaction of the object's database",
+  "ran_at": "2026-12-18T14:24:05.817Z",
+  "compatibility_date": "2026-12-01",
+  "version": "74b2f6e9-d583-4b31-8348-c1e5194ae7b9",
+  "params": {
+    "rows": "3000",
+    "bytes": "1048576"
+  },
+  "error": "Durable Object exceeded its CPU time limit and was reset.",
+  "object": "4b53f6e33861b66947393b2351d5795fe67724cdabd90c6f95f2cb96ae27f78a"
+}

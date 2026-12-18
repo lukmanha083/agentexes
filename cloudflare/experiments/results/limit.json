@@ -1,0 +1,21 @@
+{
+  "experiment": "limit",
+  "fact": 1,
+  "about": "The largest row of the object's SQLite database, and what a larger one is refused with",
+  "ran_at": "2026-12-18T14:19:38.575Z",
+  "compatibility_date": "2026-12-01",
+  "version": "356527b6-60a0-4742-b070-e1493091adab",
+  "params": {},
+  "measured": {
+    "searched_up_to": 16777216,
+    "largest_blob_value": 8388635,
+    "past_it_blob_value": "string or blob too big: SQLITE_TOOBIG",
+    "largest_text_value": 8388635,
+    "past_it_text_value": "string or blob too big: SQLITE_TOOBIG",
+    "largest_blob_key": 8388635,
+    "past_it_blob_key": "string or blob too big: SQLITE_TOOBIG",
+    "two_largest_values_in_one_row": "string or blob too big: SQLITE_TOOBIG",
+    "largest_kv_value": 8388616,
+    "past_it_kv_value": "string or blob too big: SQLITE_TOOBIG"
+  }
+}

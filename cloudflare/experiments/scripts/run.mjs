@@ -38,9 +38,11 @@ const response = await fetch(url, {
 });
 const text = await response.text();
 process.stdout.write(text);
-if (!response.ok) process.exit(1);
-if (saving && name) {
+// A run the platform refused is kept too: its answer says what refused
+// it. A request that was wrong (4xx) is not a result.
+if (saving && name && ![400, 401, 404].includes(response.status)) {
   const file = new URL(`../results/${as}.json`, import.meta.url);
   await writeFile(file, text);
   console.error(`saved results/${as}.json`);
 }
+if (!response.ok) process.exit(1);

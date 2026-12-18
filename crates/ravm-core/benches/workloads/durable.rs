@@ -272,6 +272,17 @@ fn poke(shard: &mut Shard, sleepers: &[Id]) -> u64 {
 /// run and committed before the next: with `durable`, the actor's
 /// continuation is written at each.
 pub fn turns(programs: &Programs, place: &dyn Place, state: State, durable: bool) -> Cost {
+    turns_of(programs, place, state, durable, TURNS)
+}
+
+/// The same, with `turns` messages.
+pub fn turns_of(
+    programs: &Programs,
+    place: &dyn Place,
+    state: State,
+    durable: bool,
+    turns: u64,
+) -> Cost {
     let mut shard = programs.shard(Config::default(), place.fresh());
     let flag = Term::atom(if durable { "true" } else { "false" }).expect("atom");
     let options = Term::map(vec![(Term::atom("durable").expect("atom"), flag)]).expect("map");
@@ -279,13 +290,31 @@ pub fn turns(programs: &Programs, place: &dyn Place, state: State, durable: bool
     let message = Term::Integer(1);
     let mut reductions = 0;
     let begun = Instant::now();
-    for _ in 0..TURNS {
+    for _ in 0..turns {
         shard.send(holder, &message).expect("sent");
         reductions += settle(&mut shard).0;
     }
     let time = begun.elapsed();
     assert_eq!(shard.actors(), 1);
     Cost { reductions, time }
+}
+
+/// What `actors` durable actors that wait go through, for one who watches
+/// the store: they are spawned, dropped from memory, each loaded by a
+/// message, and recovered by a shard that is activated over their rows.
+/// `step` is told which of these begins.
+pub fn life(programs: &Programs, place: &dyn Place, actors: usize, step: &dyn Fn(&str)) {
+    step("spawn");
+    let (mut shard, sleepers) = asleep(programs, place.fresh(), actors);
+    step("drop");
+    drop_all(&mut shard);
+    step("load");
+    poke(&mut shard, &sleepers);
+    drop(shard);
+    step("recover");
+    let mut shard = programs.shard(Config::default(), place.again());
+    settle(&mut shard);
+    assert!(!shard.is_recovering());
 }
 
 /// A shard is activated over the rows of [`ACTORS`] durable actors and

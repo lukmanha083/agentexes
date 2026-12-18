@@ -1,12 +1,12 @@
 # RAVM on Cloudflare: what was measured (M6a)
 
-**Status:** Begun with M6a. The frame is in place and one experiment has run; the twelve facts of specification §18 are open (§5).
+**Status:** M6a in progress. The frame is in place (§4); facts 1 and 11, and what contract 06 left to be verified of a store, are measured (§5); the other ten facts are open (§6).
 
 The design of RAVM rests on facts about Cloudflare that were not confirmed when it was written. Specification §18 lists them, and until each is tested the design uses the conservative assumption (decision D15). This document says how they are tested and what was found. A result that changes a limit or a rule is written into the specification and the contracts too (issue #111).
 
 ## 1. The experiments Worker
 
-`cloudflare/experiments/` holds a Worker with one Durable Object class over SQLite, `Lab`. A request names an experiment; the Worker makes a new object for it, the object runs the experiment and its storage is deleted afterwards, so no run finds what another left.
+`cloudflare/experiments/` holds a Worker with one Durable Object class over SQLite, `Lab`. A request names an experiment; the Worker makes a new object for it, the object runs the experiment and its storage is deleted afterwards, so no run finds what another left. An experiment is either one event of its object (`run`), or it is driven from the Worker (`drive`), which asks the object for the experiment's steps as it needs them: that is how two events of one object at once, or an object that is ended and asked again, are tested.
 
 | Part | File |
 |---|---|
@@ -19,6 +19,8 @@ The design of RAVM rests on facts about Cloudflare that were not confirmed when 
 It is outside the Cargo workspace and outside CI. No check of a pull request deploys it or needs a Cloudflare account, and it is deployed by hand (§3). This is not the Preview path of `../engineering_setup.md` §7, which is built in M6.
 
 A new experiment is a file in `src/experiments/` that exports an `Experiment`, and a line in `src/experiments/index.ts`.
+
+`src/experiments/writes.json` is what a shard asks of its store for the workloads of persistence, operation by operation, printed by the example `writes` of `ravm-core` (`cargo run --release -p ravm-core --example writes > cloudflare/experiments/src/experiments/writes.json`). The experiment `commit` replays it. A change to what the shard writes (contract 06 §5, §6) needs the file written again and the experiment run again.
 
 ### 1.1 What was decided
 
@@ -41,6 +43,7 @@ A run answers with one JSON document:
 | `version` | The version of the Worker that Cloudflare ran |
 | `params` | What the request asked for besides the defaults: how many rows, of what size, how often |
 | `measured` | What was found: numbers, texts and truth values, each under a name that says what it is |
+| `error`, `object` | In place of `measured`, of a run that failed: what the failure said, and the id of the object it ran in (`not_cleared` beside them, if the object's storage could not be deleted after the run). That the platform refuses something is a result, and such an answer is kept like any other |
 
 A result that this document relies on is kept as `cloudflare/experiments/results/NAME.json` (`npm run experiment -- NAME --save`), so that a later run, after the platform or the compatibility date has changed, can be held against it. Where a result depends on the plan of the account or on where the object ran, the section of that result says so. No address, account or token is part of a result.
 
@@ -75,6 +78,8 @@ npm run experiment -- row --save                # and keeps the result
 
 A Worker without the secret answers nobody. `npx wrangler dev` runs it on the local machine, with `LAB_TOKEN=…` in `.dev.vars`; what is measured there says nothing about Cloudflare. `npx wrangler delete` removes the deployment and its objects.
 
+The Worker deletes the storage of a run's object after the run, also when the run failed. Should an object be ended so that even this fails, `POST /clear/ID` with the `object` of the failed answer deletes it.
+
 ## 4. What the frame showed
 
 The first experiment, `row`, is the proof that the frame works: an object writes rows of random bytes to a table of its database, reads each again and compares. It tests none of the twelve facts.
@@ -97,13 +102,115 @@ What follows for the experiments to come:
 - **A row a little over 1,000 bytes takes a page more.** In a table `WITHOUT ROWID`, 1,000 rows of 990 bytes made a database of 1,048,576 bytes, and 1,000 rows of 1,024 bytes one of 4,698,112: about 4.7 KB a row. This agrees with SQLite's rule for such tables, which keeps at most about a quarter of a 4,096-byte page of a row in place and puts the rest on pages of its own. It matters for the tables of contract 06 §5 and for the chunk of a continuation, and is measured with facts 1 and 11 (issue #106).
 - **A new version is not everywhere at once.** For some seconds after the secret was set, a request was still answered by the version without it and refused. That is a first sight of fact 10 (issue #110), not a measurement of it; a run is asked for only when the deployment has settled.
 
-## 5. The facts
+## 5. Storage (issue #106)
+
+All of this was run on 18 December 2026 with compatibility date 2026-12-01. The results are in `results/` under the names given. What Cloudflare documents is quoted from its pages on the limits and the pricing of Durable Objects as they were on that day, and marked as documented: it was not measured.
+
+### 5.1 Fact 1: the largest row
+
+Experiment `limit` (`limit.json`) searches for the largest size that is taken, up to 16 MiB.
+
+| What | Largest taken | One byte more |
+|---|---|---|
+| A blob as the value of a row | 8,388,635 bytes | `string or blob too big: SQLITE_TOOBIG` |
+| A text as the value of a row | 8,388,635 bytes | the same |
+| A blob as the key of a row | 8,388,635 bytes | the same |
+| Two values of that size in one row | refused | the same |
+| A value of the key-value interface | 8,388,616 bytes | the same |
+
+So the limit is 8 MiB and a few bytes, and it is of the whole row, not of one value. It is documented as 8 MB for a string, a blob or a row. The conservative assumption of the design, a chunk of 1 MiB (specification §8.3, `PIECE_BYTES`), is within it eight times over; `MAX_VALUE_BYTES` and the proposed limits of contract 02 §6.2 and contract 03 hold. Whether the chunk is made larger is decided with the results (issue #111): §5.2 shows that a row costs the same whatever it holds.
+
+Also documented, and not reached by the store as it is: a statement of at most 100 KB, at most 100 bound parameters, at most 100 columns; 10 GB for one object on the paid plan.
+
+### 5.2 Fact 11: what a commit writes, and what is billed
+
+Experiment `commit` replays the operations a shard asked of its store (`writes.json`, §1) with the tables and statements of the SQLite store of `ravm-host`, and adds up what each statement reports as rows written and rows read. Cloudflare bills these two counts and the bytes stored; it documents that a delete counts as a row written.
+
+A turn of a durable actor that takes one message (`commit-turn_*.json`, each turn done 200 times):
+
+| The actor holds | Bytes of values written | Rows written | Rows read |
+|---|---|---|---|
+| Nothing besides its count | 55 | 4 | 1 |
+| A list of 1,000 integers | 4,047 | 4 | 1 |
+| A map of 1,000 records | 21,929 | 4 | 1 |
+| A binary of 64 KiB | 65,594 | 4 | 1 |
+
+The four rows written are the message put into the mailbox, the same message deleted when it is taken, the continuation, and the shard's clock in `meta`. **What is held does not change the count**: a continuation is one row until it passes a chunk.
+
+A hundred durable actors (`commit-spawn_100.json`, `-drop_100`, `-load_100`, `-recover_100`):
+
+| Step | Operations | Rows written | Rows read | For each actor |
+|---|---|---|---|---|
+| Spawned, each with a timeout | 569 | 559 | 110 | 5.6 written |
+| Dropped from memory | 101 | 101 | 0 | 1 written |
+| Each loaded by a message, one turn each | 801 | 301 | 600 | 3 written, 6 read |
+| Recovered by a shard activated over them | 583 | 4 | 579 | 5.8 read |
+
+What follows:
+
+- **A durable turn costs four rows written.** At the documented price beyond what the paid plan includes (1 USD for a million rows written, 0.001 USD for a million rows read) that is 4 USD for a million durable turns, and reading is three orders of magnitude cheaper than writing. The included 50 million rows written a month are 12.5 million such turns.
+- **Half of the four are avoidable.** A message that arrives and is taken in the same transaction is written and deleted again, two rows for nothing that is there afterwards; and the clock is written at every turn. A store that keeps the writes of the open transaction in memory until the commit (§5.3) would write the two that remain. This is noted for issue #111.
+- **Bytes are not what is billed for a write.** Writing only what a turn built (issue #103) saves no row, and storing each slot as a row of its own would write more rows, not fewer. On Cloudflare its gain is in the time the VM takes to walk and build again what an actor holds, not in what the store costs.
+- **Stored bytes are billed by the month** (documented: 0.20 USD for a GB-month beyond 5 GB). `calibration.md` §11.5 has what an actor stores; §4 here shows that a row a little over 1,000 bytes takes a page more.
+
+### 5.3 A transaction over several events (contract 06 §2.4)
+
+Experiment `transaction` (`transaction.json`) is driven from the Worker: it asks its object for a second event while a first one waits, and ends the object on purpose.
+
+| Question | Found |
+|---|---|
+| May SQL begin or end a transaction (`BEGIN`, `SAVEPOINT`, `COMMIT`, `ROLLBACK`)? | No: each is refused, with a message that names `transaction()` and `transactionSync()` |
+| A `transactionSync` that fails | Its write is undone |
+| A `transaction()` that waits a second inside, and another event meanwhile | The other event does not run until the transaction has ended. It then sees the row if the transaction committed, and not if it failed |
+| No transaction: an event writes a row, waits a second, writes another; another event meanwhile | The other event runs during the wait and sees the first row |
+| A row is written and the object ended at once (`abort`) | The row is not there afterwards |
+| A row is written, the event waits 1 ms without asking for anything, and the object is ended | The row is there afterwards |
+| A row is written inside a `transaction()` that is open, and the object ended | The row is not there afterwards |
+| A row is written, `sync()` awaited, and the object ended | The row is there afterwards |
+| A bookmark is taken, a row written and synced, the bookmark asked to be restored at the next start, and the object ended | The row is not there afterwards: the database is as it was at the bookmark |
+
+So the object's database commits whatever an event has written as soon as the event waits for anything, and there is no transaction of the platform that stays open while other events are let in. The transaction of contract 06 §2.2, which is open over several slices of the shard with events between them, cannot be an open transaction of the database. The adapter has these ways to keep it together:
+
+1. **Keep the writes of the open transaction in memory** and give them to the database at the commit, in one event that does not wait between them: reads go through what is kept. The loss of the object's memory then loses exactly the open transaction, as §2.2 asks. This also removes the rows that are written and deleted within one transaction (§5.2).
+2. **Let no other event in** while a transaction is open, by not waiting between its slices or by `transaction()`. This is against what fact 3 is asked for: a shard that admits events between its slices.
+3. **Restore a bookmark** taken at the last commit when the object starts after a loss. It was seen to work; what it costs and how far back a bookmark reaches were not measured.
+
+The first is the one that needs nothing of the platform beyond what was seen here. Which is taken is decided with the results (issue #111) and built in M6.
+
+What "durable" means for the adapter (contract 06 §2.3) is not settled by this: that a row is there after `abort` says that the next start of the object reads it, not that it would outlive the machine. `sync()` is what waits for that, and fact 5 (issue #108) asks what is held back until then.
+
+### 5.4 What one transaction takes, and what a commit waits
+
+Experiment `bulk` writes rows in one `transactionSync` and then waits until they are durable (`bulk-*.json`):
+
+| Rows | Bytes each | In all | Taken | Wait until durable |
+|---|---|---|---|---|
+| 100,000 | 100 | 10 MB | yes | 168 ms |
+| 1,000,000 | 100 | 100 MB | yes | 6,691 ms |
+| 1,000 | 1,048,576 | 1 GB | yes | 27,813 ms |
+| 2,000 | 1,048,576 | 2 GB | yes | 33,237 ms |
+| 3,000 | 1,048,576 | 3 GB | no: `Durable Object exceeded its CPU time limit and was reset` | |
+
+No limit on the rows or the bytes of one transaction was met: what ended the largest was the time the object may compute for one request, which is documented as 30 seconds unless it is configured higher, up to 5 minutes. The transaction of contract 06 §6 in which one exit tells many durable actors is far inside what was taken: a million rows in one.
+
+What a commit of one durable turn waits until it is durable, from the 200 turns of each run of §5.2:
+
+| The actor holds | Least | Median | Most | Mean |
+|---|---|---|---|---|
+| Nothing besides its count | 1 ms | 2 ms | 5 ms | 2.6 ms |
+| A list of 1,000 integers | 1 ms | 2 ms | 9 ms | 2.7 ms |
+| A map of 1,000 records | 1 ms | 2 ms | 5 ms | 2.0 ms |
+| A binary of 64 KiB | 1 ms | 2 ms | 4 ms | 1.9 ms |
+
+The clock of an object has a resolution of a millisecond, and these are of one run each at one place and time. Within that, a commit that is waited for takes about 2 to 3 ms and does not depend on what the actor holds up to 64 KiB: the same order as the SQLite file that is synced at every commit (`calibration.md` §11.4, 3.45 ms), and far more than the turn itself (about 4 µs in Wasm for a small actor, `calibration.md` §11.2). A shard that waits for every turn to be durable does a few hundred turns a second; one transaction for many turns (contract 06 §6.1) is what the design already has for this.
+
+## 6. The facts
 
 The numbers are those of specification §18.
 
 | Fact | | Issue | Result |
 |---|---|---|---|
-| 1 | Row and blob size limit of SQLite in a Durable Object | #106 | Open |
+| 1 | Row and blob size limit of SQLite in a Durable Object | #106 | 8 MiB for a whole row (§5.1) |
 | 2 | Bundle size limit, and the compressed size of the runtime | #109 | Open |
 | 3 | The cheapest yield inside an event, and how CPU limits count across it | #107 | Open |
 | 4 | Alarms: resolution, smallest delay, armed for "now" repeatedly | #107 | Open |
@@ -113,5 +220,5 @@ The numbers are those of specification §18.
 | 8 | Whether an object can restart its own isolate, and the cost | #110 | Open |
 | 9 | Wasm memory near 128 MB | #109 | Open |
 | 10 | How a deploy rolls over live objects; two versions at once | #110 | Open |
-| 11 | What is billed for a commit | #106 | Open |
+| 11 | What is billed for a commit | #106 | Rows written and read; four written for a durable turn, whatever it holds (§5.2) |
 | 12 | Whether several shards share one isolate and its memory | #109 | Open |
