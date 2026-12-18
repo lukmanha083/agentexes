@@ -219,6 +219,7 @@ fn the_process_that_is_killed() {
             if fuse.is_open() {
                 std::fs::write(format!("{path}.open"), "").expect("writes");
             }
+            std::fs::write(format!("{path}.killed"), "").expect("writes");
             std::process::abort();
         }
     }
@@ -254,7 +255,12 @@ fn a_process_killed_in_a_transaction_leaves_nothing_of_it_in_the_file() {
         if status.success() {
             break;
         }
-        // It was killed, and did not end with a failed check.
+        // It was killed, and did not end with a failed check: it says
+        // so where no signal does.
+        assert!(
+            std::fs::remove_file(format!("{}.killed", path.display())).is_ok(),
+            "write {write}: {status}"
+        );
         #[cfg(unix)]
         assert_eq!(
             std::os::unix::process::ExitStatusExt::signal(&status),
