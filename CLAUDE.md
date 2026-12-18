@@ -2,7 +2,7 @@
 
 agentexes is a monorepo; `docs/README.md` maps its components. The only active component is RAVM, a BEAM-inspired actor VM in Rust, targeting Cloudflare Durable Objects through Wasm. Its design is in `docs/ravm/specification.md` and `docs/ravm/contracts/`; tooling and policies for the whole repository are in `docs/engineering_setup.md`. These are the source of truth: code follows them, or the same change updates them.
 
-State: milestones M0 (contracts), M1 (bytecode toolchain, all of it in `ravm-format`), M2 (the sequential VM) and M3 (actors and the scheduler, both in `ravm-core`) and M4 (the standard library, in `ravm-std`) are done; the latest release is `ravm-v0.4.0`. M5 (persistence, in `ravm-core` and `ravm-host`) is done in `main` and not released yet; its GitHub milestone is "RAVM M5 Persistence". M6a (platform validation) is next. `ravm-host` holds the SQLite store and the native host since M5; `ravm-cf` is still empty.
+State: milestones M0 (contracts), M1 (bytecode toolchain, all of it in `ravm-format`), M2 (the sequential VM) and M3 (actors and the scheduler, both in `ravm-core`), M4 (the standard library, in `ravm-std`) and M5 (persistence, in `ravm-core` and `ravm-host`) are done; the latest release is `ravm-v0.5.0`. M6a (platform validation) is next; its GitHub milestone is "RAVM M6a Platform validation". `ravm-host` holds the SQLite store and the native host since M5; `ravm-cf` is still empty.
 
 ## Rules
 
