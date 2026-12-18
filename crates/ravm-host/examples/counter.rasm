@@ -1,0 +1,38 @@
+module counter abi 1
+const #{durable => true}
+
+; Starts a durable actor that counts to 5, a step every 10 ms, and
+; returns. The counter is in the store after every step: a host that is
+; stopped and started again goes on where it was.
+func main/0 export locals 0 stack 5
+    ATOM counter
+    ATOM count
+    INT 0
+    INT 5
+    NIL
+    CONS
+    CONS
+    CONST 0
+    SPAWN
+    RETURN
+end
+
+; Counts from N to Limit, and ends with Limit as its reason.
+func count/2 export locals 2 stack 2
+    LOAD_LOCAL 1
+    LOAD_LOCAL 0
+    LE
+    JUMP_IF_TRUE @done
+    INT 10
+    RECEIVE @tick
+    POP
+tick:
+    LOAD_LOCAL 0
+    INT 1
+    ADD
+    LOAD_LOCAL 1
+    TAIL_CALL count/2
+done:
+    LOAD_LOCAL 0
+    RAISE exit
+end

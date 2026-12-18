@@ -15,6 +15,8 @@
 //!   shard writes to its store.
 //! - [`store`]: the store a shard keeps its durable actors in (contract 06
 //!   §2), and one that holds everything in memory.
+//! - [`conformance`]: what every store must do, to be run against each
+//!   adapter.
 //!
 //! See `docs/ravm/specification.md`, sections 5 to 9, and the contracts in
 //! `docs/ravm/contracts/`.
@@ -27,6 +29,7 @@ pub mod arena;
 pub mod atoms;
 pub mod budget;
 pub mod code;
+pub mod conformance;
 mod gc;
 pub mod interp;
 pub mod ops;

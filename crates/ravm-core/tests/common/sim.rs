@@ -1040,7 +1040,12 @@ pub fn run(log: &Log) -> Replay {
 
 /// Replays `log` to its end with a shard that has no store.
 pub fn run_bare(log: &Log) -> Replay {
-    finish(Replay::bare(shard(log.config)), log)
+    run_in(shard(log.config), log)
+}
+
+/// Replays `log` to its end with `shard`, over whatever store it has.
+pub fn run_in(shard: Shard, log: &Log) -> Replay {
+    finish(Replay::bare(shard), log)
 }
 
 fn finish(mut replay: Replay, log: &Log) -> Replay {

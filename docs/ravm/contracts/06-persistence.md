@@ -100,12 +100,16 @@ The second is what a Durable Object's output gate gives (specification §8.3). *
 | Adapter | Since | A table is |
 |---|---|---|
 | In memory | M5 | An ordered map. For tests, the simulation and Wasm |
-| SQLite file | M5 | `CREATE TABLE <name> (k BLOB PRIMARY KEY, v BLOB NOT NULL) WITHOUT ROWID` (**Proposed**), made in the transaction that first writes to it; one SQL transaction for each transaction of §2.2 |
+| SQLite file | M5 | `CREATE TABLE "t_<name>" (k BLOB PRIMARY KEY, v BLOB NOT NULL) WITHOUT ROWID`, made in the transaction that first writes to it; one SQL transaction for each transaction of §2.2, begun by its first write. The prefix keeps the names of §2.1 apart from those an engine has for itself (`sqlite_…`; in a Durable Object `_cf_…`) |
 | Durable Object | M6 | The same tables in the object's SQLite |
 
 A transaction stays open over several shard slices (P2), between which a Durable Object admits other events: its adapter must keep the open transaction together across them. **Verify** in M6a.
 
-The three hold the same bytes for the same shard. A set of conformance tests of §2.1 to §2.3 is written once and run against each.
+The three hold the same bytes for the same shard. A set of conformance checks of §2.1 and §2.2 is written once and run against each (`ravm_core::conformance`): it is part of the core so that an adapter runs it where it runs, a Durable Object's in Wasm. What §2.3 asks cannot be checked from inside: each adapter says which of the two holds.
+
+**The SQLite file** (`ravm-host`). Commits are durable when `commit` returns, the first case of §2.3: the file and its journal are synced at every commit, and the directory when a journal goes (`synchronous = EXTRA`). The native host always opens its store so. Whoever opens a store may ask for no syncing at all (`synchronous = OFF`): then neither case of §2.3 holds, a commit that returned may be lost with the machine and the file may be left corrupt, which is for tests and for what can be built again. The file is locked from the moment it is opened (`locking_mode = EXCLUSIVE`, and a transaction that writes nothing to take the lock): it is the store of one shard, and a second opening fails. Its journal is the rollback journal beside it (`journal_mode = DELETE`). A store whose engine has failed once fails every operation after that (§9.1): the engine may have dropped the open transaction, and a later write would stand outside any. A file is marked as a store in the transaction of its first write: its `application_id` is `0x5241564D` (`RAVM`), and its `user_version` is the version of this layout, 1. A database that is not so marked and has anything in it, a table or a view or an index, is not opened, nor one of another version; one that is not opened is left as it was, its journal mode too. That version says how tables are kept in the file; what the rows hold has its own, the `format` row of §5.1.
+
+**The native host** (`ravm-host`, the program of the same name) runs one shard over such a file and has one table of its own in it, `host`, which the core leaves alone like any table it does not know (§2.6). Its row `started`, with an empty value, says that the function the host was told to start with has been spawned; it is written in the transaction of that spawn, so the function is started once, whatever is lost before a commit. The host writes out what happened in the shard only when the transaction it happened in is committed.
 
 ### 2.5 What the core asks of an engine, and what it does not
 
