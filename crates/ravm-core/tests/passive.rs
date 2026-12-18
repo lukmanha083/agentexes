@@ -1,0 +1,431 @@
+//! Durable actors that are dropped from a shard's memory and loaded
+//! when they are needed (contract 06 §8): nothing of it can be seen.
+//!
+//! The simulation drops actors at many points of its seeded runs and
+//! compares each run with one that drops none (`tests/simulation.rs`);
+//! here each rule has its case.
+
+mod common;
+
+use common::vm::*;
+use ravm_core::shard::{Config, Exit, Priority, Progress, Record, SendError, Shard};
+use ravm_core::store::{MemoryStore, Store, rows};
+use ravm_format::term::{Id, Term};
+
+const SOURCE: &str = include_str!("recovery.rasm");
+
+/// A shard that drops an actor from memory when it has waited `after`
+/// milliseconds, and keeps `loaded` actors there at most.
+fn open(store: &MemoryStore, after: u64, loaded: usize) -> Shard {
+    let Vm { atoms, release } = vm(&[SOURCE]);
+    let config = Config {
+        passivate_after: after,
+        max_loaded: loaded,
+        ..Config::default()
+    };
+    Shard::open(SHARD, config, atoms, release, Box::new(store.clone())).expect("activates")
+}
+
+/// Runs shard slices until nothing is runnable.
+fn settle(shard: &mut Shard) -> Vec<Record> {
+    let mut records = Vec::new();
+    for _ in 0..1_000_000 {
+        let progress = shard.run();
+        records.extend(shard.take_records());
+        shard.check().expect("agrees with itself");
+        shard.check_stored().expect("is what the store holds");
+        if progress == Progress::Idle {
+            return records;
+        }
+    }
+    panic!("still runnable");
+}
+
+/// Tells the shard the time and lets it come to rest.
+fn pass(shard: &mut Shard, now: u64) -> Vec<Record> {
+    shard.advance(now);
+    settle(shard)
+}
+
+/// Spawns r:`function` from an actor of the shard, durable or not.
+fn child(shard: &mut Shard, function: &str, arguments: Vec<Term>, durable: bool) -> Id {
+    let options = Term::map(vec![(
+        atom("durable"),
+        atom(if durable { "true" } else { "false" }),
+    )])
+    .expect("a map");
+    let module = shard.atoms().lookup("r").expect("module atom");
+    let boss = shard.atoms().lookup("boss").expect("function atom");
+    let boss = shard
+        .spawn(
+            module,
+            boss,
+            &[atom(function), list(arguments), options],
+            Priority::Normal,
+        )
+        .expect("spawns");
+    settle(shard)
+        .iter()
+        .find_map(|record| match record {
+            Record::Spawned {
+                pid,
+                parent: Some(parent),
+                ..
+            } if *parent == boss => Some(*pid),
+            _ => None,
+        })
+        .expect("a child")
+}
+
+/// How each actor of `records` ended: its reason, for an `exit` it
+/// raised or a signal.
+fn ends(shard: &Shard, records: &[Record]) -> Vec<(Id, Term)> {
+    records
+        .iter()
+        .filter_map(|record| match record {
+            Record::Exited { pid, exit, remains } => Some((
+                *pid,
+                match exit {
+                    Exit::Raised { reason, .. } => remains
+                        .arena()
+                        .export(*reason, shard.atoms())
+                        .expect("a term"),
+                    Exit::Signal(reason) => reason.term().expect("a term"),
+                    other => panic!("{pid:?} ended with {other:?}"),
+                },
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What the keeper `pid` holds: it is told to stop, and ends with it.
+fn kept(shard: &mut Shard, pid: Id) -> Vec<Term> {
+    shard.send(pid, &atom("stop")).expect("sent");
+    let records = settle(shard);
+    let ends = ends(shard, &records);
+    let (_, reason) = ends
+        .iter()
+        .find(|(ended, _)| *ended == pid)
+        .expect("it ended");
+    match reason {
+        Term::List(list) => list.elements().to_vec(),
+        // The empty list is a term of its own.
+        empty if *empty == list(vec![]) => Vec::new(),
+        other => panic!("a list: {other:?}"),
+    }
+}
+
+/// Whether `notice` is the `'DOWN'` of `pid`, which ended with `reason`.
+fn is_down(notice: &Term, pid: Id, reason: &Term) -> bool {
+    let Term::Tuple(notice) = notice else {
+        return false;
+    };
+    matches!(
+        notice.elements(),
+        [tag, Term::Reference(_), Term::Pid(down), why]
+            if *tag == atom("DOWN") && *down == pid && why == reason
+    )
+}
+
+/// The slices of `records`: who had each, and what it cost.
+fn slices(records: &[Record]) -> Vec<(Id, u64, u64)> {
+    records
+        .iter()
+        .filter_map(|record| match record {
+            Record::Slice {
+                pid,
+                reductions,
+                beyond,
+            } => Some((*pid, *reductions, *beyond)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_actor_that_has_waited_long_enough_is_dropped_and_is_as_it_was() {
+    let store = MemoryStore::new();
+    let mut shard = open(&store, 10, usize::MAX);
+    let keeper = child(&mut shard, "keeper", vec![list(vec![int(1)])], true);
+    shard.send(keeper, &atom("m")).expect("sent");
+    settle(&mut shard);
+    assert_eq!((shard.actors(), shard.in_memory()), (1, 1));
+    // Not before its time.
+    pass(&mut shard, 9);
+    assert_eq!(shard.in_memory(), 1);
+    pass(&mut shard, 10);
+    assert_eq!((shard.actors(), shard.in_memory()), (1, 0));
+    // It is an actor of the shard as before.
+    assert_eq!(shard.mailbox(keeper), Some(0));
+    assert!(!shard.is_runnable());
+    // A message it takes loads it, and it goes on from where it was.
+    shard.send(keeper, &atom("n")).expect("sent");
+    assert_eq!(shard.in_memory(), 1);
+    assert_eq!(kept(&mut shard, keeper), [atom("n"), atom("m"), int(1)]);
+    assert_eq!(shard.actors(), 0);
+}
+
+#[test]
+fn a_timeout_fires_for_an_actor_that_is_not_in_memory() {
+    let store = MemoryStore::new();
+    let mut shard = open(&store, 5, usize::MAX);
+    let timed = child(&mut shard, "timed", vec![int(50)], true);
+    pass(&mut shard, 10);
+    assert_eq!((shard.actors(), shard.in_memory()), (1, 0));
+    assert_eq!(shard.next_timer(), Some(50));
+    pass(&mut shard, 49);
+    assert_eq!(shard.actors(), 1);
+    assert_eq!(shard.advance(50), 1);
+    let records = settle(&mut shard);
+    assert_eq!(ends(&shard, &records), [(timed, atom("timed_out"))]);
+    assert_eq!(shard.next_timer(), None);
+}
+
+#[test]
+fn a_signal_ends_an_actor_that_is_not_in_memory_without_running_it() {
+    let store = MemoryStore::new();
+    let mut shard = open(&store, 5, usize::MAX);
+    let target = child(&mut shard, "named", vec![atom("target")], true);
+    let watcher = child(&mut shard, "watcher", vec![Term::Pid(target)], true);
+    let linked = child(&mut shard, "linked", vec![Term::Pid(target)], true);
+    pass(&mut shard, 10);
+    assert_eq!((shard.actors(), shard.in_memory()), (3, 0));
+    // Its name is answered without it.
+    assert_eq!(shard.whereis("target"), Some(target));
+    assert_eq!(shard.in_memory(), 0);
+
+    shard.trace_slices(true);
+    assert!(shard.kill(target));
+    let records = settle(&mut shard);
+    let killed = atom("killed");
+    assert_eq!(
+        ends(&shard, &records),
+        [(target, killed.clone()), (linked, killed.clone())]
+    );
+    // Neither ran: only the one that traps exits had anything to do.
+    assert!(slices(&records).iter().all(|(pid, ..)| *pid == watcher));
+    assert_eq!(shard.whereis("target"), None);
+    // It has the signal and the `'DOWN'`.
+    let told = kept(&mut shard, watcher);
+    assert_eq!(told.len(), 2);
+    assert!(told.contains(&tuple(vec![
+        atom("EXIT"),
+        Term::Pid(target),
+        killed.clone()
+    ])));
+    assert!(told.iter().any(|notice| is_down(notice, target, &killed)));
+    for name in ["actor", "state", "mailbox", "relation", "name", "due"] {
+        assert_eq!(table(&store, name), [], "{name}");
+    }
+}
+
+fn table(store: &MemoryStore, table: &str) -> Vec<(Vec<u8>, Vec<u8>)> {
+    store
+        .rows()
+        .into_iter()
+        .filter(|(name, _, _)| name == table)
+        .map(|(_, key, value)| (key, value))
+        .collect()
+}
+
+#[test]
+fn a_shard_runs_more_durable_actors_than_it_keeps_in_memory() {
+    let store = MemoryStore::new();
+    let mut shard = open(&store, u64::MAX, 4);
+    let keepers: Vec<Id> = (0..40)
+        .map(|index| child(&mut shard, "keeper", vec![list(vec![int(index)])], true))
+        .collect();
+    assert_eq!(shard.actors(), 40);
+    assert!(shard.in_memory() <= 4, "{}", shard.in_memory());
+    // Each is there for what is sent to it, three times over.
+    for round in 0..3 {
+        for &keeper in &keepers {
+            shard.send(keeper, &int(100 + round)).expect("sent");
+        }
+        settle(&mut shard);
+        assert!(shard.in_memory() <= 4, "{}", shard.in_memory());
+    }
+    for (index, &keeper) in (0..).zip(&keepers) {
+        assert_eq!(
+            kept(&mut shard, keeper),
+            [int(102), int(101), int(100), int(index)]
+        );
+    }
+    assert_eq!(shard.actors(), 0);
+}
+
+#[test]
+fn a_volatile_actor_and_one_that_does_not_wait_stay_in_memory() {
+    let store = MemoryStore::new();
+    let mut shard = open(&store, 0, 0);
+    let volatile = child(&mut shard, "keeper", vec![list(vec![])], false);
+    let durable = child(&mut shard, "keeper", vec![list(vec![])], true);
+    pass(&mut shard, 1_000);
+    assert_eq!((shard.actors(), shard.in_memory()), (2, 1));
+    // One with a message to take is not dropped before it has run.
+    shard.send(durable, &int(1)).expect("sent");
+    shard.advance(2_000);
+    assert_eq!(shard.in_memory(), 2);
+    settle(&mut shard);
+    assert_eq!(shard.in_memory(), 1);
+    assert_eq!(kept(&mut shard, volatile), []);
+    assert_eq!(kept(&mut shard, durable), [int(1)]);
+}
+
+#[test]
+fn what_an_actor_spent_while_it_waited_is_charged_whether_it_was_dropped_or_not() {
+    // The same run over two shards: one drops every actor that waits at
+    // once, the other none.
+    let run = |after: u64| {
+        let store = MemoryStore::new();
+        let mut shard = open(&store, after, usize::MAX);
+        shard.trace_slices(true);
+        let patient = child(&mut shard, "patient", vec![int(500)], true);
+        let mut records = Vec::new();
+        let mut passive = 0;
+        let mut waits = Vec::new();
+        // Messages it does not take: each is looked at and left.
+        for index in 0..100 {
+            records.extend(pass(&mut shard, index));
+            passive += usize::from(shard.in_memory() == 0);
+            shard
+                .send(patient, &int(i64::try_from(index).expect("small")))
+                .expect("sent");
+            let row = store
+                .get("actor", &rows::actor(patient.serial.get()))
+                .expect("reads")
+                .expect("its row");
+            waits.push(rows::read_wait(&row).expect("a wait record"));
+        }
+        assert_eq!(shard.mailbox(patient), Some(100));
+        records.extend(pass(&mut shard, 600));
+        assert_eq!(ends(&shard, &records), [(patient, atom("timed_out"))]);
+        (slices(&records), passive, waits, shard.incarnation())
+    };
+    let (dropped, passive, waits, incarnation) = run(0);
+    let (kept, never, zeros, _) = run(u64::MAX);
+    assert!(passive > 90 && never == 0, "{passive}, {never}");
+    assert_eq!(dropped, kept);
+    // The wait record says what is not paid yet, where the actor was
+    // dropped; where it was not, nothing is written.
+    assert_eq!(
+        waits.last().map(|wait| (wait.0, wait.2)),
+        Some((incarnation, 99))
+    );
+    assert!(zeros.iter().all(|wait| *wait == (0, 0, 0)));
+}
+
+#[test]
+fn an_actor_whose_rows_cannot_be_read_when_it_is_needed_exits() {
+    let store = MemoryStore::new();
+    let mut shard = open(&store, 5, usize::MAX);
+    let keeper = child(&mut shard, "keeper", vec![list(vec![])], true);
+    let watcher = child(&mut shard, "watcher", vec![Term::Pid(keeper)], true);
+    let other = child(&mut shard, "keeper", vec![list(vec![])], true);
+    pass(&mut shard, 10);
+    assert_eq!(shard.in_memory(), 0);
+    assert!(shard.persist());
+    // Its continuation is damaged under the shard.
+    let mut handle = store.clone();
+    handle
+        .put("state", &rows::state(keeper.serial.get(), 0), &[0xff; 7])
+        .expect("put");
+    handle.commit().expect("commit");
+
+    // It is found when it is needed: there is no such actor then.
+    assert_eq!(shard.send(keeper, &int(1)), Err(SendError::NoActor));
+    assert_eq!(shard.stopped(), None);
+    let records = settle(&mut shard);
+    assert_eq!(ends(&shard, &records), [(keeper, atom("state_corrupt"))]);
+    assert_eq!(shard.actors(), 2);
+    assert_eq!(table(&store, "quarantine").len(), 1);
+    // The one that watched it was told, and the third knows nothing.
+    let told = kept(&mut shard, watcher);
+    let corrupt = atom("state_corrupt");
+    assert_eq!(told.len(), 2);
+    assert!(told.contains(&tuple(vec![
+        atom("EXIT"),
+        Term::Pid(keeper),
+        corrupt.clone()
+    ])));
+    assert!(told.iter().any(|notice| is_down(notice, keeper, &corrupt)));
+    assert_eq!(kept(&mut shard, other), []);
+}
+
+#[test]
+fn a_shard_built_again_has_the_actors_that_were_not_in_memory() {
+    let store = MemoryStore::new();
+    let mut shard = open(&store, 0, 0);
+    let keeper = child(&mut shard, "keeper", vec![list(vec![int(7)])], true);
+    let patient = child(&mut shard, "patient", vec![int(500)], true);
+    shard.send(patient, &int(1)).expect("sent");
+    pass(&mut shard, 3);
+    assert_eq!(shard.in_memory(), 0);
+    assert!(shard.persist());
+    drop(shard);
+    store.lose();
+
+    // What one life had not paid for is not owed in the next (P10).
+    let mut shard = open(&store, 0, 0);
+    let records = settle(&mut shard);
+    assert_eq!(ends(&shard, &records), []);
+    assert_eq!((shard.actors(), shard.in_memory()), (2, 0));
+    let records = pass(&mut shard, 600);
+    assert_eq!(ends(&shard, &records), [(patient, atom("timed_out"))]);
+    assert_eq!(kept(&mut shard, keeper), [int(7)]);
+}
+
+#[test]
+fn a_name_taken_from_an_actor_that_is_not_in_memory_is_gone_from_its_rows() {
+    let store = MemoryStore::new();
+    let mut shard = open(&store, 5, usize::MAX);
+    let holder = child(&mut shard, "named", vec![atom("held")], true);
+    pass(&mut shard, 10);
+    assert_eq!(shard.in_memory(), 0);
+    assert_eq!(table(&store, "name").len(), 1);
+
+    child(&mut shard, "unnamer", vec![atom("held")], false);
+    assert_eq!(shard.whereis("held"), None);
+    assert_eq!(table(&store, "name"), []);
+    assert!(
+        table(&store, "relation")
+            .iter()
+            .all(|(key, _)| *key != rows::relation(holder.serial.get(), rows::NAMED))
+    );
+    // It is loaded without the name, and another may have it.
+    shard.send(holder, &int(1)).expect("sent");
+    settle(&mut shard);
+    assert_eq!(shard.whereis("held"), None);
+    let other = child(&mut shard, "named", vec![atom("held")], true);
+    assert_eq!(shard.whereis("held"), Some(other));
+    assert_eq!(kept(&mut shard, holder), [int(1)]);
+}
+
+#[test]
+fn an_actor_that_is_gone_from_the_store_when_its_timeout_fires_exits_first() {
+    let store = MemoryStore::new();
+    let mut shard = open(&store, 5, usize::MAX);
+    let timed = child(&mut shard, "timed", vec![int(50)], true);
+    let other = child(&mut shard, "timed", vec![int(50)], false);
+    pass(&mut shard, 10);
+    assert_eq!((shard.actors(), shard.in_memory()), (2, 1));
+    assert!(shard.persist());
+    let mut handle = store.clone();
+    handle
+        .delete("actor", &rows::actor(timed.serial.get()))
+        .expect("delete");
+    handle.commit().expect("commit");
+
+    // Only the other fires; the one that cannot be read exits before
+    // that one runs, and its `due` row goes with it.
+    assert_eq!(shard.advance(50), 1);
+    assert_eq!(shard.actors(), 1);
+    let records = settle(&mut shard);
+    assert_eq!(
+        ends(&shard, &records),
+        [(timed, atom("state_corrupt")), (other, atom("timed_out"))]
+    );
+    assert_eq!(table(&store, "due"), []);
+    assert_eq!(shard.next_timer(), None);
+}

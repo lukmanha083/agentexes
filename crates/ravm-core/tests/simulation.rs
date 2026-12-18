@@ -353,6 +353,9 @@ fn write_fuzz_seeds() {
 fn a_store_changes_nothing_and_holds_every_durable_actor() {
     let mut tables = std::collections::BTreeSet::new();
     let (mut compared, mut commits) = (0, 0);
+    // How often an actor was dropped from memory, and how often one was
+    // loaded because it was needed (contract 06 §8).
+    let (mut dropped, mut loaded) = (0, 0);
     for seed in 0..SEEDS {
         let log = sim::generate_durable(seed);
         // Over a store, which the replay compares with the shard after
@@ -380,8 +383,12 @@ fn a_store_changes_nothing_and_holds_every_durable_actor() {
         // A run that came to rest left no transaction open.
         assert!(!rested || !store.is_open(), "seed {seed}");
         commits += store.commits();
+        let moved = stored.shard.moved();
+        dropped += moved.0;
+        loaded += moved.1;
     }
     assert!(compared > 0 && commits > 0, "{compared} {commits}");
+    assert!(dropped > 200 && loaded > 200, "{dropped} {loaded}");
     // The logs reach every table a shard writes.
     assert!(
         tables.iter().map(String::as_str).eq([

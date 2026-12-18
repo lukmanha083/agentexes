@@ -134,8 +134,27 @@
 //! nobody. At the end the actors that are due or have a message
 //! join their run queues in a fixed order (§7.3), and the others wait.
 //!
-//! Every stored actor is loaded by a recovery: none is left in the store
-//! to be loaded when it is needed, which is passivation.
+//! Every stored actor is loaded by a recovery, and those that have
+//! nothing to do are dropped from memory again when it is finished.
+//!
+//! # Passivation
+//!
+//! A durable actor that waits may be dropped from the shard's memory
+//! (06 §8): its rows hold all of it, once its wait record is written,
+//! which says what it has spent on its search and has not paid for. The
+//! shard drops one that has waited for [`Config::passivate_after`], and,
+//! while more than [`Config::max_loaded`] actors are in memory, those
+//! that have waited longest. Of an actor that is not in memory it keeps
+//! its serial, its name and its timer, and nothing else.
+//!
+//! Such an actor is an actor like any other. Whatever is for it loads
+//! it first: a message, a signal, a link or a monitor, its timeout. It
+//! is then what its rows say, in front of its receive, and what follows
+//! is what would have followed had it never left. Loading and dropping
+//! are charged to nobody and spend nothing of a slice (§8.3), so a run
+//! in which actors are dropped has the commits and the charges of the
+//! run in which none is. An actor whose rows cannot be read when it is
+//! loaded exits there (§9.3).
 
 use alloc::boxed::Box;
 use alloc::collections::btree_map::Entry;
@@ -236,6 +255,14 @@ pub struct Config {
     /// at least one actor whatever this is. Loading is charged to no
     /// slice (06 §8.3): this is what bounds one call.
     pub load_bytes: usize,
+    /// How many actors the shard keeps in its memory, if it has a store:
+    /// while there are more, the durable actors that have waited longest
+    /// are dropped from it (contract 06 §8). An actor that does not wait,
+    /// and a volatile one, is never dropped, so there can be more.
+    pub max_loaded: usize,
+    /// After how many milliseconds of waiting a durable actor is dropped
+    /// from memory whatever room there is.
+    pub passivate_after: u64,
 }
 
 impl Default for Config {
@@ -256,6 +283,8 @@ impl Default for Config {
             max_monitors: 10_000,
             max_state_bytes: 8 << 20,
             load_bytes: 1 << 20,
+            max_loaded: 1 << 12,
+            passivate_after: 60_000,
         }
     }
 }
@@ -581,6 +610,10 @@ pub const TOLD_REDUCTIONS: u64 = 4;
 /// in a mailbox, or an actor ended.
 pub const SIGNAL_REDUCTIONS: u64 = 12;
 
+/// How many actors one call drops from memory, at most (contract 06
+/// §8.3: what a host does of it in one event is bounded).
+const DROPPED: usize = 64;
+
 /// A commit that is under way: the effects of a turn of `serial` that
 /// are still to be applied, in order.
 #[derive(Debug)]
@@ -815,10 +848,12 @@ enum Phase {
     },
     /// In front of a receive, with nothing in the mailbox that it takes.
     /// Not in a run queue. `timer` is when its timeout expires, and is
-    /// then in the shard's timers.
+    /// then in the shard's timers. `since` is the shard's time when it
+    /// began to wait.
     Waiting {
         reference: Option<Id>,
         timer: Option<u64>,
+        since: u64,
     },
     /// Its last turn is committing. To a signal it is gone already.
     Ending,
@@ -918,6 +953,9 @@ struct Stored {
     due: Option<u64>,
     /// The time its `actor` row says it waits until.
     until: Option<u64>,
+    /// The wait record of its `actor` row (contract 06 §5.3): an
+    /// incarnation, what was carried, and what is unpaid.
+    wait: (u64, u64, u64),
     /// How many rows a volatile actor has: one for each link and monitor
     /// with a durable actor of the shard.
     rows: usize,
@@ -1106,7 +1144,7 @@ impl Storage {
 
     /// Every row of `table` that belongs to the actor `serial`: what
     /// follows the serial in its key, and its value.
-    fn rows_of(&mut self, table: &str, serial: u64) -> Result<Vec<Row>, StoreError> {
+    fn rows_of(&self, table: &str, serial: u64) -> Result<Vec<Row>, StoreError> {
         let mut found = Vec::new();
         let mut from = rows::actor(serial);
         while let Some((key, value)) = self.next(table, &from)? {
@@ -1145,8 +1183,8 @@ impl Storage {
     }
 
     /// Stores the `actor` row of `serial`.
-    fn put_actor(&mut self, serial: u64, priority: Priority, trap_exit: bool, until: Option<u64>) {
-        let value = rows::actor_value(priority.stored(), trap_exit, until);
+    fn put_actor(&mut self, serial: u64, priority: Priority, trap_exit: bool, stored: &Stored) {
+        let value = rows::actor_value_with(priority.stored(), trap_exit, stored.until, stored.wait);
         self.put(rows::ACTOR, &rows::actor(serial), &value);
     }
 
@@ -1492,6 +1530,16 @@ pub struct Shard {
     over: usize,
     /// The recovery that is under way, if one is.
     recovery: Option<Recovery>,
+    /// The durable actors that wait and are in memory, in the order in
+    /// which they began to: the time, and the actor. The first is the
+    /// next to be dropped from memory (contract 06 §8).
+    idle: BTreeSet<(u64, NonZeroU64)>,
+    /// The actors whose rows could not be read when they were loaded,
+    /// and are still to exit (06 §9.3).
+    broken: VecDeque<(NonZeroU64, Unreadable)>,
+    /// How often an actor was dropped from memory, and how often one
+    /// was loaded because it was needed.
+    moved: (u64, u64),
     /// Slices given to `high` in a row while `normal` waited.
     high_run: u32,
     records: Vec<Record>,
@@ -1525,6 +1573,9 @@ impl Shard {
             free: config.max_actors,
             over: 0,
             recovery: None,
+            idle: BTreeSet::new(),
+            broken: VecDeque::new(),
+            moved: (0, 0),
             high_run: 0,
             records: Vec::new(),
             trace: false,
@@ -1768,7 +1819,22 @@ impl Shard {
     /// How many actors are alive.
     #[must_use]
     pub fn actors(&self) -> usize {
+        self.live.len()
+    }
+
+    /// How many of them are in the shard's memory. The others are
+    /// passive: they are in the store only (contract 06 §8).
+    #[must_use]
+    pub fn in_memory(&self) -> usize {
         self.actors.len()
+    }
+
+    /// How often this shard has dropped an actor from its memory, and
+    /// how often it has loaded one that was needed (contract 06 §8).
+    /// Nothing an actor can see depends on either.
+    #[must_use]
+    pub fn moved(&self) -> (u64, u64) {
+        self.moved
     }
 
     /// Whether [`Shard::run`] has something to do: an actor is runnable,
@@ -1787,7 +1853,10 @@ impl Shard {
     /// §4.10). [`Shard::run`] settles the shard before it runs an actor.
     #[must_use]
     pub fn is_settled(&self) -> bool {
-        self.signals.is_empty() && self.commit.is_none() && self.telling.is_none()
+        self.signals.is_empty()
+            && self.commit.is_none()
+            && self.telling.is_none()
+            && self.broken.is_empty()
     }
 
     /// Records every actor slice from now on ([`Record::Slice`]), or stops
@@ -1993,6 +2062,7 @@ impl Shard {
     /// they could not be: memory does not hold all that the rows do.
     fn is_partial(&self) -> bool {
         self.is_loading()
+            || !self.broken.is_empty()
             || self
                 .recovery
                 .as_ref()
@@ -2032,7 +2102,13 @@ impl Shard {
             from.clone_from(&key);
             from.push(0);
             match serial {
-                Some(serial) => read = read.saturating_add(self.load(serial, &row)),
+                Some(serial) => {
+                    let (bytes, unreadable) = self.load(serial, &row);
+                    read = read.saturating_add(bytes);
+                    if let (Some(unreadable), Some(recovery)) = (unreadable, &mut self.recovery) {
+                        recovery.unreadable.insert(serial, unreadable);
+                    }
+                }
                 // A key that is no serial is no actor's row: it goes.
                 None => self.storage.delete(rows::ACTOR, &key),
             }
@@ -2120,18 +2196,22 @@ impl Shard {
         Some((mailbox, bytes))
     }
 
-    /// Builds the actor `serial` from its rows (contract 06 §7.3), where
-    /// its last commit left it. One whose rows cannot be read is set
-    /// aside to exit (§9.3). Returns how many bytes of rows it read.
-    fn load(&mut self, serial: NonZeroU64, row: &[u8]) -> usize {
+    /// Builds the actor `serial` from its rows, where its last commit
+    /// left it: for a recovery (contract 06 §7.3), which gives it its
+    /// place when it is finished, or because it was dropped from memory
+    /// and is needed (§8.3), and then it waits as it did. Returns how
+    /// many bytes of rows it read, and what is known of an actor whose
+    /// rows cannot be read (§9.3): that one is not built.
+    fn load(&mut self, serial: NonZeroU64, row: &[u8]) -> (usize, Option<Unreadable>) {
         let own = serial.get();
         let pid = self.pid(serial);
+        let recovering = self.recovery.is_some();
         let (Ok(related), Ok(pieces), Ok(messages)) = (
             self.storage.rows_of(rows::RELATION, own),
             self.storage.rows_of(rows::STATE, own),
             self.storage.rows_of(rows::MAILBOX, own),
         ) else {
-            return 0;
+            return (0, None);
         };
         let bytes = |rows: &[Row]| {
             rows.iter()
@@ -2146,7 +2226,7 @@ impl Shard {
         let arrivals = self
             .recovery
             .as_ref()
-            .map_or(u64::MAX, |recovery| recovery.arrivals);
+            .map_or(self.storage.arrivals, |recovery| recovery.arrivals);
         let relations = Relations::read(pid, &related);
         // The name must be an atom that may be a name, free, and this
         // actor's in the registry.
@@ -2157,14 +2237,14 @@ impl Shard {
                     true => store.get(rows::NAME, text),
                     false => Ok(None),
                 }) else {
-                    return 0;
+                    return (0, None);
                 };
                 core::str::from_utf8(text)
                     .ok()
                     .and_then(|text| self.atoms.lookup(text))
                     .filter(|name| {
                         *name != known::UNDEFINED
-                            && !self.names.contains_key(name)
+                            && self.names.get(name).is_none_or(|held| *held == serial)
                             && holder == Some(rows::number(own))
                     })
                     .map(Some)
@@ -2174,12 +2254,24 @@ impl Shard {
         let restored = self.restore(&pieces);
         let mailbox = self.stored_mailbox(&messages, arrivals);
         let stored = rows::read_actor(row).zip(Word::local_pid(own));
-        // An actor at its start waits for nothing.
+        // An actor at its start waits for nothing, and is not dropped
+        // from memory.
         let sound = relations.sound
             && !matches!(
                 (&restored, &stored),
-                (Ok(restored), Some(((_, _, Some(_)), _))) if restored.place == Place::Start
+                (Ok(restored), Some(((_, _, until), _)))
+                    if restored.place == Place::Start && (until.is_some() || !recovering)
             );
+        // What the shard kept of an actor it dropped is what its rows
+        // say: its timer and its name.
+        let sound = sound
+            && (recovering
+                || (!matches!(&name, Ok(name) if *name != self.named.get(&serial).copied())
+                    && !matches!(
+                        &stored,
+                        Some(((_, _, Some(time)), _)) if !self.timers.contains(&(*time, serial))
+                    )));
+        let wait = rows::read_wait(row).unwrap_or_default();
         let (restored, (mailbox, mailbox_bytes), ((priority, trap_exit, until), word), name) =
             match (restored, mailbox, stored, name) {
                 (Ok(restored), Some(mailbox), Some(stored), Ok(name)) if sound => {
@@ -2196,17 +2288,12 @@ impl Shard {
                         }
                         _ => "state_corrupt",
                     };
-                    if let Some(recovery) = &mut self.recovery {
-                        recovery.unreadable.insert(
-                            serial,
-                            Unreadable {
-                                error,
-                                row: row.to_vec(),
-                                name: relations.name,
-                            },
-                        );
-                    }
-                    return read;
+                    let unreadable = Unreadable {
+                        error,
+                        row: row.to_vec(),
+                        name: relations.name,
+                    };
+                    return (read, Some(unreadable));
                 }
             };
         if let Some(name) = name {
@@ -2223,6 +2310,35 @@ impl Shard {
             Place::Start => Some(0),
             Place::Receive | Place::ReceiveRef(_) => until,
         };
+        // A recovery gives the actor its place when it is finished. One
+        // that was dropped from memory waits as it did, with what it had
+        // spent on its search and what it had not paid for: those are
+        // in its wait record, if that is of this life (06 §5.3, P10).
+        let phase = if recovering {
+            Phase::Parked {
+                place: restored.place,
+            }
+        } else {
+            Phase::Waiting {
+                reference: match restored.place {
+                    Place::ReceiveRef(reference) => Some(reference),
+                    Place::Start | Place::Receive => None,
+                },
+                timer: until,
+                since: self.now,
+            }
+        };
+        let (carried, unpaid) = if !recovering && wait.0 == self.storage.incarnation {
+            (wait.1, usize::try_from(wait.2).unwrap_or(usize::MAX))
+        } else {
+            (0, 0)
+        };
+        if !recovering {
+            self.idle.insert((self.now, serial));
+            if let Some(time) = until {
+                self.timers.insert((time, serial));
+            }
+        }
         self.actors.insert(
             serial,
             Actor {
@@ -2240,22 +2356,21 @@ impl Shard {
                     pieces: u32::try_from(pieces.len()).unwrap_or(u32::MAX),
                     due,
                     until,
+                    wait,
                     rows: 0,
                 },
                 clean: true,
                 settling: None,
                 effects: Vec::new(),
-                turn_reductions: 0,
+                turn_reductions: carried,
                 turn: restored.turn,
-                phase: Phase::Parked {
-                    place: restored.place,
-                },
+                phase,
                 mailbox,
                 mailbox_bytes,
                 taken: None,
                 consumed: None,
                 changes: Changes::default(),
-                unpaid: 0,
+                unpaid,
                 sent: (0, 0),
                 links,
                 monitors,
@@ -2265,7 +2380,239 @@ impl Shard {
             },
         );
         self.live.insert(serial);
-        read
+        (read, None)
+    }
+
+    /// Whether the actor `serial` is alive and not in memory (contract
+    /// 06 §8).
+    fn passive(&self, serial: NonZeroU64) -> bool {
+        self.live.contains(&serial) && !self.actors.contains_key(&serial)
+    }
+
+    /// The actor `serial` is in memory, if it is alive: one that was
+    /// dropped from it is built again from its rows (contract 06 §8.3).
+    /// That is charged to nobody. `false` if there is no such actor; one
+    /// whose rows cannot be read is none from here on, and exits when
+    /// what is under way has been done (§9.3).
+    fn present(&mut self, serial: NonZeroU64) -> bool {
+        if self.actors.contains_key(&serial) {
+            return true;
+        }
+        if !self.live.contains(&serial) {
+            return false;
+        }
+        let Ok(row) = self
+            .storage
+            .read(|store| store.get(rows::ACTOR, &rows::actor(serial.get())))
+        else {
+            return false;
+        };
+        let unreadable = match &row {
+            Some(row) => self.load(serial, row).1,
+            None => Some(Unreadable {
+                error: "state_corrupt",
+                row: Vec::new(),
+                name: None,
+            }),
+        };
+        let Some(mut unreadable) = unreadable else {
+            let loaded = self.actors.contains_key(&serial);
+            self.moved.1 += u64::from(loaded);
+            return loaded;
+        };
+        if self.storage.stopped.get().is_some() {
+            return false;
+        }
+        self.live.remove(&serial);
+        // Its `due` row is where its timer says, whatever its own row
+        // says or does not.
+        let own = serial.get();
+        let storage = &mut self.storage;
+        self.timers.retain(|&(time, waiting)| {
+            if waiting == serial {
+                storage.delete(rows::DUE, &rows::due(time, own));
+            }
+            waiting != serial
+        });
+        if let Some(name) = self.named.remove(&serial) {
+            self.names.remove(&name);
+            let text = self.atoms.name(name).map(|name| name.as_bytes().to_vec());
+            unreadable.name = text.or(unreadable.name);
+        }
+        self.broken.push_back((serial, unreadable));
+        false
+    }
+
+    /// Drops the actor `serial` from memory, if it may be (contract 06
+    /// §8.1): a durable actor that waits, of which the rows hold all
+    /// there is, in a shard that is settled. Its wait record is written
+    /// first if it is not current (§8.2). `true` if it was dropped.
+    fn passivate(&mut self, serial: NonZeroU64) -> bool {
+        if self.storage.store.is_none()
+            || self.recovery.is_some()
+            || !self.is_settled()
+            || self.storage.stopped.get().is_some()
+        {
+            return false;
+        }
+        let Some(actor) = self.actors.get_mut(&serial) else {
+            return false;
+        };
+        let Phase::Waiting { since, .. } = actor.phase else {
+            return false;
+        };
+        let stored = actor.durable
+            && actor.clean
+            && actor.settling.is_none()
+            && actor.written.is_none()
+            && actor.effects.is_empty()
+            && actor.taken.is_none()
+            && actor.consumed.is_none()
+            && !actor.process.collection_requested();
+        if !stored {
+            return false;
+        }
+        let incarnation = self.storage.incarnation;
+        let now = (
+            actor.turn_reductions,
+            u64::try_from(actor.unpaid).unwrap_or(u64::MAX),
+        );
+        let before = if actor.stored.wait.0 == incarnation {
+            (actor.stored.wait.1, actor.stored.wait.2)
+        } else {
+            (0, 0)
+        };
+        if now != before {
+            actor.stored.wait = (incarnation, now.0, now.1);
+            self.storage
+                .put_actor(serial.get(), actor.priority, actor.trap_exit, &actor.stored);
+            if self.storage.stopped.get().is_some() {
+                return false;
+            }
+        }
+        self.idle.remove(&(since, serial));
+        self.actors.remove(&serial);
+        self.moved.0 += 1;
+        true
+    }
+
+    /// Drops from memory the durable actors that have waited longer than
+    /// the shard lets them, and, while more actors are in memory than it
+    /// keeps there, those that have waited longest (contract 06 §8.1).
+    /// At most [`DROPPED`] in one call.
+    fn relieve(&mut self) {
+        if self.storage.store.is_none() || self.recovery.is_some() || !self.is_settled() {
+            return;
+        }
+        let mut dropped = 0;
+        // Those that may not be dropped now, which may be later.
+        let mut refused = Vec::new();
+        while dropped < DROPPED
+            && let Some(&(since, serial)) = self.idle.first()
+            && (self.actors.len() > self.config.max_loaded
+                || self.now.saturating_sub(since) >= self.config.passivate_after)
+        {
+            self.idle.remove(&(since, serial));
+            if self.passivate(serial) {
+                dropped += 1;
+            } else {
+                refused.push((since, serial));
+            }
+        }
+        self.idle.extend(refused);
+    }
+
+    /// What the rows of the other actors say the actor `serial` has of
+    /// links and monitors: the rows of the durable ones (contract 06
+    /// §5.6), whether they are in memory or not, and the volatile ones
+    /// themselves.
+    fn related(&self, serial: NonZeroU64) -> Relations {
+        let pid = self.pid(serial);
+        let mut relations = Relations::default();
+        let mut note = |owner: NonZeroU64, rest: &[u8], value: &[u8]| {
+            if owner == serial {
+                return;
+            }
+            match rest.split_first() {
+                Some((&rows::LINK, peer)) if rows::key_id(peer) == Some(pid) => {
+                    relations.links.insert(self.pid(owner));
+                }
+                Some((&rows::MONITOR, reference)) if rows::read_one_id(value) == Some(pid) => {
+                    if let Ok(reference) = <[u8; 8]>::try_from(reference) {
+                        relations
+                            .watchers
+                            .insert(u64::from_be_bytes(reference), owner);
+                    }
+                }
+                Some((&rows::WATCHER, reference)) if rows::read_one_id(value) == Some(pid) => {
+                    if let Some(reference) = rows::key_id(reference) {
+                        relations
+                            .monitors
+                            .insert(reference.serial.get(), self.pid(owner));
+                    }
+                }
+                _ => {}
+            }
+        };
+        let mut from = Vec::new();
+        while let Ok(Some((key, value))) = self.storage.next(rows::RELATION, &from) {
+            if let Some((owner, rest)) = rows::split(&key)
+                && let Some(owner) = NonZeroU64::new(owner)
+            {
+                note(owner, rest, &value);
+            }
+            from = key;
+            from.push(0);
+        }
+        for (&owner, actor) in self.actors.iter().filter(|(_, actor)| !actor.durable) {
+            let own = owner.get();
+            for peer in &actor.links {
+                note(owner, &rows::link(own, *peer)[8..], &[]);
+            }
+            for (&reference, target) in &actor.monitors {
+                note(
+                    owner,
+                    &rows::monitor(own, reference)[8..],
+                    &rows::id(*target),
+                );
+            }
+            for (&reference, &holder) in &actor.watchers {
+                if let Some(reference) = NonZeroU64::new(reference) {
+                    let key = rows::watcher(own, self.pid(reference));
+                    note(owner, &key[8..], &rows::id(self.pid(holder)));
+                }
+            }
+        }
+        relations
+    }
+
+    /// The actor `serial`, which is not there any more, has exited with
+    /// `reason` without a last turn: it is recorded, and those that
+    /// `relations` names are told by [`Shard::step`].
+    fn tell(&mut self, serial: NonZeroU64, durable: bool, reason: &str, relations: Relations) {
+        let Relations {
+            links,
+            monitors,
+            watchers,
+            ..
+        } = relations;
+        let pid = self.pid(serial);
+        let reason = Reason::atom(reason);
+        self.records.push(Record::Exited {
+            pid,
+            exit: Exit::Signal(reason.clone()),
+            remains: Box::new(Process::new(self.id, 0)),
+        });
+        if !links.is_empty() || !watchers.is_empty() || !monitors.is_empty() {
+            self.telling = Some(Telling {
+                pid,
+                durable,
+                reason,
+                links,
+                watchers,
+                monitors,
+            });
+        }
     }
 
     /// Every stored actor is loaded. The counts are those of the rows;
@@ -2480,37 +2827,16 @@ impl Shard {
                 "shard_restart"
             }
         };
-        let Relations {
-            links,
-            monitors,
-            watchers,
-            ..
-        } = relations;
-        let pid = self.pid(serial);
-        let reason = Reason::atom(reason);
-        self.records.push(Record::Exited {
-            pid,
-            exit: Exit::Signal(reason.clone()),
-            remains: Box::new(Process::new(self.id, 0)),
-        });
-        if !links.is_empty() || !watchers.is_empty() || !monitors.is_empty() {
-            self.telling = Some(Telling {
-                pid,
-                durable,
-                reason,
-                links,
-                watchers,
-                monitors,
-            });
-        }
+        self.tell(serial, durable, reason, relations);
         SIGNAL_REDUCTIONS
     }
 
     /// The rows of the actor `serial`, which could not be read, are set
     /// aside (contract 06 §9.3): its `actor` row goes to `quarantine`,
     /// its `relation` and `name` rows are deleted, and its `state` and
-    /// `mailbox` rows stay as they are. Its `due` row went when all were
-    /// loaded. Returns its exit reason.
+    /// `mailbox` rows stay as they are. Its `due` row went before: when
+    /// all were loaded, or when it was found unreadable. Returns its exit
+    /// reason.
     fn set_aside(&mut self, serial: NonZeroU64, unreadable: Unreadable) -> &'static str {
         let own = serial.get();
         let actor = rows::actor(own);
@@ -2583,7 +2909,12 @@ impl Shard {
                     if let Some(time) = timer {
                         self.timers.insert((time, serial));
                     }
-                    actor.phase = Phase::Waiting { reference, timer };
+                    actor.phase = Phase::Waiting {
+                        reference,
+                        timer,
+                        since: self.now,
+                    };
+                    self.idle.insert((self.now, serial));
                 }
             }
         }
@@ -2622,6 +2953,7 @@ impl Shard {
             return Progress::Stopped;
         }
         let progress = self.slice();
+        self.relieve();
         self.persist();
         if self.storage.stopped.get().is_some() {
             Progress::Stopped
@@ -2654,9 +2986,17 @@ impl Shard {
                 // settled fire now: after the exit, as if it had been
                 // one step.
                 self.fire();
+                if self.storage.stopped.get().is_some() {
+                    break;
+                }
             }
             if left == 0 {
                 break;
+            }
+            if !self.is_settled() {
+                // An actor that was to time out could not be read, and
+                // exits before another runs.
+                continue;
             }
             if self.recovery.is_some() {
                 // No actor runs before the recovery is finished
@@ -2721,14 +3061,22 @@ impl Shard {
                             actor.phase = Phase::Waiting {
                                 reference,
                                 timer: Some(time),
+                                since: self.now,
                             };
+                            if actor.durable {
+                                self.idle.insert((self.now, serial));
+                            }
                             runs = false;
                         }
                         Until::Never => {
                             actor.phase = Phase::Waiting {
                                 reference,
                                 timer: None,
+                                since: self.now,
                             };
+                            if actor.durable {
+                                self.idle.insert((self.now, serial));
+                            }
                             runs = false;
                         }
                         // No wait at all, or the search took until the
@@ -2940,6 +3288,7 @@ impl Shard {
             actor.mailbox_bytes = actor.mailbox_bytes.saturating_sub(taken);
         }
         let effects = core::mem::take(&mut actor.effects);
+        self.receivers(&effects);
         if let Some(refused) = self.refused(serial, &effects) {
             // Its row goes with the actor's others, at the exit.
             self.abort(effects);
@@ -3009,8 +3358,12 @@ impl Shard {
             };
             if time != actor.stored.until {
                 actor.stored.until = time;
-                self.storage
-                    .put_actor(serial.get(), actor.priority, actor.trap_exit, time);
+                self.storage.put_actor(
+                    serial.get(),
+                    actor.priority,
+                    actor.trap_exit,
+                    &actor.stored,
+                );
             }
             if let Some(time) = time {
                 actor.stored.due = Some(time);
@@ -3024,6 +3377,20 @@ impl Shard {
             next: actor.first_candidate(reference, self.id, self.serials.next_reference()),
         };
         self.queues[actor.priority.queue()].push_back(serial);
+    }
+
+    /// The actors of this shard that `effects` send to or monitor are in
+    /// memory: their mailboxes are what the messages must fit, and one
+    /// that cannot be read is none, of which a `'DOWN'` comes at once
+    /// (contract 05 §2.4).
+    fn receivers(&mut self, effects: &[Effect]) {
+        for effect in effects {
+            if let Effect::Send { to: peer, .. } | Effect::Monitor { target: peer, .. } = effect
+                && peer.shard == self.id
+            {
+                self.present(peer.serial);
+            }
+        }
     }
 
     /// What keeps `effects` from being applied, if anything (contract 05
@@ -3066,7 +3433,7 @@ impl Shard {
                 }
                 Effect::Monitor { reference, target }
                     if target.shard == self.id
-                        && !self.actors.contains_key(&target.serial)
+                        && !self.live.contains(&target.serial)
                         && !changes.born.contains(&target.serial) =>
                 {
                     let identities = [Term::Reference(*reference), Term::Pid(*target)];
@@ -3081,7 +3448,7 @@ impl Shard {
                     name,
                     serial: target,
                 } => {
-                    let live = self.actors.contains_key(target) || changes.born.contains(target);
+                    let live = self.live.contains(target) || changes.born.contains(target);
                     if !live
                         || changes.holder(&self.names, *name).is_some()
                         || changes.is_named(&self.named, *target)
@@ -3115,16 +3482,17 @@ impl Shard {
         if let Some(taken) = actor.taken.take() {
             actor.mailbox_bytes = actor.mailbox_bytes.saturating_sub(taken);
         }
-        if let Phase::Waiting {
-            timer: Some(time), ..
-        } = actor.phase
-        {
-            self.timers.remove(&(time, serial));
+        if let Phase::Waiting { timer, since, .. } = actor.phase {
+            if let Some(time) = timer {
+                self.timers.remove(&(time, serial));
+            }
+            self.idle.remove(&(since, serial));
         }
         // From here on a signal finds nobody (§4.8).
         actor.phase = Phase::Ending;
         let effects = core::mem::take(&mut actor.effects);
         let refused = if exit.committed() {
+            self.receivers(&effects);
             self.refused(serial, &effects)
         } else {
             None
@@ -3264,7 +3632,8 @@ impl Shard {
     fn settle(&mut self, left: u64) -> u64 {
         let mut spent = 0u64;
         while !self.is_settled() && self.storage.stopped.get().is_none() {
-            let costs = self.telling.is_some() || !self.signals.is_empty();
+            let costs =
+                self.telling.is_some() || !self.broken.is_empty() || !self.signals.is_empty();
             if costs && spent >= left {
                 break;
             }
@@ -3286,11 +3655,14 @@ impl Shard {
     fn step(&mut self) -> u64 {
         if let Some(telling) = &mut self.telling {
             let pid = telling.pid;
-            // The row on the other side that goes with what is undone.
+            let reason = telling.reason.clone();
+            // The row on the other side that goes with what is undone. An
+            // actor that was dropped from memory is loaded to be told.
             let mut gone = None;
             if let Some(peer) = telling.links.pop_first() {
                 // Other shards are told over channels: M7.
                 if peer.shard == self.id {
+                    self.present(peer.serial);
                     if let Some(actor) = self.actors.get_mut(&peer.serial)
                         && actor.links.remove(&pid)
                     {
@@ -3299,11 +3671,12 @@ impl Shard {
                     self.signals.push_back(Signal::Exit {
                         to: peer.serial,
                         from: pid,
-                        reason: telling.reason.clone(),
+                        reason,
                         sent: false,
                     });
                 }
             } else if let Some((reference, watcher)) = telling.watchers.pop_first() {
+                self.present(watcher);
                 if let Some(actor) = self.actors.get_mut(&watcher)
                     && actor.monitors.remove(&reference).is_some()
                 {
@@ -3317,11 +3690,12 @@ impl Shard {
                             serial,
                         },
                         pid,
-                        reason: telling.reason.clone(),
+                        reason,
                     });
                 }
             } else if let Some((reference, target)) = telling.monitors.pop_first()
                 && target.shard == self.id
+                && self.present(target.serial)
                 && let Some(actor) = self.actors.get_mut(&target.serial)
                 && actor.watchers.remove(&reference).is_some()
                 && let Some(reference) = NonZeroU64::new(reference)
@@ -3345,6 +3719,14 @@ impl Shard {
                 self.telling = None;
             }
             return TOLD_REDUCTIONS;
+        }
+        if let Some((serial, unreadable)) = self.broken.pop_front() {
+            // It exits before anything else is handled: to every signal
+            // it is gone already.
+            let relations = self.related(serial);
+            let reason = self.set_aside(serial, unreadable);
+            self.tell(serial, true, reason, relations);
+            return SIGNAL_REDUCTIONS;
         }
         if let Some(signal) = self.signals.pop_front() {
             // A turn is never undone by what its own effects lead to: an
@@ -3402,6 +3784,7 @@ impl Shard {
     /// §4.2, §4.3, §4.7), with the value of `trap_exit` that its last
     /// commit left (§4.6).
     fn signal(&mut self, to: NonZeroU64, from: Id, reason: Reason, sent: bool) {
+        self.present(to);
         let traps = match self.actors.get(&to) {
             Some(actor) if !matches!(actor.phase, Phase::Ending) => actor.trap_exit,
             _ => return,
@@ -3440,7 +3823,7 @@ impl Shard {
                     actor.clean = true;
                     if self.storage.store.is_some() {
                         let own = child.get();
-                        self.storage.put_actor(own, priority, false, None);
+                        self.storage.put_actor(own, priority, false, &actor.stored);
                         actor.stored.pieces = self.storage.put_state(own, &state, 0);
                         actor.stored.due = Some(0);
                         self.storage.put(rows::DUE, &rows::due(0, own), &[]);
@@ -3457,7 +3840,7 @@ impl Shard {
                 name,
                 serial: target,
             } => {
-                if self.actors.contains_key(&target)
+                if self.present(target)
                     && !self.names.contains_key(&name)
                     && !self.named.contains_key(&target)
                 {
@@ -3486,6 +3869,7 @@ impl Shard {
                     self.relate(serial, peer, &rows::link(serial.get(), peer), None);
                 }
                 if peer.shard == self.id
+                    && self.present(peer.serial)
                     && let Some(actor) = self.actors.get_mut(&peer.serial)
                     && actor.links.remove(&pid)
                 {
@@ -3504,6 +3888,7 @@ impl Shard {
                     let key = rows::monitor(serial.get(), reference.serial.get());
                     self.relate(serial, target, &key, None);
                     if target.shard == self.id
+                        && self.present(target.serial)
                         && let Some(actor) = self.actors.get_mut(&target.serial)
                         && actor.watchers.remove(&reference.serial.get()).is_some()
                     {
@@ -3529,12 +3914,8 @@ impl Shard {
                 {
                     actor.trap_exit = traps;
                     if actor.durable {
-                        self.storage.put_actor(
-                            serial.get(),
-                            actor.priority,
-                            traps,
-                            actor.stored.until,
-                        );
+                        self.storage
+                            .put_actor(serial.get(), actor.priority, traps, &actor.stored);
                     }
                 }
             }
@@ -3548,16 +3929,17 @@ impl Shard {
         }
         // Whether an actor of another shard is alive is known there: M7.
         let alive = peer.shard != self.id
-            || match self.actors.get_mut(&peer.serial) {
-                Some(actor) if !matches!(actor.phase, Phase::Ending) => {
-                    if actor.links.insert(pid) {
-                        let key = rows::link(peer.serial.get(), pid);
-                        self.relate(peer.serial, pid, &key, Some(&[]));
+            || self.present(peer.serial)
+                && match self.actors.get_mut(&peer.serial) {
+                    Some(actor) if !matches!(actor.phase, Phase::Ending) => {
+                        if actor.links.insert(pid) {
+                            let key = rows::link(peer.serial.get(), pid);
+                            self.relate(peer.serial, pid, &key, Some(&[]));
+                        }
+                        true
                     }
-                    true
-                }
-                _ => false,
-            };
+                    _ => false,
+                };
         if !alive {
             self.signals.push_back(Signal::Exit {
                 to: serial,
@@ -3582,11 +3964,15 @@ impl Shard {
         }
         let durable = |serial: NonZeroU64| match self.actors.get(&serial) {
             Some(actor) => actor.durable,
-            // It has exited, and this is its exit being told.
-            None => self
-                .telling
-                .as_ref()
-                .is_some_and(|telling| telling.pid.serial == serial && telling.durable),
+            // It is not in memory, as only a durable actor can be; or it
+            // has exited, and this is its exit being told.
+            None => {
+                self.live.contains(&serial)
+                    || self
+                        .telling
+                        .as_ref()
+                        .is_some_and(|telling| telling.pid.serial == serial && telling.durable)
+            }
         };
         let table = if durable(owner) {
             rows::RELATION
@@ -3611,7 +3997,12 @@ impl Shard {
     /// Writes that the actor `serial` has the name `name`, or that it has
     /// it no more, if it is durable (contract 06 §5.6).
     fn name(&mut self, name: u32, serial: NonZeroU64, given: bool) {
-        if !self.actors.get(&serial).is_some_and(|actor| actor.durable) {
+        // An actor that is not in memory is durable.
+        let durable = match self.actors.get(&serial) {
+            Some(actor) => actor.durable,
+            None => self.live.contains(&serial),
+        };
+        if !durable {
             return;
         }
         let Some(text) = self.atoms.name(name) else {
@@ -3669,21 +4060,24 @@ impl Shard {
     fn monitor(&mut self, serial: NonZeroU64, reference: Id, target: Id) {
         // Whether an actor of another shard is alive is known there: M7.
         let alive = target.shard != self.id
-            || match self.actors.get_mut(&target.serial) {
-                Some(actor) if !matches!(actor.phase, Phase::Ending) || target.serial == serial => {
-                    if actor
-                        .watchers
-                        .insert(reference.serial.get(), serial)
-                        .is_none()
+            || self.present(target.serial)
+                && match self.actors.get_mut(&target.serial) {
+                    Some(actor)
+                        if !matches!(actor.phase, Phase::Ending) || target.serial == serial =>
                     {
-                        let holder = self.pid(serial);
-                        let key = rows::watcher(target.serial.get(), reference);
-                        self.relate(target.serial, holder, &key, Some(&rows::id(holder)));
+                        if actor
+                            .watchers
+                            .insert(reference.serial.get(), serial)
+                            .is_none()
+                        {
+                            let holder = self.pid(serial);
+                            let key = rows::watcher(target.serial.get(), reference);
+                            self.relate(target.serial, holder, &key, Some(&rows::id(holder)));
+                        }
+                        true
                     }
-                    true
-                }
-                _ => false,
-            };
+                    _ => false,
+                };
         if !alive {
             self.signals.push_back(Signal::Down {
                 to: serial,
@@ -3713,6 +4107,7 @@ impl Shard {
         key: Option<Id>,
     ) {
         let mut stamp = self.serials.next_reference();
+        self.present(serial);
         let Some(actor) = self.actors.get_mut(&serial) else {
             return;
         };
@@ -3749,12 +4144,18 @@ impl Shard {
         actor.mailbox.push_back(message);
         // Only what arrives is looked at while an actor waits (contract 05
         // §3.3).
-        if let Phase::Waiting { reference, timer } = actor.phase {
+        if let Phase::Waiting {
+            reference,
+            timer,
+            since,
+        } = actor.phase
+        {
             if takes(reference, key) {
                 // The message came first: the timeout is cancelled.
                 if let Some(time) = timer {
                     self.timers.remove(&(time, serial));
                 }
+                self.idle.remove(&(since, serial));
                 actor.phase = Phase::Looking {
                     reference,
                     until: Until::Never,
@@ -3810,7 +4211,7 @@ impl Shard {
                 Effect::Monitor { reference, target }
                     if commit.serial == serial
                         && target.shard == self.id
-                        && !self.actors.contains_key(&target.serial)
+                        && !self.live.contains(&target.serial)
                         && !born.contains(&target.serial) =>
                 {
                     down(*reference, *target)
@@ -3831,6 +4232,12 @@ impl Shard {
         }
         let bytes = encode_document(message, Context::Storage, self.config.max_message_bytes)
             .map_err(|_| SendError::SystemLimit)?;
+        if to.shard == self.id {
+            self.present(to.serial);
+            if self.storage.stopped.get().is_some() {
+                return Err(SendError::Stopped);
+            }
+        }
         let actor = match self.actors.get(&to.serial) {
             Some(actor) if to.shard == self.id => actor,
             _ => return Err(SendError::NoActor),
@@ -3892,7 +4299,9 @@ impl Shard {
         self.now = self.now.max(now);
         // Nor while a recovery is under way (contract 06 §7.3).
         if self.is_settled() && self.recovery.is_none() {
-            self.fire()
+            let fired = self.fire();
+            self.relieve();
+            fired
         } else {
             0
         }
@@ -3904,8 +4313,22 @@ impl Shard {
         while let Some(&(time, serial)) = self.timers.first()
             && time <= self.now
         {
+            // An actor that is not in memory is loaded, with its timer.
+            self.present(serial);
+            if self.storage.stopped.get().is_some() {
+                break;
+            }
             self.timers.remove(&(time, serial));
-            if let Some(actor) = self.actors.get_mut(&serial) {
+            // Only an actor that waits until then is woken.
+            if let Some(actor) = self.actors.get_mut(&serial)
+                && let Phase::Waiting {
+                    since,
+                    timer: Some(timer),
+                    ..
+                } = actor.phase
+                && timer == time
+            {
+                self.idle.remove(&(since, serial));
                 actor.process.time_out();
                 actor.clean = false;
                 actor.phase = Phase::Running;
@@ -3940,7 +4363,7 @@ impl Shard {
         let free = self.commit.is_none()
             && self.storage.stopped.get().is_none()
             && pid.shard == self.id
-            && self.actors.contains_key(&pid.serial)
+            && self.present(pid.serial)
             && !self.named.contains_key(&pid.serial);
         let taken = self
             .atoms
@@ -3994,7 +4417,7 @@ impl Shard {
         self.load_all();
         if self.storage.stopped.get().is_some()
             || pid.shard != self.id
-            || !self.actors.contains_key(&pid.serial)
+            || !self.live.contains(&pid.serial)
         {
             return false;
         }
@@ -4016,6 +4439,9 @@ impl Shard {
     /// actor can see. `false` if there is no such actor.
     pub fn request_collection(&mut self, pid: Id) -> bool {
         self.load_all();
+        if pid.shard == self.id {
+            self.present(pid.serial);
+        }
         match self.actors.get_mut(&pid.serial) {
             Some(actor) if pid.shard == self.id && self.storage.stopped.get().is_none() => {
                 actor.process.request_collection();
@@ -4054,14 +4480,27 @@ impl Shard {
         // Until a recovery has ended the lost volatile actors, durable
         // actors still have their links and monitors with them.
         let lost = self.recovery.is_some();
+        // An actor that is not in memory is in the store (contract 06
+        // §8): what it has of links and monitors is in its rows.
+        let passive = self.live.len().saturating_sub(self.actors.len());
         holds(
-            self.live.iter().eq(self.actors.keys()),
+            self.actors.keys().all(|serial| self.live.contains(serial))
+                && (passive == 0 || self.storage.store.is_some()),
             "the set of serials is not the actors",
         )?;
+        let stored = |serial: &NonZeroU64, key: Vec<u8>, value: Vec<u8>| {
+            // Read past the shard's own reading, which a failure stops.
+            self.passive(*serial)
+                && self.storage.store.as_ref().is_some_and(|store| {
+                    store
+                        .get(rows::RELATION, &key)
+                        .is_ok_and(|row| row == Some(value))
+                })
+        };
         holds(
             self.names.len() == self.named.len()
                 && self.names.iter().all(|(name, serial)| {
-                    self.named.get(serial) == Some(name) && self.actors.contains_key(serial)
+                    self.named.get(serial) == Some(name) && self.live.contains(serial)
                 }),
             "the two maps of names differ, or a name has no actor",
         )?;
@@ -4086,6 +4525,7 @@ impl Shard {
                     Some(None) => {
                         lost || gone
                             .is_some_and(|gone| gone.pid == *peer && gone.links.contains(&pid))
+                            || stored(&peer.serial, rows::link(peer.serial.get(), pid), Vec::new())
                     }
                     None => true,
                 }) && !actor.links.contains(&pid),
@@ -4100,6 +4540,9 @@ impl Shard {
                         Some(None) => {
                             lost || gone.is_some_and(|gone| {
                                 gone.pid == *target && gone.watchers.get(reference) == Some(serial)
+                            }) || NonZeroU64::new(*reference).is_some_and(|reference| {
+                                let key = rows::watcher(target.serial.get(), self.pid(reference));
+                                stored(&target.serial, key, rows::id(pid))
                             })
                         }
                         None => true,
@@ -4111,7 +4554,11 @@ impl Shard {
                                 lost || gone.is_some_and(|gone| {
                                     gone.pid.serial == *watcher
                                         && gone.monitors.get(reference) == Some(&pid)
-                                })
+                                }) || stored(
+                                    watcher,
+                                    rows::monitor(watcher.get(), *reference),
+                                    rows::id(pid),
+                                )
                             }
                         }
                     }),
@@ -4143,7 +4590,9 @@ impl Shard {
                     )?;
                     (1, None)
                 }
-                Phase::Waiting { reference, timer } => {
+                Phase::Waiting {
+                    reference, timer, ..
+                } => {
                     holds(
                         !actor
                             .mailbox
@@ -4178,10 +4627,28 @@ impl Shard {
                 )?;
             }
         }
-        holds(self.timers.len() == timers, "a timer is nobody's timeout")?;
+        // An actor that is not in memory keeps its timer.
+        let kept = self
+            .timers
+            .iter()
+            .filter(|(_, serial)| self.passive(*serial))
+            .count();
+        holds(
+            self.timers.len() == timers + kept,
+            "a timer is nobody's timeout",
+        )?;
+        holds(
+            self.idle.iter().all(|(since, serial)| {
+                self.actors.get(serial).is_some_and(|actor| {
+                    actor.durable
+                        && matches!(actor.phase, Phase::Waiting { since: began, .. } if began == *since)
+                })
+            }),
+            "an actor that does not wait counts as one that does",
+        )?;
         holds(
             self.free
-                .checked_add(self.actors.len())
+                .checked_add(self.live.len())
                 .and_then(|sum| sum.checked_add(unborn))
                 == self.config.max_actors.checked_add(self.over)
                 && (self.free == 0 || self.over == 0),
@@ -4212,10 +4679,13 @@ impl Shard {
             id.shard == self.id
                 && match self.actors.get(&id.serial) {
                     Some(actor) => actor.durable,
-                    None => self
-                        .telling
-                        .as_ref()
-                        .is_some_and(|telling| telling.pid == id && telling.durable),
+                    None => {
+                        self.live.contains(&id.serial)
+                            || self
+                                .telling
+                                .as_ref()
+                                .is_some_and(|telling| telling.pid == id && telling.durable)
+                    }
                 }
         };
         let committing = self
@@ -4271,7 +4741,49 @@ impl Shard {
         if self.is_partial() {
             return Ok(());
         }
-        let alive = self.actors.values().filter(|actor| actor.durable).count();
+        // Those that are not in memory are durable, and have their row.
+        // What the shard keeps of them is what their rows say: the
+        // timer, and the name.
+        let mut alive = self.actors.values().filter(|actor| actor.durable).count();
+        for &serial in self.live.iter().filter(|serial| self.passive(**serial)) {
+            alive += 1;
+            let own = serial.get();
+            let row = store.get(rows::ACTOR, &rows::actor(own)).map_err(failed)?;
+            let Some((_, _, until)) = row.as_deref().and_then(rows::read_actor) else {
+                return Err(format!("{serial} is not in memory and has no row"));
+            };
+            let timers = self.timers.iter().filter(|(_, waiting)| *waiting == serial);
+            let due = match until {
+                Some(time) => store
+                    .get(rows::DUE, &rows::due(time, own))
+                    .map_err(failed)?,
+                None => Some(Vec::new()),
+            };
+            if !timers.map(|&(time, _)| time).eq(until) || due.is_none() {
+                return Err(format!(
+                    "{serial} is not in memory and waits until {until:?}"
+                ));
+            }
+            let name = self
+                .named
+                .get(&serial)
+                .and_then(|name| self.atoms.name(*name))
+                .map(|name| name.as_bytes().to_vec());
+            let named = store
+                .get(rows::RELATION, &rows::relation(own, rows::NAMED))
+                .map_err(failed)?;
+            let holds = match &name {
+                Some(name) => {
+                    store.get(rows::NAME, name).map_err(failed)? == Some(rows::number(own))
+                }
+                None => true,
+            };
+            if name != named || !holds {
+                return Err(format!(
+                    "{serial} is not in memory and its name is {named:?}"
+                ));
+            }
+        }
         if u64::try_from(alive) != Ok(self.storage.durable) {
             return Err(format!(
                 "{alive} durable actors are counted as {}",
@@ -4351,7 +4863,12 @@ impl Shard {
             expect(
                 rows::ACTOR,
                 rows::actor(own),
-                rows::actor_value(actor.priority.stored(), actor.trap_exit, actor.stored.until),
+                rows::actor_value_with(
+                    actor.priority.stored(),
+                    actor.trap_exit,
+                    actor.stored.until,
+                    actor.stored.wait,
+                ),
             );
             // Where the phase says until when the actor waits, the rows
             // must say the same. (A search that a message began has no
@@ -4471,6 +4988,20 @@ impl Shard {
                 None => false,
             })
         };
+        // The actor a row is of.
+        let owner = |table: &str, key: &[u8], value: &[u8]| {
+            let serial = match table {
+                rows::DUE => key.get(8..),
+                rows::NAME => {
+                    return rows::numbers(value).and_then(|[serial]| NonZeroU64::new(serial));
+                }
+                rows::VOLATILE => None,
+                _ => key.get(..8),
+            };
+            <[u8; 8]>::try_from(serial?)
+                .ok()
+                .and_then(|serial| NonZeroU64::new(u64::from_be_bytes(serial)))
+        };
         for table in rows::TABLES {
             // The rows of lost volatile actors are there until a
             // recovery has ended each of them (§7.2).
@@ -4485,6 +5016,33 @@ impl Shard {
                     && (table == rows::STATE || table == rows::MAILBOX)
                     && aside(key)?
                 {
+                    from.clone_from(key);
+                    from.push(0);
+                    continue;
+                }
+                // The rows of an actor that is not in memory are all
+                // there is of it: nothing to hold them against, but the
+                // timer and the name the shard keeps.
+                if let Some((key, value)) = &stored
+                    && let Some(serial) = owner(table, key, value)
+                    && self.passive(serial)
+                {
+                    let kept = match table {
+                        rows::DUE => key.first_chunk::<8>().is_some_and(|time| {
+                            self.timers.contains(&(u64::from_be_bytes(*time), serial))
+                        }),
+                        rows::NAME => self
+                            .named
+                            .get(&serial)
+                            .and_then(|name| self.atoms.name(*name))
+                            .is_some_and(|name| name.as_bytes() == key),
+                        _ => true,
+                    };
+                    if !kept {
+                        return Err(format!(
+                            "{table} has {key:?} of {serial}, which is not in memory"
+                        ));
+                    }
                     from.clone_from(key);
                     from.push(0);
                     continue;
@@ -4522,6 +5080,9 @@ impl Shard {
     #[must_use]
     pub fn continuation(&mut self, pid: Id) -> Option<Vec<u8>> {
         self.load_all();
+        if pid.shard == self.id {
+            self.present(pid.serial);
+        }
         let actor = match self.actors.get(&pid.serial) {
             Some(actor)
                 if pid.shard == self.id
@@ -4556,6 +5117,12 @@ impl Shard {
     pub fn mailbox(&self, pid: Id) -> Option<usize> {
         match self.actors.get(&pid.serial) {
             Some(actor) if pid.shard == self.id => Some(actor.mailbox.len()),
+            // One that is not in memory has its messages in its rows.
+            None if pid.shard == self.id && self.live.contains(&pid.serial) => self
+                .storage
+                .rows_of(rows::MAILBOX, pid.serial.get())
+                .ok()
+                .map(|rows| rows.len()),
             _ => None,
         }
     }

@@ -436,6 +436,12 @@ impl Process {
         self.collect_requested = true;
     }
 
+    /// Whether a collection was asked for and has not been done.
+    #[must_use]
+    pub fn collection_requested(&self) -> bool {
+        self.collect_requested
+    }
+
     /// How many collections have finished.
     #[must_use]
     pub fn collections(&self) -> u64 {

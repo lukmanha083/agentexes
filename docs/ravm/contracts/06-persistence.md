@@ -497,7 +497,7 @@ The actors that have something to do join their run queues in this order (P9):
 1. those with a row in `due` whose time is at or before the shard's time, in the order of the rows;
 2. then those with at least one row in `mailbox` that are not among the first, in the order of their serials.
 
-Every other actor waits. A later `due` row fires when the shard is told its time, as 05 §3.4 says. Until passivation is implemented a recovery loads every stored actor before any actor runs (specification §8.4); with it, an actor is loaded when it is first needed, not before.
+Every other actor waits. A later `due` row fires when the shard is told its time, as 05 §3.4 says. As implemented a recovery loads every stored actor before any actor runs, and drops those with nothing to do when it is finished (specification §8.4, §8.5); as designed, an actor is loaded when it is first needed, not before.
 
 Finding the actors of the second group is work that grows with their number. It is the shard's work, done in pieces before any actor runs, like §7.2.
 
