@@ -88,13 +88,13 @@ Kept results (`results/`), 18 December 2026, compatibility date 2026-12-01, `wra
 | `row-1024.json` | 1,000 | 1,024 | 4,698,112 bytes | 0 ms | 128 ms |
 | `row-large.json` | 10,000 | 65,536 | 662,032,384 bytes | 0 ms | 17,958 ms |
 
-The time over `sync()` varied between runs of the same size: 83, 85 and 128 ms were seen for 1,000 rows of 1,024 bytes.
+The time over `sync()` is of one run each, and it varies between runs of the same size: it is not a measurement of what a commit costs (issue #106).
 
 What follows for the experiments to come:
 
 - **The clock of an object stands still while it computes.** `Date.now()` did not move over 655 MB of writes: it moves only when the object waits for something outside. An experiment cannot time its own writes from inside; it can time what it waits for (here `sync()`, which returns when the writes are durable), count what the database reports, or be timed by the one who asked. Issue #106 needs one of these for what a commit costs.
 - **Rows are counted by the database.** Each statement reports the rows it wrote and read, which is what fact 11 asks for.
-- **A row a little over 1,000 bytes takes a page more.** In a table `WITHOUT ROWID`, 1,000 rows of 990 bytes made a database of 1,048,576 bytes (as did 900 bytes, in a run that was not kept), and 1,000 rows of 1,024 bytes one of 4,698,112: about 4.7 KB a row. This agrees with SQLite's rule for such tables, which keeps at most about a quarter of a 4,096-byte page of a row in place and puts the rest on pages of its own. It matters for the tables of contract 06 §5 and for the chunk of a continuation, and is measured with facts 1 and 11 (issue #106).
+- **A row a little over 1,000 bytes takes a page more.** In a table `WITHOUT ROWID`, 1,000 rows of 990 bytes made a database of 1,048,576 bytes, and 1,000 rows of 1,024 bytes one of 4,698,112: about 4.7 KB a row. This agrees with SQLite's rule for such tables, which keeps at most about a quarter of a 4,096-byte page of a row in place and puts the rest on pages of its own. It matters for the tables of contract 06 §5 and for the chunk of a continuation, and is measured with facts 1 and 11 (issue #106).
 - **A new version is not everywhere at once.** For some seconds after the secret was set, a request was still answered by the version without it and refused. That is a first sight of fact 10 (issue #110), not a measurement of it; a run is asked for only when the deployment has settled.
 
 ## 5. The facts
