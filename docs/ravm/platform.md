@@ -161,7 +161,7 @@ Experiment `transaction` (`transaction.json`) is driven from the Worker: it asks
 |---|---|
 | May SQL begin or end a transaction (`BEGIN`, `SAVEPOINT`, `COMMIT`, `ROLLBACK`)? | No: each is refused, with a message that names `transaction()` and `transactionSync()` |
 | A `transactionSync` that fails | Its write is undone |
-| A `transaction()` that waits a second inside, and another event meanwhile | The other event does not run until the transaction has ended. It then sees the row if the transaction committed, and not if it failed |
+| A `transaction()` that waits a second inside, and another event meanwhile | The other event does not run until the transaction has ended: in both cases it ran after the wait had begun and not during it. It then sees the row if the transaction committed, and not if it failed |
 | No transaction: an event writes a row, waits a second, writes another; another event meanwhile | The other event runs during the wait and sees the first row |
 | A row is written and the object ended at once (`abort`) | The row is not there afterwards |
 | A row is written, the event waits 1 ms without asking for anything, and the object is ended | The row is there afterwards |

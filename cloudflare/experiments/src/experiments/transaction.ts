@@ -15,6 +15,15 @@ function put(state: DurableObjectState, key: string): void {
 /** The objects whose event is in its wait: kept beside the object, so
  *  that another event of the same object can tell. */
 const holding = new WeakSet<DurableObjectState>();
+/** For each object, the waits that have begun, by the name the driver
+ *  gave them: another event tells by it that it did not run too early. */
+const begun = new WeakMap<DurableObjectState, Set<string>>();
+
+function begin(state: DurableObjectState, name: string): void {
+  const names = begun.get(state) ?? new Set();
+  begun.set(state, names.add(name));
+  holding.add(state);
+}
 
 const steps: Record<string, Step> = {
   /** How many rows there are, and which. */
@@ -63,7 +72,7 @@ const steps: Record<string, Step> = {
     try {
       await state.storage.transaction(async () => {
         put(state, `held-${params.end}`);
-        holding.add(state);
+        begin(state, String(params.end));
         await scheduler.wait(1_000);
         holding.delete(state);
         if (params.end === "fail") throw new Error("on purpose");
@@ -76,19 +85,26 @@ const steps: Record<string, Step> = {
     return { held_ms: Date.now() - began, ended_with: failed ?? "commit", rows_after: rows(state) };
   },
 
-  /** Another event, asked for while the transaction of `hold` is open:
-   *  whether it ran while it was open, what it saw, and a row of its own. */
+  /** Another event, asked for while the event named `end` is in its wait:
+   *  whether that wait had begun when this ran, whether it was still
+   *  going on, what this saw, and a row of its own. An event that ran
+   *  after the wait had begun and not during it was kept out until the
+   *  other had ended. */
   async meanwhile(state, params) {
     const seen = rows(state);
     put(state, `meanwhile-${params.end}`);
-    return { ran_while_it_was_open: holding.has(state), rows_seen: seen };
+    return {
+      the_wait_had_begun: begun.get(state)?.has(String(params.end)) ?? false,
+      ran_while_it_was_open: holding.has(state),
+      rows_seen: seen,
+    };
   },
 
   /** Writes without a transaction, in an event that waits for a second
    *  between two rows: what another event sees of it. */
   async slow(state) {
     put(state, "slow-1");
-    holding.add(state);
+    begin(state, "slow");
     await scheduler.wait(1_000);
     holding.delete(state);
     put(state, "slow-2");

@@ -3,17 +3,13 @@ import { BadParam, type Measured, type Params, type Result, said } from "./exper
 import { all, experiment } from "./experiments";
 
 /** The object an experiment runs in. One is made for each run, so that no
- *  run finds what another left, and its storage is deleted when the run is
- *  over, whether it ended well or not. */
+ *  run finds what another left. The Worker deletes its storage when the
+ *  run is over, whether it ended well or not (`clear`). */
 export class Lab extends DurableObject<Env> {
   async run(name: string, params: Params): Promise<Measured> {
     const run = experiment(name)?.run;
     if (run === undefined) throw new BadParam(`no experiment ${name}`);
-    try {
-      return await run(this.ctx, params);
-    } finally {
-      await this.ctx.storage.deleteAll();
-    }
+    return run(this.ctx, params);
   }
 
   /** One step of an experiment that the Worker drives. What it leaves is
@@ -75,8 +71,8 @@ export default {
       result.error = said(error);
     }
     try {
-      // Also after a run that deleted its storage itself: an object that
-      // was ended in its run did not.
+      // Apart from the run, so that a deletion that fails takes nothing
+      // from what the run found or failed with.
       await env.LAB.get(id).clear();
     } catch (error) {
       result.not_cleared = said(error);
