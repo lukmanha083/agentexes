@@ -43,9 +43,11 @@ Everything CI runs can be run locally. What a development machine needs:
 |---|---|---|---|
 | `ravm-format` | Yes | — | M1 |
 | `ravm-core` | Yes | `ravm-format`; to measure the library, `ravm-std` (a development dependency) | M2 |
-| `ravm-host` | No | `ravm-core`, `ravm-format` | M5 |
+| `ravm-host` | No | `ravm-core`, `ravm-format`; `rusqlite` | M5 |
 | `ravm-std` | Yes | `ravm-format`; to build it, `ravm-format` again (its assembler); to test it, `ravm-core` | M4 |
 | `ravm-cf` | No | `ravm-core`, `ravm-host` | M6 |
+
+`ravm-host` (since M5) holds the store of a shard in a SQLite file (`sqlite`) and the native host, which runs one shard over such a file and goes on at the next start where it was (`native`, and the program `ravm-host`). Its tests run the conformance checks of a store (`ravm_core::conformance`, which every adapter runs: contract 06 §2.4) against the file, replay logs of the simulation of `ravm-core` over the file and over memory and compare commit sequences and rows, also across the loss of the shard's memory, and stop and start the host on `examples/counter.rasm`. They write their files under Cargo's directory for test files.
 
 `ravm-std` holds no Rust besides the list of its modules. Its sources are RASM files in `crates/ravm-std/rasm/`, which its build script assembles and validates into module files: a source that does not assemble fails the build with its file and line. Its tests (`tests/library.rs`) run the cases of `tests/suite/` as actors of a shard and require a case for every exported function.
 
@@ -74,13 +76,13 @@ Everything CI runs can be run locally. What a development machine needs:
 | `proptest` | 1.12 | dev, all | M1 | Property tests (encodings, collector, preemption). Used with only its `std` feature: the `fork` and `timeout` features need processes, which the Wasm test run does not have |
 | `libfuzzer-sys` | 0.4 | `fuzz/` only | M1 | Fuzzing the decoder, validator, RTF and assembler. Declared in `fuzz/Cargo.toml`, not in the catalogue: `fuzz/` is a workspace of its own, because it needs a nightly compiler |
 | `criterion` | 0.8 | dev, benches | M2 | Benchmarks kept as regressions |
-| `rusqlite` | to pin at M5 | `ravm-host` | M5 | Native SQLite storage adapter |
+| `rusqlite` | 0.44 | `ravm-host` | M5 | The store of a native shard in a SQLite file (contract 06 §2.4). With two features and not its defaults: `bundled`, which compiles the SQLite that `libsqlite3-sys` carries (3.55) into the binary, so that every machine and CI run the same engine and none needs a library installed, at the cost of a C compiler at build time; and `cache`, which keeps prepared statements, since every operation of the store is one. Not the default `ffi-sqlite-wasm-rs`: the adapter is native only. Licences: `rusqlite` and `libsqlite3-sys` are MIT, SQLite itself is in the public domain, and what they bring (`bitflags`, `smallvec`, `hashlink` with `hashbrown` and `foldhash`, the two `fallible-*` iterators, and at build time `cc`, `pkg-config`, `vcpkg`) is MIT or Apache-2.0, `foldhash` Zlib: all on the list of `deny.toml` |
 | `wasmtime` | to pin at M6 | `ravm-host` (optional feature) | M6 | Wasmtime host for the conformance suite |
 | `worker` | 0.9 | `ravm-cf` | M6 | Cloudflare Workers and Durable Objects bindings |
 
 Written by hand rather than imported: LEB128, the term encoding, the arena and collector, the interpreter loop. These are the product.
 
-State at `ravm-v0.4.0`: `ravm-format` uses `thiserror`, `sha2` and (for tests) `proptest`. Since M2 `ravm-core` uses `thiserror` and `proptest` as well. `criterion` is used by the benchmarks of `ravm-core` since M2, as a development dependency for native targets only. Since M4 `ravm-core` has `ravm-std` as a development dependency, for the benchmarks and the calibration of the library's examples: no cycle, since `ravm-std` is bytecode and needs `ravm-core` only for its own tests. The entries from M5 on are not declared.
+State at `ravm-v0.4.0`: `ravm-format` uses `thiserror`, `sha2` and (for tests) `proptest`. Since M2 `ravm-core` uses `thiserror` and `proptest` as well. `criterion` is used by the benchmarks of `ravm-core` since M2, as a development dependency for native targets only. Since M4 `ravm-core` has `ravm-std` as a development dependency, for the benchmarks and the calibration of the library's examples: no cycle, since `ravm-std` is bytecode and needs `ravm-core` only for its own tests. Since M5 `ravm-host` uses `rusqlite` and `thiserror`, the latter with `std`. The entries from M6 on are not declared.
 
 ### 4.3 Settled choice
 

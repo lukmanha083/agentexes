@@ -840,13 +840,13 @@ The library's examples are `examples/supervised_counter.rasm` and `examples/task
 
 ### 15.1 Crate layout
 
-Five crates, split further only when a boundary proves real. `ravm-format` is implemented (M1) and `ravm-core` holds the sequential VM (M2) and the shard with its actors and scheduler (M3), and `ravm-std` the standard library (M4); the other two are empty until the milestone that first needs them.
+Five crates, split further only when a boundary proves real. `ravm-format` is implemented (M1) and `ravm-core` holds the sequential VM (M2) and the shard with its actors and scheduler (M3), and `ravm-std` the standard library (M4); `ravm-host` holds the store in a SQLite file and the native host over it (M5); `ravm-cf` is empty until M6.
 
 | Crate | Content |
 |---|---|
 | `ravm-format` | Terms as owned values, RTF, module format, opcodes, validator, RASM |
 | `ravm-core` | Terms, arena, collector, interpreter, actors, scheduler, effects, the storage trait and the in-memory store — no I/O, no platform types |
-| `ravm-host` | Host trait; native host and its SQLite store; simulation harness |
+| `ravm-host` | The native host and its SQLite store. The host trait comes with host calls (M8); the simulation harness is with the tests of `ravm-core`, and the conformance checks of a store are in `ravm-core` so that every adapter can run them |
 | `ravm-std` | Standard-library modules and their build |
 | `ravm-cf` | Wasm entry point, DO adapter, gateway Worker |
 

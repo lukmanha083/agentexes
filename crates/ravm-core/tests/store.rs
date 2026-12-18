@@ -859,3 +859,14 @@ fn records_of_what_needed_no_transaction_outlast_a_stop() {
             .any(|record| matches!(record, Record::Exited { pid: exited, .. } if *exited == pid))
     );
 }
+
+#[test]
+fn the_store_in_memory_does_what_every_store_must() {
+    let store = MemoryStore::new();
+    ravm_core::conformance::store(&mut || {
+        store.lose();
+        Ok(Box::new(store.clone()))
+    })
+    .expect("conforms");
+    assert!(!store.is_open());
+}
