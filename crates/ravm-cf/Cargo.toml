@@ -12,4 +12,3 @@ workspace = true
 
 [dependencies]
 ravm-core.workspace = true
-ravm-host.workspace = true

@@ -3,6 +3,7 @@ id: host-and-adapters
 paths:
   - "crates/ravm-host/**"
   - "crates/ravm-cf/**"
+  - "cloudflare/**"
 ---
 
 Host and platform code. Check that:

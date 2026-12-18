@@ -6,6 +6,7 @@ ravm:
       - any-glob-to-any-file:
           - "crates/ravm-*/**"
           - "fuzz/**"
+          - "cloudflare/**"
           - "docs/ravm/**"
 
 repo:
@@ -38,6 +39,7 @@ deps:
       - any-glob-to-any-file:
           - "Cargo.lock"
           - "fuzz/Cargo.lock"
+          - "cloudflare/**/package-lock.json"
   # Dependabot pull requests, including action updates that do not touch
   # Cargo.lock. Needed because sync-labels removes labels no rule matches.
   - head-branch: ["^dependabot/"]

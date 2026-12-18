@@ -1,0 +1,19 @@
+{
+  "experiment": "row",
+  "fact": null,
+  "about": "A Durable Object writes rows to its SQLite database and reads them again",
+  "ran_at": "2026-12-18T13:48:46.952Z",
+  "compatibility_date": "2026-12-01",
+  "version": "f1897a59-7514-4af5-ac6f-f018162eea0b",
+  "params": {},
+  "measured": {
+    "rows": 100,
+    "bytes_each": 100,
+    "read_back_the_same": true,
+    "rows_written": 100,
+    "rows_read": 100,
+    "database_bytes": 24576,
+    "clock_ms_over_the_writes": 0,
+    "clock_ms_over_the_sync": 39
+  }
+}
