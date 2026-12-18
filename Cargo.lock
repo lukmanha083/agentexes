@@ -559,6 +559,7 @@ dependencies = [
 name = "ravm-host"
 version = "0.4.0"
 dependencies = [
+ "criterion",
  "ravm-core",
  "ravm-format",
  "rusqlite",

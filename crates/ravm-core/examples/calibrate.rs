@@ -6,6 +6,9 @@
 //! cargo run --release -p ravm-core --example calibrate
 //! cargo run --release -p ravm-core --example calibrate --target wasm32-wasip1
 //! ```
+//!
+//! With `exits`, `library`, `from_list` or `durable` as its argument it
+//! measures that part only.
 
 #[path = "../benches/workloads/mod.rs"]
 mod workloads;
@@ -22,6 +25,7 @@ use ravm_core::shard::{
 use ravm_format::rtf::{Context, encode_document};
 use ravm_format::term::Term;
 use workloads::actors::{ACTOR_WORKLOADS, ActorWorkload, LIBRARY_WORKLOADS, World};
+use workloads::durable::{self, InMemory};
 use workloads::{FROM_LIST, Machine, WORKLOADS};
 
 /// The actor slice of specification §9.1.
@@ -49,6 +53,17 @@ fn main() {
     // `calibrate from_list` measures only a map made of a list.
     if std::env::args().nth(1).as_deref() == Some("from_list") {
         from_list();
+        return;
+    }
+    // `calibrate durable` measures only what persistence costs, over
+    // the store in memory.
+    if std::env::args().nth(1).as_deref() == Some("durable") {
+        let machine = Machine::new();
+        let begun = Instant::now();
+        while begun.elapsed() < WARM_UP {
+            machine.run(&WORKLOADS[0], SLICE);
+        }
+        persistence();
         return;
     }
     let machine = Machine::new();
@@ -117,6 +132,17 @@ fn main() {
     from_list();
     println!();
     shard_workloads(&LIBRARY_WORKLOADS);
+    println!();
+    persistence();
+}
+
+/// What persistence costs over the store in memory, and the bytes an
+/// actor is stored in (contract 06). Over the SQLite file it is
+/// `ravm-host`'s example `persist` that measures.
+fn persistence() {
+    durable::report(&InMemory::default(), MEASURE);
+    println!();
+    durable::stored();
 }
 
 /// What a reduction of `MAP_FROM_LIST` stands for: the fastest of the

@@ -274,7 +274,8 @@ fuzz_target!(|data: &[u8]| {
             max_actors: if small(0) { 4 } else { 32 },
             // 64 to 16,384 words.
             actor_words: 64 << (words % 9),
-            max_turn_reductions: 50 << (ceiling % 8),
+            // No less than a durable turn needs for its continuation.
+            max_turn_reductions: 200 << (ceiling % 8),
             max_message_bytes: if small(1) { 32 } else { 1 << 16 },
             max_mailbox_messages: if small(2) { 2 } else { 1_000 },
             max_mailbox_bytes: if small(3) { 128 } else { 1 << 20 },

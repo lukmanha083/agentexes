@@ -1,6 +1,6 @@
-# RAVM — Reduction Calibration (M2, M3)
+# RAVM — Reduction Calibration (M2 to M5)
 
-**Date:** 15 December 2026 · **Code:** `ravm-core` at the end of milestone M2; §8 and the charges it sets, at the end of M3 (16 December 2026) · **Status:** measured on one machine; to be repeated on the deployment platform in M6
+**Date:** 15 December 2026 · **Code:** `ravm-core` at the end of milestone M2; §8 and the charges it sets, at the end of M3 (16 December 2026); §11 and the charge it sets, at the end of M5 (18 December 2026) · **Status:** measured on one machine; to be repeated on the deployment platform in M6
 
 A reduction is the unit in which the VM counts work (specification §9). This report records what one reduction costs in CPU time for each kind of work, the charges that were changed because of it, and the decision on the word layout of contract 01 §6.
 
@@ -117,7 +117,7 @@ What was **not** done: the alternatives of contract 01 §6.4 (NaN-boxing, a 16-b
 
 ## 7. Regressions
 
-`crates/ravm-core/benches/vm.rs` runs the same workloads under Criterion (since M3 those of §8 as well, as the group `actors`), and `.github/workflows/bench.yml` runs it every night and on request (`docs/engineering_setup.md` §6.3). The reductions of each workload are fixed, so a change in them is a change in charging and shows up as a different throughput base.
+`crates/ravm-core/benches/vm.rs` runs the same workloads under Criterion (since M3 those of §8 as well, as the group `actors`; since M5 those of §11 over the store in memory, as the group `durable`, and `crates/ravm-host/benches/store.rs` the same over the SQLite file), and `.github/workflows/bench.yml` runs it every night and on request (`docs/engineering_setup.md` §6.3). The reductions of each workload are fixed, so a change in them is a change in charging and shows up as a different throughput base.
 
 ## 8. Actors (M3)
 
@@ -260,9 +260,9 @@ What the library costs in reductions, from the same runs:
 | A restart by a supervisor: the child ended, the restart counted and its timer started, the child started under its name and its `init` run | about 1,109 |
 | A task that sums 100 numbers: started, run, waited for | about 1,661, of which about 1,000 are the sum |
 
-## 11. Continuations (M5)
+## 11. Persistence (M5)
 
-A durable actor's turn ends with its continuation written and its memory built again from it (contract 06 §4.4, §4.5); a durable child's first continuation is written at `SPAWN`. Nothing here was measured apart. The terms are encoded and decoded by the RTF codec of the arena, at its charges (§3, §8.1). What is added is small and per frame:
+A durable actor's turn ends with its continuation written and its memory built again from it (contract 06 §4.4, §4.5); a durable child's first continuation is written at `SPAWN`. The terms are encoded and decoded by the RTF codec of the arena, at its charges (§3, §8.1). What is added is per frame, and one constant:
 
 | Work | Charge |
 |---|---|
@@ -270,5 +270,80 @@ A durable actor's turn ends with its continuation written and its memory built a
 | A module hash written; read and looked up | 1 each |
 | The head (versions, turn, place, counts), written; read | 2 each |
 | A frame's four fields, written; read and checked against its function | 2 each |
+| A continuation written, besides: the rows the shard writes of the actor and removes, and the memory it builds anew | **96** |
 
-So a durable turn costs about what sending the whole state as a message and taking it again would cost. What that is in time on the reference machine and under Wasm is measured with the examples of M5 (issue #91); the charges may change then.
+Measured at the end of M5 (18 December 2026, the machine of §1) on the examples of durable actors (`crates/ravm-host/examples/`) and one measuring program, in `crates/ravm-core/benches/workloads/durable.rs`: `cargo run --release -p ravm-core --example calibrate -- durable` over the store in memory, natively and in Wasm, and `cargo run --release -p ravm-host --example persist` over the SQLite file.
+
+### 11.1 What was changed
+
+An actor takes 1,000 messages, each given from outside, run and committed before the next. Its turn does nothing with what it holds: it counts the message. The same actor is run volatile and durable, so the difference is what being durable adds. With the charges as they were set in M5 without a measurement, over the store in memory:
+
+| The actor holds nothing | Reductions for a turn | Native | Wasm |
+|---|---:|---:|---:|
+| Volatile | 23 | 0.46 µs | 0.85 µs |
+| Durable | 50 | 2.04 µs | 3.61 µs |
+| What the durable turn adds | 27 | 59.4 ns per reduction | 102.3 ns per reduction |
+
+A reduction of what a durable turn added stood for three to four times the dearest reduction of §2 (16.2 ns natively, 32.7 ns in Wasm). The 27 pay for the continuation: its head, its one frame and what the actor holds. Nothing paid for what the shard does with it: the actor's rows written, the row of the message it took removed, and the actor's memory made anew. That is some 1.3 µs natively and 2.1 µs in Wasm for every durable turn, whatever the actor holds. (These numbers are of a run of their own, before the change; the machine differs by about a tenth between runs, so they are not to be set against those of §11.2 to the last digit.)
+
+One charge was added: **96** for a continuation that is written, paid where its head is (the constant `WRITTEN` of `interp/persist.rs`). It is charged to the actor at the end of its turn, and to the spawner of a durable child, as the rest of the continuation is. A durable turn now costs at least about 120 reductions more than a volatile one.
+
+The simulation's smallest turn ceiling was 150 reductions, which no durable turn of its world fits under any more; it is 250.
+
+### 11.2 Results
+
+Over the store in memory, with the charge:
+
+| The actor holds | Reductions for a durable turn | Native, for the turn | ns per reduction | Wasm, for the turn | ns per reduction |
+|---|---:|---:|---:|---:|---:|
+| nothing | 146 | 2.24 µs | 15.3 | 3.95 µs | 27.1 |
+| a list of 1,000 integers | 5,209 | 59.96 µs | 11.5 | 97.50 µs | 18.7 |
+| a map of 1,000 records | 22,302 | 366.94 µs | 16.5 | 576.58 µs | 25.9 |
+| a binary of 64 KiB | 4,373 | 53.72 µs | 12.3 | 114.34 µs | 26.1 |
+
+All are inside the ranges of §2 in Wasm (15.6 to 32.7 ns); natively the map is at the upper end of its range (8.6 to 16.2 ns) and a little above it. Of the 123 reductions that the durable turn of the first row adds, each stands for 14.4 ns natively and 24.3 ns in Wasm. No other charge was changed: the codec's charges hold for continuations as they do for messages.
+
+The volatile turn of this workload costs 20 ns for each of its 23 reductions natively and 41 ns in Wasm, which is above the range. That is not a charge that is too low: each message is an input from outside with a call of the shard of its own, which is the host's work and is charged to no actor (§8).
+
+**A durable actor pays for all it holds at every turn.** An actor that holds a map of 1,000 records spends 22,302 reductions, eleven actor slices, to end a turn that changed nothing of the map. So what a durable actor holds is to be kept small. Writing only what a turn changed, and large binaries held outside the actor (specification §7.5), are not built; this number is what they would save.
+
+### 11.3 What is charged to nobody
+
+Loading an actor, dropping it from memory and recovery are charged to no actor and to no slice, by contract 06 §8.3: nothing an actor can see may depend on whether it was in memory. What bounds them is counted in rows and actors (`Config::load_bytes`, 64 actors dropped in one call). For each of 1,000 durable actors that hold a number and a count and wait:
+
+| | Memory, native | Memory, Wasm | SQLite, not synced | SQLite, synced |
+|---|---:|---:|---:|---:|
+| A shard activated over them, until it has recovered (with opening the store) | 1.21 µs | 1.91 µs | 3.45 µs | 7.16 µs |
+| Dropped from memory | 0.55 µs | 0.69 µs | 1.73 µs | 51.82 µs |
+| A message and its turn, the actor in memory | 2.83 µs | 4.21 µs | 5.22 µs | 8.74 µs |
+| The same, the actor not in memory: it is loaded first | 4.49 µs | 6.51 µs | 8.99 µs | 16.34 µs |
+| So loading one costs | 1.66 µs | 2.30 µs | 3.77 µs | 7.60 µs |
+
+Loading an actor costs about what its turn of 149 reductions does. A shard of 16,384 such actors recovers in some 20 ms natively over memory and 60 ms over the file, in pieces of at most `load_bytes`.
+
+### 11.4 The store
+
+The time a store takes is not in a reduction: it differs by orders of magnitude between stores, and a module must not depend on which one it runs over (specification §9.3). Over the SQLite file of `ravm-host`, on the SSD of the machine of §1 (Btrfs), the same 1,000 turns, each in a transaction of its own:
+
+| The actor holds | Memory | SQLite, not synced | SQLite, synced at every commit |
+|---|---:|---:|---:|
+| nothing | 2.24 µs | 49.6 µs | 3.45 ms |
+| a list of 1,000 integers | 59.96 µs | 120.9 µs | 3.81 ms |
+| a map of 1,000 records | 366.94 µs | 404.4 µs | 4.17 ms |
+| a binary of 64 KiB | 53.72 µs | 180.9 µs | 3.73 ms |
+
+A transaction of the engine costs some 50 µs, and one that is durable when it returns (contract 06 §2.3) costs 3.4 ms on this disk, nearly all of it the sync. A shard does not commit at every turn: it ends its transaction when a call of `Shard::run` leaves it settled, so a host that gives many inputs before it runs pays one sync for them all. Dropping 1,000 actors took 16 calls, of which 15 commit, which is the 51.82 µs above. What a commit costs in a Durable Object is to be measured in M6.
+
+### 11.5 Bytes stored
+
+The bytes of the keys and values of an actor's rows, over the store in memory:
+
+| A durable actor that holds | Bytes |
+|---|---:|
+| nothing but its count | 73 |
+| its number and a count (one of 1,000 that wait) | 74 |
+| a list of 1,000 integers | 4,065 |
+| a map of 1,000 records | 21,947 |
+| a binary of 64 KiB | 65,612 |
+
+An actor that holds next to nothing is some 74 bytes in two rows: its `actor` row and one `state` row with its continuation. In the SQLite file 1,000 such actors take 135 bytes each (the file grows from 12,288 to 147,456 bytes), the rest being the engine's pages and its index of the keys.
