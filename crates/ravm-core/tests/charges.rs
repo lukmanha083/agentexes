@@ -4,6 +4,7 @@
 use ravm_core::atoms::AtomTable;
 use ravm_core::code::{LoadedModule, Release};
 use ravm_core::shard::{Config, Priority, Progress, Record, Shard};
+use ravm_core::store::MemoryStore;
 use ravm_format::module::DEFAULT_MAX_MODULE_BYTES;
 use ravm_format::rasm::assemble;
 use ravm_format::term::Term;
@@ -225,7 +226,109 @@ func held/1 export locals 0 stack 1
     NIL
     RETURN
 end
+
+; Spawns c:waits on [N, 0] under Options, and returns.
+func boss/2 export locals 2 stack 5
+    ATOM c
+    ATOM waits
+    LOAD_LOCAL 0
+    INT 0
+    NIL
+    CONS
+    CONS
+    LOAD_LOCAL 1
+    SPAWN
+    RETURN
+end
+
+; Takes N messages, a turn for each, with one more local than it has
+; arguments.
+func waits/2 export locals 3 stack 3
+loop:
+    LOAD_LOCAL 0
+    INT 0
+    EQ
+    JUMP_IF_TRUE @done
+    ATOM infinity
+    RECEIVE @done
+    POP
+    LOAD_LOCAL 0
+    INT 1
+    SUB
+    STORE_LOCAL 0
+    JUMP @loop
+done:
+    NIL
+    RETURN
+end
 ";
+
+/// The reductions charged to a child that takes `turns` messages, one
+/// in a turn, in a shard over a store: durable or not.
+fn turns(turns: i64, durable: bool) -> u64 {
+    let module = assemble(PROGRAMS, DEFAULT_MAX_MODULE_BYTES).expect("assembles");
+    let mut atoms = AtomTable::default();
+    let loaded = LoadedModule::load(&module, SHARD, &mut atoms).expect("loads");
+    let mut release = Release::new();
+    release.add(loaded).expect("one module");
+    let store = Box::new(MemoryStore::new());
+    let mut shard = Shard::open(SHARD, Config::default(), atoms, release, store).expect("opens");
+    shard.trace_slices(true);
+    let atom = |name: &str| Term::atom(name).expect("an atom");
+    let options = Term::map(vec![(
+        atom("durable"),
+        atom(if durable { "true" } else { "false" }),
+    )])
+    .expect("a map");
+    let (module, boss) = (
+        shard.atoms().lookup("c").expect("module atom"),
+        shard.atoms().lookup("boss").expect("function atom"),
+    );
+    let boss = shard
+        .spawn(
+            module,
+            boss,
+            &[Term::Integer(turns), options],
+            Priority::Normal,
+        )
+        .expect("spawns");
+    let (mut child, mut charged, mut ended) = (None, 0, false);
+    let mut sent = 0;
+    loop {
+        let progress = shard.run();
+        for record in shard.take_records() {
+            match record {
+                Record::Spawned {
+                    pid,
+                    parent: Some(parent),
+                    ..
+                } if parent == boss => child = Some(pid),
+                Record::Slice {
+                    pid,
+                    reductions,
+                    beyond,
+                } if Some(pid) == child => charged += reductions + beyond,
+                Record::Exited { pid, exit, .. } if Some(pid) == child => {
+                    ended = exit.committed();
+                }
+                _ => {}
+            }
+        }
+        match progress {
+            Progress::More => continue,
+            Progress::Idle => {}
+            Progress::Stopped => panic!("the store failed"),
+        }
+        if sent == turns {
+            assert!(ended, "the child did not end well");
+            return charged;
+        }
+        shard
+            .send(child.expect("a child"), &Term::Integer(7))
+            .expect("sent");
+        sent += 1;
+    }
+}
 
 fn shard(config: Config) -> Shard {
     let module = assemble(PROGRAMS, DEFAULT_MAX_MODULE_BYTES)
@@ -342,4 +445,15 @@ fn a_spawn_monitor_that_finds_no_room_for_its_result_has_not_paid_for_the_copy()
         }
     }
     assert!(ended_without_room > 0 && ended_without_room < 120);
+}
+
+#[test]
+fn a_durable_turn_costs_its_continuation_and_ninety_six() {
+    // Twenty more turns of each kind. A durable one ends with its
+    // continuation written and read again: for this actor, with one
+    // frame and three slots that hold integers, that is 31 by the
+    // charges of the frame, the head and RTF (specification §9.3). The
+    // 96 are for the rows and the memory that the shard makes of it.
+    let each = |durable| turns(30, durable) - turns(10, durable);
+    assert_eq!(each(true), each(false) + 20 * (31 + 96));
 }

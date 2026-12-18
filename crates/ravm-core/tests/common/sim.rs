@@ -977,7 +977,7 @@ fn log(seed: u64, durable: bool) -> Log {
         shard_slice: rng.pick(&[1, 50, 1_000, 150_000]),
         max_actors: rng.pick(&[6, 40, 1_024]),
         actor_words: rng.pick(&[512, 4_096, 1 << 15]),
-        max_turn_reductions: rng.pick(&[150, 4_000, 100_000]),
+        max_turn_reductions: rng.pick(&[250, 4_000, 100_000]),
         max_message_bytes: rng.pick(&[48, 1 << 20]),
         max_mailbox_messages: rng.pick(&[2, 16, 10_000]),
         max_mailbox_bytes: rng.pick(&[256, 8 << 20]),

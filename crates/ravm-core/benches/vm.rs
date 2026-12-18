@@ -8,6 +8,7 @@ use std::hint::black_box;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use workloads::actors::{ACTOR_WORKLOADS, ActorWorkload, LIBRARY_WORKLOADS, World};
+use workloads::durable::{DURABLE_WORKLOADS, InMemory, Programs};
 use workloads::{Machine, WORKLOADS};
 
 /// The actor slice of specification §9.1.
@@ -54,5 +55,26 @@ fn shard(criterion: &mut Criterion, name: &str, workloads: &[ActorWorkload]) {
     group.finish();
 }
 
-criterion_group!(benches, vm, actors, library);
+/// Persistence over the store in memory: a durable turn that is
+/// committed, recovery, and actors dropped from memory and loaded. Only
+/// the work itself is timed, not what sets it up. `ravm-host` has the
+/// same over the SQLite file.
+fn durable(criterion: &mut Criterion) {
+    let programs = Programs::new();
+    let place = InMemory::default();
+    let mut group = criterion.benchmark_group("durable");
+    group.sample_size(20);
+    for workload in &DURABLE_WORKLOADS {
+        group.bench_function(workload.name, |bencher| {
+            bencher.iter_custom(|runs| {
+                (0..runs)
+                    .map(|_| black_box((workload.run)(&programs, &place)).time)
+                    .sum()
+            });
+        });
+    }
+    group.finish();
+}
+
+criterion_group!(benches, vm, actors, library, durable);
 criterion_main!(benches);

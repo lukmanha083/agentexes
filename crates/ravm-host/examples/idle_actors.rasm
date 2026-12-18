@@ -1,0 +1,56 @@
+; Many durable actors that mostly wait. One that waits is in the store
+; and need not be in memory: the shard drops it and loads it again when
+; something is for it, and nothing of that can be seen (contract 06 §8).
+module idle_actors abi 1
+const #{durable => true}
+
+; Starts N durable sleepers, numbered N down to 1, and returns.
+func main/1 export locals 1 stack 5
+next:
+    LOAD_LOCAL 0
+    INT 0
+    EQ
+    JUMP_IF_TRUE @done
+    ATOM idle_actors
+    ATOM sleeper
+    LOAD_LOCAL 0
+    INT 0
+    NIL
+    CONS
+    CONS
+    CONST 0
+    SPAWN
+    POP
+    LOAD_LOCAL 0
+    INT 1
+    SUB
+    STORE_LOCAL 0
+    JUMP @next
+done:
+    NIL
+    RETURN
+end
+
+; Sleeper Number, poked Pokes times. `poke` wakes it for one turn; at
+; any other message it ends with {Number, Pokes}.
+func sleeper/2 export locals 2 stack 3
+    ATOM infinity
+    RECEIVE @again
+    ATOM poke
+    EQ
+    JUMP_IF_TRUE @poked
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    MAKE_TUPLE 2
+    RAISE exit
+poked:
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    INT 1
+    ADD
+    TAIL_CALL sleeper/2
+again:
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    TAIL_CALL sleeper/2
+end

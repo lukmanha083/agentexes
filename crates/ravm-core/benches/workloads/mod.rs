@@ -6,6 +6,7 @@
 #![allow(dead_code)] // Each user takes a part of this.
 
 pub mod actors;
+pub mod durable;
 
 use ravm_core::atoms::AtomTable;
 use ravm_core::budget::Budget;

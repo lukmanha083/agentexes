@@ -1,0 +1,91 @@
+; A durable counter server: its count is in the store after every turn,
+; so it is kept when the shard is dropped and activated again.
+;
+; It is a durable actor under the name `counter`. It takes `inc`, which
+; adds one; {get, From}, which sends From {count, N}; and `stop`, at
+; which it ends with {count, N}.
+module durable_counter abi 1
+const #{durable => true}
+
+; Starts the counter, and returns.
+func main/0 export locals 0 stack 4
+    ATOM durable_counter
+    ATOM start
+    NIL
+    CONST 0
+    SPAWN
+    RETURN
+end
+
+; Takes the name, and counts from 0. The name is stored with the actor.
+func start/0 export locals 0 stack 2
+    ATOM counter
+    SELF
+    REGISTER
+    INT 0
+    TAIL_CALL count/1
+end
+
+; The server, with the count N.
+func count/1 export locals 2 stack 3
+    ATOM infinity
+    RECEIVE @again
+    STORE_LOCAL 1
+    LOAD_LOCAL 1
+    ATOM inc
+    EQ
+    JUMP_IF_TRUE @inc
+    LOAD_LOCAL 1
+    ATOM stop
+    EQ
+    JUMP_IF_TRUE @stop
+    LOAD_LOCAL 1
+    TEST_ARITY 2 @again         ; anything else is dropped
+    LOAD_LOCAL 1
+    GET_ELEMENT 0
+    ATOM get
+    EQ
+    JUMP_IF_FALSE @again
+    LOAD_LOCAL 1
+    GET_ELEMENT 1               ; From
+    ATOM count
+    LOAD_LOCAL 0
+    MAKE_TUPLE 2
+    SEND
+again:
+    LOAD_LOCAL 0
+    TAIL_CALL count/1
+inc:
+    LOAD_LOCAL 0
+    INT 1
+    ADD
+    TAIL_CALL count/1
+stop:
+    ATOM count
+    LOAD_LOCAL 0
+    MAKE_TUPLE 2
+    RAISE exit
+end
+
+; Asks the counter for its count and ends with the answer, {count, N};
+; with `no_counter` if there is none.
+func ask/0 export locals 1 stack 3
+    ATOM counter
+    WHEREIS
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    ATOM undefined
+    EQ
+    JUMP_IF_TRUE @none
+    LOAD_LOCAL 0
+    ATOM get
+    SELF
+    MAKE_TUPLE 2
+    SEND
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM no_counter
+    RAISE exit
+end

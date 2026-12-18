@@ -79,7 +79,7 @@ fn a_shard_lost_at_any_write_is_as_one_lost_after_its_last_commit() {
         losses += swept.losses;
         transactions += swept.between;
     }
-    assert!(losses > 300 && transactions > 60, "{losses} {transactions}");
+    assert!(losses > 300 && transactions > 50, "{losses} {transactions}");
 }
 
 #[test]

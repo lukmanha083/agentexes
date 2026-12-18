@@ -34,6 +34,11 @@ pub const VERSION: u8 = 1;
 const FRAME: u64 = 2;
 /// Reductions for a module hash, written or read and looked up.
 const HASH: u64 = 1;
+/// Reductions for a continuation that is written, besides what its
+/// frames and terms cost: the rows the shard writes of the actor and
+/// those it removes, and the memory it builds anew, which are charged
+/// nowhere else (`calibration.md` §11).
+const WRITTEN: u64 = 96;
 
 const START: u8 = 0;
 const RECEIVE: u8 = 1;
@@ -223,7 +228,7 @@ impl Persist {
                     self.stage = Writing::Modules(next + 1);
                 }
                 Writing::Head => {
-                    budget.charge(FRAME);
+                    budget.charge(FRAME + WRITTEN);
                     let newest = frames.last().ok_or(STATE)?;
                     let busy = process.walk.is_some()
                         || process.collection.is_some()

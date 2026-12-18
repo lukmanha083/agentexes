@@ -1,6 +1,7 @@
 name: Bench
 
-# Criterion benchmarks of the interpreter. Every night on main, to keep a
+# Criterion benchmarks of the interpreter and the shard (ravm-core) and of
+# persistence over the SQLite file (ravm-host). Every night on main, to keep a
 # record; on request for any branch, compared with main; and on a pull
 # request that touches the benchmarks or this file, built but not run.
 # See docs/engineering_setup.md §6.3. Not a required check: shared runners
@@ -17,6 +18,8 @@ on:
     paths:
       - "crates/ravm-core/benches/**"
       - "crates/ravm-std/examples/**"
+      - "crates/ravm-host/benches/**"
+      - "crates/ravm-host/examples/**"
       - ".github/workflows/bench.yml"
 
 permissions:
@@ -42,7 +45,9 @@ jobs:
           fetch-depth: 0
       - uses: Swatinem/rust-cache@v2
       - name: Build the benchmarks
-        run: cargo bench --locked -p ravm-core --bench vm --no-run
+        run: |
+          cargo bench --locked -p ravm-core --bench vm --no-run
+          cargo bench --locked -p ravm-host --bench store --no-run
       - name: Measure main as the baseline
         if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
         run: |
@@ -50,15 +55,25 @@ jobs:
           cd ../main
           CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" \
             cargo bench --locked -p ravm-core --bench vm -- --save-baseline main
+          # The benchmark of the store is not in every main that is
+          # compared with.
+          if [ -f crates/ravm-host/benches/store.rs ]; then
+            CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" \
+              cargo bench --locked -p ravm-host --bench store -- --save-baseline main
+          fi
       - name: Run the benchmarks
         if: github.event_name != 'pull_request'
         env:
           COMPARE: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
         run: |
           if [ "$COMPARE" = "true" ]; then
-            cargo bench --locked -p ravm-core --bench vm -- --baseline main
+            # Lenient: a benchmark that main does not have is measured
+            # and compared with nothing.
+            cargo bench --locked -p ravm-core --bench vm -- --baseline-lenient main
+            cargo bench --locked -p ravm-host --bench store -- --baseline-lenient main
           else
             cargo bench --locked -p ravm-core --bench vm
+            cargo bench --locked -p ravm-host --bench store
           fi
       - name: Fail on a regression above the threshold
         if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
@@ -67,10 +82,11 @@ jobs:
             ''|*[!0-9]*) echo "threshold must be a whole number of percent" >&2; exit 2 ;;
           esac
           failed=0
-          for file in target/criterion/vm/*/change/estimates.json; do
-            name=$(basename "$(dirname "$(dirname "$file")")")
+          for file in target/criterion/*/*/change/estimates.json; do
+            bench=$(dirname "$(dirname "$file")")
+            name="$(basename "$(dirname "$bench")")/$(basename "$bench")"
             change=$(jq '.median.point_estimate * 100' "$file")
-            printf '%-10s %+.1f%%\n' "$name" "$change"
+            printf '%-20s %+.1f%%\n' "$name" "$change"
             if jq -e --argjson limit "$THRESHOLD" '.median.point_estimate * 100 > $limit' "$file" >/dev/null; then
               failed=1
             fi
