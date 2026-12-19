@@ -1,0 +1,33 @@
+{
+  "experiment": "deploy",
+  "fact": 10,
+  "about": "A deploy while objects are alive: when each has the new version, and what becomes of an event",
+  "ran_at": "2026-12-19T07:42:27.666Z",
+  "compatibility_date": "2026-12-01",
+  "version": "d7fdf9af-5697-44ac-a1b3-008182a5cb36",
+  "params": {
+    "part": "watch",
+    "name": "quiet1",
+    "seconds": "280",
+    "writes": "at the end"
+  },
+  "measured": {
+    "part": "watch",
+    "seconds": 280,
+    "every_ms": 500,
+    "objects": 8,
+    "the_event_writes": "at the end",
+    "polls": 510,
+    "polls_that_failed": 0,
+    "object 0": "2715eee2 663705fe/4df9 at 0 ms; d7fdf9af f8a05ed0/fba0 at 248063 ms",
+    "object 1": "d579861e 0ee0f15e/a6ad at 0 ms; d7fdf9af 468920e1/d9ec at 247495 ms",
+    "object 2": "2715eee2 fb977c03/69a2 at 0 ms; d7fdf9af c7b3333d/9b0c at 247495 ms",
+    "object 3": "2715eee2 80191e80/4279 at 0 ms; d7fdf9af 18d2734f/9c4b at 248063 ms",
+    "object 4": "d579861e ff717a71/34b7 at 0 ms; d7fdf9af ee15d7ce/1c33 at 248063 ms",
+    "object 5": "2715eee2 8e6af8bb/ca5e at 0 ms; d7fdf9af 06440422/3247 at 248063 ms",
+    "object 6": "d579861e de664c0d/3404 at 0 ms; d7fdf9af 5d9bb0d5/71b2 at 247495 ms",
+    "object 7": "d579861e e9bd1429/378a at 0 ms; d7fdf9af c233fe9e/bd73 at 248063 ms",
+    "the_event_that_went_on": "went on to its end, where it was 2715eee2 663705fe/4df9, and its row was refused: Durable Object reset because its code was updated.",
+    "rows_it_wrote": ""
+  }
+}

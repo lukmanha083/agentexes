@@ -1,0 +1,33 @@
+{
+  "experiment": "deploy",
+  "fact": 10,
+  "about": "A deploy while objects are alive: when each has the new version, and what becomes of an event",
+  "ran_at": "2026-12-19T07:33:37.064Z",
+  "params": {
+    "part": "look",
+    "name": "grad1",
+    "objects": "16",
+    "repeated_for_seconds": "430"
+  },
+  "measured": {
+    "requests": 362,
+    "every_ms": 1000,
+    "the Worker": "2715eee2 at 0 ms; d579861e at 31225 ms; 2715eee2 at 34797 ms; d579861e at 37261 ms; 2715eee2 at 40747 ms; d579861e at 41931 ms; 2715eee2 at 44235 ms; d579861e at 45388 ms; 2715eee2 at 46554 ms; d579861e at 47720 ms; 2715eee2 at 50047 ms; d579861e at 52368 ms; 2715eee2 at 53534 ms; d579861e at 54702 ms; 2715eee2 at 55853 ms; d579861e at 60503 ms; 2715eee2 at 61658 ms; d579861e at 62809 ms; 2715eee2 at 63957 ms; d579861e at 67465 ms; 2715eee2 at 69790 ms; d579861e at 70948 ms; 2715eee2 at 73281 ms; d579861e at 75631 ms; 2715eee2 at 76786 ms; d579861e at 80248 ms; 2715eee2 at 83745 ms; d579861e at 84903 ms; 2715eee2 at 86043 ms; d579861e at 87213 ms; 2715eee2 at 88377 ms; d579861e at 89557 ms; 2715eee2 at 90728 ms; d579861e at 94203 ms; 2715eee2 at 95385 ms; d579861e at 96543 ms; 2715eee2 at 100038 ms; d579861e at 101190 ms; 2715eee2 at 102339 ms; d579861e at 103506 ms; 2715eee2 at 110467 ms; d579861e at 111606 ms; 2715eee2 at 117432 ms; d579861e at 122050 ms; 2715eee2 at 123211 ms; d579861e at 124441 ms; 2715eee2 at 125594 ms; d579861e at 129099 ms; 2715eee2 at 133800 ms; d579861e at 138517 ms; 2715eee2 at 139675 ms; d579861e at 140829 ms; 2715eee2 at 143250 ms; d579861e at 145552 ms; 2715eee2 at 147862 ms; d579861e at 150172 ms; 2715eee2 at 154825 ms; d579861e at 157129 ms; 2715eee2 at 158265 ms; d579861e at 161771 ms; 2715eee2 at 166423 ms; d579861e at 167574 ms; 2715eee2 at 168743 ms; d579861e at 169888 ms; 2715eee2 at 171026 ms; d579861e at 172167 ms; 2715eee2 at 174453 ms; d579861e at 175607 ms; 2715eee2 at 176756 ms; d579861e at 179058 ms; 2715eee2 at 187076 ms; d579861e at 190531 ms; 2715eee2 at 192853 ms; d579861e at 194001 ms; 2715eee2 at 197513 ms; d579861e at 198669 ms; 2715eee2 at 200983 ms; d579861e at 204448 ms; 2715eee2 at 207920 ms; d579861e at 211359 ms; 2715eee2 at 217120 ms; d579861e at 218248 ms; 2715eee2 at 225162 ms; d579861e at 226317 ms; 2715eee2 at 227470 ms; d579861e at 232060 ms; 2715eee2 at 235522 ms; d579861e at 236680 ms; 2715eee2 at 240148 ms; d579861e at 241314 ms; 2715eee2 at 242458 ms; d579861e at 244783 ms; 2715eee2 at 245934 ms; d579861e at 248262 ms; 2715eee2 at 253985 ms; d579861e at 255132 ms; 2715eee2 at 256290 ms; d579861e at 257447 ms; 2715eee2 at 258599 ms; d579861e at 262049 ms; 2715eee2 at 265464 ms; d579861e at 272387 ms; 2715eee2 at 273528 ms; d579861e at 274660 ms; 2715eee2 at 278129 ms; d579861e at 279265 ms; 2715eee2 at 281599 ms; d579861e at 283855 ms; 2715eee2 at 287412 ms; d579861e at 288578 ms; 2715eee2 at 289733 ms; d579861e at 290886 ms; 2715eee2 at 292031 ms; d579861e at 294322 ms; 2715eee2 at 296629 ms; d579861e at 297768 ms; 2715eee2 at 298917 ms; d579861e at 301211 ms; 2715eee2 at 302346 ms; d579861e at 303485 ms; 2715eee2 at 305833 ms; d579861e at 309262 ms; 2715eee2 at 311572 ms; d579861e at 317288 ms; 2715eee2 at 318446 ms; d579861e at 319595 ms; 2715eee2 at 320727 ms; d579861e at 321869 ms; 2715eee2 at 326442 ms; d579861e at 327582 ms; 2715eee2 at 330135 ms; d579861e at 331280 ms; 2715eee2 at 334696 ms; d579861e at 335833 ms; 2715eee2 at 339271 ms; d579861e at 340425 ms; 2715eee2 at 341601 ms; d579861e at 342743 ms; 2715eee2 at 348520 ms; d579861e at 353096 ms; 2715eee2 at 358859 ms; d579861e at 362290 ms; 2715eee2 at 363466 ms; d579861e at 364601 ms; 2715eee2 at 368049 ms; d579861e at 371602 ms; 2715eee2 at 372768 ms; d579861e at 373916 ms; 2715eee2 at 378574 ms; d579861e at 379716 ms; 2715eee2 at 380865 ms; d579861e at 382011 ms; 2715eee2 at 387794 ms; d579861e at 388928 ms; 2715eee2 at 391257 ms; d579861e at 395855 ms; 2715eee2 at 397005 ms; d579861e at 398138 ms; 2715eee2 at 405125 ms; d579861e at 407483 ms; 2715eee2 at 408612 ms; d579861e at 409777 ms; 2715eee2 at 412142 ms; d579861e at 424763 ms; 2715eee2 at 425926 ms; d579861e at 428312 ms",
+    "object 0": "2715eee2 4b61b2d8/f73b at 0 ms; d579861e 04cef479/5811 at 328713 ms",
+    "object 1": "2715eee2 0415a1e7/e4ea at 0 ms; d579861e da4fba14/d10c at 328713 ms",
+    "object 2": "2715eee2 40b9b87e/0616 at 0 ms; 2715eee2 40b9b87e/7c14 at 328713 ms",
+    "object 3": "2715eee2 d2ad13be/b944 at 0 ms; 2715eee2 d2ad13be/33a0 at 328713 ms",
+    "object 4": "2715eee2 2a7daea3/952e at 0 ms; d579861e 6f25c7b9/88ea at 328713 ms",
+    "object 5": "2715eee2 9020f323/1da7 at 0 ms; 2715eee2 9020f323/71d5 at 328713 ms",
+    "object 6": "2715eee2 7c13d46d/9083 at 0 ms; 2715eee2 7c13d46d/136e at 330135 ms",
+    "object 7": "2715eee2 9c2db22c/e8b7 at 0 ms; 2715eee2 9c2db22c/369c at 328713 ms",
+    "object 8": "2715eee2 8a8f2296/4c0d at 0 ms; 2715eee2 8a8f2296/76de at 328713 ms",
+    "object 9": "2715eee2 57164d6b/286d at 0 ms; d579861e 38ba0f47/afd5 at 328713 ms",
+    "object 10": "2715eee2 810be717/4423 at 0 ms; 2715eee2 810be717/4fe0 at 328713 ms",
+    "object 11": "2715eee2 39764cab/8d54 at 0 ms; 2715eee2 39764cab/6487 at 328713 ms",
+    "object 12": "2715eee2 56e91934/ecd9 at 0 ms; 2715eee2 56e91934/1fdd at 328713 ms",
+    "object 13": "2715eee2 e7832366/c273 at 0 ms; d579861e e0e61595/6efc at 328713 ms",
+    "object 14": "2715eee2 4bb0279a/7a1f at 0 ms; d579861e 2df23609/b02b at 328713 ms",
+    "object 15": "2715eee2 588c5b9f/85d9 at 0 ms; d579861e 22c710ef/a03a at 328713 ms"
+  }
+}

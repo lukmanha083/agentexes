@@ -1,0 +1,28 @@
+{
+  "experiment": "restart",
+  "fact": 8,
+  "about": "An object that ends itself: what it costs, what is given back, and what other events see",
+  "ran_at": "2026-12-19T06:29:51.387Z",
+  "compatibility_date": "2026-12-01",
+  "version": "949176bb-ef91-4211-b206-dde3834a72aa",
+  "params": {
+    "part": "cost"
+  },
+  "measured": {
+    "part": "cost",
+    "times": 20,
+    "ms for a call: least": 7,
+    "ms for a call: median": 8,
+    "ms for a call: most": 14,
+    "ms for the call that ends the object: least": 6,
+    "ms for the call that ends the object: median": 8,
+    "ms for the call that ends the object: most": 11,
+    "ms for the first call afterwards: least": 20,
+    "ms for the first call afterwards: median": 22,
+    "ms for the first call afterwards: most": 28,
+    "the_call_that_ends_it_fails_with": "on purpose",
+    "first_calls_afterwards_that_failed": 0,
+    "objects_built": 21,
+    "memories_they_were_built_in": 1
+  }
+}

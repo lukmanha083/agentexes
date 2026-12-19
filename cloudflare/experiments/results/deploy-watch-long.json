@@ -1,0 +1,31 @@
+{
+  "experiment": "deploy",
+  "fact": 10,
+  "about": "A deploy while objects are alive: when each has the new version, and what becomes of an event",
+  "ran_at": "2026-12-19T07:03:26.498Z",
+  "compatibility_date": "2026-12-01",
+  "version": "17c392ef-4357-40b7-99a8-165e1ca7fcf0",
+  "params": {
+    "part": "watch",
+    "name": "roll6",
+    "seconds": "280"
+  },
+  "measured": {
+    "part": "watch",
+    "seconds": 280,
+    "every_ms": 500,
+    "objects": 8,
+    "polls": 513,
+    "polls_that_failed": 0,
+    "object 0": "1c16a7b3 9dccf6d4/2eed at 0 ms; 17c392ef 228349cd/a011 at 246912 ms",
+    "object 1": "1c16a7b3 195f2b47/663c at 0 ms; 17c392ef 277004b6/4f39 at 246912 ms",
+    "object 2": "1c16a7b3 49671006/9ddd at 0 ms; 17c392ef d43771a6/4b5c at 246912 ms",
+    "object 3": "1c16a7b3 db510f80/4b2e at 0 ms; 17c392ef ece94c0b/5e56 at 246912 ms",
+    "object 4": "1c16a7b3 a3e8aa38/b4af at 0 ms; 17c392ef 8908fc7d/38af at 246912 ms",
+    "object 5": "1c16a7b3 60b160fe/100f at 0 ms; 17c392ef 8db8f812/db6f at 246912 ms",
+    "object 6": "1c16a7b3 6e50f308/c7d8 at 0 ms; 17c392ef 07497cba/62b4 at 246912 ms",
+    "object 7": "1c16a7b3 a333ad05/c7ad at 0 ms; 17c392ef ddede36f/0299 at 246912 ms",
+    "the_event_that_went_on": "failed after 247004 ms: Durable Object reset because its code was updated.",
+    "rows_it_wrote": "494 by 1c16a7b3"
+  }
+}

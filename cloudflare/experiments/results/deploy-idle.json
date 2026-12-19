@@ -1,0 +1,24 @@
+{
+  "experiment": "deploy",
+  "fact": 10,
+  "about": "A deploy while objects are alive: when each has the new version, and what becomes of an event",
+  "ran_at": "2026-12-19T07:08:32.249Z",
+  "params": {
+    "part": "look",
+    "name": "roll7",
+    "repeated_for_seconds": "100"
+  },
+  "measured": {
+    "requests": 3,
+    "every_ms": 45000,
+    "the Worker": "17c392ef at 0 ms; 82c0b205 at 47464 ms",
+    "object 0": "17c392ef 10db2b63/4d9e at 0 ms; 82c0b205 d876356a/76c9 at 47464 ms; 82c0b205 d876356a/a892 at 94596 ms",
+    "object 1": "17c392ef dc995278/36a7 at 0 ms; 82c0b205 85b4b00d/8584 at 47464 ms; 82c0b205 85b4b00d/6ec5 at 94596 ms",
+    "object 2": "17c392ef 091c9e02/cc61 at 0 ms; 82c0b205 218a83b7/5388 at 47464 ms; 82c0b205 218a83b7/ef60 at 94596 ms",
+    "object 3": "17c392ef 852172e4/4b08 at 0 ms; 82c0b205 315a4590/397b at 47464 ms; 82c0b205 315a4590/097d at 94596 ms",
+    "object 4": "17c392ef 6c4b1cea/8354 at 0 ms; 82c0b205 d113e151/bba1 at 47464 ms; 82c0b205 d113e151/ca1a at 94596 ms",
+    "object 5": "17c392ef a3470a87/2837 at 0 ms; 82c0b205 0d1dfc17/8068 at 47464 ms; 82c0b205 0d1dfc17/b980 at 94596 ms",
+    "object 6": "17c392ef 69501c8d/0281 at 0 ms; 82c0b205 bed22cbf/036c at 47464 ms; 82c0b205 bed22cbf/f0be at 94596 ms",
+    "object 7": "17c392ef 1b68e5bc/1fda at 0 ms; 82c0b205 d28d7980/5cde at 47464 ms; 82c0b205 d28d7980/df9c at 94596 ms"
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "experiment": "deploy",
+  "fact": 10,
+  "about": "A deploy while objects are alive: when each has the new version, and what becomes of an event",
+  "ran_at": "2026-12-19T06:36:08.930Z",
+  "compatibility_date": "2026-12-01",
+  "version": "5d5141de-b179-43ee-ae8f-f5b633337bbd",
+  "params": {
+    "part": "watch",
+    "name": "roll1"
+  },
+  "measured": {
+    "part": "watch",
+    "seconds": 150,
+    "every_ms": 500,
+    "objects": 8,
+    "polls": 270,
+    "polls_that_failed": 0,
+    "object 0": "5d5141de 70de50ee/af2b at 0 ms",
+    "object 1": "5d5141de 03367455/53ec at 0 ms",
+    "object 2": "5d5141de 48a05bc7/3c6c at 0 ms",
+    "object 3": "5d5141de 41306e1a/a704 at 0 ms",
+    "object 4": "5d5141de 1bd837f6/dad9 at 0 ms",
+    "object 5": "5d5141de 63993711/0f28 at 0 ms",
+    "object 6": "5d5141de 963047c5/9368 at 0 ms",
+    "object 7": "5d5141de 85c5ec33/90d5 at 0 ms",
+    "the_event_that_went_on": "went on to its end",
+    "rows_it_wrote": "300 by 5d5141de"
+  }
+}
