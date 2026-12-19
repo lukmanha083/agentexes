@@ -23,7 +23,7 @@ It is outside the Cargo workspace and outside CI. No check of a pull request dep
 
 A new experiment is a file in `src/experiments/` that exports an `Experiment`, and a line in `src/experiments/index.ts`.
 
-`src/experiments/writes.json` is what a shard asks of its store for the workloads of persistence, operation by operation, printed by the example `writes` of `ravm-core` (`cargo run --release -p ravm-core --example writes > cloudflare/experiments/src/experiments/writes.json`). The experiment `commit` replays it. A change to what the shard writes (contract 06 §5, §6) needs the file written again and the experiment run again.
+`src/experiments/writes.json` is what a shard asks of its store for the workloads of persistence, operation by operation, printed by the example `writes` of `ravm-core` (`cargo run --release -p ravm-core --example writes > cloudflare/experiments/src/experiments/writes.json`). `src/experiments/writes-pending.json` is the same through the store that keeps the open transaction in memory (`ravm_core::pending`): what reaches the store below it, which is what a Durable Object's database will be asked (`cargo run --release -p ravm-core --example writes -- pending > cloudflare/experiments/src/experiments/writes-pending.json`). The experiment `commit` replays it. A change to what the shard writes (contract 06 §5, §6) needs the file written again and the experiment run again.
 
 ### 1.1 What was decided
 
@@ -152,9 +152,24 @@ A hundred durable actors (`commit-spawn_100.json`, `-drop_100`, `-load_100`, `-r
 What follows:
 
 - **A durable turn costs four rows written.** At the documented price beyond what the paid plan includes (1 USD for a million rows written, 0.001 USD for a million rows read) that is 4 USD for a million durable turns, and reading is three orders of magnitude cheaper than writing. The included 50 million rows written a month are 12.5 million such turns.
-- **Half of the four are avoidable.** A message that arrives and is taken in the same transaction is written and deleted again, two rows for nothing that is there afterwards; and the clock is written at every turn. A store that keeps the writes of the open transaction in memory until the commit (§5.3) would write the two that remain, if it knows that the message was not there before. That store is what was decided (§11, issue #120).
+- **Half of the four are avoidable.** A message that arrives and is taken in the same transaction is written and deleted again, two rows for nothing that is there afterwards. A store that keeps the writes of the open transaction in memory until the commit (§5.3) need not put it. That store is what was decided (§11) and is measured below.
 - **Bytes are not what is billed for a write.** Writing only what a turn built (issue #103) saves no row, and storing each slot as a row of its own would write more rows, not fewer. On Cloudflare its gain is in the time the VM takes to walk and build again what an actor holds, not in what the store costs.
 - **Stored bytes are billed by the month** (documented: 0.20 USD for a GB-month beyond 5 GB). `calibration.md` §11.5 has what an actor stores; §4 here shows that a row a little over 1,000 bytes takes a page more.
+
+**Through the store that keeps the open transaction in memory** (`ravm_core::pending`, issue #120; measured on 19 December 2026 with `commit through=pending`, `commit-pending-*.json`). What reaches the database is what a transaction comes to: for a turn the delete of the message, which was never put, and the two rows that remain.
+
+| | Rows written | Rows read | Before |
+|---|---|---|---|
+| A turn of a durable actor, whatever it holds | 2 | 0 | 4 written, 1 read |
+| A hundred actors spawned, each with a timeout | 259 | 10 | 559 written, 110 read |
+| Dropped from memory | 101 | 0 | the same |
+| Each loaded by a message, one turn each | 101 | 500 | 301 written, 600 read |
+| Recovered by a shard activated over them | 4 | 579 | the same |
+
+- **A delete of a row that is not there is not billed**: it writes no row and reads none. So the store need not know whether a row it is told to delete is below it, and a message that arrives and is taken within one transaction costs nothing.
+- **A durable turn is two rows written**: its continuation and the shard's clock. That is 2 USD for a million durable turns that are each committed alone, and the clock is one row for a commit, however many turns the commit holds.
+- The reads that went are those of rows the transaction had written itself. What a commit waits to be durable is as before, 2 ms as the median of 200.
+- When a turn puts a row with the bytes it already has, there is nothing to wait for: 200 such commits took no measurable time. The experiment gives each of its turns other bytes for that reason, as an actor's state is another after a turn.
 
 ### 5.3 A transaction over several events (contract 06 §2.4)
 
@@ -178,7 +193,7 @@ So the object's database commits whatever an event has written as soon as the ev
 2. **Let no other event in** while a transaction is open, by not waiting between its slices or by `transaction()`. This is against what fact 3 is asked for: a shard that admits events between its slices.
 3. **Restore a bookmark** taken at the last commit when the object starts after a loss. It was seen to work; what it costs and how far back a bookmark reaches were not measured.
 
-The first is the one that needs nothing of the platform beyond what was seen here. The first is taken (§11), and built in M6 (issue #120).
+The first is the one that needs nothing of the platform beyond what was seen here. The first is taken (§11): it is `ravm_core::pending`, and what a turn writes through it is in §5.2.
 
 What "durable" means for the adapter (contract 06 §2.3) is not settled by this: that a row is there after `abort` says that the next start of the object reads it, not that it would outlive the machine. `sync()` is what waits for that, and fact 5 (issue #108) asks what is held back until then.
 
@@ -543,8 +558,8 @@ M6a ends when every fact is written back and what the results change in the desi
 
 | Question | Decision | Why |
 |---|---|---|
-| How the adapter keeps a transaction open over several events (§5.3) | **Its writes are kept in memory** and given to the database at the commit, in one `transactionSync`. Issue #120, in M6 | It is the one way that needs nothing of the platform beyond what was seen. Letting no other event in is against what a shard yields for (§6.1), and what restoring a bookmark costs is not known |
-| The two rows of a durable turn that are written for nothing (§5.2) | They go with the same store: of a row that is put and deleted within one transaction the put does not reach the database, and the clock is written once for a commit. The delete is still given to the database, since the row may have been there before; whether a delete of a row that is not there is billed is measured with it, and decides whether one row is saved there or two | Nothing of the shard changes for it, and the rows of the three stores stay the same |
+| How the adapter keeps a transaction open over several events (§5.3) | **Its writes are kept in memory** and given to the database at the commit, in one `transactionSync`. Issue #120: `ravm_core::pending` | It is the one way that needs nothing of the platform beyond what was seen. Letting no other event in is against what a shard yields for (§6.1), and what restoring a bookmark costs is not known |
+| The two rows of a durable turn that are written for nothing (§5.2) | They go with the same store: of a row that is put and deleted within one transaction the put does not reach the database, and its delete, which is still given, is not billed when no row is there. A durable turn writes two rows (§5.2). The clock is still one of them: it is written once for a commit | Nothing of the shard changes for it, and the rows of the three stores stay the same |
 | Whether a durable turn writes only what it built (issue #103) before the adapter is built | **No.** The adapter is built first, and #103 is taken up when M6 has measured a shard that runs in a Durable Object. Its first step is thought over before then: a row for each slot writes more rows | It saves no row, and rows are what is billed (§5.2). What it saves is the time the VM takes to write and build again what an actor holds, 577 µs in Wasm for a map of 1,000 records (`calibration.md` §11), which is less than the 2 to 3 ms a commit waits (§5.4). Many turns in one transaction gain more, and are there already |
 | What `ravm-cf` shares with `ravm-host` | **What is in `ravm-core`, and nothing else**: the trait of the store, the conformance checks, and the store that keeps the open transaction in memory. `ravm-cf` does not depend on `ravm-host`, and no crate is added between them | `ravm-host` is native only (`rusqlite`, files, a clock). What the two would have in common beyond the core is the name of a table and a few statements, which contract 06 §2.4 fixes; and the loops that run a shard differ, one sleeps and the other returns and is woken by an alarm |
 | The size of a chunk, now that a row takes 8 MiB (§5.1) | **1 MiB, as it is.** The limits of contract 02 §6.2, contract 03 §4 and contract 06 are confirmed | A larger chunk would save a row only for an actor that holds more than 1 MiB, and the three stores would no longer hold the same rows without a change of the stored form |

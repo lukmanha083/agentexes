@@ -77,6 +77,43 @@ pub trait Store: core::fmt::Debug {
     fn commit(&mut self) -> Result<(), StoreError>;
 }
 
+/// A store in a box is that store: so a store of any kind can be put
+/// under another ([`crate::pending::Pending`]).
+impl<S: Store + ?Sized> Store for alloc::boxed::Box<S> {
+    fn get(&self, table: &str, key: &[u8]) -> Result<Option<Vec<u8>>, StoreError> {
+        (**self).get(table, key)
+    }
+
+    fn put(&mut self, table: &str, key: &[u8], value: &[u8]) -> Result<(), StoreError> {
+        (**self).put(table, key, value)
+    }
+
+    fn delete(&mut self, table: &str, key: &[u8]) -> Result<(), StoreError> {
+        (**self).delete(table, key)
+    }
+
+    fn delete_range(
+        &mut self,
+        table: &str,
+        from: &[u8],
+        to: Option<&[u8]>,
+    ) -> Result<(), StoreError> {
+        (**self).delete_range(table, from, to)
+    }
+
+    fn next(&self, table: &str, from: &[u8]) -> Result<Option<Row>, StoreError> {
+        (**self).next(table, from)
+    }
+
+    fn prev(&self, table: &str, before: Option<&[u8]>) -> Result<Option<Row>, StoreError> {
+        (**self).prev(table, before)
+    }
+
+    fn commit(&mut self) -> Result<(), StoreError> {
+        (**self).commit()
+    }
+}
+
 /// Whether `name` can be the name of a table.
 #[must_use]
 pub fn is_table(name: &str) -> bool {

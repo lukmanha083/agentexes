@@ -84,7 +84,7 @@ These shape the design. Limits change; re-check before each milestone that depen
 | DO SQLite size | 10 GB per object (paid) | Shard capacity ceiling; writes fail with `SQLITE_FULL` |
 | SQLite row/blob size | 8 MiB for a whole row: measured, and documented so | Chunks of at most 1 MiB stay: a row costs the same whatever it holds (§8.3) |
 | DO storage transactions | Measured: none stays open while other events are admitted; what an event wrote is committed as soon as it waits for anything | The open transaction of a shard is kept in memory until its commit (§8.3) |
-| DO storage billing | Rows written and rows read, and bytes stored by the month; a delete is a row written. Measured: a durable turn writes four rows, whatever the actor holds | The cost of a turn is its rows, not its bytes (§8.3) |
+| DO storage billing | Rows written and rows read, and bytes stored by the month; a delete is a row written. Measured: a durable turn writes four rows, whatever the actor holds, and two when the open transaction is kept in memory | The cost of a turn is its rows, not its bytes (§8.3) |
 | Calls between DOs | Measured: held by the output gate until earlier writes are durable; in the order of sending through one stub; 32 MiB serialized at most for a call and for its answer | Messages leave after the commit without waiting for it (§8.3); one stub for each peer shard (§10.2) |
 | Deploys | Measured: the Worker is new within seconds; a DO that is busy keeps the old version for about five minutes and is then replaced whole; two versions run meanwhile, or for as long as two are given a share | Two releases of the runtime must read each other (§11) |
 | Worker bundle size | 64 MiB uncompressed on every plan, the compressed size not counted: measured, and documented so now (the 3 MB and 10 MB compressed of earlier documents are gone) | No constraint: the runtime is 549 KiB, 188 KiB with gzip |
@@ -503,7 +503,7 @@ Only after the transaction is durable are outbox messages transmitted and host c
 
 In a Durable Object the open transaction is kept in memory, and its writes are given to the database at the commit, in one event that does not wait between them (contract 06 §2.4). The platform has no transaction that stays open while other events are admitted: whatever an event wrote is committed as soon as it waits (§18, fact 11). The loss of the object's memory then loses exactly the open transaction. Of a row that is written and deleted within one transaction, as a message that arrives and is taken, only the delete reaches the database: the put is not written, and the delete is kept because the row may have been there before.
 
-Rows are what a write is billed by, not bytes: a durable turn is four rows written as M5 writes them, whatever the actor holds; with the transaction kept in memory the message need not be put and the clock is written once for a commit, which is measured when that is built (`platform.md` §5.2, issue #120). A commit that is waited for takes 2 to 3 ms, far more than a turn; many turns in one transaction (contract 06 §6.1) is what makes a shard fast, and cheap.
+Rows are what a write is billed by, not bytes: a durable turn is four rows written as M5 writes them, whatever the actor holds, and two with the transaction kept in memory: the message is not put, and its delete finds no row and is not billed (`platform.md` §5.2). A commit that is waited for takes 2 to 3 ms, far more than a turn; many turns in one transaction (contract 06 §6.1) is what makes a shard fast, and cheap.
 
 A continuation larger than the row limit is split into chunks of at most 1 MB. A continuation over `max_state_bytes` is refused: the turn is aborted and the actor exits with `system_limit` (contract 06 §4.5). **Later:** very large state goes to R2 under a content-hash key, written before the transaction that refers to it; and write only the changed subtrees, which immutability makes possible through content addressing.
 
@@ -778,7 +778,7 @@ Rules that M6a's results set for the adapter of M6 (`platform.md` has the measur
 
 | Rule | From |
 |---|---|
-| It shares with the native host what is in `ravm-core`, and nothing else: the trait of the store, its conformance checks, and the store that keeps the open transaction in memory (issue #120). `ravm-cf` does not depend on `ravm-host`. The names of the tables and their one layout are fixed by contract 06 §2.4 and written in each adapter; the loop that runs the shard is each host's own | `platform.md` §11 |
+| It shares with the native host what is in `ravm-core`, and nothing else: the trait of the store, its conformance checks, and the store that keeps the open transaction in memory (`ravm_core::pending`). `ravm-cf` does not depend on `ravm-host`. The names of the tables and their one layout are fixed by contract 06 §2.4 and written in each adapter; the loop that runs the shard is each host's own | `platform.md` §11 |
 | The open transaction is in memory; a commit gives it to the database in one `transactionSync` | §5.3 |
 | It lets out what the shard held to leave after the commit, and does not await `sync()` first: the output gate holds it | §7.1 |
 | It yields between shard slices with `scheduler.wait(0)` | §6.1 |

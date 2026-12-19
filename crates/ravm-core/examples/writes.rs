@@ -9,6 +9,15 @@
 //!     > cloudflare/experiments/src/experiments/writes.json
 //! ```
 //!
+//! With `pending`, what is printed is what reaches the store below one
+//! that keeps the open transaction in memory (`ravm_core::pending`), as
+//! the store of a Durable Object will be asked:
+//!
+//! ```sh
+//! cargo run --release -p ravm-core --example writes -- pending \
+//!     > cloudflare/experiments/src/experiments/writes-pending.json
+//! ```
+//!
 //! The experiments Worker replays these operations on a Durable Object
 //! (`docs/ravm/platform.md`), which shows what the same turn writes, reads
 //! and costs there. A key is given as it is, in hexadecimal; of a value
@@ -22,6 +31,7 @@ use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::rc::Rc;
 
+use ravm_core::pending::Pending;
 use ravm_core::store::{Row, Store, StoreError};
 use workloads::durable::{self, InMemory, Place, Programs, State};
 
@@ -112,14 +122,22 @@ impl Store for Watched {
 struct Watching {
     place: InMemory,
     log: Log,
+    /// Whether the shard's open transaction is kept in memory, above
+    /// what is watched.
+    pending: bool,
 }
 
 impl Watching {
     fn watched(&self, store: Box<dyn Store>) -> Box<dyn Store> {
-        Box::new(Watched {
+        let watched = Watched {
             store,
             log: Rc::clone(&self.log),
-        })
+        };
+        if self.pending {
+            Box::new(Pending::new(watched))
+        } else {
+            Box::new(watched)
+        }
     }
 
     fn taken(&self) -> Vec<String> {
@@ -147,10 +165,22 @@ fn trace(name: &str, before: &[String], measured: &[String], last: bool) {
 }
 
 fn main() {
+    let pending = match std::env::args().nth(1).as_deref() {
+        None => false,
+        Some("pending") => true,
+        Some(other) => {
+            eprintln!("writes: `{other}` is not `pending`");
+            std::process::exit(2);
+        }
+    };
+    let watching = || Watching {
+        pending,
+        ..Watching::default()
+    };
     let programs = Programs::new();
     println!("{{");
     for state in State::ALL {
-        let place = Watching::default();
+        let place = watching();
         durable::turns_of(&programs, &place, state, true, TURNS);
         let log = place.taken();
         // The last turn is what follows the last commit but one.
@@ -166,7 +196,7 @@ fn main() {
         };
         trace(&format!("turn_{held}"), &log[..from], &log[from..], false);
     }
-    let place = Watching::default();
+    let place = watching();
     let steps: RefCell<Vec<(String, usize)>> = RefCell::default();
     durable::life(&programs, &place, ACTORS, &|step| {
         steps

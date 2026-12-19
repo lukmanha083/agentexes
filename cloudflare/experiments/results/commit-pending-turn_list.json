@@ -1,0 +1,29 @@
+{
+  "experiment": "commit",
+  "fact": 11,
+  "about": "The rows a shard writes and reads for a workload of persistence, replayed on the object's database",
+  "ran_at": "2026-12-19T10:07:52.633Z",
+  "compatibility_date": "2026-12-01",
+  "version": "0536fdfb-7e42-4ad5-9129-d50fb7847f58",
+  "params": {
+    "through": "pending",
+    "trace": "turn_list",
+    "times": "200"
+  },
+  "measured": {
+    "through": "pending",
+    "trace": "turn_list",
+    "times": 200,
+    "operations_each": 3,
+    "rows_written_each": 2,
+    "rows_read_each": 0,
+    "value_bytes_each": 4042,
+    "commits_each": 1,
+    "commits": 200,
+    "sync_ms_total": 368,
+    "sync_ms_least": 1,
+    "sync_ms_median": 2,
+    "sync_ms_most": 3,
+    "database_bytes": 53248
+  }
+}

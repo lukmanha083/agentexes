@@ -33,6 +33,7 @@ pub mod conformance;
 mod gc;
 pub mod interp;
 pub mod ops;
+pub mod pending;
 pub mod rtf;
 pub mod shard;
 pub mod store;

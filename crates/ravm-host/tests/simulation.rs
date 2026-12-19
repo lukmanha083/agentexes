@@ -10,6 +10,7 @@ mod sim;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use ravm_core::pending::Pending;
 use ravm_core::shard::{Config, Shard};
 use ravm_core::store::TableRow;
 use ravm_host::sqlite::{Durability, SqliteStore};
@@ -71,6 +72,33 @@ fn the_simulation_over_a_file_is_the_simulation_over_memory() {
         );
         // And the two stores hold the same bytes, where nothing is left
         // open.
+        if memory.shard.persist() && on_file.shard.persist() {
+            let expected = memory.store.as_ref().expect("a store").rows();
+            drop(on_file);
+            assert!(rows_of(&path) == expected, "seed {seed}: the rows differ");
+            compared += 1;
+        }
+    }
+    assert!(compared > SEEDS / 2, "{compared}");
+}
+
+#[test]
+fn a_shard_that_keeps_its_transaction_in_memory_leaves_the_same_file() {
+    let mut compared = 0;
+    for seed in 0..SEEDS {
+        let log = sim::generate_durable(seed);
+        let mut memory = sim::run(&log);
+        let path = file(&format!("pending-{seed}"));
+        // What the Durable Object adapter does (contract 06 §2.4): the
+        // file is given whole transactions only.
+        let (atoms, release) = sim::world();
+        let store = Box::new(Pending::new(open(&path)));
+        let shard = Shard::open(sim::SHARD, log.config, atoms, release, store).expect("activates");
+        let mut on_file = sim::run_in(shard, &log);
+        assert!(
+            memory.sequence == on_file.sequence,
+            "seed {seed}: the commit sequences differ"
+        );
         if memory.shard.persist() && on_file.shard.persist() {
             let expected = memory.store.as_ref().expect("a store").rows();
             drop(on_file);

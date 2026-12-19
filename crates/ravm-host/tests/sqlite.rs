@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use ravm_core::pending::Pending;
 use ravm_core::store::{Store, StoreError};
 use ravm_host::sqlite::{Durability, OpenError, SqliteStore};
 
@@ -28,6 +29,17 @@ fn the_store_in_a_file_does_what_every_store_must() {
         })
         .expect("conforms");
     }
+}
+
+#[test]
+fn the_store_that_keeps_its_transaction_in_memory_does_over_a_file_what_every_store_must() {
+    let path = file("conformance-pending");
+    ravm_core::conformance::store(&mut || {
+        SqliteStore::open_with(&path, Durability::Off)
+            .map(|store| Box::new(Pending::new(store)) as Box<dyn Store>)
+            .map_err(|_| StoreError::Failed)
+    })
+    .expect("conforms");
 }
 
 #[test]
