@@ -1,0 +1,38 @@
+{
+  "experiment": "alarm",
+  "fact": 4,
+  "about": "Alarms of an object: how late they fire, how fast they follow, and whether they outlive its memory",
+  "ran_at": "2026-12-18T15:29:15.065Z",
+  "compatibility_date": "2026-12-01",
+  "version": "7a640eec-31a0-4f74-9c57-b78c4b31ab4d",
+  "params": {
+    "part": "late"
+  },
+  "measured": {
+    "part": "late",
+    "armed for -1000 ms: fired, of 10": 10,
+    "armed for -1000 ms: ms late: least": 1006,
+    "armed for -1000 ms: ms late: median": 1012,
+    "armed for -1000 ms: ms late: most": 1016,
+    "armed for 0 ms: fired, of 10": 10,
+    "armed for 0 ms: ms late: least": 7,
+    "armed for 0 ms: ms late: median": 11,
+    "armed for 0 ms: ms late: most": 12,
+    "armed for 1 ms: fired, of 10": 10,
+    "armed for 1 ms: ms late: least": 4,
+    "armed for 1 ms: ms late: median": 10,
+    "armed for 1 ms: ms late: most": 26,
+    "armed for 10 ms: fired, of 10": 10,
+    "armed for 10 ms: ms late: least": 0,
+    "armed for 10 ms: ms late: median": 1,
+    "armed for 10 ms: ms late: most": 2,
+    "armed for 100 ms: fired, of 10": 10,
+    "armed for 100 ms: ms late: least": 0,
+    "armed for 100 ms: ms late: median": 0,
+    "armed for 100 ms: ms late: most": 0,
+    "armed for 1000 ms: fired, of 10": 10,
+    "armed for 1000 ms: ms late: least": 0,
+    "armed for 1000 ms: ms late: median": 0,
+    "armed for 1000 ms: ms late: most": 0
+  }
+}

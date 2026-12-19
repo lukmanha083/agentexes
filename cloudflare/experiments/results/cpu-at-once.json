@@ -1,0 +1,18 @@
+{
+  "experiment": "cpu",
+  "fact": 3,
+  "about": "The limit on an object's computing time, across yields and across other events",
+  "ran_at": "2026-12-18T15:29:43.857Z",
+  "compatibility_date": "2026-12-01",
+  "version": "7a640eec-31a0-4f74-9c57-b78c4b31ab4d",
+  "params": {
+    "how": "at once"
+  },
+  "measured": {
+    "how": "at once",
+    "seconds_asked": 45,
+    "rounds_in_a_second": 542005420,
+    "ended": "Durable Object exceeded its CPU time limit and was reset.",
+    "ms_until_it_ended": 33846
+  }
+}

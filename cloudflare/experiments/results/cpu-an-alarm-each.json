@@ -1,0 +1,20 @@
+{
+  "experiment": "cpu",
+  "fact": 3,
+  "about": "The limit on an object's computing time, across yields and across other events",
+  "ran_at": "2026-12-18T15:36:28.685Z",
+  "compatibility_date": "2026-12-01",
+  "version": "efd1afa8-fc4c-4d1d-a9ce-f224e187996b",
+  "params": {
+    "how": "an alarm each",
+    "seconds": "90"
+  },
+  "measured": {
+    "how": "an alarm each",
+    "seconds_asked": 90,
+    "rounds_in_a_second": 465116279,
+    "slices_done": 90,
+    "ended": "the work was done",
+    "ms_until_it_ended": 123329
+  }
+}

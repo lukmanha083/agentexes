@@ -1,0 +1,33 @@
+{
+  "experiment": "busy",
+  "fact": 3,
+  "about": "Other events of an object while one event computes for seconds: which memory answers them",
+  "ran_at": "2026-12-18T16:36:41.655Z",
+  "compatibility_date": "2026-12-01",
+  "version": "7c24e64a-3058-49bc-9c30-83d4bd9738ba",
+  "params": {
+    "rounds": "5000000",
+    "slices": "400",
+    "every_ms": "250"
+  },
+  "measured": {
+    "slices": 400,
+    "slice_ms_asked": 1000,
+    "asked_every_ms": 250,
+    "rounds_in_a_slice": 5000000,
+    "rested_ms": 0,
+    "memory_before_the_work": "9c9f96e3",
+    "version_before_the_work": "7c24e64a-3058-49bc-9c30-83d4bd9738ba",
+    "work_writes": "yes",
+    "work_syncs": "no",
+    "others_write": "yes",
+    "pause_ms": "0",
+    "the_work": "Durable Object reset because its code was updated.",
+    "ms_for_the_work": 1058,
+    "other_events": 3,
+    "what_each_found": "9c9f96e3 (working) saw slice 22 at 306 ms; 9c9f96e3 (working) saw slice 45 at 598 ms; 9c9f96e3 (working) saw slice 70 at 898 ms",
+    "memory_after_the_work": "6e12707b",
+    "version_after_the_work": "7c24e64a-3058-49bc-9c30-83d4bd9738ba",
+    "rows_in_the_order_written": "9c9f96e3:asked:- 9c9f96e3:slice:0 9c9f96e3:slice:1 9c9f96e3:slice:2 9c9f96e3:slice:3 9c9f96e3:slice:4 9c9f96e3:slice:5 9c9f96e3:slice:6 9c9f96e3:slice:7 9c9f96e3:slice:8 9c9f96e3:slice:9 9c9f96e3:slice:10 9c9f96e3:slice:11 9c9f96e3:slice:12 9c9f96e3:slice:13 9c9f96e3:slice:14 9c9f96e3:slice:15 9c9f96e3:slice:16 9c9f96e3:slice:17 9c9f96e3:slice:18 9c9f96e3:slice:19 9c9f96e3:slice:20 9c9f96e3:slice:21 9c9f96e3:slice:22 9c9f96e3:asked:22 9c9f96e3:slice:23 9c9f96e3:slice:24 9c9f96e3:slice:25 9c9f96e3:slice:26 9c9f96e3:slice:27 9c9f96e3:slice:28 9c9f96e3:slice:29 9c9f96e3:slice:30 9c9f96e3:slice:31 9c9f96e3:slice:32 9c9f96e3:slice:33 9c9f96e3:slice:34 9c9f96e3:slice:35 9c9f96e3:slice:36 9c9f96e3:slice:37 9c9f96e3:slice:38 9c9f96e3:slice:39 9c9f96e3:slice:40 9c9f96e3:slice:41 9c9f96e3:slice:42 9c9f96e3:slice:43 9c9f96e3:slice:44 9c9f96e3:slice:45 9c9f96e3:asked:45 9c9f96e3:slice:46 9c9f96e3:slice:47 9c9f96e3:slice:48 9c9f96e3:slice:49 9c9f96e3:slice:50 9c9f96e3:slice:51 9c9f96e3:slice:52 9c9f96e3:slice:53 9c9f96e3:slice:54 9c9f96e3:slice:55 9c9f96e3:slice:56 9c9f96e3:slice:57 9c9f96e3:slice:58 9c9f96e3:slice:59 9c9f96e3:slice:60 9c9f96e3:slice:61 9c9f96e3:slice:62 9c9f96e3:slice:63 9c9f96e3:slice:64 9c9f96e3:slice:65 9c9f96e3:slice:66 9c9f96e3:slice:67 9c9f96e3:slice:68 9c9f96e3:slice:69 9c9f96e3:slice:70 9c9f96e3:asked:70 9c9f96e3:slice:71 9c9f96e3:slice:72 9c9f96e3:slice:73 9c9f96e3:slice:74 9c9f96e3:slice:75 9c9f96e3:slice:76 9c9f96e3:slice:77 9c9f96e3:slice:78 9c9f96e3:slice:79 9c9f96e3:slice:80 9c9f96e3:slice:81 9c9f96e3:slice:82 9c9f96e3:slice:83 9c9f96e3:slice:84 6e12707b:asked:84"
+  }
+}

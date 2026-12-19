@@ -1,0 +1,20 @@
+{
+  "experiment": "alarm",
+  "fact": 4,
+  "about": "Alarms of an object: how late they fire, how fast they follow, and whether they outlive its memory",
+  "ran_at": "2026-12-18T15:38:36.688Z",
+  "compatibility_date": "2026-12-01",
+  "version": "efd1afa8-fc4c-4d1d-a9ce-f224e187996b",
+  "params": {
+    "part": "idle",
+    "idle_seconds": "150"
+  },
+  "measured": {
+    "part": "idle",
+    "armed_for_ms": 150000,
+    "fired": 1,
+    "ms_late": "0",
+    "fired_in_the_memory_that_armed_it": false,
+    "asked_afterwards_of_the_memory_that_fired_it": true
+  }
+}

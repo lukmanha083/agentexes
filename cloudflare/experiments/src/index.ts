@@ -1,11 +1,16 @@
 import { DurableObject } from "cloudflare:workers";
-import { BadParam, type Measured, type Params, type Result, said } from "./experiment";
+import { ALARM_OF, BadParam, deployed, type Measured, type Params, type Result, said } from "./experiment";
 import { all, experiment } from "./experiments";
 
 /** The object an experiment runs in. One is made for each run, so that no
  *  run finds what another left. The Worker deletes its storage when the
  *  run is over, whether it ended well or not (`clear`). */
 export class Lab extends DurableObject<Env> {
+  constructor(state: DurableObjectState, env: Env) {
+    super(state, env);
+    deployed.version = env.VERSION.id;
+  }
+
   async run(name: string, params: Params): Promise<Measured> {
     const run = experiment(name)?.run;
     if (run === undefined) throw new BadParam(`no experiment ${name}`);
@@ -20,7 +25,14 @@ export class Lab extends DurableObject<Env> {
     return asked(this.ctx, params);
   }
 
+  /** The alarm of the object, given to the experiment that armed it. */
+  async alarm(info?: AlarmInvocationInfo): Promise<void> {
+    const name = await this.ctx.storage.get<string>(ALARM_OF);
+    if (name !== undefined) await experiment(name)?.alarm?.(this.ctx, info?.retryCount ?? 0);
+  }
+
   async clear(): Promise<void> {
+    await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
   }
 }

@@ -1,0 +1,17 @@
+{
+  "experiment": "alarm",
+  "fact": 4,
+  "about": "Alarms of an object: how late they fire, how fast they follow, and whether they outlive its memory",
+  "ran_at": "2026-12-18T15:29:30.437Z",
+  "compatibility_date": "2026-12-01",
+  "version": "7a640eec-31a0-4f74-9c57-b78c4b31ab4d",
+  "params": {
+    "part": "twice"
+  },
+  "measured": {
+    "part": "twice",
+    "fired": 1,
+    "ms_late_for_the_second_arming": "0",
+    "an_alarm_is_armed_afterwards": false
+  }
+}
