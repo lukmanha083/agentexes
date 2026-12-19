@@ -8,6 +8,9 @@
 #[path = "common/sim.rs"]
 mod sim;
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use ravm_core::pending::Pending;
 use ravm_core::shard::Config;
 use ravm_core::store::{MemoryStore, Row, Store, StoreError};
@@ -215,6 +218,115 @@ fn it_does_nothing_more_once_the_store_below_has_failed() {
     let pending = over(&below);
     assert_eq!(pending.get("t", b"a"), Ok(Some(b"1".to_vec())));
     assert_eq!(pending.get("t", b"b"), Ok(None));
+}
+
+/// A store that counts the searches it is asked for.
+#[derive(Debug)]
+struct Sought {
+    store: MemoryStore,
+    searches: Rc<Cell<u64>>,
+}
+
+impl Store for Sought {
+    fn get(&self, table: &str, key: &[u8]) -> Result<Option<Vec<u8>>, StoreError> {
+        self.store.get(table, key)
+    }
+
+    fn put(&mut self, table: &str, key: &[u8], value: &[u8]) -> Result<(), StoreError> {
+        self.store.put(table, key, value)
+    }
+
+    fn delete(&mut self, table: &str, key: &[u8]) -> Result<(), StoreError> {
+        self.store.delete(table, key)
+    }
+
+    fn delete_range(
+        &mut self,
+        table: &str,
+        from: &[u8],
+        to: Option<&[u8]>,
+    ) -> Result<(), StoreError> {
+        self.store.delete_range(table, from, to)
+    }
+
+    fn next(&self, table: &str, from: &[u8]) -> Result<Option<Row>, StoreError> {
+        self.searches.set(self.searches.get() + 1);
+        self.store.next(table, from)
+    }
+
+    fn prev(&self, table: &str, before: Option<&[u8]>) -> Result<Option<Row>, StoreError> {
+        self.searches.set(self.searches.get() + 1);
+        self.store.prev(table, before)
+    }
+
+    fn commit(&mut self) -> Result<(), StoreError> {
+        self.store.commit()
+    }
+}
+
+/// A queue is read from its head while rows are deleted there (contract
+/// 06 §2.5): what a search costs must not grow with the rows that the
+/// open transaction deleted in front of what it finds.
+#[test]
+fn a_search_does_not_pay_again_for_the_rows_deleted_in_front_of_it() {
+    let key = |at: u32| at.to_be_bytes().to_vec();
+    let searches = Rc::new(Cell::new(0));
+    let below = MemoryStore::new();
+    let mut pending = Pending::new(Sought {
+        store: below.clone(),
+        searches: Rc::clone(&searches),
+    });
+    let cost = |pending: &dyn Store, search: &dyn Fn(&dyn Store) -> Option<Row>| {
+        let before = searches.get();
+        (search(pending), searches.get() - before)
+    };
+    let head = |store: &dyn Store| store.next("queue", b"").expect("reads");
+    let tail = |store: &dyn Store| store.prev("queue", None).expect("reads");
+
+    // Rows that are below, and are deleted in a later transaction.
+    for at in 0..1_000 {
+        pending.put("queue", &key(at), b"below").expect("puts");
+    }
+    pending.commit().expect("commits");
+    for at in 0..400 {
+        pending.delete("queue", &key(at)).expect("deletes");
+    }
+    for at in 700..1_000 {
+        pending.delete("queue", &key(at)).expect("deletes");
+    }
+    // The first search passes each of them once, and none after it does.
+    let (found, first) = cost(&pending, &head);
+    assert_eq!(found.map(|(key, _)| key), Some(key(400)));
+    assert!(first <= 401, "{first}");
+    assert_eq!(cost(&pending, &head).1, 1);
+    let (found, first) = cost(&pending, &tail);
+    assert_eq!(found.map(|(key, _)| key), Some(key(699)));
+    assert!(first <= 301, "{first}");
+    assert_eq!(cost(&pending, &tail).1, 1);
+    // One more row deleted at the head costs one more search, once.
+    pending.delete("queue", &key(400)).expect("deletes");
+    assert!(cost(&pending, &head).1 <= 2);
+    assert_eq!(cost(&pending, &head).1, 1);
+
+    // Rows that were put and deleted within the transaction are not
+    // below, and cost no search of their own at all.
+    for at in 2_000..3_000 {
+        pending.put("fresh", &key(at), b"new").expect("puts");
+    }
+    for at in 2_000..2_999 {
+        pending.delete("fresh", &key(at)).expect("deletes");
+    }
+    let fresh = |store: &dyn Store| store.next("fresh", b"").expect("reads");
+    let (found, searches_made) = cost(&pending, &fresh);
+    assert_eq!(found.map(|(key, _)| key), Some(key(2_999)));
+    assert_eq!(searches_made, 1);
+
+    // What was learned changes nothing of what is committed.
+    pending.commit().expect("commits");
+    let left: Vec<Vec<u8>> = below.rows().into_iter().map(|(_, key, _)| key).collect();
+    // By table: `fresh` is before `queue`.
+    let expected: Vec<Vec<u8>> = [2_999].into_iter().chain(401..700).map(key).collect();
+    assert!(left == expected, "{} rows are left", left.len());
 }
 
 /// A replay with lives whose shards hold their open transaction in
