@@ -292,19 +292,19 @@ The run with other events in §6.2 answered them from an object that knew nothin
 | Computes as in the first row and writes nothing; the other events write a row each | Both memories wrote: the first while it answered, the second afterwards. The first finished its slices | `busy-others-write.json` |
 | Computes in 300 events of about 20 ms, one after another | One change of memory, at the 47th event, after 1.6 s; none in the 6.5 s after it | `busy-events-short.json` |
 | Computes in 120 events of about 0.45 s | One change, at the 3rd event; none in the 54 s after it | `busy-events-long.json` |
-| Computes for 0.2 s to 0.9 s in one event first, then in events of about 25 ms | One change, later the less was computed first: after 1.4 s to 1.5 s of computing in all, each time | `busy-warm-300.json` to `busy-warm-1200.json` |
+| Computes for 0.2 s to 0.9 s in one event first, then in events of about 25 ms | One change, later the less was computed first: after 1.4 s to 1.5 s spent in those events in all, each time | `busy-warm-300.json` to `busy-warm-1200.json` |
 | Computes for 1.4 s in one event first, then in 150 events | No change: the first of the events is in another memory already | `busy-warm-2000.json` |
-| Computes in 150 events, is left alone for 200 s, or 270 s, and computes in 150 again | One change in the first 150. After the rest the object was built anew, in the memory it was in before, and that did not change in 3.5 s of computing | `busy-idle-200.json`, `busy-idle-270.json` |
+| Computes in 150 events, is left alone for 200 s, or 270 s, and computes in 150 again | One change in the first 150. After the rest the object was built anew, in the memory it was in before, and that did not change in the 3.5 s the events took | `busy-idle-200.json`, `busy-idle-270.json` |
 | Computes in 200 events, is ended (`abort`), and does so twice more | One change in the first 200. After each end the object is in the same memory as before it, and that does not change | `busy-started-again.json` |
 
 What this shows:
 
-- **About 1.4 s of computing after an object is first used, it is started again in another isolate, once.** It is the computing that counts, not the time: an object that only waits is left where it is, and one that computes half the time is moved after twice as long. It does not matter whether the second is one event or fifty. Afterwards the object stays, for as long as was watched (54 s of computing).
+- **About 1.4 s of computing after an object is first used, it is started again in another isolate, once.** It is the computing that counts, not the time: an object that only waits is left where it is, and one that computes half the time is moved after twice as long. It does not matter whether that is one event or fifty. Afterwards the object stays, for as long as was watched (54 s of events that compute).
 - **What the object had in memory is gone with the move.** If an event is running at that moment it goes on in the old isolate, while events that arrive are run by the new one, with a memory that is new: for a while there are two.
 - **The old one cannot write.** Its next write ends it, with a message that speaks of code that was updated, though no code was. So the database has one writer at every moment; what the old event computed after the move is lost.
 - Why the platform does this was not found out, and it is not in what Cloudflare documents of Durable Objects as far as was read. It may be that an object begins in an isolate it shares and is given its own once it is seen to compute; that is a guess.
 - **An object that was dropped for being idle is not moved again**, as far as was watched: after 200 s and after 270 s without an event it was built anew in the isolate it had been moved to, and stayed. Whether that holds after hours, when that isolate may be gone too, was not measured: one run of the Worker cannot wait that long. Issue #110 (restarts) takes it up.
-- **The move comes after about 1.4 s of computing, in whatever events**, and an object that computes that long before it takes work has it behind it.
+- **The move comes after about 1.4 s spent in events that compute, whatever events they are**. That is the time the Worker saw pass over them, which has the calls between Worker and object in it: what was computed is somewhat less, and how much less was not measured. An object that computes that long before it takes work has it behind it.
 
 For the shard this is a loss of memory like any other (contract 06 §7): the store is what counts, and a shard that is moved recovers from it. Three things follow for the adapter, and are for issue #111 and M6:
 
