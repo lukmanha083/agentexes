@@ -4,9 +4,10 @@
   "type": "module",
   "description": "The experiments Worker of RAVM M6a: one experiment for each platform fact of specification \u00a718.",
   "scripts": {
+    "runtime": "node scripts/runtime.mjs",
     "types": "wrangler types",
-    "check": "wrangler types && tsc --noEmit",
-    "deploy": "wrangler deploy",
+    "check": "npm run runtime && wrangler types && tsc --noEmit",
+    "deploy": "npm run runtime && wrangler deploy",
     "experiment": "node scripts/run.mjs"
   },
   "devDependencies": {

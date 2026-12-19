@@ -1,0 +1,23 @@
+{
+  "experiment": "runtime",
+  "fact": 2,
+  "about": "The runtime in Wasm: its size, and what it takes to make an instance and run it",
+  "ran_at": "2026-12-19T05:33:08.233Z",
+  "compatibility_date": "2026-12-01",
+  "version": "edefcf0d-ee5c-4f3e-8e5d-d0972c18933a",
+  "params": {},
+  "measured": {
+    "runtime_version": "0.5.0",
+    "runtime_bytes": 562441,
+    "runtime_gzip_bytes": 192401,
+    "runtime_brotli_bytes": 142782,
+    "imports": 0,
+    "exports": "memory, main",
+    "ended_with": 0,
+    "memory_bytes_of_an_instance": 2621440,
+    "ms_for_the_first_instance": 58,
+    "instances": 50,
+    "ms_for_them": 402,
+    "all_ended_with": 0
+  }
+}

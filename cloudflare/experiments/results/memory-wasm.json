@@ -1,0 +1,23 @@
+{
+  "experiment": "memory",
+  "fact": 9,
+  "about": "Memory near the limit of an isolate: what the failure is, and what is left of the object",
+  "ran_at": "2026-12-19T05:20:24.488Z",
+  "compatibility_date": "2026-12-01",
+  "version": "33a4fd6f-9861-4b43-8484-00b418f775a0",
+  "params": {
+    "part": "wasm"
+  },
+  "measured": {
+    "part": "wasm",
+    "step_mib": 8,
+    "most_mib": 512,
+    "keep_ms": 0,
+    "the_event": "failed: Durable Object's isolate exceeded its memory limit and was reset.",
+    "ms": 240,
+    "last_mib_written_down": 192,
+    "last_note": "held",
+    "the_object_is_the_one_that_began": false,
+    "the_memory_is_the_one_it_began_in": false
+  }
+}

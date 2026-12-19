@@ -1,0 +1,24 @@
+{
+  "experiment": "isolate",
+  "fact": 12,
+  "about": "Whether several objects of a class run in one isolate and share its memory",
+  "ran_at": "2026-12-19T06:02:11.835Z",
+  "compatibility_date": "2026-12-01",
+  "version": "5dd686ad-d80b-423c-b231-615de39802de",
+  "params": {
+    "mib": "1",
+    "objects": "32"
+  },
+  "measured": {
+    "objects": 32,
+    "mib_each": 1,
+    "computed_first": "no",
+    "memories": 30,
+    "objects_in_each": "2 2 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1",
+    "objects_that_lost_what_they_held": 0,
+    "objects_in_another_memory_than_they_began_in": 0,
+    "objects_that_did_not_answer_afterwards": 0,
+    "failures": "",
+    "this_object_shares_one_of_them": false
+  }
+}

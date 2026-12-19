@@ -31,11 +31,12 @@ export interface Experiment {
 }
 
 /** Another object for the one of this run to call: the same one each time
- *  it is asked for, and no other run's. With `far`, it is made in another
+ *  it is asked for, and no other run's; with `nth`, one of several. With
+ *  `far`, it is made in another
  *  part of the world, if it is not made yet. The Worker does not delete
  *  its storage, so it is to write nothing. */
-export function peer(state: DurableObjectState, env: Env, far = false) {
-  const id = env.LAB.idFromName(`peer of ${state.id.toString()}`);
+export function peer(state: DurableObjectState, env: Env, far = false, nth = 0) {
+  const id = env.LAB.idFromName(`peer ${nth === 0 ? "" : `${nth} `}of ${state.id.toString()}`);
   return env.LAB.get(id, far ? { locationHint: "weur" } : undefined);
 }
 
