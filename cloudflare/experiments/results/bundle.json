@@ -1,0 +1,17 @@
+{
+  "experiment": "bundle",
+  "fact": 2,
+  "about": "What the bundle of a Worker may weigh: uploads of bytes that cannot be compressed",
+  "ran_at": "2026-12-19T05:17:28.314Z",
+  "params": {
+    "sizes": "3.5 10.5 32 56 63 64"
+  },
+  "measured": {
+    "3.5 MiB": "taken (Total Upload: 3584.38 KiB / gzip: 3585.43 KiB)",
+    "10.5 MiB": "taken (Total Upload: 10752.38 KiB / gzip: 10755.63 KiB)",
+    "32 MiB": "taken (Total Upload: 32768.38 KiB / gzip: 32778.38 KiB)",
+    "56 MiB": "taken (Total Upload: 57344.38 KiB / gzip: 57361.89 KiB)",
+    "63 MiB": "taken (Total Upload: 64512.38 KiB / gzip: 64532.07 KiB)",
+    "64 MiB": "refused: Your Worker failed validation because it exceeded size limits."
+  }
+}

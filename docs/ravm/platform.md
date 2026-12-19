@@ -1,6 +1,6 @@
 # RAVM on Cloudflare: what was measured (M6a)
 
-**Status:** M6a in progress. The frame is in place (§4); facts 1 and 11, and what contract 06 left to be verified of a store, are measured (§5), and so are facts 3 and 4 (§6) and facts 5, 6 and 7 (§7); the other five facts are open (§8).
+**Status:** M6a in progress. The frame is in place (§4); facts 1 and 11, and what contract 06 left to be verified of a store, are measured (§5), and so are facts 3 and 4 (§6), facts 5, 6 and 7 (§7) and facts 2, 9 and 12 (§8); facts 8 and 10 are open (§9).
 
 The design of RAVM rests on facts about Cloudflare that were not confirmed when it was written. Specification §18 lists them, and until each is tested the design uses the conservative assumption (decision D15). This document says how they are tested and what was found. A result that changes a limit or a rule is written into the specification and the contracts too (issue #111).
 
@@ -14,6 +14,8 @@ The design of RAVM rests on facts about Cloudflare that were not confirmed when 
 | What an experiment is, and the form of a result | `src/experiment.ts` |
 | The experiments, one file each, and their list | `src/experiments/` |
 | Asks the deployed Worker for one run | `scripts/run.mjs` |
+| Builds the runtime for Wasm, for the Worker to load (§8) | `scripts/runtime.mjs` |
+| Finds what a bundle may weigh, with a Worker of its own (§8.1) | `scripts/bundle.mjs` |
 | Results that are kept | `results/` |
 
 It is outside the Cargo workspace and outside CI. No check of a pull request deploys it or needs a Cloudflare account, and it is deployed by hand (§3). This is not the Preview path of `../engineering_setup.md` §7, which is built in M6.
@@ -49,12 +51,12 @@ A result that this document relies on is kept as `cloudflare/experiments/results
 
 ## 3. How to run it
 
-Needed: Node.js 22.19 or later, and a Cloudflare account that `wrangler` is logged in to (`npx wrangler login`), with Workers and Durable Objects over SQLite. With several accounts, `CLOUDFLARE_ACCOUNT_ID` chooses one. Nothing of the account is in the repository.
+Needed: Node.js 22.19 or later, the Rust toolchain of the repository with the target `wasm32-unknown-unknown` (the Worker loads the runtime, which `npm run check` and `npm run deploy` build first, into `src/runtime/`, which git ignores), and a Cloudflare account that `wrangler` is logged in to (`npx wrangler login`), with Workers and Durable Objects over SQLite. With several accounts, `CLOUDFLARE_ACCOUNT_ID` chooses one. Nothing of the account is in the repository.
 
 ```
 cd cloudflare/experiments
 npm ci
-npm run check                                   # types
+npm run check                                   # the runtime, and types
 npm run deploy                                  # prints the address
 openssl rand -hex 32 | tee /dev/stderr | npx wrangler secret put LAB_TOKEN
 ```
@@ -384,21 +386,89 @@ Experiment `payload` has a text carried, of which each character is a byte when 
 - The failure is an error at the caller, `Serialized RPC arguments or return values are limited to 32MiB, but the size of this value was: 33554563 bytes.` Neither object is ended by it: each was the object it had been before a call that was refused, in the memory it had been in.
 - The largest row is less than that (§5.1). What M7 must bound is how much it puts into one call when it sends several messages together.
 
-## 8. The facts
+## 8. The runtime in an isolate (issue #109)
+
+Measured on Cloudflare on 19 December 2026, compatibility date 2026-12-01.
+
+The runtime the Worker loads is the example `isolate` of `ravm-std`, built with the profile `wasm-release` for `wasm32-unknown-unknown` (`npm run runtime`). It holds what a shard needs: the decoder and the validator of `ravm-format`, `ravm-core` with a shard over the store in memory, and the modules of `ravm-std`. The assembler is not in it, nor anything that is there for tests, nor the glue of an adapter, which does not exist yet. It imports nothing and exports its memory and `main`; no `wasm-opt` was run over it.
+
+### 8.1 Fact 2: the size of the runtime, and what a bundle may weigh
+
+Experiment `runtime` (`runtime.json`), at `ravm-v0.5.0`:
+
+| | |
+|---|---|
+| The runtime | 562,441 bytes |
+| Compressed with gzip | 192,401 bytes |
+| Compressed with brotli | 142,782 bytes |
+| The whole experiments Worker with it, as `wrangler` uploads it | 864 KiB, 228 KiB with gzip |
+| Memory of an instance after it has loaded the library and run a shard | 2.5 MiB |
+| The first instance in an isolate, with the call that asks for it | 58 ms |
+| An instance made, the library loaded, a shard activated, a list of 10,000 reversed | 8.0 ms, as the mean of 50 |
+
+`scripts/bundle.mjs` uploads a Worker of its own that holds so many mebibytes of bytes that cannot be compressed, and deletes it again (`bundle.json`). This is the one fact that cannot be asked of the experiments Worker.
+
+| The bundle | |
+|---|---|
+| 3.5, 10.5, 32, 56 and 63 MiB | Taken |
+| 64 MiB | `Your Worker failed validation because it exceeded size limits.` |
+
+- **The runtime is 188 KiB compressed**, a fifth of the megabyte the specification aims at (§3), and 549 KiB as it is.
+- **A bundle may be 64 MiB as it is, and its compressed size is not counted.** The bytes that were uploaded do not compress, and 63 MiB of them were taken. This is what Cloudflare documents now (Workers limits, as read on 19 December 2026: 64 MiB uncompressed on every plan, and no limit on the compressed size); the 3 MB and 10 MB compressed of specification §3 are no longer there.
+- So the size of the runtime is no constraint. What the adapter adds, and what code a deployment loads, have room.
+- An instance is cheap to make: a shard that is activated pays milliseconds for its runtime, not the second a Worker has to start in.
+
+### 8.2 Fact 9: memory near the limit
+
+Experiment `memory` has an object take memory in steps and write down durably how far it is after each (`memory-*.json`). `wasm` grows the memory of a Wasm instance and writes to it, `heap` makes arrays of bytes, and `program` runs a program in Wasm that asks its allocator for a mebibyte at a time, as the runtime would, in one go.
+
+| The object | Found |
+|---|---|
+| Takes Wasm memory, 8 MiB at a time | `Durable Object's isolate exceeded its memory limit and was reset.` after 192 MiB were written down |
+| Takes arrays of bytes, 8 MiB at a time | The same, after 192 MiB |
+| The same, 1 MiB at a time | The same, after 197 MiB |
+| Takes 180 MiB, of either kind, and holds them for 30 s | Nothing: it had them all that time |
+| Runs the program | The program was given 253 MiB, was then refused, and ended as it should; the object wrote that down, and was reset afterwards with the same message |
+
+What this shows:
+
+- **The limit was near 192 MiB here, not at 128.** An object held 180 MiB for half a minute. The documents say 128 MB for an isolate, and that an isolate above it is replaced once the requests in it have ended; that is what a design may count on, and what is above it is not promised.
+- **Wasm memory and the heap of JavaScript count the same**, and together.
+- **Nothing is refused.** No allocation fails at the limit and no error can be caught: the object is ended, with everything in its memory. The event that was running fails at its caller with the message above. The program in Wasm was refused only at 256 MiB, long after the isolate was doomed, so the runtime's own handling of an allocation that fails is never reached.
+- **The limit is looked at when the event waits, not while it runs.** The program took 253 MiB in one go and was let finish, and even wrote a row afterwards.
+- **What is left is the store.** Everything written before the reset was there, the object was built again in another isolate on the next call, and that call was answered. For a shard it is a loss of memory like any other (contract 06 §7).
+- **The object can see it coming, and must.** The size of its Wasm memory is there to read at any time (`memory.buffer.byteLength`); how much the isolate has in all is not. So the shard's own budget (specification §7.6) is the only guard: it must refuse before the platform ends it, and it can, since it knows what it holds. Wasm memory does not shrink, so a shard that came near the limit once stays there until it is built again.
+
+### 8.3 Fact 12: one isolate for each object, nearly always
+
+Experiment `isolate` has objects of the class take memory one after another, and asks them all afterwards which memory they are in and what they still hold (`isolate-*.json`).
+
+| The objects | Found |
+|---|---|
+| 32, each with 1 MiB | 31 isolates: two of the objects were in one, each of the others in one of its own |
+| 8, each with 100 MiB, 800 MiB in all | 8 isolates. Every object still held its 100 MiB at the end |
+| 8, each after two seconds of computing | 8 isolates, each another than the object began in (§6.4) |
+
+- **Objects of one class are mostly not in one isolate.** Eight of them held 800 MiB together, six times what one isolate may. So a shard has, as a rule, the memory of an isolate to itself.
+- **But they can be**: two of 32 shared one. What two objects in one isolate may hold together was not measured, since it could not be brought about on purpose; the message of §8.2 speaks of the isolate's limit, so it is to be taken as shared.
+- **It cannot be chosen.** Nothing in the configuration of a Worker or in what an object is made with says which isolate it is in. An object that computes is moved to another (§6.4), which no object asked for either.
+- So the budget of specification §7.6 stays what it is, an amount for one shard within 128 MB, and the adapter guards it by what the shard itself holds (§8.2). A shard that shares its isolate and is ended for what both hold loses its memory, as it may at any time.
+
+## 9. The facts
 
 The numbers are those of specification §18.
 
 | Fact | | Issue | Result |
 |---|---|---|---|
 | 1 | Row and blob size limit of SQLite in a Durable Object | #106 | 8 MiB for a whole row (§5.1) |
-| 2 | Bundle size limit, and the compressed size of the runtime | #109 | Open |
+| 2 | Bundle size limit, and the compressed size of the runtime | #109 | 64 MiB as it is, compressed size not counted; the runtime is 549 KiB, 188 KiB with gzip (§8.1) |
 | 3 | The cheapest yield inside an event, and how CPU limits count across it | #107 | `scheduler.wait(0)`; the limit counts one event, whatever stops in it (§6.1, §6.2). An object is moved to another isolate once, after about 1.4 s of computing (§6.4) |
 | 4 | Alarms: resolution, smallest delay, armed for "now" repeatedly | #107 | Milliseconds; about 10 ms at least; one every 15 ms; they outlive the object's memory (§6.3) |
 | 5 | Whether output gates hold a call between objects until writes are durable | #108 | Yes, as it holds a response; an object that ends takes held calls with it (§7.1) |
 | 6 | Order of concurrent calls between two objects | #108 | The order of sending through one stub; any order through several (§7.2) |
 | 7 | Largest payload of a call | #108 | 32 MiB serialized, for a call and for its answer; an error at the caller (§7.3) |
 | 8 | Whether an object can restart its own isolate, and the cost | #110 | Open |
-| 9 | Wasm memory near 128 MB | #109 | Open |
+| 9 | Wasm memory near 128 MB | #109 | The isolate is reset, near 192 MiB here; nothing is refused, and the store is what is left (§8.2) |
 | 10 | How a deploy rolls over live objects; two versions at once | #110 | Open |
 | 11 | What is billed for a commit | #106 | Rows written and read; four written for a durable turn, whatever it holds (§5.2) |
-| 12 | Whether several shards share one isolate and its memory | #109 | Open |
+| 12 | Whether several shards share one isolate and its memory | #109 | Mostly an isolate each, sometimes shared; it cannot be chosen (§8.3) |

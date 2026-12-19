@@ -1,0 +1,27 @@
+{
+  "experiment": "memory",
+  "fact": 9,
+  "about": "Memory near the limit of an isolate: what the failure is, and what is left of the object",
+  "ran_at": "2026-12-19T05:33:08.898Z",
+  "compatibility_date": "2026-12-01",
+  "version": "edefcf0d-ee5c-4f3e-8e5d-d0972c18933a",
+  "params": {
+    "part": "heap",
+    "step_mib": "4",
+    "most_mib": "180",
+    "keep_ms": "30000"
+  },
+  "measured": {
+    "part": "heap",
+    "step_mib": 4,
+    "most_mib": 180,
+    "keep_ms": 30000,
+    "the_event": "had all that was asked",
+    "reached_mib": 180,
+    "ms": 30150,
+    "last_mib_written_down": 180,
+    "last_note": "kept for 30000 ms, and has 180 MiB",
+    "the_object_is_the_one_that_began": true,
+    "the_memory_is_the_one_it_began_in": true
+  }
+}
