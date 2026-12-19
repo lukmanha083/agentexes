@@ -10,10 +10,11 @@ These documents fix the exact behaviour that code in M1 and later must implement
 | 04 | [Instructions](04-instructions.md) | Opcodes, operand encodings, stack effects, raised errors, cost classes, code validation | Merged |
 | 05 | [Execution](05-execution.md) | Exceptions and handlers, turns and their commit or abort, messages, exit signals, links, monitors, spawn, names, serial counters, host calls in turns | Merged |
 | 06 | [Persistence](06-persistence.md) | The store and its transactions, the continuation format, the tables and their keys, what a commit writes, recovery, passivation, failures of the store | Merged (M5); its values confirmed by M6a |
+| 07 | [The host boundary](07-host-boundary.md) | What the runtime as a Wasm module exports and imports, how bytes cross, the commit as one call, what a host must and must not do | Proposed (M6) |
 
 They are written in this order because each depends on the ones before it.
 
-The first five are milestone M0; the sixth was written at the start of M5, before its code.
+The first five are milestone M0; the sixth was written at the start of M5, before its code, and the seventh at the start of M6.
 
 **M0 is done when** all five are merged and no instruction, encoding or comparison has behaviour that a reader must guess. That point was reached on 14 December 2026 (tag `ravm-m0`).
 

@@ -770,7 +770,7 @@ A second later use: running a whole shard's runtime natively in a Container when
 | Wasmtime | Confirms the Wasm build behaves identically |
 | Durable Object | Production |
 
-All three run the same conformance suite.
+All three run the same conformance suite. The second and the third reach the runtime as one Wasm module: what it exports and imports, and what a host owes it, is `contracts/07-host-boundary.md`.
 
 ### 12.5 What the Durable Object adapter does
 
