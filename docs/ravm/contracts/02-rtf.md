@@ -176,7 +176,7 @@ Decoding a Closure does **not** check that its module is available. The module i
 | `max_state_bytes` | One actor's persisted continuation: the length of all of it, frames and terms, not `size` of one term (contract 06 §4.2) | 8 MiB |
 | `max_atoms` | Atoms in one shard's atom table | 65,536 |
 
-The parameters are set per namespace. The defaults are **Proposed**: they are chosen to fit the conservative platform assumptions (a 1 MiB storage chunk; specification §3) and are confirmed or changed after the Cloudflare measurements in M6a. The behaviour below is fixed regardless of the values.
+The parameters are set per namespace. The defaults were **Proposed** until the Cloudflare measurements of M6a, which **confirmed** them (specification §18). A row of a Durable Object takes 8 MiB (fact 1) and a call between two takes 32 MiB (fact 7): a message of 1 MiB is within both, with the room a batch of messages needs, and a continuation of 8 MiB is stored in chunks of 1 MiB (contract 06 §5.4), a size that was kept because a row costs the same whatever it holds (fact 11). No measurement bore on `max_atoms`, which stays. The behaviour below is fixed regardless of the values.
 
 Module constants are limited by the module size limits of contract 03.
 

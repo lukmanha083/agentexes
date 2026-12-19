@@ -9,7 +9,7 @@ These documents fix the exact behaviour that code in M1 and later must implement
 | 03 | [Module format](03-module-format.md) | Sections, tables, module identity (SHA-256), limits, structural validation and its errors | Merged |
 | 04 | [Instructions](04-instructions.md) | Opcodes, operand encodings, stack effects, raised errors, cost classes, code validation | Merged |
 | 05 | [Execution](05-execution.md) | Exceptions and handlers, turns and their commit or abort, messages, exit signals, links, monitors, spawn, names, serial counters, host calls in turns | Merged |
-| 06 | [Persistence](06-persistence.md) | The store and its transactions, the continuation format, the tables and their keys, what a commit writes, recovery, passivation, failures of the store | Proposed (M5) |
+| 06 | [Persistence](06-persistence.md) | The store and its transactions, the continuation format, the tables and their keys, what a commit writes, recovery, passivation, failures of the store | Merged (M5); its values confirmed by M6a |
 
 They are written in this order because each depends on the ones before it.
 

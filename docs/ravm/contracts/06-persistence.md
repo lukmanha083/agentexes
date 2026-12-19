@@ -1,6 +1,6 @@
 # Contract 06 — Persistence
 
-**Status:** Proposed
+**Status:** Merged. Its values were confirmed by the measurements of M6a (specification §18)
 **Milestone:** RAVM M5
 **Refines:** `specification.md` §8, §9.6, §15 (the exit criteria of M5)
 **Depends on:** contracts 01 (terms), 02 (RTF), 03 (module format), 04 (instructions), 05 (execution)
@@ -15,7 +15,7 @@ Contract 05 leaves three procedures to this one: a storage write that fails (05 
 
 ## 0. Choices made here
 
-The specification left these open. They are binding like the rest of the contract and are listed so that a reader can see where it decided. Values marked **Proposed** are provisional until the measurements of M6a.
+The specification left these open. They are binding like the rest of the contract and are listed so that a reader can see where it decided. The values that were **Proposed** until the measurements of M6a were confirmed by them (specification §18), and each says so where it stands: the largest value of a row (§2.1), `max_state_bytes` (§4.5) and the block of serials (§6.3).
 
 | # | Choice | Section |
 |---|---|---|
@@ -61,7 +61,7 @@ The specification left these open. They are binding like the rest of the contrac
 
 ### 2.1 Operations
 
-A store holds **tables**. A table is there when it has a row: it is not declared, and an empty table and one that never was are the same. A table's name is 1 to 32 bytes of `a`–`z`, `0`–`9` and `_`; the core's tables are those of §5 (others: §2.6). A table maps keys to values; both are byte strings, a key of 1 to 512 bytes, a value of 0 to 1,049,600 bytes: 1 MiB and 1,024 bytes (**Proposed**: the conservative row limit of specification §3, with room for what a row puts in front of a message of 1 MiB, §5.5). A host must not set `max_message_bytes` above 1 MiB while this is the limit. Keys of a table are ordered as byte strings: byte by byte, a proper prefix before what it is a prefix of.
+A store holds **tables**. A table is there when it has a row: it is not declared, and an empty table and one that never was are the same. A table's name is 1 to 32 bytes of `a`–`z`, `0`–`9` and `_`; the core's tables are those of §5 (others: §2.6). A table maps keys to values; both are byte strings, a key of 1 to 512 bytes, a value of 0 to 1,049,600 bytes: 1 MiB and 1,024 bytes (the chunk of specification §8.3, with room for what a row puts in front of a message of 1 MiB, §5.5. **Confirmed** by M6a: a row of a Durable Object takes 8 MiB, and the limit stays where it is, since a row costs the same whatever it holds and every adapter then takes the same rows; specification §18, facts 1 and 11). A host must not set `max_message_bytes` above 1 MiB while this is the limit. Keys of a table are ordered as byte strings: byte by byte, a proper prefix before what it is a prefix of.
 
 | Operation | Gives |
 |---|---|
@@ -93,7 +93,7 @@ After `commit` returns, one of these holds, and the adapter says which:
 1. the transaction is durable; or
 2. nothing that the host lets out after this point (a message to another shard, an answer to a request, a call of a host function, an alarm that was set) can be seen outside before the transaction is durable, and a failure before that loses the shard's memory too.
 
-The second is what a Durable Object's output gate gives (specification §8.3). **Verify** in M6a (specification §18, fact 5; the row limit of §2.1 is fact 1, what a transaction costs fact 11).
+The second is what a Durable Object's output gate gives (specification §8.3), and its adapter says the second. M6a found that the gate holds a call to another object as it holds a response, and that an object that ends before its writes are durable takes the calls that were held with it (specification §18, fact 5). That a request to elsewhere (`fetch`) is held in the same way is documented and was not measured. Whether an alarm that is set is held was not measured either, and nothing rests on it: an alarm says only that the shard is to run, and carries no time and no row. The adapter sets it in the event of the commit, and sets it again from `due` at every activation (specification §8.4), so one that outlives a transaction that was lost wakes a shard that finds nothing due, and one that was lost with its transaction is set again by the recovery that follows.
 
 ### 2.4 Adapters
 
@@ -101,9 +101,9 @@ The second is what a Durable Object's output gate gives (specification §8.3). *
 |---|---|---|
 | In memory | M5 | An ordered map. For tests, the simulation and Wasm |
 | SQLite file | M5 | `CREATE TABLE "t_<name>" (k BLOB PRIMARY KEY, v BLOB NOT NULL) WITHOUT ROWID`, made in the transaction that first writes to it; one SQL transaction for each transaction of §2.2, begun by its first write. The prefix keeps the names of §2.1 apart from those an engine has for itself (`sqlite_…`; in a Durable Object `_cf_…`) |
-| Durable Object | M6 | The same tables in the object's SQLite |
+| Durable Object | M6 | The same tables in the object's SQLite. The open transaction is not one of the database: its writes are kept in memory, in the order of their keys, reads go through them, and `commit` gives them to the database in one event that does not wait between them (`transactionSync`) |
 
-A transaction stays open over several shard slices (P2), between which a Durable Object admits other events: its adapter must keep the open transaction together across them. **Verify** in M6a.
+A transaction stays open over several shard slices (P2), between which a Durable Object admits other events: its adapter must keep the open transaction together across them. M6a found that the platform has no transaction that does (specification §18, fact 11): SQL may not begin or end one, a transaction of the platform that waits admits no other event, and without one whatever an event wrote is committed as soon as the event waits. So the adapter keeps the open transaction in memory. What §2.2 asks then holds: the loss of the shard's memory loses the open transaction and nothing else, and a commit is whole or not there. The store that does this is part of the core and passes the conformance checks like any other (issue #120); of a row that is put and deleted within one transaction the put never reaches the database, and the delete is given to it all the same, since a row of that key may have been there before the transaction and must not be there after it (§2.1).
 
 The three hold the same bytes for the same shard. A set of conformance checks of §2.1 and §2.2 is written once and run against each (`ravm_core::conformance`): it is part of the core so that an adapter runs it where it runs, a Durable Object's in Wasm. What §2.3 asks cannot be checked from inside: each adapter says which of the two holds.
 
@@ -289,7 +289,7 @@ This is what a durable actor costs besides its writes: every turn walks all the 
 | `SPAWN` with `durable` true | The child's continuation at the start is encoded at the instruction, after the arguments are copied, at the spawner's cost, and the child's memory becomes what decoding it gives (§4.4). If it is over `max_state_bytes`, or its decoded form does not fit `actor_words`, the instruction raises `system_limit` in the spawner (05 §5.2): no child is made that could not be loaded |
 | A final turn | Nothing is encoded: the actor's rows are deleted (§6.2) |
 
-`max_state_bytes` is the limit of contract 02 §6.2 (8 MiB, **Proposed**) and measures the whole continuation of §4.2, not one term.
+`max_state_bytes` is the limit of contract 02 §6.2 (8 MiB, confirmed by M6a) and measures the whole continuation of §4.2, not one term.
 
 A volatile actor is never encoded, and none of this section changes what it does or is charged.
 
@@ -441,7 +441,7 @@ A turn that aborts writes only what its actor's exit does. Nothing of its effect
 
 ### 6.3 Serials
 
-Each of the three counters of 05 §7 has its bound in `meta`. The block size is 4,096 (**Proposed**).
+Each of the three counters of 05 §7 has its bound in `meta`. The block size is 4,096 (confirmed by M6a: a block costs one row written, and a commit that is waited for takes 2 to 3 ms, so a block is paid once for 4,096 serials; `platform.md` §5.2, §5.4).
 
 - A serial is issued only below a bound whose transaction has been committed (§2.3).
 - A new store has the bound 1 for each counter: nothing is reserved. Every activation takes each counter's stored bound as the first serial it issues and writes that bound plus one block (§7.1), so what an earlier life may have issued is never issued again.

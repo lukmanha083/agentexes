@@ -4,7 +4,7 @@
 
 **Document version:** 0.3
 **Date:** 14 December 2026
-**Status:** Design baseline, recommendations accepted on 14 December 2026. The contracts (M0) are merged, the bytecode toolchain (M1) is released as `ravm-v0.1.0`, the sequential VM (M2) as `ravm-v0.2.0`, actors and the scheduler (M3) as `ravm-v0.3.0`, the standard library (M4) as `ravm-v0.4.0`, and persistence (M5) as `ravm-v0.5.0`. M6a, platform validation, is next (§15).
+**Status:** Design baseline, recommendations accepted on 14 December 2026. The contracts (M0) are merged, the bytecode toolchain (M1) is released as `ravm-v0.1.0`, the sequential VM (M2) as `ravm-v0.2.0`, actors and the scheduler (M3) as `ravm-v0.3.0`, the standard library (M4) as `ravm-v0.4.0`, and persistence (M5) as `ravm-v0.5.0`. M6a, platform validation, is done: the twelve facts of §18 are measured and written back here. M6 is next (§15).
 **Companion:** `../engineering_setup.md` (tooling, dependencies, CI/CD).
 **Supersedes:** the VM-related sections (4–8, 11.4, 17) of `rustactor_detailed_project_specification_v0.1.md`. The Cloudflare responsibility split (Workers / DO / D1 / R2) from v0.1 still stands.
 
@@ -23,7 +23,7 @@ Three labels are used throughout:
 |---|---|
 | **Decided** | Agreed in discussion, treated as fixed |
 | **Proposed** | A starting value or mechanism, to be confirmed by measurement in the milestone named |
-| **Verify** | A platform fact not yet confirmed; tested on Cloudflare in step M6a (§18) |
+| **Verify** | A platform fact that was not confirmed when this was written. All twelve were tested on Cloudflare in step M6a and the label is no longer used: §18 has what was found |
 
 ---
 
@@ -67,23 +67,27 @@ One correction to my earlier advice: I suggested reference counting as the colle
 
 ---
 
-## 3. Platform constraints (dated 14 December 2026)
+## 3. Platform constraints (dated 14 December 2026; what was measured, 18 and 19 December 2026)
 
-These shape the design. Limits change; re-check before each milestone that depends on them.
+These shape the design. Limits change; re-check before each milestone that depends on them. A value that says *measured* is from step M6a (§18; `platform.md` has the experiments and their results); the others are what Cloudflare documents.
 
 | Constraint | Value | Consequence for RAVM |
 |---|---|---|
-| Isolate memory | 128 MB, covering JS heap and Wasm memory, shared by every DO of the same class in that isolate | Hard per-shard memory budget; passivation is required, not optional |
-| Wasm linear memory | Grows, never shrinks | A spike is permanent until the isolate is recycled (§7.6) |
+| Isolate memory | 128 MB, covering JS heap and Wasm memory together. Measured: nothing is refused at the limit, the isolate is reset with everything in it (near 192 MiB when it was measured, which is not promised). Durable Objects of one class mostly have an isolate each and sometimes share one; it cannot be chosen | Hard per-shard memory budget within 128 MB, which the shard guards itself by what it holds (§7.6); passivation is required, not optional |
+| Wasm linear memory | Grows, never shrinks. Measured: it is given back when the object that holds the instance is built anew | A spike is permanent until the shard restarts its object (§7.6) |
 | Threads | None in Workers Wasm | One scheduler per shard; parallelism only across shards |
 | Clock | `Date.now()` advances only after I/O, not during synchronous execution | The scheduler cannot measure time; budgets are counted in reductions |
-| CPU per DO invocation | 30 s default, up to 5 min on the paid plan; I/O wait excluded | Generous, but a running slice blocks all incoming events |
+| CPU per DO invocation | 30 s default, up to 5 min on the paid plan; I/O wait excluded. Measured: the limit counts what one event computes, and a yield inside the event does not begin a new count | Generous, but a running slice blocks all incoming events |
 | Runtime code generation | Not available for arbitrary bytes | No JIT. Hot code loading must go through the interpreter |
-| DO alarms | One per object; `setAlarm` replaces the previous one | Timer table in SQLite, alarm armed to the earliest entry |
-| DO lifetime | Evicted when idle or on deploy; memory is lost | All recoverable state lives in SQLite |
+| DO alarms | One per object; `setAlarm` replaces the previous one. Measured: a resolution of milliseconds, about 10 ms at the least; an alarm outlives the object's memory | Timer table in SQLite, alarm armed to the earliest entry (§9.6) |
+| DO lifetime | Evicted when idle or on deploy; memory is lost. Measured: dropped within 150 s without an event; moved once to another isolate after about 1.4 s of computing; reset when its isolate is over its memory | All recoverable state lives in SQLite; a shard recovers often (§8.4) |
 | DO SQLite size | 10 GB per object (paid) | Shard capacity ceiling; writes fail with `SQLITE_FULL` |
-| SQLite row/blob size | Docs conflict: 2 MB or 8 MB — **Verify** | Design for chunks of at most 1 MB |
-| Worker bundle size | 3 MB free / 10 MB paid, compressed — **Verify** (docs conflict) | The runtime Wasm binary must stay small; target under 1 MB compressed |
+| SQLite row/blob size | 8 MiB for a whole row: measured, and documented so | Chunks of at most 1 MiB stay: a row costs the same whatever it holds (§8.3) |
+| DO storage transactions | Measured: none stays open while other events are admitted; what an event wrote is committed as soon as it waits for anything | The open transaction of a shard is kept in memory until its commit (§8.3) |
+| DO storage billing | Rows written and rows read, and bytes stored by the month; a delete is a row written. Measured: a durable turn writes four rows, whatever the actor holds | The cost of a turn is its rows, not its bytes (§8.3) |
+| Calls between DOs | Measured: held by the output gate until earlier writes are durable; in the order of sending through one stub; 32 MiB serialized at most for a call and for its answer | Messages leave after the commit without waiting for it (§8.3); one stub for each peer shard (§10.2) |
+| Deploys | Measured: the Worker is new within seconds; a DO that is busy keeps the old version for about five minutes and is then replaced whole; two versions run meanwhile, or for as long as two are given a share | Two releases of the runtime must read each other (§11) |
+| Worker bundle size | 64 MiB uncompressed on every plan, the compressed size not counted: measured, and documented so now (the 3 MB and 10 MB compressed of earlier documents are gone) | No constraint: the runtime is 549 KiB, 188 KiB with gzip |
 | Worker startup | 1 s | Module loading and recovery must be lazy, not done at startup |
 | Subrequests | 10,000 per invocation by default on paid | Bounds cross-shard fan-out per event |
 | Containers | lite (1/16 vCPU, 256 MiB) to standard-4 (4 vCPU, 12 GiB); ephemeral disk; started from a DO | Heavy work only; never the home of durable state |
@@ -453,7 +457,9 @@ The mark is therefore only what makes a collection during a turn cheap: the regi
 
 Admission control uses these budgets: spawning, sending and loading are refused (with a defined error to the caller) before the isolate is at risk.
 
-Because Wasm memory never shrinks, the shard tracks the gap between memory size and live data. **Proposed:** when the gap stays large, the shard commits everything and deliberately restarts its isolate. **Verify** that a DO can do this cleanly (for example via `ctx.abort()`).
+What M6a found of this budget (§18, facts 9 and 12): the platform refuses nothing at the limit and gives no error that can be caught, it resets the isolate; the reset came near 192 MiB, above the 128 MB that are documented and are what the budget counts on; and a shard has an isolate to itself as a rule but not always, which it cannot choose or see. So the budget stays an amount for one shard within 128 MB, and the shard's own count of what it holds is the only guard: the size of its Wasm memory can be read at any time, what the isolate holds in all cannot.
+
+Because Wasm memory never shrinks, the shard tracks the gap between memory size and live data. **Proposed:** when the gap stays large, the shard commits everything and deliberately restarts its object. M6a confirmed the means (§18, fact 8): `ctx.abort()` ends the object and the next event builds it again, about 14 ms later than an event takes, in the isolate it was in. The Wasm memory is given back if the object holds the instance, and not if the code of the Worker holds it outside any object: the adapter keeps the instance in the object. Other events of the object that are under way fail at that moment, so the shard restarts when it is settled and has let out what it held. When the gap is large enough for this is set in M9 (isolate recycling).
 
 ---
 
@@ -493,13 +499,17 @@ An operation of the store that fails stops the shard: it runs no actor and takes
 
 The shard ends the transaction when a shard slice leaves it settled, and when the host asks after an input it took between two slices. What the shard records of its run (actors that began and ended, slices) is a trace of its memory and is there at once: the records of the open transaction are not durable, and a host lets nothing that follows from them out before the transaction has ended. Of a shard that has stopped, only the records of committed transactions are left.
 
-Only after the transaction is durable are outbox messages transmitted and host calls started. Durable Objects hold outgoing network messages until pending writes are confirmed (output gates), which supports this ordering — **Verify** that it covers DO-to-DO RPC as well as responses.
+Only after the transaction is durable are outbox messages transmitted and host calls started. Durable Objects hold outgoing network messages until pending writes are confirmed (output gates), which supports this ordering. M6a found that the gate holds a call to another Durable Object as it holds a response (§18, fact 5): the adapter lets messages out after the commit without waiting for it to be durable, and an object that is lost before then takes them with it.
+
+In a Durable Object the open transaction is kept in memory, and its writes are given to the database at the commit, in one event that does not wait between them (contract 06 §2.4). The platform has no transaction that stays open while other events are admitted: whatever an event wrote is committed as soon as it waits (§18, fact 11). The loss of the object's memory then loses exactly the open transaction. Of a row that is written and deleted within one transaction, as a message that arrives and is taken, only the delete reaches the database: the put is not written, and the delete is kept because the row may have been there before.
+
+Rows are what a write is billed by, not bytes: a durable turn is four rows written as M5 writes them, whatever the actor holds; with the transaction kept in memory the message need not be put and the clock is written once for a commit, which is measured when that is built (`platform.md` §5.2, issue #120). A commit that is waited for takes 2 to 3 ms, far more than a turn; many turns in one transaction (contract 06 §6.1) is what makes a shard fast, and cheap.
 
 A continuation larger than the row limit is split into chunks of at most 1 MB. A continuation over `max_state_bytes` is refused: the turn is aborted and the actor exits with `system_limit` (contract 06 §4.5). **Later:** very large state goes to R2 under a content-hash key, written before the transaction that refers to it; and write only the changed subtrees, which immutability makes possible through content addressing.
 
 ### 8.4 Recovery
 
-For one shard this is written (what concerns other shards, the outbox and host calls, is M7 and M8). As implemented, a recovery loads every stored actor before any actor runs, in pieces of the host's size (`load_bytes`), and those with nothing to do are dropped from memory again when it is finished (§8.5). Step 5 as written, a recovery that loads no actor it does not need, is not there yet: a shard must be able to hold what it reads of all its durable actors at once while it recovers.
+For one shard this is written (what concerns other shards, the outbox and host calls, is M7 and M8). As implemented, a recovery loads every stored actor before any actor runs, in pieces of the host's size (`load_bytes`), and those with nothing to do are dropped from memory again when it is finished (§8.5). Step 5 as written, a recovery that loads no actor it does not need, is not there yet: a shard must be able to hold what it reads of all its durable actors at once while it recovers. M6a showed that a shard in a Durable Object recovers often (it is moved once after about 1.4 s of computing, dropped within 150 s without an event, replaced at every deploy) and is reset, not refused, when it holds too much (§18, facts 3, 4, 9 and 10): step 5 is built in M6, before a shard holds more than fits (issue #121).
 
 On activation the shard does the minimum, lazily (startup has a 1 s limit):
 
@@ -622,7 +632,7 @@ Any built-in whose cost depends on input size (binary concat, map operations on 
 
 A Durable Object runs only when an event arrives. The shard needs something to keep it running while actors are runnable:
 
-- **Within an event:** after a shard slice, commit if the shard is settled (contract 06 §6.1), then yield to the JS event loop and continue. Incoming events are admitted during the yield. **Verify** the cheapest yield that admits events.
+- **Within an event:** after a shard slice, commit if the shard is settled (contract 06 §6.1), then yield to the JS event loop and continue. Incoming events are admitted during the yield. The yield is `scheduler.wait(0)`: about 16 µs, and ten times that after a write, which is committed there (§18, fact 3). Awaiting a promise, the storage or `sync()` admits nothing. The CPU limit counts what one event computes, and a yield does not begin a new count: an event that has run for long ends, and the alarm goes on.
 - **Across events and evictions:** if runnable durable work remains, an alarm is armed for "now". Alarms are retried by the platform, so durable work cannot be stranded.
 - **Idle:** no runnable actors — the alarm is armed for the earliest timer, or cleared. The DO can then be evicted, and billing stops.
 
@@ -630,7 +640,7 @@ A Durable Object runs only when an event arrives. The shard needs something to k
 
 Receive timeouts (the only timers in v1; there is no separate timer effect) are entries in memory, kept in the order in which they expire, and mirrored in the `due` table for durable actors (contract 06 §5.7). As implemented in M3 they are an ordered set of (time, actor): setting and cancelling one is logarithmic in their number, and the earliest is read directly, which is what the alarm needs. A timer wheel makes setting and cancelling constant and finding the earliest harder; whether it is worth that is decided by the measurements of M3 and M6.
 
-The shard has no clock. Its time is the time it was last told, in milliseconds, by an input event (§9.7); that time never goes back. A timeout is set when an actor that found nothing to take begins to wait, for the time at which the commit before was complete plus its length, and is removed when a message the actor takes arrives or the actor exits. When the shard is told a time, the timeouts up to that time fire, in the order of their times and, for one time, of their actors' PIDs; each actor becomes runnable at the target of its receive. A timeout that has expired while its actor still searched its mailbox fires when the search ends with nothing. The host tells the shard the time before it gives it other events or lets it run, since a timeout is measured from the time the shard knows. The shard reports the earliest time, which the host turns into an alarm (M6). The single alarm always points at the earliest durable entry. Timer resolution is whatever alarms deliver — **Verify**; expect milliseconds, not microseconds. Volatile timers die with the shard.
+The shard has no clock. Its time is the time it was last told, in milliseconds, by an input event (§9.7); that time never goes back. A timeout is set when an actor that found nothing to take begins to wait, for the time at which the commit before was complete plus its length, and is removed when a message the actor takes arrives or the actor exits. When the shard is told a time, the timeouts up to that time fire, in the order of their times and, for one time, of their actors' PIDs; each actor becomes runnable at the target of its receive. A timeout that has expired while its actor still searched its mailbox fires when the search ends with nothing. The host tells the shard the time before it gives it other events or lets it run, since a timeout is measured from the time the shard knows. The shard reports the earliest time, which the host turns into an alarm (M6). The single alarm always points at the earliest durable entry. Timer resolution is what alarms deliver: milliseconds, and about 10 ms at the least (§18, fact 4). A shorter timeout of a shard that is in memory is met by the shard's own run, not by an alarm. An alarm outlives the object's memory: it is what brings back a shard that has timers and nothing else to do. Volatile timers die with the shard.
 
 ### 9.7 Determinism
 
@@ -692,7 +702,7 @@ This is stronger than BEAM in one respect: a `DOWN` is never lost to a network p
 
 ### 10.6 Growing a namespace
 
-A shard is one thread and one SQLite database, with at most the memory of one isolate, 128 MB, which it may have to share with other Durable Objects of its class (§3; whether shards of one namespace share an isolate is a platform fact to test, §18). So a namespace grows by having more shards. v0.x does not grow a deployed namespace. What is fixed here is only what keeps that possible:
+A shard is one thread and one SQLite database, with at most the memory of one isolate, 128 MB, which it may have to share with other Durable Objects of its class (§3). M6a found that objects of one class mostly have an isolate each, that some share one, and that it cannot be chosen (§18, fact 12). So a namespace grows by having more shards. v0.x does not grow a deployed namespace. What is fixed here is only what keeps that possible:
 
 - **Shards can be added.** A new shard is a new index and a new Durable Object name. A PID or a Reference holds the index of the shard that made it (`contracts/01-terms.md` §1.3), so every existing one still names what it named, and is routed as before.
 - **A running actor is not moved.** A PID names one shard for the actor's whole life. BEAM does not move a process between nodes either: a cluster grows by starting processes elsewhere and by finding them through names.
@@ -703,6 +713,7 @@ A shard is one thread and one SQLite database, with at most the memory of one is
   - *Room is a measure of load, not only a count.* Two shards with the same number of actors are not equally full if the actors of one run and those of the other wait. Beside the number of actors and what M6 measures of memory and storage, the fill of a shard counts what it does: the reductions it uses of its slices and what waits in its mailboxes. The shard counts both already (§9).
   - *The fill is a report, not a question.* A shard reports its fill at intervals, and when it crosses the mark from which it takes no new root actor. The gateway places from the last reports and asks no shard at the time of a placement. A report is therefore old, which is one more reason for the room below the cap.
   - *No stealing, and no moving as a matter of course.* A shard that stays overloaded is relieved by the groups that are started elsewhere from then on, and by its own groups ending. Moving a whole group is a separate operation with a price of its own (below), not a way to balance.
+- **What M6a found of a shard's room** (§18, facts 1, 9 and 12) changes neither proposal. The part of the cap that is memory is what the shard itself holds against the budget of §7.6: what its isolate holds in all cannot be read, and the shard can neither count on an isolate of its own nor ask for one. The part that is storage is far off: 10 GB for an object, in rows of up to 8 MiB. The marks themselves are still set from what M6 measures of a shard that runs.
 - **A spawn stays where it is.** `SPAWN` creates the child in the spawner's shard and raises `system_limit` when that shard is at its cap (`contracts/05-execution.md`, C8 and §5.2). So a spawn still gives its PID at once, its arguments stay inside the shard and may hold capabilities, and the actors of one group share a shard and send to each other at the cost of a local message. The price is that one group cannot grow beyond the cap of one shard, and that the groups of a shard share its one registry of names (§10.3): a name a group registers must be one that no other group of the namespace uses, for example by holding the group's identity.
 
 **Open, decided with distribution (M7), after the measurements of M6:** how the gateway learns which shards have room (proposed above: from reports, with the measure of fill and the interval still to be set from what M6 measures), from which fill on a shard takes no new root actor, how many shards a namespace may have, and how a shard that is added is announced; how a root actor without a name is reached from outside after it is started, since a request from outside is routed by a name and its slot (§10.3) and cannot hold a PID (`contracts/02-rtf.md` §5.1), and a shard that was added holds no slot; how a group that needs more than one shard starts an actor on another shard: that cannot be `SPAWN`, which gives its PID at once and a PID holds the shard that made it, so it would be a request of its own, answered by a message with the PID, with arguments under the rules for leaving a shard; whether names are registered or found across shards (§10.3); how a slot is given to another shard, what becomes of the actors that held its names, of their PIDs and of their stored state and mailboxes, so that two actors never answer for one name; and what a link or a monitor on such an actor sees.
@@ -719,7 +730,14 @@ A shard is one thread and one SQLite database, with at most the memory of one is
 
 This gives BEAM's hot code loading without its hardest edge: there is never a forced kill of processes running old code.
 
-Runtime upgrades (a new RAVM build) are different: continuations must be readable by the new runtime. The continuation format is versioned, and each runtime release states which versions it reads. **Verify** how DO deploys roll across objects.
+Runtime upgrades (a new RAVM build) are different: continuations must be readable by the new runtime. The continuation format is versioned, and each runtime release states which versions it reads.
+
+M6a found how a deploy reaches the shards (§18, fact 10). The Worker is new within seconds. A Durable Object that is busy stays the old version for about five minutes and is then replaced whole, in another isolate; one that was idle, or that ends itself, has the new version at once. Its event that is running fails at its next write, and what was committed is kept; an event that does not write may go on beside the new object for a while, and cannot write. A deploy can also give two versions each a share, and each object then has one of them for as long as the shares stand. So:
+
+- **Two releases of the runtime run at the same time after every deploy**: a gateway of either with a shard of either, and shards of both that send to each other. A release reads what the release before it stores, and what it sends through a shard channel (§10.2); and it sends nothing the release before it cannot read until no shard of that release is left. How a release is told that is part of the upgrade procedure (M9); the version in a channel's messages is part of M7.
+- **A rollback is a deploy too.** A release that stores what the one before it cannot read cannot be rolled back once a shard has committed with it; so a release stores nothing new until it is kept, and a new stored form is turned on by a later deploy. The upgrade procedure (M9) says how.
+- **A shard is not upgraded in the middle of anything.** The store has one version of the runtime at a time, and the new one begins as any shard does after a loss of memory, with a recovery (§8.4).
+- **A deploy costs every shard its memory**, and its volatile actors with it. A shard need not wait five minutes for its new version: it gets it when it ends itself (§7.6).
 
 ---
 
@@ -753,6 +771,24 @@ A second later use: running a whole shard's runtime natively in a Container when
 | Durable Object | Production |
 
 All three run the same conformance suite.
+
+### 12.5 What the Durable Object adapter does
+
+Rules that M6a's results set for the adapter of M6 (`platform.md` has the measurements under the sections named).
+
+| Rule | From |
+|---|---|
+| It shares with the native host what is in `ravm-core`, and nothing else: the trait of the store, its conformance checks, and the store that keeps the open transaction in memory (issue #120). `ravm-cf` does not depend on `ravm-host`. The names of the tables and their one layout are fixed by contract 06 §2.4 and written in each adapter; the loop that runs the shard is each host's own | `platform.md` §11 |
+| The open transaction is in memory; a commit gives it to the database in one `transactionSync` | §5.3 |
+| It lets out what the shard held to leave after the commit, and does not await `sync()` first: the output gate holds it | §7.1 |
+| It yields between shard slices with `scheduler.wait(0)` | §6.1 |
+| It arms the one alarm for the earliest row of `due` in the event of the commit, and again at every activation. Whether the output gate holds an alarm was not measured, and nothing rests on it: an alarm only wakes the shard, which reads its time from the clock and its timers from `due` (contract 06 §2.3) | §6.3 |
+| A write that the database refuses means the object is no longer the shard's: it was moved, replaced or reset. The adapter stops there and lets nothing more out (contract 06 §9.1) | §6.4, §9.2 |
+| A shard is ready to lose its memory about 1.4 s of computing after its object is first made, when the object is moved to another isolate. Whether the adapter computes for that long before it takes work, to have the move behind it, is decided in M6 with what it costs | §6.4 |
+| The Wasm instance is held by the object, not by the code of the Worker, so that an object that ends gives its memory back | §9.1 |
+| The shard guards its memory budget by the size of its own Wasm memory; no error of the platform comes before the reset | §8.2 |
+| One stub for each shard it sends to, kept for as long as it holds | §7.2 |
+| What it puts into one call to another shard stays under 32 MiB serialized (M7) | §7.3 |
 
 ---
 
@@ -802,7 +838,7 @@ Written in RAVM bytecode, shipped as modules: in RASM at first, and in the sourc
 
 Native first. Nothing touches Cloudflare until M6. Each milestone ends with tests that stay in CI permanently.
 
-**Current position:** S0, M0, M1, M2, M3, M4 and M5 are complete. M0's documents are in `contracts/` (tag `ravm-m0`); M1 is released as `ravm-v0.1.0`, M2 as `ravm-v0.2.0`, M3 as `ravm-v0.3.0`, M4 as `ravm-v0.4.0` and M5 as `ravm-v0.5.0`. M6a is next.
+**Current position:** S0, M0, M1, M2, M3, M4 and M5 are complete. M0's documents are in `contracts/` (tag `ravm-m0`); M1 is released as `ravm-v0.1.0`, M2 as `ravm-v0.2.0`, M3 as `ravm-v0.3.0`, M4 as `ravm-v0.4.0` and M5 as `ravm-v0.5.0`. M6a is complete: it released no code, and its results are in §18. M6 is next.
 
 | # | Milestone | Deliverables | Exit criteria |
 |---|---|---|---|
@@ -813,7 +849,7 @@ Native first. Nothing touches Cloudflare until M6. Each milestone ends with test
 | **M3** | Actors and scheduler | Actors, mailboxes, both receive forms, timeouts, turns and effect buffers, rollback, links, monitors, names, priorities, timer wheel | Ping-pong and fan-out examples; a busy actor cannot starve others; killed turn leaves no trace; **same event log gives the same commit sequence on every run** |
 | **M4** | Standard library | `server`, `supervisor`, `timer`, `task`, collections | Supervision fault-injection suite: every strategy and restart type |
 | **M5** | Persistence | Storage trait; continuation encode/decode; commit protocol; recovery; passivation; native SQLite adapter | Kill the process at every commit step: recovery always yields a state reachable without the crash; passivate/reload is invisible to actors |
-| **M6a** | Platform validation | An experiments Worker that tests each of the 11 facts in §18; results written back into this document | Every `Verify` label resolved; any design change they force is agreed before M6 starts |
+| **M6a** | Platform validation | An experiments Worker that tests each of the 12 facts in §18; results written back into this document | Every `Verify` label resolved; any design change they force is agreed before M6 starts — **done**: §18 has each fact with its result, no place is marked `Verify` any more, and what was decided, with the two changes that are issues of M6, is in `platform.md` §11 |
 | **M6** | Wasm and Durable Object | `wasm32` build; Wasmtime host; DO adapter; pump; alarm timers; gateway Worker; module loading from R2 | Conformance suite identical on native, Wasmtime and DO; forced eviction recovery; **measured** bytes per actor, actors per shard, messages per second, cost per million turns |
 | **M7** | Distribution | Shard channels; remote send, link, monitor; routing; backpressure; D1 registry | Two-shard and many-shard tests with injected RPC failures and duplicates; ordering and exactly-once application hold |
 | **M8** | Code loading and host calls | Releases; upgrade with `code_change`; asynchronous host calls (fetch, R2, D1, Containers); capabilities | Upgrade under load without losing a message; a Container-backed call survives shard eviction |
@@ -909,22 +945,26 @@ Still open, each with a milestone:
 
 ---
 
-## 18. Platform facts to test on Cloudflare (step M6a)
+## 18. Platform facts tested on Cloudflare (step M6a)
 
-These are deferred by decision D15. Until then the design uses the conservative assumption for each.
+These were deferred by decision D15, and the design used the conservative assumption for each until they were tested. They were tested on 18 and 19 December 2026 with the experiments Worker of `cloudflare/experiments/`. `platform.md` has each experiment, its kept results and what follows from them, under the section named here; this table has the result and where this document and the contracts now say it.
 
-1. SQLite row and blob size limit in Durable Objects (2 MB or 8 MB).
-2. Worker bundle size limit and the compressed size of the runtime.
-3. The cheapest in-event yield that lets a DO admit new events, and how CPU limits count across it.
-4. Alarm resolution, minimum delay, and behaviour when armed for "now" repeatedly.
-5. Whether output gates hold DO-to-DO RPC until writes are durable.
-6. Ordering of concurrent RPC calls between two DOs.
-7. Maximum RPC payload size.
-8. Whether a DO can cleanly restart its own isolate, and what that costs.
-9. Wasm memory behaviour near 128 MB: what the failure looks like.
-10. How a deploy rolls across live DOs, and whether two runtime versions coexist.
-11. Storage billing per commit (rows written) for the schema in §8.6.
-12. Whether several shards of one namespace run in one isolate and share its 128 MB, and whether that can be chosen (§10.6).
+| # | Fact | Found | `platform.md` | Written into |
+|---|---|---|---|---|
+| 1 | SQLite row and blob size limit in Durable Objects | 8 MiB (8,388,635 bytes), of the whole row | §5.1 | §3; contract 06 §2.1; contract 02 §6.2; contract 03 §4 |
+| 2 | Worker bundle size limit and the compressed size of the runtime | 64 MiB uncompressed, the compressed size not counted. The runtime is 562,441 bytes, 192,401 with gzip | §8.1 | §3 |
+| 3 | The cheapest in-event yield that lets a DO admit new events, and how CPU limits count across it | `scheduler.wait(0)`, about 16 µs. The limit counts what one event computes; a yield does not begin a new count. Also found: an object is moved to another isolate once, after about 1.4 s of computing, and loses its memory | §6.1, §6.2, §6.4 | §3, §8.4, §9.5, §12.5 |
+| 4 | Alarm resolution, minimum delay, and behaviour when armed for "now" repeatedly | Milliseconds; about 10 ms at the least; one every 15 ms when armed again and again; an alarm outlives the object's memory. An object is dropped within 150 s without an event | §6.3 | §3, §9.6 |
+| 5 | Whether output gates hold DO-to-DO RPC until writes are durable | Yes, as they hold a response. An object that ends takes the calls that were held with it | §7.1 | §8.3; contract 06 §2.3 |
+| 6 | Ordering of concurrent RPC calls between two DOs | The order of sending through one stub; any order through several | §7.2 | §10.2, §12.5 |
+| 7 | Maximum RPC payload size | 32 MiB serialized, for a call and for its answer; more is an error at the caller, and neither object is ended | §7.3 | §3, §12.5; contract 02 §6.2 |
+| 8 | Whether a DO can cleanly restart its own isolate, and what that costs | Its object, with `abort`: the next event builds it again, about 14 ms later than an event takes. Not its isolate. Memory the object held is given back, Wasm memory too | §9.1 | §7.6, §12.5 |
+| 9 | Wasm memory behaviour near 128 MB: what the failure looks like | The isolate is reset, near 192 MiB when measured. Nothing is refused and no error can be caught; the store is what is left | §8.2 | §3, §7.6 |
+| 10 | How a deploy rolls across live DOs, and whether two runtime versions coexist | The Worker within seconds; a busy object five minutes later, replaced whole. Two versions run meanwhile, and old code that can no longer write may run on for a while. With two versions that share, each object has one | §9.2, §9.3 | §3, §11 |
+| 11 | Storage billing per commit (rows written) for the schema in §8.6 | Rows written and read are billed, not bytes written. A durable turn writes four rows, whatever the actor holds. No transaction of the platform stays open while other events are admitted | §5.2, §5.3, §5.4 | §3, §8.3, §12.5; contract 06 §2.4 |
+| 12 | Whether several shards of one namespace run in one isolate and share its 128 MB, and whether that can be chosen (§10.6) | Mostly an isolate each, sometimes one for two; it cannot be chosen | §8.3 | §3, §7.6, §10.6 |
+
+No result contradicts a decision of §2. Two force a change of what is built, and each is an issue of M6: the open transaction of a shard is kept in memory (#120, from fact 11), and a recovery loads no actor it does not need (#121, from facts 3, 4, 9 and 10). The other decisions that were taken from the results are in `platform.md` §11.
 
 ---
 
