@@ -54,12 +54,12 @@ const steps: Record<string, Step> = {
     await same.step(NAME, "arrived", {});
     const answered: number[] = [];
     const calls: Promise<void>[] = [];
+    const began = Date.now();
     for (let n = 0; n < count; n += 1) {
       const to = params.stub === "each" ? peer(state, env, far) : same;
       const pad = params.sizes === "mixed" && n % 2 === 0 ? LARGE : "";
       calls.push(to.step(NAME, "arrive", { n: String(n), pad }).then(() => void answered.push(n)));
     }
-    const began = Date.now();
     await Promise.all(calls);
     const there = await peer(state, env, far).step(NAME, "arrived", {});
     return {

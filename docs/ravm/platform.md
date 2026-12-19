@@ -359,8 +359,8 @@ Experiment `order`: 500 calls, numbered, made without waiting for one another; t
 | An object | One stub | 0 | 0 |
 | An object | One stub, every second call 64 KiB larger | 0 | 0 |
 | An object, to one made far away (a location hint) | One stub | 0 | 0 |
-| An object | A stub for each call | 149 | 187 |
-| An object, to one made far away | A stub for each call | 54 | 66 |
+| An object | A stub for each call | 159 | 238 |
+| An object, to one made far away | A stub for each call | 62 | 74 |
 | The Worker | A stub for each call | 130 | not counted |
 | The Worker, every second call larger | A stub for each call | 173 | not counted |
 
@@ -368,7 +368,7 @@ Experiment `order`: 500 calls, numbered, made without waiting for one another; t
 - **Calls through different stubs of the same object arrive in any order.** A stub is one ordered way to the object, and two stubs are two ways.
 - So a shard that sends to another keeps one stub for it and sends everything through that; the order then holds for as long as that stub does. The sequence numbers of a shard channel (specification §10.2) are still needed for what a stub that broke leaves open, and for what is sent again. A gateway that needs the order of what it sends to a shard does the same.
 - **A stub that is held does not keep the other object in memory.** Experiment `stub` has an object hold a stub of another for 200 s and ask nothing through it, in an event that keeps the holder itself in memory: the other was dropped and built again meanwhile, as it was when no stub was held, and the call through the old stub was answered by the new one (`stub-held.json`, `stub-not-held.json`). So one stub for each peer costs the peer no time that is billed.
-- 500 calls through one stub were answered in 0.23 s to an object near and 0.91 s to one far away. A stub for each call to the far one took 22.9 s: making a stub is cheap, the first call through it is not.
+- 500 calls through one stub were answered in 0.19 s to an object near and 1.00 s to one far away, from the first call made to the last answer. A stub for each call to the far one took 22.7 s: making a stub is cheap, the first call through it is not.
 
 ### 7.3 Fact 7: the largest call
 
@@ -381,7 +381,7 @@ Experiment `payload` has a text carried, of which each character is a byte when 
 | The argument of a call from the Worker to an object | the same | the same |
 
 - **A call or its answer may be 32 MiB when it is serialized** (33,554,432 bytes). What goes around the text is 35 bytes: the largest that was carried was 33,553,811 bytes with it, and the smallest that was refused 33,554,563. The limit is the documented one.
-- The failure is an error at the caller, `Serialized RPC arguments or return values are limited to 32MiB, but the size of this value was: 33554563 bytes.` Neither object is ended by it.
+- The failure is an error at the caller, `Serialized RPC arguments or return values are limited to 32MiB, but the size of this value was: 33554563 bytes.` Neither object is ended by it: each was the object it had been before a call that was refused, in the memory it had been in.
 - The largest row is less than that (§5.1). What M7 must bound is how much it puts into one call when it sends several messages together.
 
 ## 8. The facts

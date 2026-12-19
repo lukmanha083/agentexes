@@ -2,9 +2,9 @@
   "experiment": "order",
   "fact": 6,
   "about": "The order in which calls arrive that were sent without waiting for one another",
-  "ran_at": "2026-12-19T00:51:47.526Z",
+  "ran_at": "2026-12-19T02:30:44.322Z",
   "compatibility_date": "2026-12-01",
-  "version": "c81c0cab-f38e-478f-bb71-9f57d602ac63",
+  "version": "15f2dd20-0b47-4b92-8611-d7234c99a296",
   "params": {
     "stub": "each"
   },
@@ -15,10 +15,10 @@
     "stub": "each",
     "far": "no",
     "arrived": 500,
-    "arrived_after_a_later_one": 149,
+    "arrived_after_a_later_one": 159,
     "the_first_such": 1,
-    "ms_until_all_were_answered": 343,
-    "answered_after_a_later_one": 187,
+    "ms_until_all_were_answered": 412,
+    "answered_after_a_later_one": 238,
     "the_other_is_in_the_memory_of_the_caller": false
   }
 }
