@@ -4,13 +4,17 @@ import { bulk } from "./bulk";
 import { busy } from "./busy";
 import { commit } from "./commit";
 import { cpu } from "./cpu";
+import { gate } from "./gate";
 import { limit } from "./limit";
+import { order } from "./order";
+import { payload } from "./payload";
 import { row } from "./row";
+import { stub } from "./stub";
 import { transaction } from "./transaction";
 import { yielding } from "./yield";
 
 /** Every experiment, by the name it is asked for. */
-const EXPERIMENTS: Record<string, Experiment> = { row, limit, commit, transaction, bulk, yield: yielding, cpu, busy, alarm };
+const EXPERIMENTS: Record<string, Experiment> = { row, limit, commit, transaction, bulk, yield: yielding, cpu, busy, alarm, gate, order, payload, stub };
 
 /** The experiment of that name, if there is one: a name such as
  *  `constructor` is not one because an object has it. */

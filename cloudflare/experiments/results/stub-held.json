@@ -1,0 +1,19 @@
+{
+  "experiment": "stub",
+  "fact": null,
+  "about": "Whether a stub that is held, and not called through, keeps the other object in memory",
+  "ran_at": "2026-12-19T01:51:50.750Z",
+  "compatibility_date": "2026-12-01",
+  "version": "4edebf1c-1082-4597-9a7d-7fa1660e9897",
+  "params": {
+    "held": "yes"
+  },
+  "measured": {
+    "held": "yes",
+    "seconds": 200,
+    "the_other_before": "32af7215/fc2a",
+    "the_other_after": "32af7215/c19d",
+    "the_other_was_kept_in_memory": false,
+    "this_object_was_kept_in_memory": true
+  }
+}

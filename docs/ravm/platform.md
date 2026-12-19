@@ -1,6 +1,6 @@
 # RAVM on Cloudflare: what was measured (M6a)
 
-**Status:** M6a in progress. The frame is in place (§4); facts 1 and 11, and what contract 06 left to be verified of a store, are measured (§5), and so are facts 3 and 4 (§6); the other eight facts are open (§7).
+**Status:** M6a in progress. The frame is in place (§4); facts 1 and 11, and what contract 06 left to be verified of a store, are measured (§5), and so are facts 3 and 4 (§6) and facts 5, 6 and 7 (§7); the other five facts are open (§8).
 
 The design of RAVM rests on facts about Cloudflare that were not confirmed when it was written. Specification §18 lists them, and until each is tested the design uses the conservative assumption (decision D15). This document says how they are tested and what was found. A result that changes a limit or a rule is written into the specification and the contracts too (issue #111).
 
@@ -312,7 +312,79 @@ For the shard this is a loss of memory like any other (contract 06 §7): the sto
 2. **An event must not rely on being the only one alive.** What an event does after the object was moved is done by an object that can no longer write: the adapter learns of it at its next write, which fails, and must then stop as contract 06 §9.1 says.
 3. **Short events do not avoid it**, so it is no reason for one length of event or another.
 
-## 7. The facts
+## 7. Between objects (issue #108)
+
+Measured on Cloudflare on 19 December 2026, compatibility date 2026-12-01. In these experiments the object of the run calls a second object of the same class, which keeps what it is told in its memory and writes nothing. The two were never in one isolate.
+
+### 7.1 Fact 5: a call waits for the writes before it
+
+Experiment `gate`, in two parts.
+
+**The time of a call** (`gate-time.json`). The object writes, calls the other at once and waits for the answer, 200 times:
+
+| Before the call | 200 calls took |
+|---|---|
+| Nothing | 459 ms |
+| A row written with SQL | 705 ms |
+| A value put with the key-value interface | 729 ms |
+| The same, with `allowUnconfirmed` | 478 ms |
+| A row written, and `sync()` awaited before the call | 441 ms, after 332 ms for the 200 `sync()` |
+
+A call after a write takes about 1.2 ms longer than one after none, which is near the 1.7 ms a write took to be durable. A write that is said not to need confirming costs the call nothing, and neither does one that is durable already.
+
+**An object that ends after the call** (`gate-leave.json`, `gate-leave-no-write.json`). The object writes a row, calls the other with the row's number without waiting for the answer, waits for a time and ends itself (`abort`). Afterwards the rows and the calls are counted, 20 for each time:
+
+| Between call and end | With the write | Without a write |
+|---|---|---|
+| Nothing | No row, no call | Call arrived once of 20 |
+| `scheduler.wait(0)` | Row, no call | Call arrived 7 times of 20 |
+| A wait of 1, 5 or 20 ms | Row, no call | Call arrived every time |
+| A wait of 100 ms | Row and call | Call arrived every time |
+| The answer to the call | Row and call | Call arrived every time |
+
+What this shows:
+
+- **The output gate holds a call to another object as it holds a response.** A call that nothing holds arrives within a millisecond; the same call after a write had not arrived 20 ms later. In no run did a call arrive whose row was lost.
+- **So the second case of contract 06 §2.3 holds for the adapter**: what leaves the object after a write cannot be seen outside before the write is durable. The adapter need not await `sync()` before it sends a message to another shard.
+- **An object that ends takes its held calls with it.** That is what the contract asks: a failure before the write is durable loses what was to leave too. But it also loses calls whose write was kept (the rows of the middle lines): a message that was sent and not yet let out is gone with the object, though the turn that sent it is durable. This is why the design keeps what a shard sends to another in its `outbox` until it is acknowledged, and sends it again after a recovery (specification §8.4, §10.2): M7 must not take a call that was made for a call that arrived.
+- The held call was let out later here than in the first part: after more than 20 ms, where a call that was awaited cost 1.2 ms more. Why was not found out. It may be that a write is confirmed sooner when the object waits for something that depends on it.
+- A write that is followed by `abort` with nothing awaited between is lost, and one that is followed by any wait is kept.
+
+### 7.2 Fact 6: the order of calls
+
+Experiment `order`: 500 calls, numbered, made without waiting for one another; the object that takes them says how many arrived after one with a greater number (`order-*.json`).
+
+| From | Through | Arrived out of order | Answered out of order |
+|---|---|---|---|
+| An object | One stub | 0 | 0 |
+| An object | One stub, every second call 64 KiB larger | 0 | 0 |
+| An object, to one made far away (a location hint) | One stub | 0 | 0 |
+| An object | A stub for each call | 149 | 187 |
+| An object, to one made far away | A stub for each call | 54 | 66 |
+| The Worker | A stub for each call | 130 | not counted |
+| The Worker, every second call larger | A stub for each call | 173 | not counted |
+
+- **Calls through one stub arrive in the order they were made**, whatever their sizes and however far the other object is. Their answers came back in that order too, from an object that answers each call without waiting for anything; one that waits in a call can answer a later one first.
+- **Calls through different stubs of the same object arrive in any order.** A stub is one ordered way to the object, and two stubs are two ways.
+- So a shard that sends to another keeps one stub for it and sends everything through that; the order then holds for as long as that stub does. The sequence numbers of a shard channel (specification §10.2) are still needed for what a stub that broke leaves open, and for what is sent again. A gateway that needs the order of what it sends to a shard does the same.
+- **A stub that is held does not keep the other object in memory.** Experiment `stub` has an object hold a stub of another for 200 s and ask nothing through it, in an event that keeps the holder itself in memory: the other was dropped and built again meanwhile, as it was when no stub was held, and the call through the old stub was answered by the new one (`stub-held.json`, `stub-not-held.json`). So one stub for each peer costs the peer no time that is billed.
+- 500 calls through one stub were answered in 0.23 s to an object near and 0.91 s to one far away. A stub for each call to the far one took 22.9 s: making a stub is cheap, the first call through it is not.
+
+### 7.3 Fact 7: the largest call
+
+Experiment `payload` has a text carried, of which each character is a byte when it is sent, and finds the largest that is carried by halving, to within a kibibyte (`payload-*.json`).
+
+| The text is | Largest carried | Smallest refused |
+|---|---|---|
+| The argument of a call from one object to another | 33,553,776 bytes | 33,554,528 bytes |
+| The answer to such a call | the same | the same |
+| The argument of a call from the Worker to an object | the same | the same |
+
+- **A call or its answer may be 32 MiB when it is serialized** (33,554,432 bytes). What goes around the text is 35 bytes: the largest that was carried was 33,553,811 bytes with it, and the smallest that was refused 33,554,563. The limit is the documented one.
+- The failure is an error at the caller, `Serialized RPC arguments or return values are limited to 32MiB, but the size of this value was: 33554563 bytes.` Neither object is ended by it.
+- The largest row is less than that (§5.1). What M7 must bound is how much it puts into one call when it sends several messages together.
+
+## 8. The facts
 
 The numbers are those of specification §18.
 
@@ -322,9 +394,9 @@ The numbers are those of specification §18.
 | 2 | Bundle size limit, and the compressed size of the runtime | #109 | Open |
 | 3 | The cheapest yield inside an event, and how CPU limits count across it | #107 | `scheduler.wait(0)`; the limit counts one event, whatever stops in it (§6.1, §6.2). An object is moved to another isolate once, after about 1.4 s of computing (§6.4) |
 | 4 | Alarms: resolution, smallest delay, armed for "now" repeatedly | #107 | Milliseconds; about 10 ms at least; one every 15 ms; they outlive the object's memory (§6.3) |
-| 5 | Whether output gates hold a call between objects until writes are durable | #108 | Open |
-| 6 | Order of concurrent calls between two objects | #108 | Open |
-| 7 | Largest payload of a call | #108 | Open |
+| 5 | Whether output gates hold a call between objects until writes are durable | #108 | Yes, as it holds a response; an object that ends takes held calls with it (§7.1) |
+| 6 | Order of concurrent calls between two objects | #108 | The order of sending through one stub; any order through several (§7.2) |
+| 7 | Largest payload of a call | #108 | 32 MiB serialized, for a call and for its answer; an error at the caller (§7.3) |
 | 8 | Whether an object can restart its own isolate, and the cost | #110 | Open |
 | 9 | Wasm memory near 128 MB | #109 | Open |
 | 10 | How a deploy rolls over live objects; two versions at once | #110 | Open |

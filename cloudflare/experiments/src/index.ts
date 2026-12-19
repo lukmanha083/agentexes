@@ -14,7 +14,7 @@ export class Lab extends DurableObject<Env> {
   async run(name: string, params: Params): Promise<Measured> {
     const run = experiment(name)?.run;
     if (run === undefined) throw new BadParam(`no experiment ${name}`);
-    return run(this.ctx, params);
+    return run(this.ctx, params, this.env);
   }
 
   /** One step of an experiment that the Worker drives. What it leaves is
@@ -22,7 +22,7 @@ export class Lab extends DurableObject<Env> {
   async step(name: string, step: string, params: Params): Promise<Measured> {
     const asked = experiment(name)?.steps?.[step];
     if (asked === undefined) throw new BadParam(`no experiment ${name} with a step ${step}`);
-    return asked(this.ctx, params);
+    return asked(this.ctx, params, this.env);
   }
 
   /** The alarm of the object, given to the experiment that armed it. */

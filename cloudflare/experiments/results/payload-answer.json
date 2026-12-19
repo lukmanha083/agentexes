@@ -1,0 +1,19 @@
+{
+  "experiment": "payload",
+  "fact": 7,
+  "about": "The largest payload of a call between objects, and what a larger one fails with",
+  "ran_at": "2026-12-19T00:52:19.310Z",
+  "compatibility_date": "2026-12-01",
+  "version": "c81c0cab-f38e-478f-bb71-9f57d602ac63",
+  "params": {
+    "way": "answer"
+  },
+  "measured": {
+    "way": "answer",
+    "most_tried_mib": 48,
+    "largest_carried_bytes": 33553776,
+    "smallest_refused_bytes": 33554528,
+    "the_failure": "Serialized RPC arguments or return values are limited to 32MiB, but the size of this value was: 33554543 bytes.",
+    "probes": 18
+  }
+}

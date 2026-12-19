@@ -4,12 +4,12 @@ import { compute } from "./work";
 /** A mark of the memory this code runs in: another in another isolate, and
  *  in the same one after its code was loaded anew. */
 let made: string | undefined;
-const memory = () => (made ??= crypto.randomUUID().slice(0, 8));
+export const memory = () => (made ??= crypto.randomUUID().slice(0, 8));
 
 /** A mark of each object that was built in this memory: another after the
  *  object was dropped and built again, though the memory be the same. */
 const built = new WeakMap<DurableObjectState, string>();
-function object(state: DurableObjectState): string {
+export function object(state: DurableObjectState): string {
   const mark = built.get(state) ?? crypto.randomUUID().slice(0, 4);
   built.set(state, mark);
   return mark;
