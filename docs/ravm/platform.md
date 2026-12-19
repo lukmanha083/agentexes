@@ -501,7 +501,7 @@ What this shows:
 - **The store of an object has one version at a time.** The object is replaced whole, in another isolate, and from then on calls are answered by the new one. An event of the old one that writes is ended at that moment. One that does not touch the store goes on: for half a minute here the old code and the new ran for the same object, each in its isolate, as §6.4 found of an object that was moved. The old one cannot write: the store refuses it. The new code must read every row the old one wrote, which the `format` row of contract 06 §5.1 is for.
 - **A replacement is a loss of memory with a message of its own.** An event that is running fails at its next write; what was committed is kept. An adapter learns of its replacement there, and must stop then and let nothing more out (contract 06 §9.1): what it computes after that moment is the work of an object that no longer is one. For the shard it is the recovery of contract 06 §7, and volatile actors are lost in it, at every deploy, at most five minutes after it.
 - **An object can take the new version when it chooses**, by ending itself. A shard could so pick a quiet moment within the five minutes. Whether that is worth building is for M6.
-- A side result: an object that nothing was asked of for 47 s had been dropped and was built anew at the next call, sooner than §6.3 found (within 150 s).
+- In that last run the objects were built anew a second time, 47 s later and in the same isolate, after another 47 s in which nothing was asked of them. That was within a minute and a half of a deploy and may be its doing: it says nothing of when an object that is idle is dropped otherwise, for which §6.3 stands (within 150 s).
 
 ### 9.3 Two versions on purpose
 
