@@ -403,7 +403,7 @@ fn a_name_taken_from_an_actor_that_is_not_in_memory_is_gone_from_its_rows() {
 }
 
 #[test]
-fn an_actor_that_is_gone_from_the_store_when_its_timeout_fires_exits_first() {
+fn a_timeout_of_an_actor_that_is_gone_from_the_store_is_nobodys() {
     let store = MemoryStore::new();
     let mut shard = open(&store, 5, usize::MAX);
     let timed = child(&mut shard, "timed", vec![int(50)], true);
@@ -411,21 +411,25 @@ fn an_actor_that_is_gone_from_the_store_when_its_timeout_fires_exits_first() {
     pass(&mut shard, 10);
     assert_eq!((shard.actors(), shard.in_memory()), (2, 1));
     assert!(shard.persist());
+    // The shard keeps nothing of an actor that is not in memory: one
+    // whose `actor` row is gone is not there.
     let mut handle = store.clone();
     handle
         .delete("actor", &rows::actor(timed.serial.get()))
         .expect("delete");
     handle.commit().expect("commit");
+    assert_eq!(shard.mailbox(timed), None);
+    assert_eq!(shard.send(timed, &int(1)), Err(SendError::NoActor));
 
-    // Only the other fires; the one that cannot be read exits before
-    // that one runs, and its `due` row goes with it.
+    // Only the other fires, and the `due` row that is left is nobody's
+    // and goes.
+    assert_eq!(shard.next_timer(), Some(50));
     assert_eq!(shard.advance(50), 1);
-    assert_eq!(shard.actors(), 1);
-    let records = settle(&mut shard);
-    assert_eq!(
-        ends(&shard, &records),
-        [(timed, atom("state_corrupt")), (other, atom("timed_out"))]
-    );
+    // Not held against the store, in which rows of that actor are left.
+    let mut records = shard.take_records();
+    while shard.run() == Progress::More {}
+    records.extend(shard.take_records());
+    assert_eq!(ends(&shard, &records), [(other, atom("timed_out"))]);
     assert_eq!(table(&store, "due"), []);
     assert_eq!(shard.next_timer(), None);
 }

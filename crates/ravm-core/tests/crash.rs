@@ -68,6 +68,27 @@ fn a_log_with_losses_gives_the_same_commit_sequence_each_time() {
 }
 
 #[test]
+fn an_actor_that_is_loaded_before_it_is_needed_is_as_one_that_is_not() {
+    // A recovery loads no actor that has nothing to do, and one that
+    // has, when its slice comes (contract 06 §7.3). With every actor
+    // loaded after each step, a recovery finds all of them in memory
+    // when it is finished, and the commits are the same.
+    let (mut lost, mut loaded) = (0, 0);
+    for seed in 0..40 {
+        let log = sim::generate_crashing(seed);
+        let lazy = sim::run_lives(&log);
+        let mut replay = Replay::with_lives(log.config);
+        replay.eager = true;
+        let eager = sim::run_in_replay(replay, &log);
+        assert!(lazy.sequence == eager.sequence, "seed {seed} differs");
+        lost += lazy.lost();
+        loaded += eager.shard.moved().1 - lazy.shard.moved().1.min(eager.shard.moved().1);
+    }
+    // Lives were lost, and the eager replay did load more.
+    assert!(lost > 150 && loaded > 100, "{lost} {loaded}");
+}
+
+#[test]
 fn a_shard_lost_at_any_write_is_as_one_lost_after_its_last_commit() {
     let (mut losses, mut transactions) = (0, 0);
     for seed in EVERY_WRITE {
@@ -197,12 +218,25 @@ fn a_commit_in_the_wrong_place_is_caught() {
         "{swept:?}"
     );
     // One that commits after the second write of a transaction too does
-    // not: a shard lost after that leaves half a transaction.
-    let swept = sim::sweep(&over(Some(2)), &events, &[], 0.., false);
-    assert!(
-        swept.as_ref().is_err_and(|what| what.contains("rows")),
-        "{swept:?}"
-    );
+    // not: a shard lost after that leaves half a transaction. The sweep
+    // finds other rows than after a whole one; or the next life finds
+    // first that its store does not hold what it counts, since an actor
+    // is there without the count of it, which the replay checks with a
+    // panic. That is caught here, which Wasm cannot do.
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let swept = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            sim::sweep(&over(Some(2)), &events, &[], 0.., false)
+        }));
+        let caught = match &swept {
+            Ok(swept) => swept.as_ref().is_err_and(|what| what.contains("rows")),
+            // No other panic is this one.
+            Err(panic) => panic
+                .downcast_ref::<String>()
+                .is_some_and(|what| what.contains("durable actors are counted as")),
+        };
+        assert!(caught, "{swept:?}");
+    }
 }
 
 /// Durable actors whose ends say whether a turn was done twice or left

@@ -283,7 +283,6 @@ fuzz_target!(|data: &[u8]| {
             max_turn_message_bytes: if small(5) { 64 } else { 1 << 20 },
             max_monitors: if small(6) { 1 } else { 1_000 },
             max_state_bytes: if small(7) { 96 } else { 1 << 20 },
-            load_bytes: 64,
             // No actor that waits is kept in memory, or all are.
             max_loaded: if small(1) { 0 } else { usize::MAX },
             passivate_after: if small(2) { 0 } else { u64::MAX },

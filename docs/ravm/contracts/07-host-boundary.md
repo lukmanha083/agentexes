@@ -91,9 +91,9 @@ Inside the buffers, as in the other contracts: fixed integers are little-endian;
 | 2 | `shard_slice` | | 10 | `max_turn_message_bytes` |
 | 3 | `max_actors` | | 11 | `max_monitors` |
 | 4 | `actor_words` | | 12 | `max_state_bytes` |
-| 5 | `max_turn_reductions` | | 13 | `load_bytes` |
-| 6 | `max_message_bytes` | | 14 | `max_loaded` |
-| 7 | `max_mailbox_messages` | | 15 | `passivate_after` |
+| 5 | `max_turn_reductions` | | 13 | `max_loaded` |
+| 6 | `max_message_bytes` | | 14 | `passivate_after` |
+| 7 | `max_mailbox_messages` | | | |
 | 8 | `max_mailbox_bytes` | | | |
 
 `max_message_bytes` above 1 MiB is refused: a row holds a message (contract 06 §2.1).

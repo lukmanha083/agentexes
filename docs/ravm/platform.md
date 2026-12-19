@@ -145,9 +145,11 @@ A hundred durable actors (`commit-spawn_100.json`, `-drop_100`, `-load_100`, `-r
 | Step | Operations | Rows written | Rows read | For each actor |
 |---|---|---|---|---|
 | Spawned, each with a timeout | 569 | 559 | 110 | 5.6 written |
-| Dropped from memory | 101 | 101 | 0 | 1 written |
+| Dropped from memory | 102 | 101 | 1 | 1 written |
 | Each loaded by a message, one turn each | 801 | 301 | 600 | 3 written, 6 read |
-| Recovered by a shard activated over them | 583 | 4 | 579 | 5.8 read |
+| Recovered by a shard activated over them | 81 | 4 | 77 | none: see below |
+
+The last line was 583 operations and 579 rows read until a recovery loaded no actor that it does not need (issue #121; measured again on 19 December 2026, with the lines above it). The 77 rows that are still read are the shard's own: its atoms, of which this world has 52, its `meta` rows, and a look or two into each table. None is a row of an actor, and the number does not grow with the actors (`tests/recovery.rs` of `ravm-core` holds that). The one row that dropping now reads is the look for a `due` row whose time has come, of an actor that is not in memory.
 
 What follows:
 
@@ -162,9 +164,9 @@ What follows:
 |---|---|---|---|
 | A turn of a durable actor, whatever it holds | 2 | 0 | 4 written, 1 read |
 | A hundred actors spawned, each with a timeout | 259 | 10 | 559 written, 110 read |
-| Dropped from memory | 101 | 0 | the same |
+| Dropped from memory | 101 | 1 | the same |
 | Each loaded by a message, one turn each | 101 | 500 | 301 written, 600 read |
-| Recovered by a shard activated over them | 4 | 579 | the same |
+| Recovered by a shard activated over them | 4 | 77 | the same |
 
 - **A delete of a row that is not there is not billed**: it writes no row and reads none. So the store need not know whether a row it is told to delete is below it, and a message that arrives and is taken within one transaction costs nothing.
 - **A durable turn is two rows written**: its continuation and the shard's clock. That is 2 USD for a million durable turns that are each committed alone, and the clock is one row for a commit, however many turns the commit holds.
@@ -565,7 +567,7 @@ M6a ends when every fact is written back and what the results change in the desi
 | The size of a chunk, now that a row takes 8 MiB (§5.1) | **1 MiB, as it is.** The limits of contract 02 §6.2, contract 03 §4 and contract 06 are confirmed | A larger chunk would save a row only for an actor that holds more than 1 MiB, and the three stores would no longer hold the same rows without a change of the stored form |
 | The memory budget of a shard (§8.2, §8.3) | **Within 128 MB, as it is** (specification §7.6), guarded by the shard from the size of its own Wasm memory | What is above 128 MB is not promised, the platform refuses nothing before it resets, and what else is in the isolate cannot be seen |
 | A shard whose memory has grown and does not shrink | **It ends its object with `abort`** when it is settled (§9.1), and the adapter keeps the Wasm instance in the object. When that is worth it is set in M9 | It costs about 14 ms and a recovery, and gives the memory back |
-| How often a shard recovers (§6.3, §6.4, §8.2, §9.2) | **A recovery loads no actor it does not need.** Issue #121, in M6 | A shard loses its memory once soon after it is first used, within minutes of being idle, at every deploy, and when it holds too much; today each of these reads every stored actor, and a shard whose actors do not fit would be reset in every recovery |
+| How often a shard recovers (§6.3, §6.4, §8.2, §9.2) | **A recovery loads no actor it does not need** (issue #121, built: contract 06 §7, §8.3). The shard keeps nothing in memory of an actor that waits, so an activation reads none of them: 77 rows for the hundred actors of §5.2, where it was 579 | A shard loses its memory once soon after it is first used, within minutes of being idle, at every deploy, and when it holds too much; a recovery that read every stored actor would cost that each time, and a shard whose actors do not fit would be reset in every recovery |
 | Two versions at once (§9.2, §9.3) | **Two releases of the runtime that follow each other read each other**: what is stored, and what is sent between shards (specification §11). The version in a channel's messages is part of M7, the procedure of an upgrade part of M9 | Every deploy has both for five minutes, and a deploy in shares for as long as it is left so |
 
 What the adapter of M6 must do for the rest is listed in specification §12.5.
