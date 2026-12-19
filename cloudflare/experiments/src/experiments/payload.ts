@@ -95,11 +95,20 @@ export const payload: Experiment = {
         return measured;
       }
     }
-    // Whether the call that is refused ends an object: what each was
-    // built as, before one such call and after it.
+    // The refused call is made again, between two asks of what each
+    // object was built as: whether it ends an object, and whether its size
+    // is refused indeed. One that is carried now, or fails otherwise, was
+    // not refused for its size before, which the largest tried may not
+    // have been.
     const before = await ask("built");
-    await carry(refused);
+    const again = await carry(refused);
     const after = await ask("built");
+    if (again.carried === true || shape(again) !== shape(failure)) {
+      measured.no_result_because_bytes = refused;
+      measured.failed_with = failure.error ?? "a wrong length";
+      measured.and_then_with = again.carried === true ? "nothing: it was carried" : (again.error ?? "a wrong length");
+      return measured;
+    }
     measured.the_object_was_kept_by_a_refused_call = before.here === after.here;
     if (way !== "from the worker") measured.the_other_was_kept_by_a_refused_call = before.there === after.there;
     measured.largest_carried_bytes = carried;

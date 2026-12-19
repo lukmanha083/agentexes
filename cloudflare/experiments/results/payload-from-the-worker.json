@@ -2,9 +2,9 @@
   "experiment": "payload",
   "fact": 7,
   "about": "The largest payload of a call between objects, and what a larger one fails with",
-  "ran_at": "2026-12-19T02:31:17.151Z",
+  "ran_at": "2026-12-19T02:55:07.016Z",
   "compatibility_date": "2026-12-01",
-  "version": "15f2dd20-0b47-4b92-8611-d7234c99a296",
+  "version": "138e7f2d-0842-49a1-9843-9f7375065213",
   "params": {
     "way": "from the worker"
   },
