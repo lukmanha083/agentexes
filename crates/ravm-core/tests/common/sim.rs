@@ -985,7 +985,6 @@ fn log(seed: u64, durable: bool) -> Log {
         max_turn_message_bytes: rng.pick(&[128, 8 << 20]),
         max_monitors: rng.pick(&[1, 4, 10_000]),
         max_state_bytes: rng.pick(&[96, 8 << 20]),
-        load_bytes: 64,
         // What is dropped from memory and when cannot be seen (contract
         // 06 §8.3), so these are not drawn: a log is what it was before
         // there were any. They follow the seed all the same: no actor
@@ -1044,6 +1043,10 @@ pub struct Replay {
     /// (contract 06 §6.3), so that its events would find none of the
     /// actors it spawned.
     pub follow: bool,
+    /// Whether every actor there is is loaded after each step, whatever
+    /// it is needed for: a recovery then finds all of them in memory,
+    /// and none stays out of it for long (contract 06 §8.3).
+    pub eager: bool,
     /// Whether this is not the first life.
     again: bool,
     pub spawned: BTreeSet<Id>,
@@ -1186,6 +1189,7 @@ impl Replay {
             store: None,
             lives: None,
             follow: false,
+            eager: false,
             again: false,
             sequence: Vec::new(),
             ends: [0; 10],
@@ -1277,6 +1281,16 @@ impl Replay {
         // A shard that has stopped is to be dropped: nothing of it holds.
         if self.shard.stopped().is_some() {
             return;
+        }
+        if self.eager {
+            // Asking for its continuation loads an actor, and does
+            // nothing else: those the step began among them.
+            for pid in self.spawned.difference(&self.exited) {
+                let _ = self.shard.continuation(*pid);
+            }
+            if self.shard.stopped().is_some() {
+                return;
+            }
         }
         if let Err(what) = self.shard.check() {
             panic!("the shard does not agree with itself: {what}");

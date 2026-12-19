@@ -7,11 +7,14 @@
 
 mod common;
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use common::vm::*;
 use ravm_core::budget::{Budget, Step};
 use ravm_core::interp::{Persist, Restore};
-use ravm_core::shard::{Config, Exit, Priority, Progress, Record, Shard};
-use ravm_core::store::{MemoryStore, Store, StoreError, rows};
+use ravm_core::shard::{Config, Exit, Priority, Progress, Record, SendError, Shard};
+use ravm_core::store::{MemoryStore, Row, Store, StoreError, rows};
 use ravm_format::term::{Id, Term};
 
 const SOURCE: &str = include_str!("recovery.rasm");
@@ -153,19 +156,19 @@ fn a_durable_actor_is_as_its_last_commit_left_it() {
 
     let mut shard = again(&store);
     assert_eq!(store.rows().len(), committed.len());
-    // Nothing is loaded by the activation, and nothing runs before the
-    // recovery is finished.
+    // The actors are there, and none is loaded: not by the activation,
+    // and not by the recovery, before which nothing runs.
     assert!(shard.is_recovering() && shard.is_runnable());
-    assert_eq!(shard.actors(), 0);
+    assert_eq!((shard.actors(), shard.in_memory()), (4, 0));
     while shard.is_recovering() {
         assert_eq!(shard.run(), Progress::More);
         shard.check().expect("agrees with itself");
         shard.check_stored().expect("is what the store holds");
     }
     assert!(shard.take_records().is_empty());
+    assert_eq!((shard.actors(), shard.in_memory()), (4, 0));
     // Each actor is there, with its mailbox, its name and its link; the
     // turn that did not commit never happened.
-    assert_eq!(shard.actors(), 4);
     assert_eq!(shard.continuation(keeper), Some(state));
     assert_eq!(shard.mailbox(keeper), Some(1));
     assert_eq!(shard.whereis("archive"), Some(named));
@@ -179,7 +182,12 @@ fn a_durable_actor_is_as_its_last_commit_left_it() {
         .filter(|(table, _, _)| table != "meta")
         .collect();
     assert_eq!(actors, before);
-    settle(&mut shard);
+    // Only the one with a message has anything to do. The others are
+    // loaded when something is for them.
+    shard.trace_slices(true);
+    assert_eq!(first_slices(&settle(&mut shard)), [keeper]);
+    shard.trace_slices(false);
+    assert_eq!(shard.in_memory(), 1);
     assert_eq!(shard.mailbox(keeper), Some(0));
     assert_eq!(kept(&mut shard, fresh), list(vec![int(7)]));
     // The link holds: the keeper ends with what it kept, and the actor
@@ -424,6 +432,10 @@ fn an_actor_that_no_longer_fits_its_memory_ends_with_system_limit() {
         ..Config::default()
     };
     let mut shard = open(&store, config);
+    // It is found when it is loaded, which is when it is needed (§9.3).
+    assert!(settle(&mut shard).is_empty());
+    assert_eq!(table(&store, "quarantine"), []);
+    assert_eq!(shard.send(keeper, &atom("m")), Err(SendError::NoActor));
     let records = settle(&mut shard);
     assert_eq!(ends(&shard, &records), [(keeper, atom("system_limit"))]);
     assert_eq!(shard.mailbox(small), Some(0));
@@ -439,32 +451,41 @@ fn an_input_during_a_recovery_is_only_stored() {
         .collect();
     let named = child(&mut shard, "named", vec![atom("last")], true);
     let waits = child(&mut shard, "timed", vec![int(50)], true);
+    // Lost actors, so that the recovery has pieces.
+    for _ in 0..4 {
+        let lost = child(&mut shard, "keeper", vec![list(vec![])], false);
+        child(&mut shard, "watcher", vec![Term::Pid(lost)], true);
+    }
     drop(shard);
     store.lose();
-    // One actor is loaded by each run.
+    // One lost actor is ended by each run, at most.
     let config = Config {
-        load_bytes: 1,
+        shard_slice: 1,
         ..Config::default()
     };
     let mut shard = open(&store, config);
     shard.trace_slices(true);
     assert_eq!(shard.run(), Progress::More);
-    assert_eq!(shard.actors(), 1);
-    // A name is found before its actor is loaded.
+    assert!(shard.is_recovering());
+    // A name is found though its actor is not loaded.
     assert_eq!(shard.whereis("last"), Some(named));
-    // A message for an actor that is not loaded yet, a kill, and a time
-    // at which a timeout is due: the message is in its mailbox, the
-    // actor is gone, and nothing has run or fired.
+    let loaded = shard.in_memory();
+    // A message for an actor that is not loaded, a kill, and a time at
+    // which a timeout is due: the message is in its mailbox, the actor
+    // is gone, and nothing has run or fired.
     shard.send(keepers[4], &atom("early")).expect("sent");
-    assert_eq!(shard.actors(), 8);
+    assert_eq!(shard.in_memory(), loaded + 1);
     assert!(shard.kill(keepers[5]));
     assert_eq!(shard.advance(1_000), 0);
     assert!(shard.is_recovering());
     assert_eq!(shard.mailbox(keepers[4]), Some(1));
-    assert_eq!(shard.actors(), 7);
     shard.check_stored().expect("is what the store holds");
     let records = settle(&mut shard);
-    assert_eq!(first_slices(&records), [waits, keepers[4]]);
+    // The one that was killed is gone, and the one that was due has
+    // timed out.
+    assert_eq!(shard.mailbox(keepers[5]), None);
+    assert_eq!(shard.actors(), 10);
+    assert_eq!(first_slices(&records)[..2], [waits, keepers[4]]);
     assert_eq!(kept(&mut shard, keepers[4]), list(vec![atom("early")]));
 }
 
@@ -540,15 +561,27 @@ fn damage(store: &MemoryStore, puts: &[(&str, Vec<u8>, Vec<u8>)], deletes: &[(&s
     handle.commit().expect("commit");
 }
 
+/// Runs shard slices until nothing is runnable, over a store that does
+/// not hold what the shard says: nothing is held against it.
+fn rest(shard: &mut Shard) -> Vec<Record> {
+    let mut records = shard.take_records();
+    for _ in 0..1_000_000 {
+        let progress = shard.run();
+        records.extend(shard.take_records());
+        if progress == Progress::Idle {
+            return records;
+        }
+    }
+    panic!("still runnable");
+}
+
 #[test]
 fn rows_that_say_what_no_other_row_does_harm_nobody_else() {
     let store = MemoryStore::new();
     let mut shard = open(&store, Config::default());
     let keeper = child(&mut shard, "keeper", vec![list(vec![int(1)])], true);
-    let named = child(&mut shard, "named", vec![atom("mine")], true);
     let lost = child(&mut shard, "keeper", vec![list(vec![])], false);
     let watcher = child(&mut shard, "watcher", vec![Term::Pid(lost)], true);
-    let peer = child(&mut shard, "keeper", vec![list(vec![])], true);
     let late = child(&mut shard, "keeper", vec![list(vec![])], true);
     shard.send(late, &atom("m")).expect("sent");
     assert!(shard.persist());
@@ -556,6 +589,7 @@ fn rows_that_say_what_no_other_row_does_harm_nobody_else() {
     drop(shard);
     store.lose();
     let own = |pid: Id| pid.serial.get();
+    let never = Id::new(SHARD, 2_000).expect("an id");
     let nobody = Id::new(SHARD, 3_000).expect("an id");
     let beyond = 1 << 40;
     let row = |pid: Id| {
@@ -577,17 +611,11 @@ fn rows_that_say_what_no_other_row_does_harm_nobody_else() {
     damage(
         &store,
         &[
-            // A lost actor that says it was linked with the keeper,
-            // which has no such link; and with nobody.
-            ("volatile", rows::link(2_000, keeper), vec![]),
-            ("volatile", rows::link(2_000, nobody), vec![]),
-            // A link of the keeper's peer with the keeper, which the
-            // keeper does not have; and one with an actor of which
-            // there is no row at all.
-            ("relation", rows::link(own(peer), keeper), vec![]),
-            ("relation", rows::link(own(peer), nobody), vec![]),
-            // No actor's rows.
-            ("actor", vec![1, 2, 3], vec![]),
+            // Rows of an actor that never was: it says it was linked
+            // with the keeper, which has no such link; and with nobody.
+            ("volatile", rows::link(own(never), keeper), vec![]),
+            ("volatile", rows::link(own(never), nobody), vec![]),
+            // No actor's row.
             ("volatile", vec![9], vec![]),
             // An actor with a serial that this life may still issue.
             ("actor", rows::actor(beyond), row(keeper)),
@@ -595,67 +623,82 @@ fn rows_that_say_what_no_other_row_does_harm_nobody_else() {
             ("mailbox", rows::mailbox(beyond, 0), message.1.clone()),
             // A time at which nobody is due.
             ("due", rows::due(77, own(keeper)), vec![]),
-            ("due", rows::due(78, 3_000), vec![]),
+            ("due", rows::due(78, own(nobody)), vec![]),
             // A message that the shard has not counted.
             (
                 "mailbox",
                 rows::mailbox(own(late), u64::MAX - 1),
                 message.1.clone(),
             ),
-            // A name that the registry gives to another.
-            ("name", b"mine".to_vec(), rows::number(own(keeper))),
         ],
-        // The rows of the lost actor itself are gone: only the watcher's
-        // side is left of its link and its monitor.
-        &[("volatile", rows::link(own(lost), watcher))],
+        &[],
     );
     assert!(beyond >= next);
 
     let mut shard = open(&store, Config::default());
-    let records = settle(&mut shard);
+    // Under a serial that may still be issued nothing is kept, from the
+    // activation on: that actor never was.
+    let under = |table: &str| store.next(table, &rows::actor(beyond)).expect("reads");
+    assert_eq!(
+        (under("actor"), under("state"), under("mailbox")),
+        (None, None, None)
+    );
+    let records = rest(&mut shard);
     let (restart, corrupt) = (atom("shard_restart"), atom("state_corrupt"));
-    // Of the actor under a serial that may still be issued there is
-    // nothing: it never was.
-    // In the order of the serials: those that could not be read, then
-    // those that are lost, and with each the actors it takes along. The peer is linked with nobody that is
-    // there, and does not trap exits.
+    // The actors with rows in `volatile` exit, in the order of their
+    // serials; then the one with a message is loaded for its slice, and
+    // its rows cannot be read.
     assert_eq!(
         ends(&shard, &records),
-        [
-            (named, corrupt.clone()),
-            (late, corrupt),
-            (lost, restart.clone()),
-            (nobody, restart.clone()),
-            (peer, restart),
-        ]
+        [(lost, restart.clone()), (never, restart), (late, corrupt)]
     );
     // The keeper was told nothing, and the watcher of what it knew.
     assert_eq!(shard.actors(), 2);
     assert_eq!(shard.mailbox(keeper), Some(0));
-    // Nothing of it is left but what is set aside.
     assert_eq!(table(&store, "volatile"), []);
-    assert_eq!(table(&store, "relation"), []);
-    assert_eq!(table(&store, "actor").len(), 2);
-    // Under a serial that may still be issued nothing is kept.
-    assert_eq!(table(&store, "quarantine").len(), 2);
-    let under = |table: &str| store.next(table, &rows::actor(beyond)).expect("reads");
-    assert_eq!((under("state"), under("mailbox")), (None, None));
+    assert_eq!(table(&store, "quarantine").len(), 1);
+    // A time at which nobody is due goes when it comes.
+    assert_eq!(table(&store, "due").len(), 2);
+    assert!(shard.next_timer().is_some());
+    assert_eq!(shard.advance(100), 0);
     assert_eq!(table(&store, "due"), []);
-    let told = kept(&mut shard, watcher);
-    let Term::List(told) = &told else {
-        panic!("a list");
-    };
-    assert_eq!(told.elements().len(), 2);
+    assert_eq!(shard.next_timer(), None);
+    // Now the store holds what the shard says, and the others are as
+    // they were.
+    assert!(settle(&mut shard).is_empty());
     assert_eq!(kept(&mut shard, keeper), list(vec![int(1)]));
-    assert_eq!(shard.actors(), 0);
-    assert_eq!(table(&store, "actor"), []);
+    let told = kept(&mut shard, watcher);
+    assert!(matches!(&told, Term::List(told) if told.elements().len() == 2));
     // A new actor does not get the serial of the one that was beyond.
     let new = child(&mut shard, "keeper", vec![list(vec![])], true);
     assert!(own(new) < beyond);
 }
 
 #[test]
-fn a_count_of_actors_without_their_rows_is_put_right() {
+fn a_name_that_the_registry_gives_another_is_found_when_its_actor_is_loaded() {
+    let store = MemoryStore::new();
+    let mut shard = open(&store, Config::default());
+    let keeper = child(&mut shard, "keeper", vec![list(vec![])], true);
+    let named = child(&mut shard, "named", vec![atom("mine")], true);
+    assert!(shard.persist());
+    drop(shard);
+    store.lose();
+    damage(
+        &store,
+        &[("name", b"mine".to_vec(), rows::number(keeper.serial.get()))],
+        &[],
+    );
+    let mut shard = open(&store, Config::default());
+    // Nothing needs it, and nothing is found.
+    assert!(rest(&mut shard).is_empty());
+    assert_eq!(shard.send(named, &atom("m")), Err(SendError::NoActor));
+    let records = rest(&mut shard);
+    assert_eq!(ends(&shard, &records), [(named, atom("state_corrupt"))]);
+    assert_eq!(shard.mailbox(keeper), Some(0));
+}
+
+#[test]
+fn a_count_of_actors_where_none_is_stored_is_put_right() {
     let store = MemoryStore::new();
     drop(open(&store, Config::default()));
     damage(
@@ -668,9 +711,9 @@ fn a_count_of_actors_without_their_rows_is_put_right() {
         ..Config::default()
     };
     let mut shard = open(&store, config);
-    assert!(shard.is_recovering());
-    settle(&mut shard);
-    // Every place is free again.
+    assert!(!shard.is_recovering());
+    assert_eq!(shard.actors(), 0);
+    // Every place is free.
     for _ in 0..2 {
         child(&mut shard, "keeper", vec![list(vec![])], true);
     }
@@ -695,6 +738,7 @@ fn a_row_too_large_to_set_aside_whole_is_cut() {
         &[],
     );
     let mut shard = open(&store, Config::default());
+    assert_eq!(shard.send(keeper, &atom("m")), Err(SendError::NoActor));
     let records = settle(&mut shard);
     assert_eq!(ends(&shard, &records), [(keeper, atom("state_corrupt"))]);
     assert_eq!(shard.stopped(), None);
@@ -728,9 +772,6 @@ fn rows_under_a_serial_of_this_life_are_not_those_of_its_actor() {
         .expect("a message");
     let there = Id::new(SHARD, bound).expect("an id");
     let due = table(&store, "due");
-    let [(wait, _)] = &due[..] else {
-        panic!("one actor waits: {due:?}");
-    };
     damage(
         &store,
         &[
@@ -744,10 +785,8 @@ fn rows_under_a_serial_of_this_life_are_not_those_of_its_actor() {
             ),
             ("mailbox", rows::mailbox(bound, 0), message.1.clone()),
             ("relation", rows::link(bound, keeper), vec![]),
-            ("relation", rows::link(own, there), vec![]),
         ],
-        // The one that waits has lost its `due` row.
-        &[("due", wait.clone())],
+        &[],
     );
 
     let mut shard = open(&store, Config::default());
@@ -823,6 +862,7 @@ fn a_count_of_turns_that_cannot_go_up_is_corrupt() {
     store.lose();
     damage(&store, &[("state", key, last)], &[]);
     let mut shard = open(&store, Config::default());
+    assert_eq!(shard.send(keeper, &atom("m")), Err(SendError::NoActor));
     let records = settle(&mut shard);
     assert_eq!(ends(&shard, &records), [(keeper, atom("state_corrupt"))]);
 }
@@ -846,4 +886,160 @@ fn rows_under_a_serial_of_this_life_go_when_no_actor_is_stored() {
     assert!(!shard.is_recovering());
     assert_eq!(table(&store, "mailbox"), []);
     assert_eq!(table(&store, "relation"), []);
+}
+
+/// A store that counts what is read from it: the reads, and the bytes
+/// of the rows they gave.
+#[derive(Debug)]
+struct Read {
+    store: MemoryStore,
+    read: Rc<Cell<(u64, usize)>>,
+}
+
+impl Read {
+    fn count(&self, bytes: usize) {
+        let (reads, read) = self.read.get();
+        self.read.set((reads + 1, read + bytes));
+    }
+
+    fn found(&self, row: Result<Option<Row>, StoreError>) -> Result<Option<Row>, StoreError> {
+        self.count(
+            row.as_ref()
+                .ok()
+                .and_then(Option::as_ref)
+                .map_or(0, |(key, value)| key.len() + value.len()),
+        );
+        row
+    }
+}
+
+impl Store for Read {
+    fn get(&self, table: &str, key: &[u8]) -> Result<Option<Vec<u8>>, StoreError> {
+        let value = self.store.get(table, key);
+        self.count(
+            value
+                .as_ref()
+                .ok()
+                .and_then(Option::as_ref)
+                .map_or(0, Vec::len),
+        );
+        value
+    }
+
+    fn put(&mut self, table: &str, key: &[u8], value: &[u8]) -> Result<(), StoreError> {
+        self.store.put(table, key, value)
+    }
+
+    fn delete(&mut self, table: &str, key: &[u8]) -> Result<(), StoreError> {
+        self.store.delete(table, key)
+    }
+
+    fn delete_range(
+        &mut self,
+        table: &str,
+        from: &[u8],
+        to: Option<&[u8]>,
+    ) -> Result<(), StoreError> {
+        self.store.delete_range(table, from, to)
+    }
+
+    fn next(&self, table: &str, from: &[u8]) -> Result<Option<Row>, StoreError> {
+        self.found(self.store.next(table, from))
+    }
+
+    fn prev(&self, table: &str, before: Option<&[u8]>) -> Result<Option<Row>, StoreError> {
+        self.found(self.store.prev(table, before))
+    }
+
+    fn commit(&mut self) -> Result<(), StoreError> {
+        self.store.commit()
+    }
+}
+
+/// What the issue of a lazy recovery asks: a shard recovers whatever
+/// the number of its actors that have nothing to do, because it reads
+/// nothing of them.
+#[test]
+fn what_a_recovery_reads_does_not_grow_with_the_actors_that_wait() {
+    // A world with `idle` actors that wait, some of them with a name or
+    // a timeout that is not due; and always the same that have
+    // something to do: two with a message, one that is due, and a lost
+    // actor that a durable one watches.
+    let world = |idle: usize| {
+        let store = MemoryStore::new();
+        let mut shard = open(&store, Config::default());
+        let mailed: Vec<Id> = (0..2)
+            .map(|_| child(&mut shard, "keeper", vec![list(vec![])], true))
+            .collect();
+        let due = child(&mut shard, "timed", vec![int(50)], true);
+        let lost = child(&mut shard, "keeper", vec![list(vec![])], false);
+        let watcher = child(&mut shard, "watcher", vec![Term::Pid(lost)], true);
+        for at in 0..idle {
+            match at % 3 {
+                0 => child(&mut shard, "keeper", vec![list(vec![int(7)])], true),
+                1 => child(&mut shard, "timed", vec![int(1_000_000)], true),
+                _ => {
+                    let name = format!("idle_{at}");
+                    shard.atoms_mut().intern(&name).expect("an atom");
+                    child(&mut shard, "named", vec![atom(&name)], true)
+                }
+            };
+        }
+        settle(&mut shard);
+        for pid in &mailed {
+            shard.send(*pid, &atom("m")).expect("sent");
+        }
+        assert!(shard.persist());
+        drop(shard);
+        store.lose();
+        (store, mailed, due, watcher)
+    };
+    let recover = |idle: usize| {
+        let (store, mailed, due, watcher) = world(idle);
+        let read = Rc::new(Cell::new((0, 0)));
+        let counted = Read {
+            store: store.clone(),
+            read: Rc::clone(&read),
+        };
+        let Vm { atoms, release } = vm(&[SOURCE]);
+        let mut shard = Shard::open(SHARD, Config::default(), atoms, release, Box::new(counted))
+            .expect("activates");
+        assert_eq!((shard.actors(), shard.in_memory()), (idle + 4, 0));
+        let activated = read.get();
+        // The recovery, to its end: the lost actor is ended, and those
+        // with something to do are in their queues. The time is told
+        // first, as a host does.
+        shard.advance(100);
+        while shard.is_recovering() {
+            assert_eq!(shard.run(), Progress::More);
+        }
+        let recovered = read.get();
+        // What the recovery read, without the activation.
+        let recovery = (recovered.0 - activated.0, recovered.1 - activated.1);
+        // Only the one that was told of the lost actor is in memory.
+        assert_eq!(shard.in_memory(), 1);
+        shard.trace_slices(true);
+        // Not `settle`, which reads the whole store to hold it against
+        // the shard.
+        let records = rest(&mut shard);
+        let ran = read.get();
+        shard.check_stored().expect("is what the store holds");
+        // Then they run, in the order of contract 06 §7.3, and nobody
+        // else is loaded for it.
+        assert_eq!(first_slices(&records), [due, mailed[0], mailed[1], watcher]);
+        assert_eq!(shard.in_memory(), 3);
+        assert_eq!(shard.actors(), idle + 3);
+        // And what the run after it read.
+        let ran = (ran.0 - recovered.0, ran.1 - recovered.1);
+        (activated.0, recovery, ran)
+    };
+    let (few_activated, few, few_run) = recover(3);
+    let (many_activated, many, many_run) = recover(300);
+    // The activation reads the atoms, of which there are more: one row
+    // for each name. The recovery, and the run after it, read the same
+    // rows of the same sizes.
+    assert_eq!(few_activated + 99, many_activated);
+    assert_eq!(few, many);
+    assert_eq!(few_run, many_run);
+    assert!(few.0 > 0 && few_run.0 > 0, "{few:?} {few_run:?}");
 }

@@ -309,17 +309,17 @@ The volatile turn of this workload costs 20 ns for each of its 23 reductions nat
 
 ### 11.3 What is charged to nobody
 
-Loading an actor, dropping it from memory and recovery are charged to no actor and to no slice, by contract 06 §8.3: nothing an actor can see may depend on whether it was in memory. What bounds them is counted in rows and actors (`Config::load_bytes`, 64 actors dropped in one call). For each of 1,000 durable actors that hold a number and a count and wait:
+Loading an actor and dropping it from memory are charged to no actor and to no slice, by contract 06 §8.3: nothing an actor can see may depend on whether it was in memory. What bounds them is counted in actors: 64 are dropped in one call, and an actor is loaded when it is needed, one at a time. Of a recovery only the exits of the lost volatile actors are counted against the shard slice, as any exit is (contract 06 §7.2); what it reads is charged to nobody. With 1,000 durable actors that hold a number and a count and wait, the first line for all of them together and the others for each:
 
 | | Memory, native | Memory, Wasm | SQLite, not synced | SQLite, synced |
 |---|---:|---:|---:|---:|
-| A shard activated over them, until it has recovered (with opening the store) | 1.21 µs | 1.91 µs | 3.45 µs | 7.16 µs |
+| A shard activated over them, until it has recovered (with opening the store): for all of them, not for each | 0.03 ms | 0.03 ms | 0.29 ms | 3.86 ms |
 | Dropped from memory | 0.55 µs | 0.69 µs | 1.73 µs | 51.82 µs |
 | A message and its turn, the actor in memory | 2.83 µs | 4.21 µs | 5.22 µs | 8.74 µs |
 | The same, the actor not in memory: it is loaded first | 4.49 µs | 6.51 µs | 8.99 µs | 16.34 µs |
 | So loading one costs | 1.66 µs | 2.30 µs | 3.77 µs | 7.60 µs |
 
-Loading an actor costs about what its turn of 149 reductions does. A shard of 16,384 such actors recovers in some 20 ms natively over memory and 60 ms over the file, in pieces of at most `load_bytes`.
+Loading an actor costs about what its turn of 149 reductions does. **A recovery does not load the actors that wait** (contract 06 §7.3; issue #121): the first line is the time for the whole shard, and it is that of the activation, of which the synced commit is most over the file. Before, a recovery loaded each of them, 1.21 µs natively over memory and 3.45 µs over the file for each. The other lines were measured before that change and are not affected by it.
 
 ### 11.4 The store
 

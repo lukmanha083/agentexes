@@ -509,7 +509,7 @@ A continuation larger than the row limit is split into chunks of at most 1 MB. A
 
 ### 8.4 Recovery
 
-For one shard this is written (what concerns other shards, the outbox and host calls, is M7 and M8). As implemented, a recovery loads every stored actor before any actor runs, in pieces of the host's size (`load_bytes`), and those with nothing to do are dropped from memory again when it is finished (§8.5). Step 5 as written, a recovery that loads no actor it does not need, is not there yet: a shard must be able to hold what it reads of all its durable actors at once while it recovers. M6a showed that a shard in a Durable Object recovers often (it is moved once after about 1.4 s of computing, dropped within 150 s without an event, replaced at every deploy) and is reset, not refused, when it holds too much (§18, facts 3, 4, 9 and 10): step 5 is built in M6, before a shard holds more than fits (issue #121).
+For one shard this is written (what concerns other shards, the outbox and host calls, is M7 and M8). **A recovery loads no actor that it does not need**, and reads nothing of one that has nothing to do: what an activation and a recovery read does not grow with the actors that wait. M6a showed why that is needed: a shard in a Durable Object recovers often (it is moved once after about 1.4 s of computing, dropped within 150 s without an event, replaced at every deploy) and is reset, not refused, when it holds too much (§18, facts 3, 4, 9 and 10), so a shard that had to hold all its durable actors at once while it recovered would never get past a recovery once they did not fit. Until M6 a recovery did load every stored actor (issue #121).
 
 On activation the shard does the minimum, lazily (startup has a 1 s limit):
 
@@ -519,7 +519,7 @@ On activation the shard does the minimum, lazily (startup has a 1 s limit):
 4. For every volatile actor recorded as having cross-shard watchers, emit `DOWN` / exit with reason `shard_restart`.
 5. Load actors on demand: when a message arrives or a timer fires.
 
-An actor whose rows cannot be read exits when the actors are loaded, with `state_corrupt`, `undef` or `system_limit`; its `actor` row is set aside and the others are affected only as by any exit (contract 06 §9.3). Until the recovery is finished no actor runs and no timeout fires, and an input is only stored (contract 06 §7.3).
+The actors that have something to do when the shard is activated, a message that was stored or a time that has come, are found from the tables `mailbox` and `due` and join their run queues; each is loaded when its slice comes (contract 06 §7.3). An actor whose rows cannot be read exits when it is loaded, with `state_corrupt`, `undef` or `system_limit`, and not before: its `actor` row is set aside and the others are affected only as by any exit (contract 06 §9.3). A recovery does not look through the store for such rows, or for rows that disagree with each other. Until the recovery is finished no actor runs and no timeout fires, and an input is only stored (contract 06 §7.3).
 
 Local volatile actors linked to durable ones: their links and monitors with durable actors are stored, and after activation, before any actor runs, each lost volatile actor is ended with `shard_restart` and the durable actors are told, in pieces like any exit (contract 06 §7.2). The order in which actors stood in their run queues is not stored: after a recovery those with something to do join in a fixed order (contract 06 §7.3).
 
@@ -531,10 +531,9 @@ Volatile actors cannot be passivated. They are the right tier for short-lived wo
 
 When an actor is dropped and loaded is the host's policy; it cannot be observed (contract 06 §8).
 
-As implemented in M5 (`ravm-core`, module `shard`): the policy is two numbers of the shard's configuration. An actor that has waited `passivate_after` milliseconds is dropped; and while more than `max_loaded` actors are in memory, the durable ones that have waited longest are, at most 64 in one call. Anything that is for an actor that is not in memory loads it first, the whole of it: a message, whether its receive takes it or not, a signal, a link or a monitor, its timeout. Three limits follow, which a later change can lift without changing what an actor sees:
+As implemented in M5 (`ravm-core`, module `shard`): the policy is two numbers of the shard's configuration. An actor that has waited `passivate_after` milliseconds is dropped; and while more than `max_loaded` actors are in memory, the durable ones that have waited longest are, at most 64 in one call. Anything that is for an actor that is not in memory loads it first, the whole of it: a message, whether its receive takes it or not, a signal, a link or a monitor, its timeout. Of an actor that is not in memory the shard keeps nothing: that there is one, its timeout and its name are read from its rows when they are asked for (contract 06 §8.3), which is what lets a recovery leave it alone. Two limits follow, which a later change can lift without changing what an actor sees:
 
-- Of an actor that is not in memory the shard still keeps its serial, and its name and its timer if it has them: some tens of bytes for each, not nothing.
-- `max_loaded` is what the shard drops actors down to, not a bound on what is in memory. Every actor in memory counts towards it, and only a durable one that waits can be dropped: when a great many are woken at one moment, by one time told to the shard or by a recovery, all of them are in memory until they have run. Nothing is dropped while a recovery is under way or the shard is not settled. And more may be in memory for a while than it says: one call drops 64 at most, and what loads an actor does so at once, before the next call drops another.
+- `max_loaded` is what the shard drops actors down to, not a bound on what is in memory. Every actor in memory counts towards it, and only a durable one that waits can be dropped: when a great many are woken at one moment, by one time told to the shard, all of them are in memory until they have run. (Those that a recovery finds with something to do are not: each is loaded for its slice.) Nothing is dropped while a recovery is under way or the shard is not settled. And more may be in memory for a while than it says: one call drops 64 at most, and what loads an actor does so at once, before the next call drops another.
 - A message that the receive does not take loads the actor all the same, where the contract would let it be stored without.
 
 ### 8.6 The tables
@@ -964,7 +963,7 @@ These were deferred by decision D15, and the design used the conservative assump
 | 11 | Storage billing per commit (rows written) for the schema in §8.6 | Rows written and read are billed, not bytes written. A durable turn writes four rows, whatever the actor holds. No transaction of the platform stays open while other events are admitted | §5.2, §5.3, §5.4 | §3, §8.3, §12.5; contract 06 §2.4 |
 | 12 | Whether several shards of one namespace run in one isolate and share its 128 MB, and whether that can be chosen (§10.6) | Mostly an isolate each, sometimes one for two; it cannot be chosen | §8.3 | §3, §7.6, §10.6 |
 
-No result contradicts a decision of §2. Two force a change of what is built, and each is an issue of M6: the open transaction of a shard is kept in memory (#120, from fact 11), and a recovery loads no actor it does not need (#121, from facts 3, 4, 9 and 10). The other decisions that were taken from the results are in `platform.md` §11.
+No result contradicts a decision of §2. Two force a change of what is built, and both were made at the beginning of M6: the open transaction of a shard is kept in memory (#120, from fact 11), and a recovery loads no actor it does not need (#121, from facts 3, 4, 9 and 10). The other decisions that were taken from the results are in `platform.md` §11.
 
 ---
 
