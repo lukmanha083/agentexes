@@ -666,6 +666,8 @@ Result: at-least-once transmission, exactly-once application, and per-pair order
 
 Volatile senders use the same channel but their outbox rows live only in memory.
 
+A shard keeps one stub for each shard it sends to and sends every batch of that channel through it, for as long as the stub holds; a stub that broke is replaced by one new stub. In the experiments of M6a, calls through one stub arrived in the order they were made, and calls through several stubs of one object in any order (`platform.md` §7.2; this is fact 6 of §18, which is written back with the other facts). The order of a channel does not rest on this: the sequence numbers give it, whatever arrives when. The one stub keeps batches from arriving out of order, which would cost a batch that is sent again, and it spares the first call through a new stub, which is slow. A stub is held in memory only and nothing is billed for it: it does not keep the shard it leads to in memory, and still leads to it after that shard was dropped and built again (measured, `platform.md` §7.2). A shard may drop the stub of a channel that has nothing to send.
+
 ### 10.3 Routing
 
 - Shard id is derived from the PID, and the DO is addressed by name. No directory lookup on the message path.

@@ -6,7 +6,7 @@ export type Params = Record<string, string>;
 export type Measured = Record<string, number | string | boolean | null>;
 
 /** A part of an experiment that runs inside the object. */
-export type Step = (state: DurableObjectState, params: Params) => Promise<Measured>;
+export type Step = (state: DurableObjectState, params: Params, env: Env) => Promise<Measured>;
 
 /** Asks the object of this run for one of the experiment's steps. Two
  *  calls that are not awaited one after the other are two events of the
@@ -28,6 +28,15 @@ export interface Experiment {
   /** What the object does when its alarm fires, once a step has named
    *  this experiment as the alarm's (`owns_alarm`). */
   alarm?(state: DurableObjectState, retry: number): Promise<void>;
+}
+
+/** Another object for the one of this run to call: the same one each time
+ *  it is asked for, and no other run's. With `far`, it is made in another
+ *  part of the world, if it is not made yet. The Worker does not delete
+ *  its storage, so it is to write nothing. */
+export function peer(state: DurableObjectState, env: Env, far = false) {
+  const id = env.LAB.idFromName(`peer of ${state.id.toString()}`);
+  return env.LAB.get(id, far ? { locationHint: "weur" } : undefined);
 }
 
 /** Names `experiment` as the one whose `alarm` runs when the alarm of this

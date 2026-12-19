@@ -1,0 +1,20 @@
+{
+  "experiment": "gate",
+  "fact": 5,
+  "about": "Whether a call from one object to another waits until the writes before it are durable",
+  "ran_at": "2026-12-19T00:51:43.068Z",
+  "compatibility_date": "2026-12-01",
+  "version": "c81c0cab-f38e-478f-bb71-9f57d602ac63",
+  "params": {
+    "part": "time"
+  },
+  "measured": {
+    "part": "time",
+    "after nothing: ms for 200 calls": 459,
+    "after sql: ms for 200 calls": 705,
+    "after kv: ms for 200 calls": 729,
+    "after kv, unconfirmed: ms for 200 calls": 478,
+    "after sql, then sync: ms for 200 calls": 441,
+    "ms for 200 writes to be durable": 332
+  }
+}
