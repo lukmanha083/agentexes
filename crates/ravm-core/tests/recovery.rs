@@ -513,6 +513,21 @@ fn a_recovery_does_not_hold_all_it_tells() {
         max_loaded: 4,
         ..Config::default()
     };
+    // Four that may not be dropped, since each is to collect, do not
+    // keep the others in memory: they are the first by their serials.
+    let hindered = store.copy();
+    let mut shard = open(&hindered, config);
+    for watcher in &watchers[..4] {
+        assert!(shard.request_collection(*watcher));
+    }
+    let mut most = 0;
+    while shard.is_recovering() {
+        shard.run();
+        shard.check().expect("agrees with itself");
+        most = most.max(shard.in_memory());
+    }
+    assert!(most <= 6, "{most} in memory");
+    drop(shard);
     let mut shard = open(&store, config);
     let mut most = 0;
     let mut records = Vec::new();
@@ -940,21 +955,33 @@ fn rows_under_a_serial_of_this_life_go_when_no_actor_is_stored() {
 }
 
 /// A store that counts what is read from it: the reads, and the bytes
-/// of the rows they gave.
+/// of the rows they gave; and the reads of the tables that hold what an
+/// actor is, `actor` and `state`.
 #[derive(Debug)]
 struct Read {
     store: MemoryStore,
     read: Rc<Cell<(u64, usize)>>,
+    actors: Rc<Cell<(u64, u64)>>,
 }
 
 impl Read {
-    fn count(&self, bytes: usize) {
+    fn count(&self, table: &str, bytes: usize) {
         let (reads, read) = self.read.get();
         self.read.set((reads + 1, read + bytes));
+        let (actor, state) = self.actors.get();
+        self.actors.set((
+            actor + u64::from(table == "actor"),
+            state + u64::from(table == "state"),
+        ));
     }
 
-    fn found(&self, row: Result<Option<Row>, StoreError>) -> Result<Option<Row>, StoreError> {
+    fn found(
+        &self,
+        table: &str,
+        row: Result<Option<Row>, StoreError>,
+    ) -> Result<Option<Row>, StoreError> {
         self.count(
+            table,
             row.as_ref()
                 .ok()
                 .and_then(Option::as_ref)
@@ -968,6 +995,7 @@ impl Store for Read {
     fn get(&self, table: &str, key: &[u8]) -> Result<Option<Vec<u8>>, StoreError> {
         let value = self.store.get(table, key);
         self.count(
+            table,
             value
                 .as_ref()
                 .ok()
@@ -995,11 +1023,11 @@ impl Store for Read {
     }
 
     fn next(&self, table: &str, from: &[u8]) -> Result<Option<Row>, StoreError> {
-        self.found(self.store.next(table, from))
+        self.found(table, self.store.next(table, from))
     }
 
     fn prev(&self, table: &str, before: Option<&[u8]>) -> Result<Option<Row>, StoreError> {
-        self.found(self.store.prev(table, before))
+        self.found(table, self.store.prev(table, before))
     }
 
     fn commit(&mut self) -> Result<(), StoreError> {
@@ -1048,15 +1076,20 @@ fn what_a_recovery_reads_does_not_grow_with_the_actors_that_wait() {
     let recover = |idle: usize| {
         let (store, mailed, due, watcher) = world(idle);
         let read = Rc::new(Cell::new((0, 0)));
+        let actors = Rc::new(Cell::new((0, 0)));
         let counted = Read {
             store: store.clone(),
             read: Rc::clone(&read),
+            actors: Rc::clone(&actors),
         };
         let Vm { atoms, release } = vm(&[SOURCE]);
         let mut shard = Shard::open(SHARD, Config::default(), atoms, release, Box::new(counted))
             .expect("activates");
         assert_eq!((shard.actors(), shard.in_memory()), (idle + 4, 0));
         let activated = read.get();
+        // Of the tables that hold what an actor is, an activation asks
+        // only whether each has a row (06 §7.1), however many there are.
+        assert_eq!(actors.get(), (3, 2), "{idle} that wait");
         // The recovery, to its end: the lost actor is ended, and those
         // with something to do are in their queues. The time is told
         // first, as a host does.

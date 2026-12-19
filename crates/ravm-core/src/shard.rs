@@ -2514,15 +2514,22 @@ impl Shard {
             // None waits yet. Those the recovery loaded are dropped, so
             // that it need not hold all it tells at once (§7.2).
             let over = self.actors.len().saturating_sub(self.config.max_loaded);
+            if over == 0 {
+                return;
+            }
             let parked: Vec<NonZeroU64> = self
                 .actors
                 .iter()
                 .filter(|(_, actor)| matches!(actor.phase, Phase::Parked { .. }))
                 .map(|(&serial, _)| serial)
-                .take(over.min(DROPPED))
                 .collect();
+            // One that may not be dropped does not stand for another.
+            let mut dropped = 0;
             for serial in parked {
-                self.passivate(serial);
+                if dropped == over.min(DROPPED) {
+                    break;
+                }
+                dropped += usize::from(self.passivate(serial));
             }
             return;
         }
