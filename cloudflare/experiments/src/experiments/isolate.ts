@@ -38,19 +38,30 @@ const steps: Record<string, Step> = {
     const other = (nth: number) => peer(state, env, false, nth + 1);
     const failures: string[] = [];
     const memories = new Map<string, number>();
+    // The memory each began in, where its `hold` was answered.
+    const began: (string | undefined)[] = [];
     let lost = 0;
+    let moved = 0;
+    let unknown = 0;
     try {
       for (let nth = 0; nth < objects; nth += 1) {
         try {
-          await other(nth).step(NAME, "hold", { mib: params.mib ?? "0", rounds: params.rounds ?? "0" });
+          const first = await other(nth).step(NAME, "hold", { mib: params.mib ?? "0", rounds: params.rounds ?? "0" });
+          began[nth] = String(first.memory);
         } catch (thrown) {
           failures.push(`object ${nth}: ${said(thrown)}`);
         }
       }
       for (let nth = 0; nth < objects; nth += 1) {
-        const now = await other(nth).step(NAME, "holds", {});
-        memories.set(String(now.memory), (memories.get(String(now.memory)) ?? 0) + 1);
-        if (now.mib !== Number(params.mib)) lost += 1;
+        try {
+          const now = await other(nth).step(NAME, "holds", {});
+          memories.set(String(now.memory), (memories.get(String(now.memory)) ?? 0) + 1);
+          if (now.mib !== Number(params.mib)) lost += 1;
+          if (began[nth] !== undefined && began[nth] !== now.memory) moved += 1;
+        } catch (thrown) {
+          unknown += 1;
+          failures.push(`object ${nth}, asked afterwards: ${said(thrown)}`);
+        }
       }
     } finally {
       // Each is asked to let go, whatever became of the others.
@@ -60,6 +71,8 @@ const steps: Record<string, Step> = {
       memories: memories.size,
       objects_in_each: [...memories.values()].sort((a, b) => b - a).join(" "),
       objects_that_lost_what_they_held: lost,
+      objects_in_another_memory_than_they_began_in: moved,
+      objects_that_did_not_answer_afterwards: unknown,
       failures: failures.join("; "),
       this_object_shares_one_of_them: memories.has(memory()),
     };

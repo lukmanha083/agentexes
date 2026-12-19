@@ -445,12 +445,12 @@ Experiment `isolate` has objects of the class take memory one after another, and
 
 | The objects | Found |
 |---|---|
-| 32, each with 1 MiB | 31 isolates: two of the objects were in one, each of the others in one of its own |
+| 32, each with 1 MiB | 30 isolates: twice two of the objects were in one, each of the others in one of its own |
 | 8, each with 100 MiB, 800 MiB in all | 8 isolates. Every object still held its 100 MiB at the end |
-| 8, each after two seconds of computing | 8 isolates, each another than the object began in (§6.4) |
+| 8, each after two seconds of computing | 8 isolates. Each object was in another memory than it began in and had lost what it held (§6.4) |
 
 - **Objects of one class are mostly not in one isolate.** Eight of them held 800 MiB together, six times what one isolate may. So a shard has, as a rule, the memory of an isolate to itself.
-- **But they can be**: two of 32 shared one. What two objects in one isolate may hold together was not measured, since it could not be brought about on purpose; the message of §8.2 speaks of the isolate's limit, so it is to be taken as shared.
+- **But they can be**: of 32, twice two shared one. What two objects in one isolate may hold together was not measured, since it could not be brought about on purpose; the message of §8.2 speaks of the isolate's limit, so it is to be taken as shared.
 - **It cannot be chosen.** Nothing in the configuration of a Worker or in what an object is made with says which isolate it is in. An object that computes is moved to another (§6.4), which no object asked for either.
 - So the budget of specification §7.6 stays what it is, an amount for one shard within 128 MB, and the adapter guards it by what the shard itself holds (§8.2). A shard that shares its isolate and is ended for what both hold loses its memory, as it may at any time.
 

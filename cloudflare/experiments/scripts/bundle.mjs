@@ -57,7 +57,15 @@ try {
       const said = `${failed.stdout ?? ""}${failed.stderr ?? ""}`.replace(/\u001b\[[0-9;]*m/g, "");
       const why = /\[ERROR\]\s*([^]*?)(?:\n[ \t]*\n|$)/.exec(said)?.[1] ?? "with no reason found";
       // An address in it may name the account, which is not to be kept.
-      measured[`${mib} MiB`] = `refused: ${why.replace(/[0-9a-f]{32}/g, "…").replace(/\s+/g, " ").trim()}`;
+      const reason = why.replace(/[0-9a-f]{32}/g, "…").replace(/\s+/g, " ").trim();
+      // Only a failure that speaks of size says something of the limit:
+      // any other is an upload that was not tried.
+      if (/size limit/i.test(reason)) {
+        measured[`${mib} MiB`] = `refused: ${reason}`;
+      } else {
+        measured[`${mib} MiB`] = `not tried: ${reason}`;
+        process.exitCode = 1;
+      }
     }
   }
 } finally {

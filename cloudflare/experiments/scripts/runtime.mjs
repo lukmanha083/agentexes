@@ -16,6 +16,7 @@ import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..", "..", "..");
 const out = join(here, "..", "src", "runtime");
+const target = join(root, "target");
 const PROGRAMS = ["isolate", "fill"];
 
 execFileSync(
@@ -27,6 +28,10 @@ execFileSync(
     "wasm-release",
     "--target",
     "wasm32-unknown-unknown",
+    // Named, so that what is copied below is what was built here, whatever
+    // the environment says of where Cargo builds.
+    "--target-dir",
+    target,
     "-p",
     "ravm-std",
     ...PROGRAMS.flatMap((name) => ["--example", name]),
@@ -37,7 +42,7 @@ execFileSync(
 mkdirSync(out, { recursive: true });
 for (const name of PROGRAMS) {
   copyFileSync(
-    join(root, "target", "wasm32-unknown-unknown", "wasm-release", "examples", `${name}.wasm`),
+    join(target, "wasm32-unknown-unknown", "wasm-release", "examples", `${name}.wasm`),
     join(out, `${name}.wasm`),
   );
 }
