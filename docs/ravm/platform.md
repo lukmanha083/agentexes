@@ -1,8 +1,8 @@
 # RAVM on Cloudflare: what was measured (M6a)
 
-**Status:** M6a in progress. The frame is in place (§4); facts 1 and 11, and what contract 06 left to be verified of a store, are measured (§5), and so are facts 3 and 4 (§6), facts 5, 6 and 7 (§7), facts 2, 9 and 12 (§8) and facts 8 and 10 (§9). All twelve are measured (§10); what they change in the design is written back with issue #111.
+**Status:** M6a is done. All twelve facts are measured (§10), on 18 and 19 December 2026; what was decided from them is in §11, and the specification and the contracts say what was found where it bears on them (specification §18 has the list).
 
-The design of RAVM rests on facts about Cloudflare that were not confirmed when it was written. Specification §18 lists them, and until each is tested the design uses the conservative assumption (decision D15). This document says how they are tested and what was found. A result that changes a limit or a rule is written into the specification and the contracts too (issue #111).
+The design of RAVM rests on facts about Cloudflare that were not confirmed when it was written. Specification §18 lists them, and until each is tested the design uses the conservative assumption (decision D15). This document says how they were tested and what was found. A result that changes a limit or a rule is written into the specification and the contracts too.
 
 ## 1. The experiments Worker
 
@@ -31,7 +31,7 @@ A new experiment is a file in `src/experiments/` that exports an `Experiment`, a
 |---|---|
 | The language of the Worker | TypeScript. Most facts are about the platform, not about the runtime, and are shortest to ask there |
 | The Rust side | Not `ravm-cf`. The facts that need the runtime in Wasm (2 and 9) load a module built for `wasm32-unknown-unknown` by a throw-away crate of the experiment that needs it (issue #109). `ravm-cf` stays empty until M6 |
-| `ravm-cf` and `ravm-host` | `ravm-cf` no longer depends on `ravm-host`, which has been native only since it holds `rusqlite`. What the two share is decided with the results (issue #111) |
+| `ravm-cf` and `ravm-host` | `ravm-cf` no longer depends on `ravm-host`, which has been native only since it holds `rusqlite`. The two share what is in `ravm-core` and nothing else (§11) |
 | Who may run an experiment | Only a request with the deployment's token. The address of a Worker is public, and an experiment costs what it writes |
 
 ## 2. The form of a result
@@ -121,7 +121,7 @@ Experiment `limit` (`limit.json`) searches for the largest size that is taken, u
 | Two values of that size in one row | refused | the same |
 | A value of the key-value interface | 8,388,616 bytes | the same |
 
-So the limit is 8 MiB and a few bytes, and it is of the whole row, not of one value. It is documented as 8 MB for a string, a blob or a row. The conservative assumption of the design, a chunk of 1 MiB (specification §8.3, `PIECE_BYTES`), is within it eight times over; `MAX_VALUE_BYTES` and the proposed limits of contract 02 §6.2 and contract 03 hold. Whether the chunk is made larger is decided with the results (issue #111): §5.2 shows that a row costs the same whatever it holds.
+So the limit is 8 MiB and a few bytes, and it is of the whole row, not of one value. It is documented as 8 MB for a string, a blob or a row. The conservative assumption of the design, a chunk of 1 MiB (specification §8.3, `PIECE_BYTES`), is within it eight times over; `MAX_VALUE_BYTES` and the proposed limits of contract 02 §6.2 and contract 03 hold. The chunk is not made larger (§11), though §5.2 shows that a row costs the same whatever it holds.
 
 Also documented, and not reached by the store as it is: a statement of at most 100 KB, at most 100 bound parameters, at most 100 columns; 10 GB for one object on the paid plan.
 
@@ -152,7 +152,7 @@ A hundred durable actors (`commit-spawn_100.json`, `-drop_100`, `-load_100`, `-r
 What follows:
 
 - **A durable turn costs four rows written.** At the documented price beyond what the paid plan includes (1 USD for a million rows written, 0.001 USD for a million rows read) that is 4 USD for a million durable turns, and reading is three orders of magnitude cheaper than writing. The included 50 million rows written a month are 12.5 million such turns.
-- **Half of the four are avoidable.** A message that arrives and is taken in the same transaction is written and deleted again, two rows for nothing that is there afterwards; and the clock is written at every turn. A store that keeps the writes of the open transaction in memory until the commit (§5.3) would write the two that remain. This is noted for issue #111.
+- **Half of the four are avoidable.** A message that arrives and is taken in the same transaction is written and deleted again, two rows for nothing that is there afterwards; and the clock is written at every turn. A store that keeps the writes of the open transaction in memory until the commit (§5.3) would write the two that remain, if it knows that the message was not there before. That store is what was decided (§11, issue #120).
 - **Bytes are not what is billed for a write.** Writing only what a turn built (issue #103) saves no row, and storing each slot as a row of its own would write more rows, not fewer. On Cloudflare its gain is in the time the VM takes to walk and build again what an actor holds, not in what the store costs.
 - **Stored bytes are billed by the month** (documented: 0.20 USD for a GB-month beyond 5 GB). `calibration.md` §11.5 has what an actor stores; §4 here shows that a row a little over 1,000 bytes takes a page more.
 
@@ -178,7 +178,7 @@ So the object's database commits whatever an event has written as soon as the ev
 2. **Let no other event in** while a transaction is open, by not waiting between its slices or by `transaction()`. This is against what fact 3 is asked for: a shard that admits events between its slices.
 3. **Restore a bookmark** taken at the last commit when the object starts after a loss. It was seen to work; what it costs and how far back a bookmark reaches were not measured.
 
-The first is the one that needs nothing of the platform beyond what was seen here. Which is taken is decided with the results (issue #111) and built in M6.
+The first is the one that needs nothing of the platform beyond what was seen here. The first is taken (§11), and built in M6 (issue #120).
 
 What "durable" means for the adapter (contract 06 §2.3) is not settled by this: that a row is there after `abort` says that the next start of the object reads it, not that it would outlive the machine. `sync()` is what waits for that, and fact 5 (issue #108) asks what is held back until then.
 
@@ -309,7 +309,7 @@ What this shows:
 - **An object that was dropped for being idle is not moved again**, as far as was watched: after 200 s and after 270 s without an event it was built anew in the isolate it had been moved to, and stayed. Whether that holds after hours, when that isolate may be gone too, was not measured: one run of the Worker cannot wait that long, and it was left open. An object that is replaced at a deploy is built in another isolate (§9.2).
 - **The move comes after about 1.4 s spent in events that compute, whatever events they are**. That is the time the Worker saw pass over them, which has the calls between Worker and object in it: what was computed is somewhat less, and how much less was not measured. An object that computes that long before it takes work has it behind it.
 
-For the shard this is a loss of memory like any other (contract 06 §7): the store is what counts, and a shard that is moved recovers from it. Three things follow for the adapter, and are for issue #111 and M6:
+For the shard this is a loss of memory like any other (contract 06 §7): the store is what counts, and a shard that is moved recovers from it. Three things follow for the adapter of M6 (specification §12.5):
 
 1. **A shard loses its memory about 1.4 s of computing after it first runs.** Volatile actors that were spawned by then are lost with it, as at any eviction. An adapter can get this behind it before it takes work, by computing for about 1.5 s when the object is made, once in the object's life as far as was measured.
 2. **An event must not rely on being the only one alive.** What an event does after the object was moved is done by an object that can no longer write: the adapter learns of it at its next write, which fails, and must then stop as contract 06 §9.1 says.
@@ -536,3 +536,21 @@ The numbers are those of specification §18.
 | 10 | How a deploy rolls over live objects; two versions at once | #110 | The Worker within seconds, busy objects five minutes later, each replaced whole; two versions meanwhile, and old code that cannot write may run on (§9.2, §9.3) |
 | 11 | What is billed for a commit | #106 | Rows written and read; four written for a durable turn, whatever it holds (§5.2) |
 | 12 | Whether several shards share one isolate and its memory | #109 | Mostly an isolate each, sometimes shared; it cannot be chosen (§8.3) |
+
+## 11. What was decided from the results (issue #111)
+
+M6a ends when every fact is written back and what the results change in the design is agreed (specification §15). No result contradicts a decision of the specification (its §2). These were open, and are decided:
+
+| Question | Decision | Why |
+|---|---|---|
+| How the adapter keeps a transaction open over several events (§5.3) | **Its writes are kept in memory** and given to the database at the commit, in one `transactionSync`. Issue #120, in M6 | It is the one way that needs nothing of the platform beyond what was seen. Letting no other event in is against what a shard yields for (§6.1), and what restoring a bookmark costs is not known |
+| The two rows of a durable turn that are written for nothing (§5.2) | They go with the same store: of a row that is put and deleted within one transaction the put does not reach the database, and the clock is written once for a commit. The delete is still given to the database, since the row may have been there before; whether a delete of a row that is not there is billed is measured with it, and decides whether one row is saved there or two | Nothing of the shard changes for it, and the rows of the three stores stay the same |
+| Whether a durable turn writes only what it built (issue #103) before the adapter is built | **No.** The adapter is built first, and #103 is taken up when M6 has measured a shard that runs in a Durable Object. Its first step is thought over before then: a row for each slot writes more rows | It saves no row, and rows are what is billed (§5.2). What it saves is the time the VM takes to write and build again what an actor holds, 577 µs in Wasm for a map of 1,000 records (`calibration.md` §11), which is less than the 2 to 3 ms a commit waits (§5.4). Many turns in one transaction gain more, and are there already |
+| What `ravm-cf` shares with `ravm-host` | **What is in `ravm-core`, and nothing else**: the trait of the store, the conformance checks, and the store that keeps the open transaction in memory. `ravm-cf` does not depend on `ravm-host`, and no crate is added between them | `ravm-host` is native only (`rusqlite`, files, a clock). What the two would have in common beyond the core is the name of a table and a few statements, which contract 06 §2.4 fixes; and the loops that run a shard differ, one sleeps and the other returns and is woken by an alarm |
+| The size of a chunk, now that a row takes 8 MiB (§5.1) | **1 MiB, as it is.** The limits of contract 02 §6.2, contract 03 §4 and contract 06 are confirmed | A larger chunk would save a row only for an actor that holds more than 1 MiB, and the three stores would no longer hold the same rows without a change of the stored form |
+| The memory budget of a shard (§8.2, §8.3) | **Within 128 MB, as it is** (specification §7.6), guarded by the shard from the size of its own Wasm memory | What is above 128 MB is not promised, the platform refuses nothing before it resets, and what else is in the isolate cannot be seen |
+| A shard whose memory has grown and does not shrink | **It ends its object with `abort`** when it is settled (§9.1), and the adapter keeps the Wasm instance in the object. When that is worth it is set in M9 | It costs about 14 ms and a recovery, and gives the memory back |
+| How often a shard recovers (§6.3, §6.4, §8.2, §9.2) | **A recovery loads no actor it does not need.** Issue #121, in M6 | A shard loses its memory once soon after it is first used, within minutes of being idle, at every deploy, and when it holds too much; today each of these reads every stored actor, and a shard whose actors do not fit would be reset in every recovery |
+| Two versions at once (§9.2, §9.3) | **Two releases of the runtime that follow each other read each other**: what is stored, and what is sent between shards (specification §11). The version in a channel's messages is part of M7, the procedure of an upgrade part of M9 | Every deploy has both for five minutes, and a deploy in shares for as long as it is left so |
+
+What the adapter of M6 must do for the rest is listed in specification §12.5.

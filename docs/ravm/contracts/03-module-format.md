@@ -194,7 +194,7 @@ The module's **name** (Meta) is not its identity. A release maps names to hashes
 
 Exceeding a count limit is `out_of_range`; exceeding the file size is `too_large`, decided from the length alone before any byte is examined (as in contract 02 §8).
 
-The 1 MiB file limit keeps a module within one storage chunk under the conservative platform assumption (specification §3). It is **Proposed** and revisited after M6a; the other limits follow from field widths.
+The 1 MiB file limit keeps a module within one storage chunk (contract 06 §2.1). It was **Proposed** until M6a, which **confirmed** it: a row of a Durable Object takes 8 MiB, and the chunk stays at 1 MiB (specification §18, facts 1 and 11). The other limits follow from field widths.
 
 ---
 
