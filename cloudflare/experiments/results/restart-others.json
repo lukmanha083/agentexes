@@ -1,0 +1,17 @@
+{
+  "experiment": "restart",
+  "fact": 8,
+  "about": "An object that ends itself: what it costs, what is given back, and what other events see",
+  "ran_at": "2026-12-19T06:29:52.434Z",
+  "compatibility_date": "2026-12-01",
+  "version": "949176bb-ef91-4211-b206-dde3834a72aa",
+  "params": {
+    "part": "others"
+  },
+  "measured": {
+    "part": "others",
+    "the_event_that_waited": "on purpose",
+    "ms_until_it_knew": 507,
+    "the_event_that_ended_the_object": "on purpose"
+  }
+}

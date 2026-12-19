@@ -1,6 +1,6 @@
 # RAVM on Cloudflare: what was measured (M6a)
 
-**Status:** M6a in progress. The frame is in place (§4); facts 1 and 11, and what contract 06 left to be verified of a store, are measured (§5), and so are facts 3 and 4 (§6), facts 5, 6 and 7 (§7) and facts 2, 9 and 12 (§8); facts 8 and 10 are open (§9).
+**Status:** M6a in progress. The frame is in place (§4); facts 1 and 11, and what contract 06 left to be verified of a store, are measured (§5), and so are facts 3 and 4 (§6), facts 5, 6 and 7 (§7), facts 2, 9 and 12 (§8) and facts 8 and 10 (§9). All twelve are measured (§10); what they change in the design is written back with issue #111.
 
 The design of RAVM rests on facts about Cloudflare that were not confirmed when it was written. Specification §18 lists them, and until each is tested the design uses the conservative assumption (decision D15). This document says how they are tested and what was found. A result that changes a limit or a rule is written into the specification and the contracts too (issue #111).
 
@@ -16,6 +16,7 @@ The design of RAVM rests on facts about Cloudflare that were not confirmed when 
 | Asks the deployed Worker for one run | `scripts/run.mjs` |
 | Builds the runtime for Wasm, for the Worker to load (§8) | `scripts/runtime.mjs` |
 | Finds what a bundle may weigh, with a Worker of its own (§8.1) | `scripts/bundle.mjs` |
+| Asks for the same run again and again and says what changed (§9.2) | `scripts/repeat.mjs` |
 | Results that are kept | `results/` |
 
 It is outside the Cargo workspace and outside CI. No check of a pull request deploys it or needs a Cloudflare account, and it is deployed by hand (§3). This is not the Preview path of `../engineering_setup.md` §7, which is built in M6.
@@ -305,7 +306,7 @@ What this shows:
 - **What the object had in memory is gone with the move.** If an event is running at that moment it goes on in the old isolate, while events that arrive are run by the new one, with a memory that is new: for a while there are two.
 - **The old one cannot write.** Its next write ends it, with a message that speaks of code that was updated, though no code was. So the database has one writer at every moment; what the old event computed after the move is lost.
 - Why the platform does this was not found out, and it is not in what Cloudflare documents of Durable Objects as far as was read. It may be that an object begins in an isolate it shares and is given its own once it is seen to compute; that is a guess.
-- **An object that was dropped for being idle is not moved again**, as far as was watched: after 200 s and after 270 s without an event it was built anew in the isolate it had been moved to, and stayed. Whether that holds after hours, when that isolate may be gone too, was not measured: one run of the Worker cannot wait that long. Issue #110 (restarts) takes it up.
+- **An object that was dropped for being idle is not moved again**, as far as was watched: after 200 s and after 270 s without an event it was built anew in the isolate it had been moved to, and stayed. Whether that holds after hours, when that isolate may be gone too, was not measured: one run of the Worker cannot wait that long, and it was left open. An object that is replaced at a deploy is built in another isolate (§9.2).
 - **The move comes after about 1.4 s spent in events that compute, whatever events they are**. That is the time the Worker saw pass over them, which has the calls between Worker and object in it: what was computed is somewhat less, and how much less was not measured. An object that computes that long before it takes work has it behind it.
 
 For the shard this is a loss of memory like any other (contract 06 §7): the store is what counts, and a shard that is moved recovers from it. Three things follow for the adapter, and are for issue #111 and M6:
@@ -454,7 +455,70 @@ Experiment `isolate` has objects of the class take memory one after another, and
 - **It cannot be chosen.** Nothing in the configuration of a Worker or in what an object is made with says which isolate it is in. An object that computes is moved to another (§6.4), which no object asked for either.
 - So the budget of specification §7.6 stays what it is, an amount for one shard within 128 MB, and the adapter guards it by what the shard itself holds (§8.2). A shard that shares its isolate and is ended for what both hold loses its memory, as it may at any time.
 
-## 9. The facts
+## 9. Restarts and deploys (issue #110)
+
+Measured on Cloudflare on 19 December 2026, compatibility date 2026-12-01.
+
+### 9.1 Fact 8: an object that ends itself
+
+Experiment `restart` has an object end itself with `abort` (`restart-*.json`).
+
+| | Found |
+|---|---|
+| The call in which the object ends itself | Fails at its caller with what `abort` was given, after 8 ms, as long as any call took |
+| The first call afterwards, of 20 | Answered every time, by an object that was built anew, after 22 ms at the median and 28 ms at most; a call to an object that is there took 8 ms |
+| Where it is built | In the isolate it was in: 21 objects, one memory |
+| Another event of the object that was waiting | Fails at its caller with the same message, at the moment of the `abort` |
+| 100 MiB of Wasm memory that the object held, six times over | Given back each time: 600 MiB went through one isolate |
+| The same, held by the code of the Worker and not by the object | Not given back: the isolate was replaced twice in the six times, with no call that failed |
+
+What this shows:
+
+- **An object can restart itself, cleanly and cheaply.** `abort` ends it and every event of it, the next call builds it again from its store, and that costs about 14 ms more than a call. This is how a shard that has stopped is activated again (contract 06 §9.1), and how one that has grown gives its memory back (specification §7.6).
+- **It restarts the object, not the isolate.** What the code of the Worker holds outside the object stays. So the runtime's instance, and whatever else a shard has in memory, must hang on the object and on nothing that outlives it: then `abort` gives back all of it, Wasm memory too, which a Wasm instance by itself never does.
+- **What was written and not yet followed by a wait is lost with it** (§7.1): the shard commits, waits for the store (`sync()`), and then ends itself.
+- An alarm that is armed outlives the restart (§6.3), and so a shard that ends itself with work left arms one first.
+
+### 9.2 Fact 10: a deploy while objects are alive
+
+Experiment `deploy` asks eight objects which version of the Worker answers for them and what they were built as, while the Worker is deployed anew by hand. `part=watch` asks from one request that goes on; `scripts/repeat.mjs` asks with a request that is new each second, which is what a client sees (`deploy-*.json`). The times are from the first request; the deploy was begun 10 to 30 s after it.
+
+| | Found |
+|---|---|
+| The Worker, as new requests reach it | The new version from one request on. In one of four deploys an old one answered once more, 1.1 s later, and the new one again 2.3 s after that |
+| Objects that are asked every second | Stay as they are, the old version in the memory they were in, for **five minutes** after the Worker has changed (299 to 305 s, `deploy-new-requests-long.json`). Then all eight are replaced within 6 s: the new version, built anew, each in another isolate |
+| The same objects, asked from one request that began before the deploy and went on for 110 s after it | The same answers as the new requests got in that time: the old version (`deploy-watch.json`, `deploy-new-requests.json`) |
+| Objects kept busy since before a deploy, asked from one request that began 50 s after it | Replaced at the moment the new requests saw it too (`deploy-watch-long.json`) |
+| An event of an object that goes on over that moment, and writes a row every half second | Fails at its caller with `Durable Object reset because its code was updated.` The 494 rows it had written were there |
+| An event that goes on over that moment and touches nothing of the store until it is done | **Goes on**, for the 32 s it had left, in the old version and the old isolate, while the calls of that time were answered by the new object. The row it wrote at its end was refused, with the same message, as an error it could catch (`deploy-watch-an-event-that-does-not-write.json`) |
+| Calls to the objects in all that time | None failed |
+| Objects that end themselves 47 s after the deploy | The new version at once, in another isolate |
+| Objects that nothing is asked of for 47 s over the deploy | The new version at the next call, in another isolate |
+
+What this shows:
+
+- **Two versions run at the same time, for five minutes.** After a deploy the Worker is new within seconds and every object that is busy is old for five minutes more: a gateway of the new version calls shards of the old one, and a shard that was replaced early (it was idle, or ended itself) exchanges messages with shards that were not. A release of the runtime must therefore read what the release before it writes into a call, and the release before it must not be broken by what the new one sends. This is the rule `engineering_setup.md` §7 needs.
+- **The store of an object has one version at a time.** The object is replaced whole, in another isolate, and from then on calls are answered by the new one. An event of the old one that writes is ended at that moment. One that does not touch the store goes on: for half a minute here the old code and the new ran for the same object, each in its isolate, as §6.4 found of an object that was moved. The old one cannot write: the store refuses it. The new code must read every row the old one wrote, which the `format` row of contract 06 §5.1 is for.
+- **A replacement is a loss of memory with a message of its own.** An event that is running fails at its next write; what was committed is kept. An adapter learns of its replacement there, and must stop then and let nothing more out (contract 06 §9.1): what it computes after that moment is the work of an object that no longer is one. For the shard it is the recovery of contract 06 §7, and volatile actors are lost in it, at every deploy, at most five minutes after it.
+- **An object can take the new version when it chooses**, by ending itself. A shard could so pick a quiet moment within the five minutes. Whether that is worth building is for M6.
+- In that last run the objects were built anew a second time, 47 s later and in the same isolate, after another 47 s in which nothing was asked of them. That was within a minute and a half of a deploy and may be its doing: it says nothing of when an object that is idle is dropped otherwise, for which §6.3 stands (within 150 s).
+
+### 9.3 Two versions on purpose
+
+A deploy can give two versions each a share (`wrangler versions upload`, then `wrangler versions deploy A@50% B@50%`). Sixteen objects were asked every second over such a deploy (`deploy-two-versions.json`).
+
+| | Found |
+|---|---|
+| The Worker, as new requests reach it | One version or the other from request to request, 166 changes in 362 requests, for as long as the two shared |
+| The objects, for five minutes (298 s) | The version they had |
+| The objects, at that moment | All sixteen built anew at once. Seven were the new version from then on, each in another isolate; nine the old one, in the isolate they had been in |
+| An object, in the 100 s after that | The same version at every request |
+
+- **An object has one version, whatever the request that reaches it**: which one was settled for each object when the shares changed, and stayed so while it was watched, and requests of either version of the Worker are answered by it. So with two versions that share, every pairing occurs and lasts: a gateway of either with a shard of either, and shards of both with each other.
+- **Every object is built anew when the shares change**, also those that keep their version. A deploy of this kind costs each shard its memory once, like any other.
+- It is a way to try a release of the runtime on a part of the shards. What it asks is what §9.2 asks already, for longer: two releases that read each other's messages and rows.
+
+## 10. The facts
 
 The numbers are those of specification §18.
 
@@ -467,8 +531,8 @@ The numbers are those of specification §18.
 | 5 | Whether output gates hold a call between objects until writes are durable | #108 | Yes, as it holds a response; an object that ends takes held calls with it (§7.1) |
 | 6 | Order of concurrent calls between two objects | #108 | The order of sending through one stub; any order through several (§7.2) |
 | 7 | Largest payload of a call | #108 | 32 MiB serialized, for a call and for its answer; an error at the caller (§7.3) |
-| 8 | Whether an object can restart its own isolate, and the cost | #110 | Open |
+| 8 | Whether an object can restart its own isolate, and the cost | #110 | Its object, yes, with `abort`, for about 14 ms; not its isolate (§9.1) |
 | 9 | Wasm memory near 128 MB | #109 | The isolate is reset, near 192 MiB here; nothing is refused, and the store is what is left (§8.2) |
-| 10 | How a deploy rolls over live objects; two versions at once | #110 | Open |
+| 10 | How a deploy rolls over live objects; two versions at once | #110 | The Worker within seconds, busy objects five minutes later, each replaced whole; two versions meanwhile, and old code that cannot write may run on (§9.2, §9.3) |
 | 11 | What is billed for a commit | #106 | Rows written and read; four written for a durable turn, whatever it holds (§5.2) |
 | 12 | Whether several shards share one isolate and its memory | #109 | Mostly an isolate each, sometimes shared; it cannot be chosen (§8.3) |

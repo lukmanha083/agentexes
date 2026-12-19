@@ -1,0 +1,24 @@
+{
+  "experiment": "deploy",
+  "fact": 10,
+  "about": "A deploy while objects are alive: when each has the new version, and what becomes of an event",
+  "ran_at": "2026-12-19T06:44:05.553Z",
+  "params": {
+    "part": "look",
+    "name": "roll3",
+    "repeated_for_seconds": "570"
+  },
+  "measured": {
+    "requests": 506,
+    "every_ms": 1000,
+    "the Worker": "4d87787d at 0 ms; 203f8e2b at 40688 ms; 4d87787d at 41817 ms; 203f8e2b at 44117 ms",
+    "object 0": "4d87787d 419ed655/b0b3 at 0 ms; 203f8e2b 2978b35e/19c2 at 345553 ms",
+    "object 1": "4d87787d c2d81bfa/44d3 at 0 ms; 203f8e2b 26953417/141f at 339578 ms",
+    "object 2": "4d87787d 50b62036/bc1d at 0 ms; 203f8e2b 0fb4f1aa/f133 at 342939 ms",
+    "object 3": "4d87787d 88e28665/de8a at 0 ms; 203f8e2b 556a5ab9/a1e6 at 339578 ms",
+    "object 4": "4d87787d 5a45b8f0/d55b at 0 ms; 203f8e2b 2a81e382/be3f at 345553 ms",
+    "object 5": "4d87787d 7d87bae4/f5d6 at 0 ms; 203f8e2b 0c005de2/35e9 at 345553 ms",
+    "object 6": "4d87787d 622ed0c1/1ed7 at 0 ms; 203f8e2b e250ad1c/93f1 at 342939 ms",
+    "object 7": "4d87787d c7054f17/97a5 at 0 ms; 203f8e2b 3d013d37/2c88 at 339578 ms"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "experiment": "restart",
+  "fact": 8,
+  "about": "An object that ends itself: what it costs, what is given back, and what other events see",
+  "ran_at": "2026-12-19T06:29:53.151Z",
+  "compatibility_date": "2026-12-01",
+  "version": "949176bb-ef91-4211-b206-dde3834a72aa",
+  "params": {
+    "part": "memory",
+    "held_by": "object"
+  },
+  "measured": {
+    "part": "memory",
+    "held_by": "object",
+    "mib_each_time": 100,
+    "cycles": 6,
+    "times_it_took_the_memory": 6,
+    "memories_it_was_in": 1
+  }
+}
