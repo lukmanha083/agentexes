@@ -2437,7 +2437,6 @@ impl Shard {
     /// first if it is not current (§8.2). `true` if it was dropped.
     fn passivate(&mut self, serial: NonZeroU64) -> bool {
         if self.storage.store.is_none()
-            || self.recovering
             || !self.is_settled()
             || self.storage.stopped.get().is_some()
         {
@@ -2446,8 +2445,14 @@ impl Shard {
         let Some(actor) = self.actors.get_mut(&serial) else {
             return false;
         };
-        let Phase::Waiting { since, timer, .. } = actor.phase else {
-            return false;
+        let (since, timer) = match actor.phase {
+            Phase::Waiting { since, timer, .. } if !self.recovering => (since, timer),
+            // One that a recovery loaded, to tell it of a lost actor:
+            // the end of the recovery finds it by its rows (§7.3).
+            Phase::Parked {
+                place: Place::Receive | Place::ReceiveRef(_),
+            } if self.recovering => (self.now, None),
+            _ => return false,
         };
         // One whose time has come is about to be woken.
         if timer.is_some_and(|time| time <= self.now) {
@@ -2502,7 +2507,23 @@ impl Shard {
     /// keeps there, those that have waited longest (contract 06 §8.1).
     /// At most [`DROPPED`] in one call.
     fn relieve(&mut self) {
-        if self.storage.store.is_none() || self.recovering || !self.is_settled() {
+        if self.storage.store.is_none() || !self.is_settled() {
+            return;
+        }
+        if self.recovering {
+            // None waits yet. Those the recovery loaded are dropped, so
+            // that it need not hold all it tells at once (§7.2).
+            let over = self.actors.len().saturating_sub(self.config.max_loaded);
+            let parked: Vec<NonZeroU64> = self
+                .actors
+                .iter()
+                .filter(|(_, actor)| matches!(actor.phase, Phase::Parked { .. }))
+                .map(|(&serial, _)| serial)
+                .take(over.min(DROPPED))
+                .collect();
+            for serial in parked {
+                self.passivate(serial);
+            }
             return;
         }
         let mut dropped = 0;
@@ -2625,6 +2646,7 @@ impl Shard {
     /// exit leads to is done by [`Shard::step`] before the next. When
     /// none is left the recovery is finished (§7.3).
     fn recover(&mut self) -> u64 {
+        self.relieve();
         loop {
             let Ok(found) = self.storage.next(rows::VOLATILE, &[]) else {
                 return 0;
@@ -2768,17 +2790,20 @@ impl Shard {
             match Self::read_due(&key, &value) {
                 Some((time, _)) if time > self.now => break,
                 // Of an actor that is in memory, the row it is stored
-                // as due at; and the first of any other.
+                // as due at; and any row of another, of which the first
+                // gives its place. Which of them is the one it is stored
+                // as due at, only its own row says.
                 Some((time, serial))
                     if self
                         .actors
                         .get(&serial)
-                        .is_none_or(|actor| actor.stored.due == Some(time))
-                        && due.insert(serial) =>
+                        .is_none_or(|actor| actor.stored.due == Some(time)) =>
                 {
-                    order.push((serial, Some(key.clone())));
+                    if due.insert(serial) {
+                        order.push((serial, Some(key.clone())));
+                    }
                 }
-                // No actor's row, or a second one of an actor.
+                // No actor's row, or not where its actor is due.
                 _ => self.storage.delete(rows::DUE, &key),
             }
             from = key;
@@ -4184,6 +4209,10 @@ impl Shard {
             _ => return Err(SendError::NoActor),
         };
         let (reserved, reserved_bytes) = self.reserved(to.serial);
+        // Asking whether an actor is there may have read the store.
+        if self.storage.stopped.get().is_some() {
+            return Err(SendError::Stopped);
+        }
         if actor.messages().saturating_add(reserved) >= self.config.max_mailbox_messages
             || actor
                 .mailbox_bytes

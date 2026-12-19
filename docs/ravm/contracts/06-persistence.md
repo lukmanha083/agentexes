@@ -484,7 +484,7 @@ Steps 1, 2 and 5 are what the simulation loses a shard at (`engineering_setup.md
 3. Build the atom table (§5.2), writing the rows that are missing. Take each counter from its bound and write the bound plus one block (§6.3). Take the time, the count of messages and the number of durable actors from `clock`; in a new store all three are 0.
 4. Commit.
 
-Activation does no work that grows with the number of actors or of rows, apart from reading the atoms, of which there are at most `max_atoms`. No actor is loaded, and no row of an actor is read. How many durable actors there are is the number in `clock`; a store with no row in `actor` has none, whatever that number says.
+Activation does no work that grows with the number of actors or of rows, apart from reading the atoms, of which there are at most `max_atoms`. No actor is loaded, and no row of an actor is read for what it holds: of each table only whether it has a row is asked. How many durable actors there are is the number in `clock`; a store with no row in `actor` has none, whatever that number says.
 
 The shard's time is the stored one until it is told a later one (05 C19). A host tells it the time before any other input.
 
@@ -500,7 +500,7 @@ This is the shard's work, done in pieces and counted against the shard slice lik
 
 A lost actor with no link and no monitor to a durable actor had nothing a durable actor could observe, and is gone without a trace. A name it held is free: it was never stored.
 
-**Only the durable actors that a lost actor's rows name are loaded for this**, to be told: what is read does not grow with the actors that have nothing to do with a lost one. A durable actor is told only of what its own rows say as well (§5.6): a `volatile` row that names an actor whose rows have no such link or monitor is deleted and tells that actor nothing. An actor that has ended since, as the first lost actor's exit may have ended it, is not there to be told. The lost actor exits all the same, whether anybody is left to be told or not. The other way round is not looked for: the rows of both sides are written in one transaction (§6.2), and a link or a monitor of a durable actor with a lost one that has no `volatile` row is not found by a recovery. When the last lost actor has exited, the table `volatile` is empty; a row of it that is no actor's, or is under the serial of a stored actor, is deleted and nobody exits for it.
+**Only the durable actors that a lost actor's rows name are loaded for this**, to be told: what is read does not grow with the actors that have nothing to do with a lost one. One that was loaded for this may be dropped from memory again before the recovery is finished, as §8 lets any actor that waits: the notice it was sent is in its mailbox rows, and the end of the recovery finds it there (§7.3). So a recovery need not hold all it tells at once. A durable actor is told only of what its own rows say as well (§5.6): a `volatile` row that names an actor whose rows have no such link or monitor is deleted and tells that actor nothing. An actor that has ended since, as the first lost actor's exit may have ended it, is not there to be told. The lost actor exits all the same, whether anybody is left to be told or not. The other way round is not looked for: the rows of both sides are written in one transaction (§6.2), and a link or a monitor of a durable actor with a lost one that has no `volatile` row is not found by a recovery. When the last lost actor has exited, the table `volatile` is empty; a row of it that is no actor's, or is under the serial of a stored actor, is deleted and nobody exits for it.
 
 ### 7.3 The actors after a recovery
 
@@ -513,7 +513,7 @@ The actors that have something to do join their run queues in this order (P9):
 
 Every other actor waits, and is not read at all: a recovery loads no actor that has nothing to do. A later `due` row fires when the shard is told its time, as 05 §3.4 says.
 
-Who they are is read from the tables: the rows of `due` up to the shard's time, and for the second group the first row of each actor in `mailbox`, found by seeking from one actor's rows to the next. Of each, its `actor` row is read for its priority, and nothing else: **an actor that joins its queue is loaded when its slice comes**, or when something else needs it before (a message, a signal), and is then what it was when the recovery finished, its search not begun. So the actors that have something to do need not be in memory together.
+Who they are is read from the tables: the rows of `due` up to the shard's time, and for the second group the first row of each actor in `mailbox`, found by seeking from one actor's rows to the next. The same look finds the mailbox rows of actors that were set aside (§9.3), which are kept; each costs a read of a row that is not there, and that grows with the actors that could not be read, not with those that wait. Of each, its `actor` row is read for its priority, and nothing else: **an actor that joins its queue is loaded when its slice comes**, or when something else needs it before (a message, a signal), and is then what it was when the recovery finished, its search not begun. So the actors that have something to do need not be in memory together.
 
 Finding them is work that grows with their number and with nothing else. It is done in one step when the last lost actor has exited, before any actor runs; it is charged to nobody (§8.3).
 
@@ -623,7 +623,7 @@ The shard is not affected, and its other actors only as by any exit: an actor li
 |---|---|
 | Every row of `actor`, `state`, `mailbox` and `relation` under a serial the shard has not issued (§6.3) | At activation, so that nothing is kept under a serial for the actor that gets it |
 | A row of `volatile` that is no actor's, or is under the serial of a stored actor | By the recovery (§7.2) |
-| A row of `due` of an actor that is not there, or that is not stored as due then | When its time is looked at: by the recovery if that is at or before the shard's time, and else when the shard is told that time |
+| A row of `due` of an actor that is not there, or that is not stored as due then | When its time is looked at and its actor is known not to be due then: there is none, or it is in memory. A recovery does not read an actor to learn it, and leaves a second row of an actor that is not in memory |
 
 What is found only when an actor is loaded makes that actor exit, by the table above: a second monitor under one Reference, a name the registry gives another. What is not found at all, because nothing reads the two rows together: a link or a monitor between two stored actors that only one of them has, and one with a serial that has no actor; a row of `name` whose holder is not there; a stored actor that waits until a time and has no `due` row; a row of `actor` whose key is no serial. None of these is written by a shard, whose transactions are whole (§6): they are what a store that lost or changed rows would hold. Finding them takes a read of the whole store, which is a tool's work and not the runtime's; there is none yet.
 

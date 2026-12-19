@@ -490,6 +490,57 @@ fn an_input_during_a_recovery_is_only_stored() {
 }
 
 #[test]
+fn a_recovery_does_not_hold_all_it_tells() {
+    // Forty lost actors, each watched by a durable one of its own.
+    let store = MemoryStore::new();
+    let mut shard = open(&store, Config::default());
+    let watchers: Vec<Id> = (0..40)
+        .map(|_| {
+            let lost = child(&mut shard, "keeper", vec![list(vec![])], false);
+            child(&mut shard, "watcher", vec![Term::Pid(lost)], true)
+        })
+        .collect();
+    drop(shard);
+    store.lose();
+    // What a recovery leaves that keeps them all in memory.
+    let whole = store.copy();
+    let mut shard = open(&whole, Config::default());
+    let told = settle(&mut shard);
+    assert_eq!(shard.actors(), 40);
+    // One that keeps four, in runs that end several lost actors each.
+    let config = Config {
+        shard_slice: 100,
+        max_loaded: 4,
+        ..Config::default()
+    };
+    let mut shard = open(&store, config);
+    let mut most = 0;
+    let mut records = Vec::new();
+    while shard.is_recovering() {
+        shard.run();
+        records.extend(shard.take_records());
+        shard.check().expect("agrees with itself");
+        shard.check_stored().expect("is what the store holds");
+        most = most.max(shard.in_memory());
+    }
+    assert!(most <= 6, "{most} in memory");
+    // Each is told all the same, and is what it is when none is dropped.
+    records.extend(settle(&mut shard));
+    assert_eq!(shard.actors(), 40);
+    let exits = |records: &[Record]| {
+        records
+            .iter()
+            .filter(|record| matches!(record, Record::Exited { .. }))
+            .count()
+    };
+    assert_eq!(exits(&records), exits(&told));
+    let mut other = open(&whole, Config::default());
+    for watcher in watchers {
+        assert_eq!(kept(&mut shard, watcher), kept(&mut other, watcher));
+    }
+}
+
+#[test]
 fn a_recovery_that_fails_begins_again() {
     // A world with lost actors, so that the recovery writes.
     let store = MemoryStore::new();
