@@ -442,6 +442,23 @@ impl Process {
         self.collect_requested
     }
 
+    /// The words the process holds: its terms and their marks, its
+    /// frames as they are reserved, and the room a collection in
+    /// progress took. A count of words in use and not of what was
+    /// allocated, so it is the same on every platform.
+    #[must_use]
+    pub fn held_words(&self) -> usize {
+        let used = self.arena.used();
+        let frames = self.frames.last().map_or(0, |frame| {
+            frame
+                .extent
+                .saturating_add(self.frames.len().saturating_mul(FRAME_WORDS))
+        });
+        used.saturating_add(used.div_ceil(64))
+            .saturating_add(frames)
+            .saturating_add(self.collection.as_ref().map_or(0, Collection::reserved))
+    }
+
     /// How many collections have finished.
     #[must_use]
     pub fn collections(&self) -> u64 {
@@ -1574,7 +1591,10 @@ impl Process {
                     return Err(error(known::SYSTEM_LIMIT));
                 }
                 let room = most_bytes.saturating_sub(bytes);
-                let limit = turn.max_message_bytes.min(room);
+                // Nor more than the shard's budget leaves (specification
+                // §7.6).
+                let left = usize::try_from(turn.left()).unwrap_or(usize::MAX);
+                let limit = turn.max_message_bytes.min(room).min(left);
                 // A reason travels without a version byte: it becomes a
                 // part of the message that tells of it.
                 let encode = if signal {
@@ -1713,8 +1733,9 @@ impl Process {
         // (contract 05 §4.5). Checked again at the end: an instruction that
         // was cut finds what the others left.
         let monitors = opcode == Opcode::SpawnMonitor;
-        let full =
-            |turn: &Turn<'_>| *turn.free == 0 || monitors && *turn.monitored >= turn.max_monitored;
+        let full = |turn: &Turn<'_>| {
+            *turn.free == 0 || turn.left() == 0 || monitors && *turn.monitored >= turn.max_monitored
+        };
         let badarg = || error(known::BADARG);
         let [module, function, arguments, options] = *self.top(4)? else {
             return Err(UNDERFLOW);
@@ -1890,6 +1911,15 @@ impl Process {
         if full(turn) {
             return Err(error(known::SYSTEM_LIMIT));
         }
+        // The child is held until the turn commits: there must be room in
+        // the shard's budget for it (specification §7.6).
+        let held = u64::try_from(child.held_words())
+            .unwrap_or(u64::MAX)
+            .saturating_mul(8)
+            .saturating_add(u64::try_from(state.len()).unwrap_or(u64::MAX));
+        if held > turn.left() {
+            return Err(error(known::SYSTEM_LIMIT));
+        }
         turn.effects
             .try_reserve(1)
             .map_err(|_| error(known::SYSTEM_LIMIT))?;
@@ -1913,6 +1943,7 @@ impl Process {
         };
         *turn.free -= 1;
         turn.bear(serial);
+        *turn.spawned = turn.spawned.saturating_add(held);
         turn.effects.push(Effect::Spawn {
             serial,
             pid,

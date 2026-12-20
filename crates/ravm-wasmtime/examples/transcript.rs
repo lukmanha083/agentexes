@@ -27,7 +27,10 @@
 //! itself (`npm run pump`). With `-- timers` it prints the inputs of a
 //! shard whose actors wait for a time: a request that ends after that
 //! many milliseconds, and a durable actor that adds one to the counter
-//! after them (`npm run timers`).
+//! after them (`npm run timers`). With `-- memory` it prints the inputs
+//! of a shard whose actors hold large lists: one that builds a list and
+//! waits with it until a message comes, or for a time (`npm run
+//! memory`).
 //!
 //! A step is `{"call": NAME, ...}`. With `"input"` and `"output"` the
 //! bytes in hexadecimal; with `"result"` the number an export without
@@ -120,6 +123,43 @@ none:
     RAISE exit
 end
 ";
+
+/// An actor that holds memory: `hold/2` builds a list of that many
+/// integers and waits with it until a message comes or the timeout it
+/// was given expires, and then ends.
+const HOG: &str = "
+module hog abi 1
+
+func hold/2 export locals 3 stack 2
+    NIL
+    STORE_LOCAL 2
+more:
+    LOAD_LOCAL 0
+    INT 0
+    EQ
+    JUMP_IF_TRUE @wait
+    LOAD_LOCAL 0
+    LOAD_LOCAL 2
+    CONS
+    STORE_LOCAL 2
+    LOAD_LOCAL 0
+    INT 1
+    SUB
+    STORE_LOCAL 0
+    JUMP @more
+wait:
+    LOAD_LOCAL 1
+    RECEIVE @gone
+    RAISE exit
+gone:
+    ATOM timeout
+    RAISE exit
+end
+";
+
+/// The length of the list of a hog: some 80,000 words, within what an
+/// actor may hold by default.
+const HOG_LENGTH: i64 = 40_000;
 
 /// The timeouts that `timers` prints inputs for, in milliseconds.
 const TIMEOUTS: [i64; 11] = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 60_000];
@@ -327,6 +367,35 @@ fn timers() {
     );
 }
 
+/// The inputs of a shard whose actors hold memory: the modules, an
+/// opening, the counter and a request that asks it, a hog that waits for
+/// a message and one that waits for ten seconds, and the message that
+/// ends one, after the serial that the input of a send begins with.
+fn memory() {
+    let modules =
+        [assembled(COUNTER), assembled(HOG)].map(|module| format!(r#""{}""#, hex(&module)));
+    let stop = sending(0, &Term::atom("stop").expect("an atom"));
+    let infinity = Term::atom("infinity").expect("an atom");
+    println!(
+        r#"{{"load": [{}], "open": "{}", "counter": "{}", "ask": "{}", "hold": "{}", "hold_for": "{}", "stop": "{}"}}"#,
+        modules.join(", "),
+        hex(&opening(1, 0, &[])),
+        hex(&spawning("durable_counter", "main", &[])),
+        hex(&spawning("durable_counter", "ask", &[])),
+        hex(&spawning(
+            "hog",
+            "hold",
+            &[Term::Integer(HOG_LENGTH), infinity]
+        )),
+        hex(&spawning(
+            "hog",
+            "hold",
+            &[Term::Integer(HOG_LENGTH), Term::Integer(10_000)]
+        )),
+        hex(&stop[8..]),
+    );
+}
+
 fn main() {
     let mut arguments = std::env::args().skip(1);
     match arguments.next().as_deref() {
@@ -345,7 +414,8 @@ fn main() {
         }
         Some("pump") => return pump(),
         Some("timers") => return timers(),
-        Some(other) => panic!("no {other}: spin, sim, pump or timers"),
+        Some("memory") => return memory(),
+        Some(other) => panic!("no {other}: spin, sim, pump, timers or memory"),
         None => {}
     }
     let mut host = Recorder::new();

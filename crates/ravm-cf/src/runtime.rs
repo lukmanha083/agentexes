@@ -183,6 +183,7 @@ fn config(input: &mut Reader<'_>) -> Result<Config, Refusal> {
             12 => config.max_state_bytes = size?,
             13 => config.max_loaded = size?,
             14 => config.passivate_after = value,
+            15 => config.shard_bytes = size?,
             _ => return Err(Refusal::BadInput),
         }
     }
@@ -588,6 +589,9 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
         output.push(u8::from(shard.is_runnable()));
         output.push(u8::from(shard.is_settled()));
         output.push(u8::from(shard.is_recovering()));
+        // What its actors in memory hold, for the host to hold against
+        // the size of the memory (specification §7.6).
+        write_uleb(&mut output, shard.memory().1);
         Ok(output)
     }
 

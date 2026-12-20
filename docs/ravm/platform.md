@@ -726,5 +726,42 @@ The checks of §12 and §13 (`replay`, `pump`, `sim` for the seeds 0 to 9) were 
 
 ### 14.3 What is not there yet
 
-- An alarm that cannot activate the shard fails, and the platform rings it again, six times at the most. A shard that fails at the same place each time needs an operator (contract 07 §6.4); nothing counts the failures yet (issue #130).
+- An alarm that cannot activate the shard fails, and the platform rings it again, six times at the most. A shard that fails at the same place each time needs an operator (contract 07 §6.4); nothing counts the failures yet.
 - What the pump waits for in memory is bounded by 15 ms and nothing else: a shard with many timeouts that near waits once for each.
+
+## 15. The memory of a shard (issue #130)
+
+What guards the memory of a shard (specification §7.6) is in `ravm-core` and in `src/shard.ts`:
+
+- **The shard counts what its actors hold**, in bytes: words at eight bytes, and messages and continuations as they encode. It is not the size of the Wasm memory, which is not the same on every platform and grows in steps the allocator chooses: a refusal that depended on it would not be the same in the simulation and in an object. The host reads the count as `held` of `ravm_status` (contract 07 §3.5).
+- **Spawns and messages are refused** with `system_limit` when they would take the count past `shard_bytes`, 48 MiB by default (contract 07 §3.2, id 15). The count that admission holds leaves out the durable actors that are as their continuations have them, so dropping actors from memory changes nothing that is refused (contract 06 §8).
+- **Waiting actors are dropped from memory** when the count is past seven eighths of the budget, those that have waited longest first.
+- **The object ends itself to give its memory back.** When nothing is runnable and the Wasm memory is more than 32 MiB and more than twice what it was when the shard was opened and what the shard holds now, the pump arms the alarm for now. The alarm ends the object with `abort` when nothing waits for it: no event, no commit, no actor whose end is asked for. It arms itself again first, so that the next life activates the shard from its store and arms the alarm for its timers. One that finds something waiting does nothing, and the next time nothing is runnable arms it again. The mark can be set for a test (`POST /shard/NAME/mark?floor=&ratio=`).
+
+### 15.1 How to run it
+
+With what §12.1 names:
+
+```
+npm run memory -- --save                        # a shard that is full, and one that gives its memory back
+npm run memory -- restart                       # one part: full or restart
+```
+
+The inputs come from `cargo run --release -p ravm-wasmtime --example transcript -- memory`: the durable counter, and a volatile actor that builds a list of 40,000 integers, some 80,000 words, and waits with it until a message comes, or for ten seconds. `POST /shard/NAME/watch` gives the size of the memory, what the shard holds, and the size when it was opened.
+
+### 15.2 What was found
+
+Run on 20 December 2026 with compatibility date 2026-12-01 and `wrangler` 4.176.0; the result is `cloudflare/runtime/results/memory.json`. The Worker is 604 KiB as it is uploaded, 206 KiB with gzip.
+
+- **A shard that is full refuses, and is not reset** (`full`). Actors that each hold a list were spawned one after the other, each when the one before was waiting with its list: the 79th was refused with `system_limit` (−5), when the shard counted 48.4 MiB and its Wasm memory was 80.8 MiB. The same memory of the object answered before and after: it was not reset. A request, which is a spawn, was refused too, and a message to one of the actors. When the actors had ended by themselves, ten seconds later, a request was answered, with the count it had before. The count is a little past the budget because an actor's heap grows after it is admitted: the budget is passed by what runs (specification §7.6).
+- **The Wasm memory was some 1.7 times what the shard counted**, mostly the room that an actor's vector of words keeps when it grows, which doubles. That is what the default of 48 MiB rests on: it keeps the memory near 80 MiB, within the 128 MB that are documented (§8.2), where 75 MiB, the sum of the budgets that were proposed for actors and mailboxes, reached 124.7 MiB under `wrangler dev`.
+- **A shard whose memory grew gives it back by ending itself** (`restart`). Sixty-four actors that hold lists took the memory from 1.2 MiB, when the shard was opened, to 66.5 MiB, with 39.7 MiB counted. When all of them had been told to end, the object ended itself: 3.2 to 3.3 s after the first of those messages was sent, another memory answered, with the shard open in it, a memory of 1.2 MiB, and nothing counted. The counter was there with its count: the shard went on at its last commit. Two runs went the same way.
+- **The same figures came under `wrangler dev`**: the count is the same on every platform, and the memory grew the same there.
+
+The checks of §12, §13 and §14 (`replay`, `pump`, `sim` for the seeds 0 to 9, `timers`) were run again with the budget, the boundary of number 2 and the mark, and give what they gave.
+
+### 15.3 What is not there yet
+
+- An actor's heap is not held against the budget while it grows: one actor can hold up to `actor_words`, and many that run at once can pass the budget by as much. Tying the heap to the budget is not done.
+- The count leaves out the open transaction of the store, the atoms and the code, and the room the allocator keeps over; those are what the mark of the restart sees, as the gap between the memory and the count.
+- A full shard refuses messages too, so it cannot be told to end an actor: it gets room back when actors end, wait, or are dropped from memory. Whether a message that ends an actor should be let through is a question for the gateway (#132).
