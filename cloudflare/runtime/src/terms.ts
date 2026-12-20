@@ -8,10 +8,9 @@
  *    tuple            {"tuple": [terms]}, at most 65,535
  *    list             an array of terms; [] is nil
  *
- *  Floats and maps have no form here yet, and nor have Pids, references,
- *  capabilities and closures in input: a request from outside holds none of
- *  them (contract 02 §5). A decoded answer may hold them, in the form
- *  `{"pid": {"shard": 1, "serial": "2"}}` and the like. */
+ *  Floats, maps, Pids, references, capabilities and closures are refused in
+ *  input: a request from outside holds none of them (contract 02 §5). An
+ *  answer is decoded whatever it holds, in the forms of contract 02 §10. */
 
 const TAG = {
   integer: 0x01,
@@ -45,16 +44,23 @@ export class TermError extends Error {
   }
 }
 
-/** Encodes a value of the JSON form as a document. */
+/** Encodes a value of the JSON form as a document. The work is done with
+ *  an explicit stack, so that nesting is bounded by the size of the
+ *  document alone (contract 02 §1). */
 export function encode(value: unknown): Uint8Array {
   const out: number[] = [VERSION];
-  term(value, out);
+  const work: unknown[] = [value];
+  while (work.length > 0) {
+    const children = head(work.pop(), out);
+    // The children go on the stack in reverse, so the first is written first.
+    if (children !== null) for (let at = children.length - 1; at >= 0; at -= 1) work.push(children[at]);
+  }
   return Uint8Array.from(out);
 }
 
 /** The document of a text: `bytes` of its UTF-8 (contract 07 §2.3). */
 export function textOf(text: string): number[] {
-  return bytesOf(new TextEncoder().encode(text));
+  return bytesOf(utf8(text));
 }
 
 /** `bytes`: a `uleb` length and that many bytes (contract 07 §2.3). */
@@ -63,6 +69,12 @@ export function bytesOf(bytes: Uint8Array): number[] {
   uleb(BigInt(bytes.length), out);
   for (const byte of bytes) out.push(byte);
   return out;
+}
+
+/** Appends `items` to `out`, one by one: a spread of a long list into a call
+ *  would pass each of them as an argument, which an engine bounds. */
+export function append(out: number[], items: ArrayLike<number>): void {
+  for (let at = 0; at < items.length; at += 1) out.push(items[at]!);
 }
 
 /** A `uleb` of `n`, minimal (contract 02 §2). */
@@ -76,49 +88,63 @@ export function uleb(n: bigint, out: number[]): void {
   } while (rest > 0n);
 }
 
-function term(value: unknown, out: number[]): void {
+/** The UTF-8 of a string that has no unpaired surrogate: one that has is
+ *  refused, not replaced with U+FFFD. */
+function utf8(text: string): Uint8Array {
+  if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text)) {
+    throw new TermError("bad_term", "a string holds an unpaired surrogate");
+  }
+  return new TextEncoder().encode(text);
+}
+
+/** Writes the head of `value` to `out`: a term that has no part, whole, and
+ *  a list or a tuple with its count, whose elements are returned to be
+ *  written next. Null for a term that is whole. */
+function head(value: unknown, out: number[]): unknown[] | null {
   if (typeof value === "number") {
     if (!Number.isSafeInteger(value)) throw new TermError("bad_term", "a number is a safe integer, or an integer in a string");
-    return integer(BigInt(value), out);
+    integer(BigInt(value), out);
+    return null;
   }
   if (typeof value === "string") {
-    out.push(TAG.binary, ...textOf(value));
-    return;
+    out.push(TAG.binary);
+    append(out, textOf(value));
+    return null;
   }
   if (Array.isArray(value)) {
     if (value.length === 0) {
       out.push(TAG.nil);
-      return;
+      return null;
     }
     out.push(TAG.list);
     uleb(BigInt(value.length), out);
-    for (const element of value) term(element, out);
-    return;
+    return value;
   }
   if (typeof value === "object" && value !== null) {
     const keys = Object.keys(value);
     const [key] = keys;
     const field = (value as Record<string, unknown>)[key!];
     if (keys.length === 1 && key === "integer" && typeof field === "string" && /^-?(0|[1-9][0-9]*)$/.test(field)) {
-      return integer(BigInt(field), out);
+      integer(BigInt(field), out);
+      return null;
     }
     if (keys.length === 1 && key === "atom" && typeof field === "string") {
-      const bytes = new TextEncoder().encode(field);
+      const bytes = utf8(field);
       if (bytes.length < 1 || bytes.length > ATOM_MOST) throw new TermError("bad_term", "an atom is 1 to 255 bytes");
       out.push(TAG.atom, bytes.length, ...bytes);
-      return;
+      return null;
     }
     if (keys.length === 1 && key === "bytes" && typeof field === "string" && /^(?:[0-9a-f]{2})*$/.test(field)) {
       const bytes = Uint8Array.from(field.match(/../g) ?? [], (pair) => parseInt(pair, 16));
-      out.push(TAG.binary, ...bytesOf(bytes));
-      return;
+      out.push(TAG.binary);
+      append(out, bytesOf(bytes));
+      return null;
     }
     if (keys.length === 1 && key === "tuple" && Array.isArray(field)) {
       if (field.length > TUPLE_MOST) throw new TermError("too_large", "a tuple has at most 65,535 elements");
       out.push(TAG.tuple);
       uleb(BigInt(field.length), out);
-      for (const element of field) term(element, out);
-      return;
+      return field;
     }
   }
   throw new TermError("bad_term", "not a term of the JSON form");
@@ -130,16 +156,106 @@ function integer(n: bigint, out: number[]): void {
   uleb((n << 1n) ^ (n >> 63n), out);
 }
 
+/** A container being read: its items so far, how many it takes, and what
+ *  it is made of once they are all there. */
+interface Frame {
+  count: number;
+  items: unknown[];
+  build: (items: unknown[]) => unknown;
+}
+
+/** Where a term read next goes: a whole term, or a container that takes
+ *  more terms first. */
+type Step = { done: unknown } | { frame: Frame };
+
 /** Decodes a document of a shard's answer into the JSON form. Only what
  *  the runtime writes is read: the encoding is trusted, and a document
  *  that does not decode is a failure of the runtime, which the caller
- *  answers as one. */
+ *  answers as one. The work is done with an explicit stack of frames. */
 export function decode(document: Uint8Array): unknown {
   if (document[0] !== VERSION) throw new Error(`a document of version ${document[0]}`);
   const reader = new Reader(document, 1);
-  const value = read(reader);
-  if (reader.at !== document.length) throw new Error("trailing bytes after a term");
-  return value;
+  const frames: Frame[] = [];
+  let next = begin(reader);
+  for (;;) {
+    if ("frame" in next) {
+      frames.push(next.frame);
+    } else {
+      // A whole term is the next item of the container it is in, and that
+      // container is whole once it has all of its items.
+      let value = next.done;
+      for (;;) {
+        const top = frames.at(-1);
+        if (top === undefined) {
+          if (reader.at !== document.length) throw new Error("trailing bytes after a term");
+          return value;
+        }
+        top.items.push(value);
+        if (top.items.length < top.count) break;
+        frames.pop();
+        value = top.build(top.items);
+      }
+    }
+    next = begin(reader);
+  }
+}
+
+/** The first part of a term: its tag, and what its tag says. */
+function begin(reader: Reader): Step {
+  const tag = reader.byte();
+  switch (tag) {
+    case TAG.integer: {
+      const zigzag = reader.uleb();
+      const n = (zigzag >> 1n) ^ -(zigzag & 1n);
+      return { done: Number.isSafeInteger(Number(n)) ? Number(n) : { integer: n.toString() } };
+    }
+    case TAG.float: {
+      const view = new DataView(reader.take(8).slice().buffer);
+      return { done: { float: view.getFloat64(0, true) } };
+    }
+    case TAG.atom: {
+      const length = reader.byte();
+      return { done: { atom: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(reader.take(length)) } };
+    }
+    case TAG.reference:
+    case TAG.pid:
+    case TAG.capability: {
+      const shard = reader.count();
+      const serial = reader.uleb().toString();
+      const name = tag === TAG.reference ? "reference" : tag === TAG.pid ? "pid" : "capability";
+      return { done: { [name]: { shard, serial } } };
+    }
+    case TAG.closure: {
+      const module = hexOf(reader.take(32));
+      const index = reader.count();
+      return open(reader.byte(), (captured) => ({ closure: { module, index, captured } }));
+    }
+    case TAG.tuple:
+      return open(reader.count(), (items) => ({ tuple: items }));
+    case TAG.nil:
+      return { done: [] };
+    case TAG.list:
+      return open(reader.count(), (items) => items);
+    case TAG.map:
+      return open(2 * reader.count(), (items) => ({
+        map: Array.from({ length: items.length / 2 }, (_, at) => [items[2 * at], items[2 * at + 1]]),
+      }));
+    case TAG.binary: {
+      const bytes = reader.take(reader.count());
+      try {
+        return { done: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes) };
+      } catch {
+        return { done: { bytes: hexOf(bytes) } };
+      }
+    }
+    default:
+      throw new Error(`tag ${tag}`);
+  }
+}
+
+/** A container of `count` terms, or whole at once when it has none. */
+function open(count: number, build: (items: unknown[]) => unknown): Step {
+  return count === 0 ? { done: build([]) } : { frame: { count, items: [], build } };
 }
 
 class Reader {
@@ -174,59 +290,6 @@ class Reader {
     const bytes = this.bytes.subarray(this.at, this.at + length);
     this.at += length;
     return bytes;
-  }
-}
-
-function read(reader: Reader): unknown {
-  const tag = reader.byte();
-  switch (tag) {
-    case TAG.integer: {
-      const zigzag = reader.uleb();
-      const n = (zigzag >> 1n) ^ -(zigzag & 1n);
-      return Number.isSafeInteger(Number(n)) ? Number(n) : { integer: n.toString() };
-    }
-    case TAG.float: {
-      const view = new DataView(reader.take(8).slice().buffer);
-      return { float: view.getFloat64(0, true) };
-    }
-    case TAG.atom: {
-      const length = reader.byte();
-      return { atom: new TextDecoder("utf-8", { fatal: true }).decode(reader.take(length)) };
-    }
-    case TAG.reference:
-    case TAG.pid:
-    case TAG.capability: {
-      const shard = reader.count();
-      const serial = reader.uleb().toString();
-      const name = tag === TAG.reference ? "reference" : tag === TAG.pid ? "pid" : "capability";
-      return { [name]: { shard, serial } };
-    }
-    case TAG.closure: {
-      const module = hexOf(reader.take(32));
-      const index = reader.count();
-      const captured = Array.from({ length: reader.byte() }, () => read(reader));
-      return { closure: { module, index, captured } };
-    }
-    case TAG.tuple:
-      return { tuple: Array.from({ length: reader.count() }, () => read(reader)) };
-    case TAG.nil:
-      return [];
-    case TAG.list:
-      return Array.from({ length: reader.count() }, () => read(reader));
-    case TAG.map: {
-      const pairs = Array.from({ length: reader.count() }, () => [read(reader), read(reader)]);
-      return { map: pairs };
-    }
-    case TAG.binary: {
-      const bytes = reader.take(reader.count());
-      try {
-        return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-      } catch {
-        return { bytes: hexOf(bytes) };
-      }
-    }
-    default:
-      throw new Error(`tag ${tag}`);
   }
 }
 

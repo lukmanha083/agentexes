@@ -831,7 +831,7 @@ The request actors reuse the door's `request`, so an `ask` that the gateway send
 
 ### 18.3 What is not there yet
 
-- A float and a map have no JSON form. A reply from an actor goes to a request actor that asks in the shard, since a request from outside holds no Pid to answer to.
+- A float or a map is refused in a request, and given in an answer (contract 02 §10). A reply from an actor goes to a request actor that asks in the shard, since a request from outside holds no Pid to answer to.
 - The slot table has one shard, so every name is in it: a name in another shard would not be found (specification §10.3).
 - The gateway does not open a shard. A deployment loads its modules and opens the shard `"0"` first (the door's `call/load` and `call/open`), as this test does.
 

@@ -162,10 +162,19 @@ try {
   expect(counted_later === ONE, "and runs the counter");
   result.before_open = { result: loaded.result, ms: loaded.ms, count: counted_later };
 } finally {
-  wrangler(["object", "delete", `ravm-modules/modules/${planted}`]);
-  rmSync(scratch, { recursive: true, force: true });
-  await ask(`${running}/clear`);
-  await ask(`${later}/clear`);
+  // Each step runs even when an earlier one failed, and a failure is reported.
+  for (const clean of [
+    async () => wrangler(["object", "delete", `ravm-modules/modules/${planted}`]),
+    async () => rmSync(scratch, { recursive: true, force: true }),
+    async () => ask(`${running}/clear`),
+    async () => ask(`${later}/clear`),
+  ]) {
+    try {
+      await clean();
+    } catch (error) {
+      wrong.push(`cleanup: ${error.message}`);
+    }
+  }
 }
 
 result.wrong = wrong;

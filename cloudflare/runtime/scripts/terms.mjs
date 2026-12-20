@@ -4,6 +4,7 @@
 //   node scripts/terms.mjs
 import assert from "node:assert/strict";
 
+import { stringify } from "../src/http.ts";
 import { decode, encode } from "../src/terms.ts";
 
 const hex = (bytes) => Buffer.from(bytes).toString("hex");
@@ -41,4 +42,32 @@ for (const value of [1.5, {}, { pid: 1 }, { atom: "" }, { atom: "x".repeat(256) 
   assert.throws(() => encode(value), JSON.stringify(value));
 }
 assert.throws(() => encode({ tuple: Array.from({ length: 65_536 }, () => 1) }), /65,535/);
+// Nesting is bounded by the document, not by the stack: a list 200,000 deep.
+let deep = 1;
+for (let level = 0; level < 200_000; level += 1) deep = [deep];
+const document = encode(deep);
+let depth = 0;
+for (let at = deep; Array.isArray(at); at = at[0]) depth += 1;
+let back = decode(document);
+let seen = 0;
+while (Array.isArray(back)) {
+  back = back[0];
+  seen += 1;
+}
+assert.equal(seen, depth);
+assert.equal(back, 1);
+
+// A lone surrogate is refused, a pair is not, and a leading BOM is kept.
+assert.throws(() => encode("\ud800"), /unpaired surrogate/);
+assert.throws(() => encode({ atom: "\udc00" }), /unpaired surrogate/);
+assert.equal(decode(encode("\ud83d\ude00")), "\ud83d\ude00");
+assert.equal(decode(bytes("010c05efbbbf6869")), "\ufeffhi");
+
+// The answers are written without recursion: the same JSON as JSON.stringify.
+const sample = { tuple: [{ atom: "ok" }, 1, "é\n", [], [1.5, null, true], { a: { b: [] } }] };
+assert.equal(stringify(sample), JSON.stringify(sample));
+let nested = [];
+for (let level = 0; level < 100_000; level += 1) nested = [nested];
+assert.equal(stringify(nested).length, 200_002);
+
 console.log("terms: the vectors of contract 02 §3.2 hold in both directions");

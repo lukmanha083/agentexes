@@ -735,7 +735,7 @@ The gateway is the Worker in front of the shards (`cloudflare/runtime/src/gatewa
 | `send` | `{"message": term}` | finds the actor that holds the name, and sends it the message (contract 07 §3.3). The answer comes when the turn that holds the message is committed | `200` `{"sent": true}`, or `404` `no_actor` when no actor holds the name |
 | `request` | `{"module", "function", "args"?: [terms]}` | spawns a request actor of the function on the shard of the name, and waits until it has ended. The function finds the actor it asks, by name, in the same shard | `200` `{"how": n, "reason": term or null}`: how the actor ended (contract 07 §3.6), and its reason |
 
-A message or an answer that holds a Pid, a closure or a float is refused, as is a request with a field it does not have: `400` `bad_term`. A term of more than 1 MiB is `413`.
+A message, or the arguments of a request or a start, that holds a Pid, a reference, a capability, a closure, a float or a map is refused, as is a request with a field it does not have: `400` `bad_term`. A term of more than 1 MiB is `413`. An answer is given in the JSON form whatever it holds (contract 02 §10).
 
 **Refusals.** The shard's answer of a refusal (contract 07 §3.7) is given as:
 

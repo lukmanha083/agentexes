@@ -74,8 +74,14 @@ try {
   result.in_order = { base, seen };
 
   // The object is dropped from memory: the next life counts on from what was stored.
-  await raw(`${SHARD}/end`, "");
-  const after = await call("/gateway/counter/request", { module: "durable_counter", function: "ask" });
+  const ended = await raw(`${SHARD}/end`, "");
+  expect("ended" in ended, "the object ends");
+  // The shard may still be ending when the request comes: it is asked again then.
+  let after = await call("/gateway/counter/request", { module: "durable_counter", function: "ask" });
+  for (let tries = 1; tries < 10 && after.status !== 200; tries += 1) {
+    await new Promise((done) => setTimeout(done, 200));
+    after = await call("/gateway/counter/request", { module: "durable_counter", function: "ask" });
+  }
   expect(count(after.answer.reason) === base + 5, "the counter goes on after its object was ended");
   result.after_end = { count: count(after.answer.reason) };
 

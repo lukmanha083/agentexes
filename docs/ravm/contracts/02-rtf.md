@@ -257,9 +257,9 @@ The gateway (`specification.md` §10.7) takes requests from outside as JSON, and
 | Tuple | `{"tuple": [terms]}`, at most 65,535 elements |
 | Nil | `[]` |
 | List | an array of terms, with at least one element |
-| Float | no form yet: refused |
-| Map | no form yet: refused |
-| Pid, reference, capability, closure | no form in input (§5): refused. In an answer, `{"pid": {"shard": 1, "serial": "2"}}`, and the same for the others, with a closure as `{"closure": {"module": "hex", "index": 3, "captured": [terms]}}` |
+| Float | refused in a request. In an answer: `{"float": 1.5}`|
+| Map | refused in a request. In an answer: `{"map": [[key, value], …]}`, the pairs in the order of the document |
+| Pid, reference, capability, closure | refused in a request (§5). In an answer, `{"pid": {"shard": 1, "serial": "2"}}`, and the same for the others, with a closure as `{"closure": {"module": "hex", "index": 3, "captured": [terms]}}` |
 
 A string is a binary, and a binary that is valid UTF-8 is written as a string. So `"hi"` and `{"bytes": "6869"}` are the same term, and the decoder gives the first. A JSON number that is not a safe integer is refused, not rounded.
 

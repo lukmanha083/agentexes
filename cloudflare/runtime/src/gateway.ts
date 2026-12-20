@@ -10,7 +10,7 @@
 
 import { MODULE_BYTES, type Asked, type Shard } from "./shard";
 import { answer, body, said } from "./http";
-import { bytesOf, decode, encode, TermError, textOf, uleb } from "./terms";
+import { append, bytesOf, decode, encode, TermError, textOf, uleb } from "./terms";
 
 /** The slots of a namespace (specification §10.3): a name hashes to one of
  *  these, the same for the whole life of the namespace. */
@@ -68,11 +68,14 @@ export async function gateway(
       return answer(200, { how: ended.how, reason: ended.reason.length > 0 ? decode(ended.reason) : null });
     }
     const { message } = fieldsOf(fields, ["message"], []);
+    // Refused before the name is looked up: a message that has no term is a
+    // bad request whoever it is for.
+    const document = encodeTerm(message);
     const found = await shard.give("whereis", Uint8Array.from(textOf(name)));
     if (found.result < 0) return refusal(found.result);
     const pid = serial(found.output);
     if (pid === "0") return answer(404, { error: "no_actor", name });
-    const sent = await shard.give("send", sending(BigInt(pid), encodeTerm(message)));
+    const sent = await shard.give("send", sending(BigInt(pid), document));
     if (sent.result < 0) return refusal(sent.result);
     return answer(200, { sent: true });
   } catch (error) {
@@ -101,7 +104,7 @@ function fieldsOf(
   const fn = fields.function;
   if (module !== undefined && typeof module !== "string") throw new TermError("bad_term", "module is a string");
   if (fn !== undefined && typeof fn !== "string") throw new TermError("bad_term", "function is a string");
-  const args = fields.args ?? [];
+  const args = fields.args === undefined ? [] : fields.args;
   if (!Array.isArray(args)) throw new TermError("bad_term", "args is a list");
   if (fields.durable !== undefined && typeof fields.durable !== "boolean") throw new TermError("bad_term", "durable is true or false");
   return {
@@ -119,7 +122,7 @@ function spawning(module: string, fn: string, args: unknown[], durable: boolean)
   if (args.length > 255) throw new TermError("bad_term", "at most 255 arguments");
   const out = [...textOf(module), ...textOf(fn), 2, durable ? 1 : 0];
   uleb(BigInt(args.length), out);
-  for (const argument of args) out.push(...bytesOf(encodeTerm(argument)));
+  for (const argument of args) append(out, bytesOf(encodeTerm(argument)));
   return Uint8Array.from(out);
 }
 
