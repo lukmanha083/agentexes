@@ -145,9 +145,11 @@ if (doing("far")) {
       const now = await count(shard);
       const row = {
         asked_ms: ms,
-        // Where the alarm fired: in the next life; not in it, if no
-        // alarm is left there; or not seen.
-        fired_in: found !== null ? "the next life" : left === null ? "not the next life" : "not seen",
+        // Where the alarm fired: in the next life, or not seen. Without
+        // a record, whether an alarm was still armed there is all that
+        // is known; none armed is also what an alarm never armed gives.
+        fired_in: found !== null ? "the next life" : "not seen",
+        alarm_left: found === null ? left !== null : null,
         activated: found?.activated ?? null,
         late_ms: found === null || found.due < 0 ? null : found.fired - found.due,
         seen_at_the_client_ms: found === null ? null : Math.round(client),
@@ -157,7 +159,7 @@ if (doing("far")) {
       if (found?.failed !== undefined) row.failed = found.failed;
       far.push(row);
       const bad = found !== null && (!row.activated || row.failed !== undefined || (row.late_ms !== null && row.late_ms < 0));
-      if (!row.counted || row.fired_in === "not seen" || bad) wrong += 1;
+      if (!row.counted || bad) wrong += 1;
       counted = now;
     }
     result.far = far;

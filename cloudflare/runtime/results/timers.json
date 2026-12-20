@@ -1,14 +1,14 @@
 {
-  "ran_at": "2026-12-20T10:25:46.590Z",
+  "ran_at": "2026-12-20T10:37:01.415Z",
   "compatibility_date": "2026-12-01",
-  "version": "504378b1-c85d-44db-85f6-9d0e4bb8a1e5",
+  "version": "c2c6fbc3-9a07-4c22-a635-de6ba17f0aca",
   "near": [
     {
       "asked_ms": 1,
       "in_the_object_median_ms": 1,
       "late_least_ms": 0,
       "late_most_ms": 0,
-      "at_the_client_median_ms": 74.8,
+      "at_the_client_median_ms": 45.2,
       "slices_median": 2,
       "lives": 1
     },
@@ -17,7 +17,7 @@
       "in_the_object_median_ms": 2,
       "late_least_ms": 0,
       "late_most_ms": 0,
-      "at_the_client_median_ms": 47.2,
+      "at_the_client_median_ms": 66.7,
       "slices_median": 2,
       "lives": 1
     },
@@ -26,7 +26,7 @@
       "in_the_object_median_ms": 5,
       "late_least_ms": 0,
       "late_most_ms": 0,
-      "at_the_client_median_ms": 40.8,
+      "at_the_client_median_ms": 41.3,
       "slices_median": 2,
       "lives": 1
     },
@@ -35,7 +35,7 @@
       "in_the_object_median_ms": 10,
       "late_least_ms": 0,
       "late_most_ms": 0,
-      "at_the_client_median_ms": 48,
+      "at_the_client_median_ms": 45,
       "slices_median": 2,
       "lives": 1
     },
@@ -44,7 +44,7 @@
       "in_the_object_median_ms": 20,
       "late_least_ms": 0,
       "late_most_ms": 0,
-      "at_the_client_median_ms": 61.2,
+      "at_the_client_median_ms": 84.9,
       "slices_median": 2,
       "lives": 1
     },
@@ -53,7 +53,7 @@
       "in_the_object_median_ms": 50,
       "late_least_ms": 0,
       "late_most_ms": 0,
-      "at_the_client_median_ms": 88,
+      "at_the_client_median_ms": 86.6,
       "slices_median": 2,
       "lives": 1
     },
@@ -62,7 +62,7 @@
       "in_the_object_median_ms": 100,
       "late_least_ms": 0,
       "late_most_ms": 0,
-      "at_the_client_median_ms": 138.2,
+      "at_the_client_median_ms": 136.5,
       "slices_median": 2,
       "lives": 1
     },
@@ -71,7 +71,7 @@
       "in_the_object_median_ms": 200,
       "late_least_ms": 0,
       "late_most_ms": 0,
-      "at_the_client_median_ms": 238.3,
+      "at_the_client_median_ms": 235.8,
       "slices_median": 2,
       "lives": 1
     },
@@ -80,7 +80,7 @@
       "in_the_object_median_ms": 500,
       "late_least_ms": 0,
       "late_most_ms": 0,
-      "at_the_client_median_ms": 538.5,
+      "at_the_client_median_ms": 535.5,
       "slices_median": 2,
       "lives": 1
     },
@@ -89,7 +89,7 @@
       "in_the_object_median_ms": 1000,
       "late_least_ms": 0,
       "late_most_ms": 0,
-      "at_the_client_median_ms": 1039.4,
+      "at_the_client_median_ms": 1038.7,
       "slices_median": 2,
       "lives": 1
     }
@@ -97,7 +97,8 @@
   "far": [
     {
       "asked_ms": 1,
-      "fired_in": "not the next life",
+      "fired_in": "not seen",
+      "alarm_left": false,
       "activated": null,
       "late_ms": null,
       "seen_at_the_client_ms": null,
@@ -106,7 +107,8 @@
     },
     {
       "asked_ms": 2,
-      "fired_in": "not the next life",
+      "fired_in": "not seen",
+      "alarm_left": false,
       "activated": null,
       "late_ms": null,
       "seen_at_the_client_ms": null,
@@ -115,7 +117,8 @@
     },
     {
       "asked_ms": 5,
-      "fired_in": "not the next life",
+      "fired_in": "not seen",
+      "alarm_left": false,
       "activated": null,
       "late_ms": null,
       "seen_at_the_client_ms": null,
@@ -125,70 +128,77 @@
     {
       "asked_ms": 10,
       "fired_in": "the next life",
+      "alarm_left": null,
       "activated": true,
-      "late_ms": 2393,
-      "seen_at_the_client_ms": 2438,
+      "late_ms": 2285,
+      "seen_at_the_client_ms": 2353,
       "armed_after": null,
       "counted": true
     },
     {
       "asked_ms": 20,
       "fired_in": "the next life",
+      "alarm_left": null,
       "activated": true,
-      "late_ms": 200,
-      "seen_at_the_client_ms": 332,
+      "late_ms": 205,
+      "seen_at_the_client_ms": 348,
       "armed_after": null,
       "counted": true
     },
     {
       "asked_ms": 50,
       "fired_in": "the next life",
+      "alarm_left": null,
       "activated": true,
-      "late_ms": 148,
-      "seen_at_the_client_ms": 324,
+      "late_ms": 164,
+      "seen_at_the_client_ms": 331,
       "armed_after": null,
       "counted": true
     },
     {
       "asked_ms": 100,
       "fired_in": "the next life",
+      "alarm_left": null,
       "activated": true,
-      "late_ms": 120,
-      "seen_at_the_client_ms": 349,
+      "late_ms": 109,
+      "seen_at_the_client_ms": 328,
       "armed_after": null,
       "counted": true
     },
     {
       "asked_ms": 200,
       "fired_in": "the next life",
+      "alarm_left": null,
       "activated": true,
-      "late_ms": 34,
-      "seen_at_the_client_ms": 349,
+      "late_ms": 17,
+      "seen_at_the_client_ms": 331,
       "armed_after": null,
       "counted": true
     },
     {
       "asked_ms": 500,
       "fired_in": "the next life",
+      "alarm_left": null,
       "activated": true,
       "late_ms": 0,
-      "seen_at_the_client_ms": 599,
+      "seen_at_the_client_ms": 577,
       "armed_after": null,
       "counted": true
     },
     {
       "asked_ms": 1000,
       "fired_in": "the next life",
+      "alarm_left": null,
       "activated": true,
       "late_ms": 0,
-      "seen_at_the_client_ms": 1049,
+      "seen_at_the_client_ms": 1113,
       "armed_after": null,
       "counted": true
     }
   ],
   "minute": {
     "activated": true,
-    "late_ms": 12,
+    "late_ms": 10,
     "armed_after": null,
     "counted": true
   },
