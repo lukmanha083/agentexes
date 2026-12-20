@@ -117,6 +117,7 @@ async function allowed(request: Request, env: Env): Promise<boolean> {
 /** Whether `steps` is a tape as `Shard.script` takes it. */
 function tape(steps: unknown): steps is Step[] {
   const count = (value: unknown) => value === undefined || (Number.isSafeInteger(value) && (value as number) >= 0);
+  const hexed = (value: unknown) => value === undefined || (typeof value === "string" && /^(?:[0-9a-f]{2})*$/.test(value));
   return (
     Array.isArray(steps) &&
     steps.every(
@@ -124,7 +125,7 @@ function tape(steps: unknown): steps is Step[] {
         typeof step === "object" &&
         step !== null &&
         typeof (step as Step).call === "string" &&
-        ((step as Step).input === undefined || /^(?:[0-9a-f]{2})*$/.test(String((step as Step).input))) &&
+        hexed((step as Step).input) &&
         count((step as Step).now) &&
         count((step as Step).writes),
     )
