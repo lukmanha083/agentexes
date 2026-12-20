@@ -1,14 +1,31 @@
 [package]
 name = "ravm-cf"
-description = "Cloudflare adapter: Wasm entry point, Durable Object shard and gateway Worker."
+description = "The runtime as a Wasm module (contract 07): a shard behind plain exports, over a store that is imported."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
-[lints]
-workspace = true
+[lib]
+# The module a host loads, and a library, so that what is behind the
+# exports can be tested natively.
+crate-type = ["cdylib", "rlib"]
+
+# The lints of the workspace, with one difference: `unsafe_code` is
+# denied and not forbidden, so that `src/abi.rs` can declare the exports
+# and imports of the module (docs/engineering_setup.md §5.1).
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
 
 [dependencies]
+ravm-format.workspace = true
 ravm-core.workspace = true
+ravm-std.workspace = true

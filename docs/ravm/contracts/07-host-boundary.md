@@ -30,7 +30,7 @@ What is not here yet, and by which issue it comes: an answer to a request from o
 
 ### 1.1 What it is
 
-A module for `wasm32-unknown-unknown`, built from `ravm-cf`. It exports its linear memory as `memory` and the functions of §3, and imports the functions of §4 from the module name `ravm_host`. It imports nothing else and has no start function that does work.
+A module for `wasm32-unknown-unknown`, built from `ravm-cf`. It exports its linear memory as `memory` and the functions of §3, and imports the functions of §4 from the module name `ravm_host`. It imports nothing else and has no start function that does work. Beside these it may export the globals `__data_end` and `__heap_base`, which the toolchain adds and a host does not use.
 
 All arguments and results of the functions are `i32` or `i64`. An `i32` that is a length or an address is unsigned; a result that can be negative says so.
 
@@ -54,7 +54,7 @@ The module owns two buffers in its memory:
 
 An address is good until the next call of an export: any call may grow the memory or move a buffer. A host reads `memory` again after every call (in JavaScript `memory.buffer` is another object once the memory has grown) and never keeps an address.
 
-`ravm_input` with a `len` the module cannot give returns 0, and the call that would have used it is not made: the host treats this as a failure of §6.4. A length is at most 2³¹ − 1.
+A call that takes bytes is given the `len` it asked the input buffer for; with another it is refused (`bad_input`) and does nothing. `ravm_input` with a `len` the module cannot give returns 0, and the call that would have used it is not made: the host treats this as a failure of §6.4. A length is at most 2³¹ − 1.
 
 ### 2.2 Results
 
@@ -105,7 +105,7 @@ Inside the buffers, as in the other contracts: fixed integers are little-endian;
 | `ravm_advance(now: i64) → i32` | How many timeouts fired; negative as §3.7 | Tells the shard the time, in milliseconds (contract 05 §3.4). A time before the one it has is taken as the one it has |
 | `ravm_run() → i32` | 0: no actor is runnable. 1: actors are still runnable. Negative: §3.7 | One shard slice. If it leaves the shard settled, the open transaction is committed before the call returns (contract 06 §6.1) |
 | `ravm_persist() → i32` | 1: nothing is left open. 0: the shard is not settled, and its transaction stays open. Negative: §3.7 | Ends the open transaction if the shard is settled. A host calls it after an input it gave between two runs, before it tells anybody that the input was taken |
-| `ravm_next_timer() → i64` | The time at which the first timeout expires; −1 if no actor waits with one | What the host sets its alarm by (specification §9.6) |
+| `ravm_next_timer() → i64` | The time at which the first timeout expires; −1 if no actor waits with one, and also when there is no shard that runs (before `ravm_open`, or after the end of the instance) | What the host sets its alarm by (specification §9.6) |
 
 ### 3.4 Inputs from outside
 
@@ -115,7 +115,7 @@ Inside the buffers, as in the other contracts: fixed integers are little-endian;
 | `ravm_send(len: i32) → i32` | `serial: u64`, `term` | | A message to the actor of this shard with that serial, which arrives at once (contract 05 §3) |
 | `ravm_whereis(len: i32) → i32` | `name: text` | `serial: u64`, or 0 if no actor has the name | The registry of the shard (contract 05 §6) |
 
-A `term` of an input is decoded as input from outside (contract 02 §5): it holds no Pid, no Reference, no Capability and no closure, and an atom it names must be one the shard knows or has room for. What does not decode is refused with the decoder's error (§3.7) and changes nothing.
+A `term` of an input is decoded as input from outside (contract 02 §5): it holds no Pid, no Reference, no Capability and no closure, and an atom it names must be one the shard knows already: input from outside does not add to the atom table. It is at most `max_message_bytes` long. What does not decode is refused with the decoder's error (§3.7) and changes nothing.
 
 An input is part of the open transaction and is durable when that is committed: by the `ravm_run` that follows, or by `ravm_persist`.
 
@@ -138,7 +138,7 @@ How much memory the instance holds is not asked of the module: the host reads th
 
 A reason that cannot leave the shard as a term (it holds a closure or a capability) is given as the atom `undefined`.
 
-What the open transaction did is held back until it is committed, and is dropped if the shard stops first (contract 06 §9.1). A host that lets out only what `ravm_take` gave cannot say what did not happen.
+What the open transaction did is held back until it is committed, and is dropped if the shard stops first (contract 06 §9.1). What was committed before the shard stopped is not dropped: `ravm_take` is the one export that is still answered after `stopped`, and gives it. A host that lets out only what `ravm_take` gave cannot say what did not happen.
 
 ### 3.7 Errors
 
@@ -150,14 +150,14 @@ A negative result is one of:
 | −2 | `bad_state` | The call is not one for this moment: before `ravm_open`, a second `ravm_open`, `ravm_load` after it |
 | −3 | `bad_input` | The input is not the layout of the call, has bytes left over, or names a parameter that is not one |
 | −4 | `undef` | `ravm_spawn`: no such module, or it exports no such function with that many arguments |
-| −5 | `system_limit` | The shard admits no more actors; a message is over `max_message_bytes`; the atom table is full |
+| −5 | `system_limit` | The shard admits no more actors; the arguments of a spawn do not fit an actor's memory; a result is too long to be given |
 | −6 | `noproc` | `ravm_send`: no such actor is alive. The message is dropped (contract 05 §3.6) |
 | −7 | `mailbox_full` | `ravm_send`: the mailbox is full. The message is dropped (contract 05 §3.5) |
 | −8 | `bad_term` | A `term` of the input does not decode as input from outside (contract 02 §8) |
-| −9 | `bad_module` | `ravm_load`: the bytes are not a valid module (contract 03 §6), or one with its name is loaded |
+| −9 | `bad_module` | `ravm_load`: the bytes are not a valid module (contract 03 §6), or one with its name is loaded or is in the standard library. `ravm_open`: a module that was loaded cannot be made ready for the shard (its atoms do not fit the atom table) |
 | −16 to −31 | | `ravm_open` did not activate the shard (contract 06 §9.2): −16 the store has a format the build does not read, −17 it is another shard's, −18 a row of the shard itself is missing or cannot be read, −19 a stored atom is not one, −20 there are more stored atoms than the table takes |
 
-Only `stopped` and the results of a failed `ravm_open` end the life of the instance. After any other error the shard is as it was before the call.
+Only `stopped` and a failed `ravm_open` end the life of the instance (§6.4). A second `ravm_open` is not one: it is refused, and the shard that runs is as it was. After any other error the shard is as it was before the call.
 
 ## 4. What the module imports
 
@@ -205,7 +205,7 @@ The bytes of a transaction are in the module's memory twice while `commit` runs,
 
 The module asks for tables, keys and values; how a host keeps them is the adapter's (contract 06 §2.4). What this contract fixes is that **the same calls give the same rows**: a store that was written through one host is read through another, and a shard that is moved from a SQLite file under Wasmtime to a Durable Object finds itself.
 
-`ravm_check_store() → i32` runs the checks every store must pass (`ravm_core::conformance`, contract 06 §2.4) against the imports, and gives 0 if they hold. If one does not, it gives the length of what it left in the output buffer, which is more than 0: words that say what does not hold, as UTF-8. A negative result is one of §3.7 (`bad_state` after `ravm_open`). It is called on a store that is empty, in an instance that is dropped afterwards, and leaves rows in tables whose names begin with `c_`: for the tests of an adapter, never in a shard that runs.
+`ravm_check_store() → i32` runs the checks every store must pass (`ravm_core::conformance`, contract 06 §2.4) against the imports, and gives 0 if they hold. If one does not, it gives the length of what it left in the output buffer, which is more than 0: words that say what does not hold, as UTF-8. A negative result is one of §3.7 (`bad_state` after `ravm_open`). It is called on a store that is empty, in an instance that is dropped afterwards, and leaves rows in tables whose names begin with `c_`: for the tests of an adapter, never in a shard that runs. Every call after it is refused (`bad_state`).
 
 ## 6. What a host does
 
@@ -227,7 +227,7 @@ The module asks for tables, keys and values; how a host keeps them is the adapte
 
 - Write to the store by any way but `commit`, or read it while an export is under way by any way but the imports. Rows of its own belong in tables it names itself, which are not those of contract 06 §5 or of a program (§2.6), and are written in the `commit` they belong to.
 - Change the bytes of a row, or their order.
-- Call anything of the module after a result that ends its life (§6.4).
+- Call anything of the module after a result that ends its life (§6.4), but `ravm_take` after `stopped` (§3.6).
 - Run two instances over one store.
 
 ### 6.4 The end of an instance

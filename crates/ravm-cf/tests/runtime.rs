@@ -1,0 +1,661 @@
+//! What is behind the exports of the module (contract 07 §3 to §5), run
+//! natively over a host that keeps its store in memory: the layouts of
+//! the calls, what is refused, what leaves the shard and when, and that
+//! the rows are those a shard writes without the boundary.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use ravm_cf::host::{DELETE, DELETE_FROM, DELETE_RANGE, FAILED, Host, HostStore, NONE, PUT};
+use ravm_cf::runtime::{BEGAN, ENDED, Refusal, Runtime};
+use ravm_core::atoms::AtomTable;
+use ravm_core::code::{LoadedModule, Release};
+use ravm_core::pending::Pending;
+use ravm_core::shard::{Config, Priority, Progress, Shard};
+use ravm_core::store::{MemoryStore, Store};
+use ravm_format::module::{DEFAULT_MAX_MODULE_BYTES, Module};
+use ravm_format::rasm::assemble;
+use ravm_format::rtf::{Context, DecodeOptions, decode_document, encode_document};
+use ravm_format::term::{Id, Term};
+use ravm_format::wire::{Reader, write_uleb};
+
+const COUNTER: &str = include_str!("../../ravm-host/examples/durable_counter.rasm");
+
+/// Actors for what the counter does not show.
+const PROGRAM: &str = "
+module t abi 1
+
+; Waits Wait for a message and ends with it, or with `timed_out`.
+func timed/1 export locals 1 stack 2
+    LOAD_LOCAL 0
+    RECEIVE @late
+    RAISE exit
+late:
+    ATOM timed_out
+    RAISE exit
+end
+
+; Ends with itself as the reason of an error.
+func own/0 export locals 0 stack 1
+    SELF
+    RAISE error
+end
+
+; Returns what it is given.
+func same/1 export locals 1 stack 1
+    LOAD_LOCAL 0
+    RETURN
+end
+";
+
+/// A host whose store is in memory: the imports of contract 07 §4.
+#[derive(Debug, Clone, Default)]
+struct Fake {
+    store: MemoryStore,
+    /// What the last read found, until it is taken.
+    found: Rc<RefCell<Option<Vec<u8>>>>,
+    /// Whether reads and commits fail.
+    fails: Rc<Cell<bool>>,
+    /// The transactions it was given, as they came.
+    given: Rc<RefCell<Vec<Vec<u8>>>>,
+}
+
+impl Fake {
+    /// Keeps a row for `take`, and gives its lengths as a search does.
+    fn keep(&self, row: Option<(Vec<u8>, Vec<u8>)>) -> i64 {
+        let Some((key, value)) = row else {
+            return NONE;
+        };
+        let lengths = (key.len() as i64) << 32 | value.len() as i64;
+        *self.found.borrow_mut() = Some([key, value].concat());
+        lengths
+    }
+
+    /// Does the writes of a transaction, in their order.
+    fn write(&self, writes: &[u8]) -> Option<()> {
+        let mut store = self.store.clone();
+        let mut input = Reader::new(writes);
+        let part = |input: &mut Reader<'_>| -> Option<Vec<u8>> {
+            let length = usize::try_from(input.uleb64().ok()?).ok()?;
+            input.bytes(length).ok().map(<[u8]>::to_vec)
+        };
+        while input.remaining() > 0 {
+            let tag = input.u8().ok()?;
+            let table = String::from_utf8(part(&mut input)?).ok()?;
+            let first = part(&mut input)?;
+            match tag {
+                PUT => store.put(&table, &first, &part(&mut input)?).ok()?,
+                DELETE => store.delete(&table, &first).ok()?,
+                DELETE_RANGE => {
+                    let to = part(&mut input)?;
+                    store.delete_range(&table, &first, Some(&to)).ok()?;
+                }
+                DELETE_FROM => store.delete_range(&table, &first, None).ok()?,
+                _ => return None,
+            }
+        }
+        store.commit().ok()
+    }
+}
+
+impl Host for Fake {
+    fn get(&self, table: &str, key: &[u8]) -> i64 {
+        if self.fails.get() {
+            return FAILED;
+        }
+        match self.store.get(table, key) {
+            Ok(Some(value)) => {
+                let length = value.len() as i64;
+                *self.found.borrow_mut() = Some(value);
+                length
+            }
+            Ok(None) => NONE,
+            Err(_) => FAILED,
+        }
+    }
+
+    fn next(&self, table: &str, from: &[u8]) -> i64 {
+        if self.fails.get() {
+            return FAILED;
+        }
+        self.store
+            .next(table, from)
+            .map_or(FAILED, |row| self.keep(row))
+    }
+
+    fn prev(&self, table: &str, before: Option<&[u8]>) -> i64 {
+        if self.fails.get() {
+            return FAILED;
+        }
+        self.store
+            .prev(table, before)
+            .map_or(FAILED, |row| self.keep(row))
+    }
+
+    fn take(&self, into: &mut [u8]) -> i32 {
+        match self.found.borrow_mut().take() {
+            Some(found) if found.len() == into.len() => {
+                into.copy_from_slice(&found);
+                0
+            }
+            _ => -1,
+        }
+    }
+
+    fn commit(&self, writes: &[u8]) -> i32 {
+        if self.fails.get() {
+            return -2;
+        }
+        self.given.borrow_mut().push(writes.to_vec());
+        if self.write(writes).is_some() {
+            0
+        } else {
+            self.store.lose();
+            -2
+        }
+    }
+}
+
+fn module(source: &str) -> Module {
+    assemble(source, DEFAULT_MAX_MODULE_BYTES).expect("assembles")
+}
+
+/// `bytes`: a length and the bytes.
+fn bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+    write_uleb(out, bytes.len() as u64);
+    out.extend_from_slice(bytes);
+}
+
+fn document(term: &Term) -> Vec<u8> {
+    encode_document(term, Context::Storage, usize::MAX).expect("encodes")
+}
+
+fn atom(name: &str) -> Term {
+    Term::atom(name).expect("an atom")
+}
+
+/// The input of `ravm_open`.
+fn opening(shard: u32, now: u64, config: &[(u8, u64)]) -> Vec<u8> {
+    let mut input = shard.to_le_bytes().to_vec();
+    input.extend_from_slice(&now.to_le_bytes());
+    write_uleb(&mut input, config.len() as u64);
+    for (id, value) in config {
+        input.push(*id);
+        write_uleb(&mut input, *value);
+    }
+    input
+}
+
+/// The input of `ravm_spawn`.
+fn spawning(module: &str, function: &str, arguments: &[Term]) -> Vec<u8> {
+    let mut input = Vec::new();
+    bytes(&mut input, module.as_bytes());
+    bytes(&mut input, function.as_bytes());
+    input.push(2);
+    write_uleb(&mut input, arguments.len() as u64);
+    for argument in arguments {
+        bytes(&mut input, &document(argument));
+    }
+    input
+}
+
+/// The input of `ravm_send`.
+fn sending(serial: u64, message: &Term) -> Vec<u8> {
+    let mut input = serial.to_le_bytes().to_vec();
+    bytes(&mut input, &document(message));
+    input
+}
+
+/// An instance over `host` with the two programs loaded and the shard 1
+/// activated; and what `ravm_open` gave.
+fn opened(host: &Fake, config: &[(u8, u64)]) -> (Runtime<Fake>, Vec<u8>) {
+    let mut runtime = Runtime::new(host.clone());
+    for source in [COUNTER, PROGRAM] {
+        let module = module(source);
+        let identity = runtime.load(module.as_bytes()).expect("loads");
+        assert_eq!(identity, module.hash());
+    }
+    let output = runtime.open(&opening(1, 0, config)).expect("opens");
+    (runtime, output)
+}
+
+fn spawn(runtime: &mut Runtime<Fake>, module: &str, function: &str, arguments: &[Term]) -> u64 {
+    let output = runtime
+        .spawn(&spawning(module, function, arguments))
+        .expect("spawns");
+    u64::from_le_bytes(output.try_into().expect("a serial"))
+}
+
+fn whereis(runtime: &mut Runtime<Fake>, name: &str) -> u64 {
+    let mut input = Vec::new();
+    bytes(&mut input, name.as_bytes());
+    let output = runtime.whereis(&input).expect("answers");
+    u64::from_le_bytes(output.try_into().expect("a serial"))
+}
+
+/// Runs the shard until no actor is runnable.
+fn rest(runtime: &mut Runtime<Fake>) {
+    while runtime.run().expect("runs") == 1 {}
+}
+
+/// A record of `ravm_take`.
+#[derive(Debug, PartialEq)]
+enum News {
+    Began {
+        serial: u64,
+        parent: u64,
+        priority: u8,
+        durable: bool,
+    },
+    Ended {
+        serial: u64,
+        how: u8,
+        reason: Option<Term>,
+    },
+}
+
+/// The records `ravm_take` gives now.
+fn news(runtime: &mut Runtime<Fake>) -> Vec<News> {
+    let output = runtime.take().expect("gives");
+    let mut input = Reader::new(&output);
+    let serial = |input: &mut Reader<'_>| u64::from_le_bytes(input.array().expect("a serial"));
+    let mut news = Vec::new();
+    while input.remaining() > 0 {
+        match input.u8().expect("a tag") {
+            BEGAN => news.push(News::Began {
+                serial: serial(&mut input),
+                parent: serial(&mut input),
+                priority: input.u8().expect("a priority"),
+                durable: input.u8().expect("a flag") == 1,
+            }),
+            ENDED => {
+                let serial = serial(&mut input);
+                let how = input.u8().expect("how");
+                let reason = matches!(how, 1..=3 | 8).then(|| {
+                    let length = usize::try_from(input.uleb64().expect("a length")).expect("fits");
+                    let document = input.bytes(length).expect("a document");
+                    let options = DecodeOptions::new(Context::Storage, usize::MAX);
+                    decode_document(document, &options).expect("a term")
+                });
+                news.push(News::Ended {
+                    serial,
+                    how,
+                    reason,
+                });
+            }
+            other => panic!("a record with the tag {other}"),
+        }
+    }
+    news
+}
+
+#[test]
+fn the_store_behind_the_imports_does_what_every_store_must() {
+    let host = Fake::default();
+    let mut runtime = Runtime::new(host.clone());
+    let said = runtime.check_store().expect("checks");
+    assert_eq!(String::from_utf8(said), Ok(String::new()));
+    // Each transaction came whole, and nothing is left open below.
+    assert!(!host.store.is_open());
+    assert!(host.given.borrow().len() > 1);
+    // The instance has no life after it.
+    assert_eq!(runtime.check_store(), Err(Refusal::BadState));
+    assert_eq!(runtime.open(&opening(1, 0, &[])), Err(Refusal::BadState));
+    // A store that does not do it is told, in words.
+    let host = Fake::default();
+    host.fails.set(true);
+    let said = Runtime::new(host).check_store().expect("checks");
+    assert!(!said.is_empty());
+}
+
+#[test]
+fn a_shard_behind_the_boundary_writes_the_rows_of_one_without_it() {
+    // Through the boundary: a durable counter that is counted up.
+    let host = Fake::default();
+    let (mut runtime, output) = opened(&host, &[]);
+    assert_eq!(output, [1, 0], "the first incarnation, and no recovery");
+    spawn(&mut runtime, "durable_counter", "main", &[]);
+    rest(&mut runtime);
+    let counter = whereis(&mut runtime, "counter");
+    assert_ne!(counter, 0);
+    for _ in 0..3 {
+        assert_eq!(runtime.send(&sending(counter, &atom("inc"))), Ok(vec![]));
+        assert_eq!(runtime.advance(5), Ok(0));
+        rest(&mut runtime);
+    }
+
+    // Without it: the same inputs to a shard over a store of its own.
+    let store = MemoryStore::new();
+    let mut atoms = AtomTable::default();
+    let mut release = Release::new();
+    let library = ravm_std::MODULES
+        .iter()
+        .map(|module| Module::decode(module.bytes, DEFAULT_MAX_MODULE_BYTES).expect("decodes"));
+    for module in library.chain([module(COUNTER), module(PROGRAM)]) {
+        let loaded = LoadedModule::load(&module, 1, &mut atoms).expect("loads");
+        release.add(loaded).expect("is new");
+    }
+    let below = Box::new(Pending::new(store.clone()));
+    let mut shard = Shard::open(1, Config::default(), atoms, release, below).expect("opens");
+    shard.advance(0);
+    shard.persist();
+    let names = (
+        shard.atoms().lookup("durable_counter").expect("known"),
+        shard.atoms().lookup("main").expect("known"),
+    );
+    shard
+        .spawn(names.0, names.1, &[], Priority::Normal)
+        .expect("spawns");
+    while shard.run() == Progress::More {}
+    let to = shard.whereis("counter").expect("is there");
+    for _ in 0..3 {
+        shard.send(to, &atom("inc")).expect("sent");
+        shard.advance(5);
+        while shard.run() == Progress::More {}
+    }
+    assert_eq!(to.serial.get(), counter);
+    assert!(!host.store.rows().is_empty());
+    assert_eq!(host.store.rows(), store.rows());
+    assert_eq!(host.store.commits(), store.commits());
+}
+
+#[test]
+fn a_shard_is_there_again_in_the_next_instance() {
+    let host = Fake::default();
+    let (mut runtime, _) = opened(&host, &[]);
+    spawn(&mut runtime, "durable_counter", "main", &[]);
+    rest(&mut runtime);
+    let counter = whereis(&mut runtime, "counter");
+    assert_eq!(runtime.send(&sending(counter, &atom("inc"))), Ok(vec![]));
+    rest(&mut runtime);
+    assert_eq!(runtime.status(), Ok(vec![1, 1, 0, 1, 0]));
+    drop(runtime);
+
+    let (mut runtime, output) = opened(&host, &[]);
+    assert_eq!(output, [2, 1], "the second incarnation, which recovers");
+    assert_eq!(runtime.status(), Ok(vec![1, 0, 1, 1, 1]));
+    rest(&mut runtime);
+    // The counter was loaded by nothing: it waits, in the store.
+    assert_eq!(runtime.status(), Ok(vec![1, 0, 0, 1, 0]));
+    assert_eq!(whereis(&mut runtime, "counter"), counter);
+    assert_eq!(runtime.send(&sending(counter, &atom("stop"))), Ok(vec![]));
+    rest(&mut runtime);
+    let count = Term::tuple(vec![atom("count"), Term::Integer(1)]).expect("a tuple");
+    assert_eq!(
+        news(&mut runtime),
+        [News::Ended {
+            serial: counter,
+            how: 2,
+            reason: Some(count),
+        }]
+    );
+    assert_eq!(runtime.status(), Ok(vec![0, 0, 0, 1, 0]));
+
+    // Another shard's store is not opened, and the instance is over.
+    let mut runtime = Runtime::new(host.clone());
+    assert_eq!(runtime.open(&opening(2, 0, &[])), Err(Refusal::Shard));
+    assert_eq!(runtime.status(), Err(Refusal::BadState));
+}
+
+#[test]
+fn nothing_leaves_the_shard_before_its_transaction_is_committed() {
+    let host = Fake::default();
+    let (mut runtime, _) = opened(&host, &[]);
+    let commits = host.store.commits();
+    let first = spawn(&mut runtime, "t", "same", &[Term::Integer(7)]);
+    // The actor is there, in a transaction that is open.
+    assert_eq!(news(&mut runtime), []);
+    assert_eq!(host.store.commits(), commits);
+    assert_eq!(runtime.persist(), Ok(1));
+    assert_eq!(
+        news(&mut runtime),
+        [News::Began {
+            serial: first,
+            parent: 0,
+            priority: 2,
+            durable: false,
+        }]
+    );
+    assert_eq!(news(&mut runtime), [], "what was given is forgotten");
+    rest(&mut runtime);
+    assert_eq!(
+        news(&mut runtime),
+        [News::Ended {
+            serial: first,
+            how: 0,
+            reason: None,
+        }]
+    );
+
+    // A durable actor begins, and the commit of that fails: it has not
+    // happened, and the instance is over.
+    let main = spawn(&mut runtime, "durable_counter", "main", &[]);
+    assert_eq!(runtime.persist(), Ok(1));
+    host.fails.set(true);
+    assert_eq!(runtime.run(), Err(Refusal::Stopped));
+    // What was committed before is still given: that the actor began,
+    // and nothing of what it did in the transaction that was lost.
+    assert!(matches!(news(&mut runtime)[..], [News::Began { serial, .. }] if serial == main));
+    assert_eq!(runtime.take(), Ok(vec![]));
+    assert_eq!(runtime.status(), Err(Refusal::Stopped));
+    assert_eq!(runtime.persist(), Err(Refusal::Stopped));
+    assert_eq!(runtime.next_timer(), -1);
+    host.fails.set(false);
+    assert_eq!(runtime.run(), Err(Refusal::Stopped), "nothing is repaired");
+}
+
+#[test]
+fn the_time_is_the_hosts() {
+    let host = Fake::default();
+    let (mut runtime, _) = opened(&host, &[]);
+    assert_eq!(runtime.next_timer(), -1);
+    let timed = spawn(&mut runtime, "t", "timed", &[Term::Integer(100)]);
+    rest(&mut runtime);
+    assert_eq!(runtime.next_timer(), 100);
+    assert_eq!(runtime.advance(99), Ok(0));
+    // A time before the one the shard has is the one it has.
+    assert_eq!(runtime.advance(-5), Ok(0));
+    assert_eq!(runtime.advance(100), Ok(1));
+    rest(&mut runtime);
+    assert_eq!(runtime.next_timer(), -1);
+    let ended = news(&mut runtime).pop();
+    assert_eq!(
+        ended,
+        Some(News::Ended {
+            serial: timed,
+            how: 2,
+            reason: Some(atom("timed_out")),
+        })
+    );
+    // An instance that is opened at a time has that time.
+    let (mut runtime, _) = {
+        let mut runtime = Runtime::new(Fake::default());
+        let module = module(PROGRAM);
+        runtime.load(module.as_bytes()).expect("loads");
+        let output = runtime.open(&opening(1, 1_000, &[])).expect("opens");
+        (runtime, output)
+    };
+    spawn(&mut runtime, "t", "timed", &[Term::Integer(100)]);
+    rest(&mut runtime);
+    assert_eq!(runtime.next_timer(), 1_100);
+}
+
+#[test]
+fn a_reason_leaves_as_a_term() {
+    let host = Fake::default();
+    let (mut runtime, _) = opened(&host, &[]);
+    let own = spawn(&mut runtime, "t", "own", &[]);
+    rest(&mut runtime);
+    let pid = Term::Pid(Id::new(1, own).expect("an identity"));
+    assert_eq!(
+        news(&mut runtime).pop(),
+        Some(News::Ended {
+            serial: own,
+            how: 1,
+            reason: Some(pid),
+        })
+    );
+}
+
+#[test]
+fn what_is_not_the_call_is_refused_and_changes_nothing() {
+    let host = Fake::default();
+    let mut runtime = Runtime::new(host.clone());
+    // Before the shard.
+    assert_eq!(runtime.run(), Err(Refusal::BadState));
+    assert_eq!(runtime.persist(), Err(Refusal::BadState));
+    assert_eq!(runtime.advance(1), Err(Refusal::BadState));
+    assert_eq!(runtime.status(), Err(Refusal::BadState));
+    assert_eq!(runtime.take(), Err(Refusal::BadState));
+    assert_eq!(runtime.spawn(&[]), Err(Refusal::BadState));
+    assert_eq!(runtime.send(&[]), Err(Refusal::BadState));
+    assert_eq!(runtime.whereis(&[]), Err(Refusal::BadState));
+    assert_eq!(runtime.next_timer(), -1);
+    // Modules.
+    assert_eq!(runtime.load(b"RAVM"), Err(Refusal::BadModule));
+    let program = module(PROGRAM);
+    assert!(runtime.load(program.as_bytes()).is_ok());
+    assert_eq!(runtime.load(program.as_bytes()), Err(Refusal::BadModule));
+    let lists =
+        module("module lists abi 1\nfunc f/0 export locals 0 stack 1\n    NIL\n    RETURN\nend\n");
+    assert_eq!(runtime.load(lists.as_bytes()), Err(Refusal::BadModule));
+    // The opening.
+    let refused = |input: Vec<u8>| {
+        let mut runtime = Runtime::new(Fake::default());
+        runtime.open(&input)
+    };
+    assert_eq!(refused(vec![1, 0, 0]), Err(Refusal::BadInput));
+    assert_eq!(refused(opening(1, 0, &[(15, 1)])), Err(Refusal::BadInput));
+    assert_eq!(refused(opening(1, 0, &[(0, 1)])), Err(Refusal::BadInput));
+    assert_eq!(
+        refused(opening(1, 0, &[(2, 1), (1, 1)])),
+        Err(Refusal::BadInput)
+    );
+    assert_eq!(
+        refused(opening(1, 0, &[(2, 1), (2, 1)])),
+        Err(Refusal::BadInput)
+    );
+    assert_eq!(
+        refused(opening(1, 0, &[(6, (1 << 20) + 1)])),
+        Err(Refusal::BadInput)
+    );
+    assert_eq!(refused(opening(1, 0, &[(5, 0)])), Err(Refusal::BadInput));
+    let mut over = opening(1, 0, &[]);
+    over.push(0);
+    assert_eq!(refused(over), Err(Refusal::BadInput));
+    // Every parameter is taken.
+    let all: Vec<(u8, u64)> = (1..=14).map(|id| (id, 1_000)).collect();
+    assert!(refused(opening(1, 0, &all)).is_ok());
+
+    // After it.
+    assert!(runtime.open(&opening(1, 0, &[(3, 2)])).is_ok());
+    assert_eq!(runtime.open(&opening(1, 0, &[])), Err(Refusal::BadState));
+    assert_eq!(runtime.status(), Ok(vec![0, 0, 0, 1, 0]), "and it runs on");
+    assert_eq!(runtime.load(program.as_bytes()), Err(Refusal::BadState));
+    assert_eq!(runtime.check_store(), Err(Refusal::BadState));
+    let rows = host.store.rows();
+    let spawned = |runtime: &mut Runtime<Fake>, input: Vec<u8>| runtime.spawn(&input);
+    assert_eq!(
+        spawned(&mut runtime, spawning("t", "absent", &[])),
+        Err(Refusal::Undef)
+    );
+    assert_eq!(
+        spawned(&mut runtime, spawning("nowhere", "same", &[])),
+        Err(Refusal::Undef)
+    );
+    assert_eq!(
+        spawned(&mut runtime, spawning("t", "same", &[])),
+        Err(Refusal::Undef),
+        "no function of that name takes nothing"
+    );
+    let mut priority = spawning("t", "own", &[]);
+    priority[6] = 3;
+    assert_eq!(spawned(&mut runtime, priority), Err(Refusal::BadInput));
+    let mut over = spawning("t", "own", &[]);
+    over.push(0);
+    assert_eq!(spawned(&mut runtime, over), Err(Refusal::BadInput));
+    // A term from outside holds no Pid, and no atom the shard does not
+    // know.
+    let pid = Term::Pid(Id::new(1, 1).expect("an identity"));
+    assert_eq!(
+        spawned(
+            &mut runtime,
+            spawning("t", "same", std::slice::from_ref(&pid))
+        ),
+        Err(Refusal::BadTerm)
+    );
+    assert_eq!(
+        spawned(&mut runtime, spawning("t", "same", &[atom("never_seen")])),
+        Err(Refusal::BadTerm)
+    );
+    assert_eq!(runtime.send(&sending(0, &Term::Nil)), Err(Refusal::NoProc));
+    assert_eq!(runtime.send(&sending(99, &Term::Nil)), Err(Refusal::NoProc));
+    assert_eq!(runtime.send(&sending(1, &pid)), Err(Refusal::BadTerm));
+    assert_eq!(runtime.send(&[1, 2, 3]), Err(Refusal::BadInput));
+    assert_eq!(runtime.whereis(&[2, 0xff, 0xfe]), Err(Refusal::BadInput));
+    assert_eq!(whereis(&mut runtime, "nobody"), 0);
+    assert_eq!(runtime.persist(), Ok(1));
+    assert_eq!(host.store.rows(), rows, "nothing was written for them");
+    assert_eq!(news(&mut runtime), []);
+    // The shard admits two actors.
+    let waits = [Term::Integer(1_000)];
+    spawn(&mut runtime, "t", "timed", &waits);
+    spawn(&mut runtime, "t", "timed", &waits);
+    assert_eq!(
+        spawned(&mut runtime, spawning("t", "timed", &waits)),
+        Err(Refusal::SystemLimit)
+    );
+}
+
+#[test]
+fn a_read_that_fails_ends_the_instance() {
+    let host = Fake::default();
+    let (mut runtime, _) = opened(&host, &[(13, 0)]);
+    spawn(&mut runtime, "durable_counter", "main", &[]);
+    rest(&mut runtime);
+    rest(&mut runtime);
+    host.fails.set(true);
+    // The counter is in the store only: who has the name is read.
+    let mut input = Vec::new();
+    bytes(&mut input, b"counter");
+    assert_eq!(runtime.whereis(&input), Err(Refusal::Stopped));
+    assert_eq!(runtime.run(), Err(Refusal::Stopped));
+    // And an opening over a store that cannot be read is none.
+    let mut runtime = Runtime::new(host.clone());
+    assert_eq!(runtime.open(&opening(1, 0, &[])), Err(Refusal::Stopped));
+    assert_eq!(runtime.run(), Err(Refusal::Stopped));
+}
+
+#[test]
+fn a_store_gives_the_host_whole_transactions_in_the_layout_of_the_contract() {
+    let host = Fake::default();
+    let mut store = Pending::new(HostStore::new(host.clone()));
+    store.put("b", &[2], &[20]).expect("put");
+    store.put("b", &[1], &[10, 11]).expect("put");
+    store.delete("b", &[9]).expect("delete");
+    store.delete_range("a", &[3], Some(&[5])).expect("range");
+    store.delete_range("a", &[7], None).expect("range");
+    assert_eq!(store.get("b", &[1]), Ok(Some(vec![10, 11])));
+    assert!(host.given.borrow().is_empty(), "nothing before the commit");
+    store.commit().expect("commit");
+    // Of each table the ranges, then the deletes, then the puts, each in
+    // the order of their keys (§4.3).
+    let expected: Vec<u8> = [
+        &[DELETE_RANGE, 1, b'a', 1, 3, 1, 5][..],
+        &[DELETE_FROM, 1, b'a', 1, 7],
+        &[DELETE, 1, b'b', 1, 9],
+        &[PUT, 1, b'b', 1, 1, 2, 10, 11],
+        &[PUT, 1, b'b', 1, 2, 1, 20],
+    ]
+    .concat();
+    assert_eq!(*host.given.borrow(), [expected]);
+    assert_eq!(store.next("b", &[]), Ok(Some((vec![1], vec![10, 11]))));
+    assert_eq!(store.prev("b", None), Ok(Some((vec![2], vec![20]))));
+    assert_eq!(
+        store.prev("b", Some(&[2])),
+        Ok(Some((vec![1], vec![10, 11])))
+    );
+    // A commit of nothing is a commit, of length 0.
+    store.commit().expect("commit");
+    assert_eq!(host.given.borrow().last(), Some(&Vec::new()));
+}

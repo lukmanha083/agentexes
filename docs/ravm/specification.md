@@ -888,7 +888,7 @@ The examples of durable actors are `crates/ravm-host/examples/durable_counter.ra
 
 ### 15.1 Crate layout
 
-Five crates, split further only when a boundary proves real. `ravm-format` is implemented (M1) and `ravm-core` holds the sequential VM (M2) and the shard with its actors and scheduler (M3), and `ravm-std` the standard library (M4); `ravm-host` holds the store in a SQLite file and the native host over it (M5); `ravm-cf` is empty until M6.
+Five crates, split further only when a boundary proves real. `ravm-format` is implemented (M1) and `ravm-core` holds the sequential VM (M2) and the shard with its actors and scheduler (M3), and `ravm-std` the standard library (M4); `ravm-host` holds the store in a SQLite file and the native host over it (M5); `ravm-cf` holds the runtime as a Wasm module (M6, contract 07).
 
 | Crate | Content |
 |---|---|

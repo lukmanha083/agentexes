@@ -532,6 +532,8 @@ name = "ravm-cf"
 version = "0.5.0"
 dependencies = [
  "ravm-core",
+ "ravm-format",
+ "ravm-std",
 ]
 
 [[package]]

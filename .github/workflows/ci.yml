@@ -61,8 +61,11 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: wasmtime
-      - name: Core crates build without std or platform APIs
+      - name: Core crates build without std or platform APIs, and the module builds
         run: cargo wasm-check
+      # `cargo lint` is native, and does not see what is built for Wasm only.
+      - name: Clippy over the exports and imports of the module
+        run: cargo clippy --locked --target wasm32-unknown-unknown -p ravm-cf -- -D warnings
       - name: Core crate tests under Wasmtime
         run: cargo wasm-test
 

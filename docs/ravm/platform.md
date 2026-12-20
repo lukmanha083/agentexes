@@ -30,7 +30,7 @@ A new experiment is a file in `src/experiments/` that exports an `Experiment`, a
 | Question | Decision |
 |---|---|
 | The language of the Worker | TypeScript. Most facts are about the platform, not about the runtime, and are shortest to ask there |
-| The Rust side | Not `ravm-cf`. The facts that need the runtime in Wasm (2 and 9) load a module built for `wasm32-unknown-unknown` by a throw-away crate of the experiment that needs it (issue #109). `ravm-cf` stays empty until M6 |
+| The Rust side | Not `ravm-cf`. The facts that need the runtime in Wasm (2 and 9) load a module built for `wasm32-unknown-unknown` by a throw-away crate of the experiment that needs it (issue #109). `ravm-cf` stayed empty until M6 |
 | `ravm-cf` and `ravm-host` | `ravm-cf` no longer depends on `ravm-host`, which has been native only since it holds `rusqlite`. The two share what is in `ravm-core` and nothing else (§11) |
 | Who may run an experiment | Only a request with the deployment's token. The address of a Worker is public, and an experiment costs what it writes |
 
@@ -430,6 +430,16 @@ Experiment `runtime` (`runtime.json`), at `ravm-v0.5.0`:
 |---|---|
 | 3.5, 10.5, 32, 56 and 63 MiB | Taken |
 | 64 MiB | `Your Worker failed validation because it exceeded size limits.` |
+
+The runtime with its boundary is the module of `ravm-cf` (contract 07, issue #125), built in the same way. It is not measured on Cloudflare yet; its size is that of the file, at the commit that added it:
+
+| The module of `ravm-cf` | |
+|---|---|
+| As it is | 576,228 bytes |
+| Compressed with gzip | 197,504 bytes |
+| Compressed with brotli | 149,811 bytes |
+
+The exports, the two buffers, the layouts of the calls, the store behind the imports with the open transaction in memory, and the conformance checks of a store add 13,787 bytes to the example `isolate`, which has the store in memory in their place. `crates/ravm-cf/tests/module.rs` fails when the module is larger than 640,000 bytes; the bound is raised by hand, with the reason. The experiments Worker goes on loading the example `isolate`.
 
 - **The runtime is 188 KiB compressed**, a fifth of the megabyte the specification aims at (§3), and 549 KiB as it is.
 - **A bundle may be 64 MiB as it is, and its compressed size is not counted.** The bytes that were uploaded do not compress, and 63 MiB of them were taken. This is what Cloudflare documents now (Workers limits, as read on 19 December 2026: 64 MiB uncompressed on every plan, and no limit on the compressed size); the 3 MB and 10 MB compressed of specification §3 are no longer there.
