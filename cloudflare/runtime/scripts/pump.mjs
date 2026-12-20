@@ -30,6 +30,12 @@ async function activate(shard) {
   if (opened.result < 0) throw new Error(`open was refused: ${opened.result}`);
 }
 
+/** Spawns an actor from outside, and fails if the shard refused it. */
+async function spawn(shard, input) {
+  const spawned = await ask(`${shard}/give/spawn`, bytes(input));
+  if (spawned.result < 0) throw new Error(`a spawn was refused: ${spawned.result}`);
+}
+
 /** A request, timed from here. */
 async function request(shard, input) {
   const began = performance.now();
@@ -74,7 +80,7 @@ if (doing("busy")) {
   const shard = named("busy");
   try {
     await activate(shard);
-    await ask(`${shard}/give/spawn`, bytes(inputs.counter));
+    await spawn(shard, inputs.counter);
     // An object that computes is moved to another isolate once, early
     // in its life (platform.md §6.4): the request that meets the move
     // fails or is refused, the shard is activated again from its store,
@@ -82,7 +88,7 @@ if (doing("busy")) {
     let moves = 0;
     const asks = async (count, beside) => {
       const answers = [];
-      if (beside !== undefined) await ask(`${shard}/give/spawn`, bytes(beside));
+      if (beside !== undefined) await spawn(shard, beside);
       while (answers.length < count) {
         let answer;
         try {
@@ -97,7 +103,7 @@ if (doing("busy")) {
         moves += 1;
         if (moves > 3) throw new Error("the object lost its shard more than three times");
         await found(shard);
-        if (beside !== undefined) await ask(`${shard}/give/spawn`, bytes(beside));
+        if (beside !== undefined) await spawn(shard, beside);
       }
       return answers;
     };
@@ -120,7 +126,7 @@ if (doing("lost")) {
     const shard = named("counts");
     try {
       await activate(shard);
-      await ask(`${shard}/give/spawn`, bytes(inputs.counter));
+      await spawn(shard, inputs.counter);
       for (const input of [inputs.bump, inputs.bump, inputs.ask]) counts.push((await request(shard, input)).reason);
     } finally {
       await ask(`${shard}/clear`);
@@ -136,7 +142,7 @@ if (doing("lost")) {
     const shard = named(`lost-${writes}`);
     try {
       await activate(shard);
-      await ask(`${shard}/give/spawn`, bytes(inputs.counter));
+      await spawn(shard, inputs.counter);
       await request(shard, inputs.bump);
       await ask(`${shard}/fuse?writes=${writes}&cut`);
       // The request that is cut off: it is answered, or it fails.

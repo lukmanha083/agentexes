@@ -350,6 +350,9 @@ export class Shard extends DurableObject<Env> {
     const slices = this.slices;
     const output = this.#input("spawn", input, (refused) => (answer = refused));
     if (output === null) return answer!;
+    // The store of the instance that took the request: the instance may
+    // be dropped before the answer is put together.
+    const store = this.#runtime?.store;
     const serial = new DataView(output.buffer, output.byteOffset).getBigUint64(0, true);
     const ended = await this.#wait<Ended>((waiter) => this.#asked.set(serial, waiter));
     return {
@@ -358,7 +361,7 @@ export class Shard extends DurableObject<Env> {
       ...ended,
       slices: this.slices - slices,
       ms: Date.now() - began,
-      fuse: this.#runtime?.store.probe?.fuse ?? null,
+      fuse: store?.probe?.fuse ?? null,
     };
   }
 

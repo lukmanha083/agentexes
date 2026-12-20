@@ -50,7 +50,13 @@ for (let seed = first; seed < first + count; seed += 1) {
           for (const field of SAME) {
             // A call that gave bytes is held by them, and its result is
             // their length.
-            if (field === "result" && step.output !== undefined) continue;
+            if (field === "result" && step.output !== undefined) {
+              const length = step.output.length / 2;
+              if (answer.result !== length) {
+                differences.push(`step ${at + nth}: ${step.call} result ${answer.result}, and not ${length} bytes`);
+              }
+              continue;
+            }
             if (step[field] !== undefined && step[field] !== answer[field]) {
               differences.push(`step ${at + nth}: ${step.call} ${field} ${answer[field]}, and not ${step[field]}`);
             }

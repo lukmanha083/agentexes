@@ -1,6 +1,6 @@
 import { COUNTS, GIVES, TAKES } from "./module";
 
-import { hex } from "./shard";
+import { hex, type Step } from "./shard";
 
 export { Shard } from "./shard";
 
@@ -61,7 +61,13 @@ export default {
         return answer(500, { error: "the object did not end" });
       }
       if (what === "settle") return answer(200, await shard.settle());
-      if (what === "script") return answer(200, await shard.script(await request.json()));
+      if (what === "script") {
+        // Held before the object is asked: a script takes the place of
+        // the instance that is there.
+        const steps = await request.json().catch(() => null);
+        if (!tape(steps)) return answer(400, { error: "a tape is a list of steps: call, and input, now, writes" });
+        return answer(200, await shard.script(steps));
+      }
       if (what === "fuse") {
         const text = url.searchParams.get("writes");
         const writes = Number(text);
@@ -106,6 +112,23 @@ async function allowed(request: Request, env: Env): Promise<boolean> {
     ),
   );
   return crypto.subtle.timingSafeEqual(mine!, theirs!);
+}
+
+/** Whether `steps` is a tape as `Shard.script` takes it. */
+function tape(steps: unknown): steps is Step[] {
+  const count = (value: unknown) => value === undefined || (Number.isSafeInteger(value) && (value as number) >= 0);
+  return (
+    Array.isArray(steps) &&
+    steps.every(
+      (step: unknown) =>
+        typeof step === "object" &&
+        step !== null &&
+        typeof (step as Step).call === "string" &&
+        ((step as Step).input === undefined || /^(?:[0-9a-f]{2})*$/.test(String((step as Step).input))) &&
+        count((step as Step).now) &&
+        count((step as Step).writes),
+    )
+  );
 }
 
 function said(error: unknown): string {
