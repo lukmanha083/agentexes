@@ -1,7 +1,7 @@
 {
-  "ran_at": "2026-12-20T15:11:29.861Z",
+  "ran_at": "2026-12-20T15:34:07.844Z",
   "compatibility_date": "2026-12-01",
-  "version": "9ac0529d-ca9f-4824-b6ac-71a11eeada1f",
+  "version": "3c090adc-c46a-4a42-8018-e8357f2b713e",
   "upload": {
     "identity": "8c02ac9757ea5a1998e7bd6eee1e6ba7cc632381c3444cc57ccc9ac91fd5e120",
     "status": 200,
@@ -12,17 +12,20 @@
     "first": {
       "result": 32,
       "cached": false,
-      "ms": 343
+      "ms": 135
     },
     "again": {
       "cached": true,
-      "ms": 68
+      "ms": 58
     },
     "count": "0108020305636f756e740102",
     "went_on": true,
     "after_end": {
       "cached": true,
-      "ms": 87
+      "ms": 45
+    },
+    "call_load_after_end": {
+      "cached": true
     },
     "absent": {
       "status": 404,
@@ -35,7 +38,7 @@
   },
   "before_open": {
     "result": 32,
-    "ms": 667,
+    "ms": 410,
     "count": "0108020305636f756e740102"
   },
   "wrong": []

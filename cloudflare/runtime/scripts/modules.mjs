@@ -34,6 +34,10 @@ async function attempt(path, body) {
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
+/** The reason the actor of a request ends with when the count is one:
+ *  `{count, 1}` as a document (contract 02). */
+const ONE = "0108020305636f756e740102";
+
 /** The count of the counter, as the actor of a request ends with it. */
 async function count(shard) {
   for (let tries = 1; ; tries += 1) {
@@ -95,12 +99,21 @@ try {
   expect(again.status === 200 && again.cached, "a module the shard has is not read again");
   await counting(running);
   const counted = await count(running);
+  expect(counted === ONE, "the counter counts one");
   // The object ends; the next life loads the module before its opening.
   await ask(`${running}/end`);
   const after = await count(running);
   expect(after === counted, "the counter goes on after the object was ended");
   const kept = await give(running, identity);
   expect(kept.cached === true, "the next life has the module");
+  // A module given by `ravm_load` itself to the shard that runs is kept
+  // as well.
+  const hog = bytes(inputs.load[1]);
+  const late = await ask(`${running}/call/load`, hog);
+  expect(late.result === 32, "a module is loaded by call/load after the opening");
+  await ask(`${running}/end`);
+  const late_kept = await give(running, createHash("sha256").update(hog).digest("hex"));
+  expect(late_kept.cached === true, "and the next life has it");
 
   // Refusals.
   const absent = await give(running, createHash("sha256").update(randomBytes(32)).digest("hex"));
@@ -118,6 +131,7 @@ try {
     count: counted,
     went_on: after === counted,
     after_end: { cached: kept.cached, ms: kept.ms },
+    call_load_after_end: { cached: late_kept.cached },
     absent: { status: absent.status, error: absent.error },
     mismatch: { status: mismatch.status, error: mismatch.error },
   };
@@ -129,7 +143,7 @@ try {
   expect(opening.result >= 0, "and the shard opens with it");
   await counting(later);
   const counted_later = await count(later);
-  expect(counted_later === counted, "and runs the counter");
+  expect(counted_later === ONE, "and runs the counter");
   result.before_open = { result: loaded.result, ms: loaded.ms, count: counted_later };
 } finally {
   await ask(`/modules?remove=${planted}`);

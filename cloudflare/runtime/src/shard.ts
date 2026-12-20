@@ -248,7 +248,13 @@ export class Shard extends DurableObject<Env> {
       if (called === null) throw new TypeError(`no export ${name}`);
       [result, output = new Uint8Array()] = called;
       if (name === "load" && result >= 0) {
-        this.#given.push(input);
+        // A module given to the shard that runs is kept with what it is
+        // activated with, in this event: every later life loads it
+        // before its opening (contract 07 §3.1). A write that fails
+        // drops the instance below, and what it had with it.
+        if (this.#opened) {
+          this.ctx.storage.sql.exec(`INSERT INTO ${ACTIVATION} (n, bytes) VALUES ((SELECT MAX(n) + 1 FROM ${ACTIVATION}), ?1)`, input);
+        } else this.#given.push(input);
         this.#loaded.add(hex(output));
       }
       if (name === "open" && result >= 0) {
@@ -375,13 +381,8 @@ export class Shard extends DurableObject<Env> {
     // The instance may have changed while R2 was read.
     if (!this.#activate() && this.#runtime === null) this.#instance();
     if (this.#loaded.has(identity)) return { result: 32, cached: true };
-    const opened = this.#opened;
-    const answer = await this.call("load", bytes, 0);
-    if (answer.result >= 0 && opened && this.#runtime !== null) {
-      const sql = this.ctx.storage.sql;
-      sql.exec(`INSERT INTO ${ACTIVATION} (n, bytes) VALUES ((SELECT MAX(n) + 1 FROM ${ACTIVATION}), ?1)`, bytes);
-    }
-    return { result: answer.result, cached: false };
+    const { result } = await this.call("load", bytes, 0);
+    return { result, cached: false };
   }
 
   /** Arms the one alarm of the object for `at`, or disarms it with

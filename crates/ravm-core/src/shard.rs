@@ -5300,16 +5300,21 @@ impl Shard {
     ///
     /// # Errors
     ///
-    /// [`LoadError::Duplicate`] if the release has a module of its name,
-    /// and nothing is changed; the other errors of
-    /// [`LoadedModule::load`].
+    /// [`LoadError::Duplicate`] if the release has a module of its name;
+    /// the other errors of [`LoadedModule::load`]. A module that is
+    /// refused changes nothing, its atoms among it: they are added to a
+    /// copy of the table, which takes its place once the module is
+    /// loaded.
     pub fn add_module(&mut self, module: &Module) -> Result<usize, LoadError> {
         let name = self.atoms.lookup(module.name());
         if name.is_some_and(|name| self.release.by_name(name).is_some()) {
             return Err(LoadError::Duplicate);
         }
-        let loaded = LoadedModule::load(module, self.id, &mut self.atoms)?;
-        self.release.add(loaded)
+        let mut atoms = self.atoms.clone();
+        let loaded = LoadedModule::load(module, self.id, &mut atoms)?;
+        let index = self.release.add(loaded)?;
+        self.atoms = atoms;
+        Ok(index)
     }
 
     /// The continuation of the durable actor `pid` as its last commit left
