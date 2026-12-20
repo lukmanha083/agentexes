@@ -290,8 +290,13 @@ export class Shard extends DurableObject<Env> {
     if (sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", ACTIVATION).toArray().length === 0) {
       return this.#runtime !== null;
     }
-    // An instance that was made and never opened gives way to the shard.
-    if (this.#runtime !== null) this.#drop("an instance that was not opened gives way to the shard");
+    // An instance that was made and never opened gives way to the shard,
+    // unless a host is loading modules into it to open it itself: then
+    // the event fails, and is not run over another activation.
+    if (this.#runtime !== null) {
+      if (this.#given.length > 0) throw new Failed("a host is activating the shard");
+      this.#drop("an instance that was not opened gives way to the shard");
+    }
     const [open, ...modules] = sql
       .exec<{ bytes: ArrayBuffer }>(`SELECT bytes FROM ${ACTIVATION} ORDER BY n`)
       .toArray()
@@ -437,12 +442,18 @@ export class Shard extends DurableObject<Env> {
         }
         // A timeout that is near is waited for here, once: one that is
         // still the first after the shard was told its time is left to
-        // the alarm.
+        // the alarm. A wait that something else ended first is not
+        // counted, and none is begun past the bounds of the event: the
+        // alarm is armed for it.
         const wait = timer - Date.now();
         if (timer < 0 || timer === waited || wait > NEAR_MS) return;
-        waited = timer;
-        await Promise.race([scheduler.wait(Math.max(wait, 0)), new Promise<void>((woken) => (this.#wake = woken))]);
+        if (slices >= EVENT_SLICES || Date.now() - began >= EVENT_MS) return;
+        const woken = await Promise.race([
+          scheduler.wait(Math.max(wait, 0)).then(() => false),
+          new Promise<boolean>((wake) => (this.#wake = () => wake(true))),
+        ]);
         this.#wake = null;
+        if (!woken) waited = timer;
         continue;
       }
       if (this.#waiting === 0 || slices >= EVENT_SLICES || Date.now() - began >= EVENT_MS) {
