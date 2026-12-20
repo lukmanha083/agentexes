@@ -3,6 +3,9 @@ import module from "./built/ravm_cf.wasm";
 import { BAD_MODULE, BAD_STATE, Failed, GIVES, Runtime, STOPPED, TAKES } from "./module";
 import { probe } from "./store";
 
+/** The most a module file is (contract 03 §4: 1 MiB). */
+export const MODULE_BYTES = 1 << 20;
+
 /** What a call of the boundary came to, as it is told outside the object. */
 export interface Answer {
   /** What the export returned: for one that gives bytes their length, or
@@ -373,6 +376,9 @@ export class Shard extends DurableObject<Env> {
     if (this.#loaded.has(identity)) return { result: 32, cached: true };
     const object = await this.env.MODULES.get(moduleKey(identity));
     if (object === null) return { result: BAD_MODULE, error: "absent" };
+    // No module is larger (contract 03 §4): what is cannot be the module
+    // of its identity, and is not read.
+    if (object.size > MODULE_BYTES) return { result: BAD_MODULE, error: "hash_mismatch" };
     const bytes = new Uint8Array(await object.arrayBuffer());
     // The bytes are the module of that identity, or none (contract 03 §3).
     if (hex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))) !== identity) {

@@ -82,7 +82,9 @@ const uploaded = await attempt("/modules", counter);
 expect(uploaded.status === 200 && uploaded.identity === identity, "the counter is kept under its identity");
 const refused = await attempt("/modules", Uint8Array.from([0x52, 0x41, 0x56, 0x4d]));
 expect(refused.status === 422, "bytes that are not a module are refused");
-result.upload = { identity, status: uploaded.status, not_a_module: refused.status };
+const large = await attempt("/modules", new Uint8Array((1 << 20) + 1));
+expect(large.status === 413, "more than a module may be is not read");
+result.upload = { identity, status: uploaded.status, not_a_module: refused.status, too_large: large.status };
 
 // A shard that runs is given the counter.
 const running = named("modules");

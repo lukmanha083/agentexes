@@ -1,6 +1,6 @@
 import { COUNTS, GIVES, TAKES } from "./module";
 
-import { hex, moduleKey, type Step } from "./shard";
+import { hex, MODULE_BYTES, moduleKey, type Step } from "./shard";
 
 export { Shard } from "./shard";
 
@@ -52,7 +52,9 @@ export default {
 
     if (url.pathname === "/modules") {
       try {
-        return await modules(url, new Uint8Array(await request.arrayBuffer()), env);
+        const bytes = await body(request, MODULE_BYTES);
+        if (bytes === null) return answer(413, { error: `a module file is at most ${MODULE_BYTES} bytes` });
+        return await modules(url, bytes, env);
       } catch (error) {
         return answer(500, { error: said(error) });
       }
@@ -76,8 +78,8 @@ export default {
       }
       if (what === "settle") return answer(200, await shard.settle());
       if (what === "module") {
-        const input = new Uint8Array(await request.arrayBuffer());
-        if (input.length !== 32) return answer(400, { error: "the identity of a module is 32 bytes" });
+        const input = await body(request, 32);
+        if (input === null || input.length !== 32) return answer(400, { error: "the identity of a module is 32 bytes" });
         const identity = hex(input);
         const fetched = await shard.module(identity);
         if (fetched.error === "absent") return answer(404, { ...fetched, identity });
@@ -150,6 +152,32 @@ export default {
     }
   },
 } satisfies ExportedHandler<Env>;
+
+/** The body of `request`, read until it is more than `most` bytes: then
+ *  null, and the rest is not read. */
+async function body(request: Request, most: number): Promise<Uint8Array | null> {
+  if (request.body === null) return new Uint8Array();
+  const parts: Uint8Array[] = [];
+  let length = 0;
+  const reader = request.body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    length += value.byteLength;
+    if (length > most) {
+      await reader.cancel();
+      return null;
+    }
+    parts.push(value);
+  }
+  const bytes = new Uint8Array(length);
+  let at = 0;
+  for (const part of parts) {
+    bytes.set(part, at);
+    at += part.byteLength;
+  }
+  return bytes;
+}
 
 /** An identity of a module in text: 64 lower-case hexadecimal digits
  *  (contract 03 §3). */

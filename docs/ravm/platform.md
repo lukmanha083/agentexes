@@ -594,6 +594,7 @@ What is needed is what §3 names. Then:
 cd cloudflare/runtime
 npm ci
 npm run check                                   # the module of ravm-cf, and types
+npx wrangler r2 bucket create ravm-modules      # once: the modules (§16)
 npm run deploy                                  # prints the address
 openssl rand -hex 32 | tee /dev/stderr | npx wrangler secret put RUNTIME_TOKEN
 ```
@@ -628,7 +629,7 @@ Three runs before it went the same way, with the move after 1.1 to 1.2 s. It say
 
 ### 12.3 What is not there yet
 
-- The modules and the parameters of a shard come from its caller, who activates it first; a later life activates itself from what it was given (§14). Where they come from otherwise is issue #131.
+- The modules and the parameters of a shard come from its caller, who activates it first; a later life activates itself from what it was given (§14). A module may also come from R2 by its identity (§16); which module a name means is a release's, which comes with M8.
 - The shard is not warmed up before it takes work (§6.4). It is correct without that, since a move is a loss of memory like any other, and computing for 1.5 s first would rely on what Cloudflare does not document and delay the first request of every new shard by as much. The cost is that a new shard may lose what is volatile once, early in its life.
 
 ## 13. The pump (issue #128)
@@ -682,7 +683,7 @@ The time of a shard in its object (specification §9.6) is in `src/shard.ts` too
 - **Before the news.** The arming begins before anybody is told of the commit (contract 07 §6.2), so that an object that ends right after an answer has its alarm. Whether the output gate holds the answer until the alarm is armed, as it does for a write, was not measured (specification §12.5); the test that ends an object after an answer waits for `sync()` first.
 - **A timeout that is near** (15 ms or less) is waited for by the pump, with `scheduler.wait`, once: an alarm for a time that near would come some 10 ms late (§6.3). The alarm is armed all the same, for a shard that loses its memory meanwhile, and an event that arrives ends the wait.
 - **An alarm carries no time.** It activates the shard if it is not in memory, and the pump tells the shard the time, which fires what is due, and goes on with what is runnable. One that finds nothing does that and no more, and arms nothing. An alarm whose shard cannot be activated, or is dropped before the alarm is through, fails, and the platform rings it again.
-- **The object activates itself** from what it was last opened with: the input of `ravm_open` and the modules loaded before it, which the adapter keeps in a table of its own (`h_activation`, contract 07 §6.3), written in the transaction that opens the shard. An input, a `settle` or an alarm that finds no shard in memory activates it from there, and so does one that finds an instance that was never opened; an object that was never opened has no shard. Where the modules come from otherwise is issue #131.
+- **The object activates itself** from what it was last opened with: the input of `ravm_open` and the modules loaded before it or into the shard that runs (§16), which the adapter keeps in a table of its own (`h_activation`, contract 07 §6.3), written in the transaction that opens the shard. An input, a `settle` or an alarm that finds no shard in memory activates it from there, and so does one that finds an instance that was never opened; an object that was never opened has no shard. A module given from R2 is kept there with the others (§16).
 
 ### 14.1 How to run it
 

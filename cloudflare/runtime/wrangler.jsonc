@@ -2,7 +2,7 @@
 // until the pipeline is there:
 //
 //   npm install && npm run check
-//   npx wrangler r2 bucket create ravm-modules   (once)
+//   npx wrangler r2 bucket create ravm-modules   # once
 //   npx wrangler deploy
 //   npx wrangler secret put RUNTIME_TOKEN
 //
