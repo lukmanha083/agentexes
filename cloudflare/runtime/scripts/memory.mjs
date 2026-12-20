@@ -33,13 +33,23 @@ const HOGS = 64;
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const mib = (bytes) => Math.round((bytes / (1 << 20)) * 10) / 10;
 
-/** Loads the modules, opens the shard and spawns the counter. */
+/** Loads the modules, opens the shard, spawns the counter and has it
+ *  count one, so that a counter made again from nothing would differ. */
 async function activate(shard) {
   for (const module of inputs.load) await ask(`${shard}/call/load`, bytes(module));
   const opened = await ask(`${shard}/call/open`, bytes(inputs.open));
   if (opened.result < 0) throw new Error(`open was refused: ${opened.result}`);
   const counter = await ask(`${shard}/give/spawn`, bytes(inputs.counter));
   if (counter.result < 0) throw new Error(`the counter was refused: ${counter.result}`);
+  // `main` spawns the counter, which takes its name when it has run.
+  let where = await ask(`${shard}/give/whereis`, bytes(inputs.where));
+  for (let tries = 1; where.output?.length !== 16 && tries < 20; tries += 1) {
+    await sleep(100);
+    where = await ask(`${shard}/give/whereis`, bytes(inputs.where));
+  }
+  if (where.output?.length !== 16) throw new Error(`the counter has no name: ${where.result}`);
+  const inc = await ask(`${shard}/give/send`, bytes(where.output + inputs.inc));
+  if (inc.result < 0) throw new Error(`inc was refused: ${inc.result}`);
 }
 
 /** The count, as a request that asks the counter ends with it. */
@@ -142,6 +152,9 @@ if (doing("restart")) {
       seen_after_ms: ended_after_ms,
       memory_after_mib: after === null ? null : mib(last.memory_bytes),
       held_after_mib: after === null ? null : mib(last.held),
+      // The count as the request's actor ended with it: one, as `inc`
+      // made it before the hogs.
+      count: counted,
       went_on: counted_after === counted,
     };
     if (!result.restart.restarted || !result.restart.went_on || last.memory_bytes >= grown.memory_bytes) wrong += 1;

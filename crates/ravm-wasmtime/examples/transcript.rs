@@ -368,19 +368,23 @@ fn timers() {
 }
 
 /// The inputs of a shard whose actors hold memory: the modules, an
-/// opening, the counter and a request that asks it, a hog that waits for
-/// a message and one that waits for ten seconds, and the message that
-/// ends one, after the serial that the input of a send begins with.
+/// opening, the counter, where its name is and a request that asks it, a
+/// hog that waits for
+/// a message and one that waits for ten seconds, and the messages that
+/// count one more and that end a hog, after the serial that the input of
+/// a send begins with.
 fn memory() {
     let modules =
         [assembled(COUNTER), assembled(HOG)].map(|module| format!(r#""{}""#, hex(&module)));
     let stop = sending(0, &Term::atom("stop").expect("an atom"));
+    let inc = sending(0, &Term::atom("inc").expect("an atom"));
     let infinity = Term::atom("infinity").expect("an atom");
     println!(
-        r#"{{"load": [{}], "open": "{}", "counter": "{}", "ask": "{}", "hold": "{}", "hold_for": "{}", "stop": "{}"}}"#,
+        r#"{{"load": [{}], "open": "{}", "counter": "{}", "where": "{}", "ask": "{}", "hold": "{}", "hold_for": "{}", "inc": "{}", "stop": "{}"}}"#,
         modules.join(", "),
         hex(&opening(1, 0, &[])),
         hex(&spawning("durable_counter", "main", &[])),
+        hex(&asking("counter")),
         hex(&spawning("durable_counter", "ask", &[])),
         hex(&spawning(
             "hog",
@@ -392,6 +396,7 @@ fn memory() {
             "hold",
             &[Term::Integer(HOG_LENGTH), Term::Integer(10_000)]
         )),
+        hex(&inc[8..]),
         hex(&stop[8..]),
     );
 }

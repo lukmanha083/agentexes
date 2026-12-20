@@ -628,7 +628,11 @@ export class Shard extends DurableObject<Env> {
     // commit, which every answer it gave waited for (specification
     // §7.6). The alarm is armed again first: the next life activates
     // the shard from its store, and arms it for the shard's timers.
-    if (this.#restart && this.#quiet()) {
+    // What was found when the alarm was armed may not hold any more: the
+    // memory is held against the mark again here.
+    const restart = this.#restart && this.#runtime !== null && this.#opened && this.#grown(this.#runtime);
+    this.#restart = false;
+    if (restart && this.#quiet()) {
       rung.restarted = true;
       this.#drop("the object ends itself to give its memory back");
       await this.ctx.storage.setAlarm(Date.now());

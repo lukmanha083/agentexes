@@ -1622,12 +1622,17 @@ impl Process {
         };
         match sending.encode.run(&self.arena, atoms, budget) {
             Ok(Step::Done(bytes)) => {
+                // A size is of the term, without a document's version byte.
+                let size = bytes.len() - usize::from(!sending.signal && !bytes.is_empty());
+                // An encoding that was paused may find less room in the
+                // shard's budget than when it began: others have run.
+                if u64::try_from(size).unwrap_or(u64::MAX) > turn.left() {
+                    return Err(error(known::SYSTEM_LIMIT));
+                }
                 turn.effects
                     .try_reserve(1)
                     .map_err(|_| error(known::SYSTEM_LIMIT))?;
                 turn.sent.0 += 1;
-                // A size is of the term, without a document's version byte.
-                let size = bytes.len() - usize::from(!sending.signal && !bytes.is_empty());
                 turn.sent.1 = turn.sent.1.saturating_add(size);
                 turn.effects.push(if sending.signal {
                     Effect::Signal {

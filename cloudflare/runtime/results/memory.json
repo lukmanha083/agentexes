@@ -1,12 +1,12 @@
 {
-  "ran_at": "2026-12-20T12:45:15.289Z",
+  "ran_at": "2026-12-20T13:18:16.495Z",
   "compatibility_date": "2026-12-01",
-  "version": "5d3dbd5c-09be-468e-b46b-ebf9dddf53fb",
+  "version": "b12d06e8-3f35-4a33-8c14-5025548fa5ed",
   "full": {
     "spawned": 78,
     "refused_with": -5,
     "held_mib": 48.4,
-    "memory_mib": 80.8,
+    "memory_mib": 81.3,
     "memory_at_open_mib": 1.2,
     "same_memory": true,
     "memory_after_they_ended_mib": 0,
@@ -20,9 +20,10 @@
     "grown_memory_mib": 66.5,
     "grown_held_mib": 39.7,
     "restarted": true,
-    "seen_after_ms": 3135,
+    "seen_after_ms": 3106,
     "memory_after_mib": 1.2,
     "held_after_mib": 0,
+    "count": "0108020305636f756e740102",
     "went_on": true
   }
 }
