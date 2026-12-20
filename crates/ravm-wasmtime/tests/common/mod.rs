@@ -22,7 +22,9 @@
 #[path = "../../../ravm-core/tests/common/sim.rs"]
 pub mod sim;
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, VecDeque};
+use std::rc::Rc;
 
 use ravm_cf::runtime::{BEGAN, ENDED, Refusal};
 use ravm_core::shard::Config;
@@ -102,6 +104,8 @@ pub enum Side<'a> {
     Native,
     /// The module in Wasmtime.
     Wasm(&'a Module),
+    /// The runtime without Wasm, with every call written on a tape.
+    Taped(&'a Tape),
 }
 
 impl Side<'_> {
@@ -110,7 +114,173 @@ impl Side<'_> {
         match self {
             Self::Native => Box::new(Native::new(store)),
             Self::Wasm(module) => Box::new(module.instantiate(store).expect("instantiates")),
+            Self::Taped(tape) => {
+                if !tape.0.borrow().is_empty() {
+                    tape.note(String::from(r#"{"call": "end"}"#));
+                }
+                Box::new(Taped {
+                    inner: Native::new(store),
+                    tape: (*tape).clone(),
+                })
+            }
         }
+    }
+
+    /// The store of the instance fails after `writes` more writes and
+    /// commits.
+    fn fused(&self, writes: u64) {
+        if let Self::Taped(tape) = self {
+            tape.note(format!(r#"{{"call": "fuse", "writes": {writes}}}"#));
+        }
+    }
+}
+
+/// What a host did and what it was answered, step by step, for a host
+/// elsewhere to do again and hold its answers against: each step an
+/// object of JSON.
+///
+/// A step is `{"call": NAME, ...}`: with `"input"` the bytes given, in
+/// hexadecimal, and `"now"` the time of `advance`; with `"output"` the
+/// bytes a call gave, or with `"result"` the number it returned, which
+/// for a call that gives bytes is the code of its refusal. `asked` is
+/// what the imports of the instance were asked for until then. Two
+/// steps are no call of the boundary: `end`, after which the instance
+/// is another, and `fuse`, after which the store of the instance fails
+/// once it has taken `writes` more writes and commits.
+#[derive(Debug, Clone, Default)]
+pub struct Tape(Rc<RefCell<Vec<String>>>);
+
+impl Tape {
+    pub fn note(&self, step: String) {
+        self.0.borrow_mut().push(step);
+    }
+
+    /// The steps so far.
+    pub fn steps(&self) -> Vec<String> {
+        self.0.borrow().clone()
+    }
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The runtime without Wasm, which writes every call on a [`Tape`].
+struct Taped {
+    inner: Native,
+    tape: Tape,
+}
+
+impl Taped {
+    /// A call that gives bytes.
+    fn bytes(
+        &mut self,
+        call: &str,
+        input: Option<&[u8]>,
+        result: Result<Vec<u8>, Error>,
+    ) -> Result<Vec<u8>, Error> {
+        let input = input.map_or_else(String::new, |input| {
+            format!(r#""input": "{}", "#, hex(input))
+        });
+        let came = match &result {
+            Ok(output) => format!(r#""output": "{}""#, hex(output)),
+            Err(Error::Refused(code)) => format!(r#""result": {code}"#),
+            Err(_) => return result,
+        };
+        self.tape
+            .note(format!(r#"{{"call": "{call}", {input}{came}}}"#));
+        result
+    }
+
+    /// A call that gives a number.
+    fn number(&mut self, call: &str, result: Result<i32, Error>) -> Result<i32, Error> {
+        if let Ok(number) | Err(Error::Refused(number)) = &result {
+            self.tape
+                .note(format!(r#"{{"call": "{call}", "result": {number}}}"#));
+        }
+        result
+    }
+}
+
+impl Boundary for Taped {
+    fn load(&mut self, input: &[u8]) -> Result<Vec<u8>, Error> {
+        let result = self.inner.load(input);
+        self.bytes("load", Some(input), result)
+    }
+
+    fn open(&mut self, input: &[u8]) -> Result<Vec<u8>, Error> {
+        let result = self.inner.open(input);
+        self.bytes("open", Some(input), result)
+    }
+
+    fn advance(&mut self, now: i64) -> Result<i32, Error> {
+        let result = self.inner.advance(now);
+        if let Ok(number) | Err(Error::Refused(number)) = &result {
+            self.tape.note(format!(
+                r#"{{"call": "advance", "now": {now}, "result": {number}}}"#
+            ));
+        }
+        result
+    }
+
+    fn run(&mut self) -> Result<i32, Error> {
+        let result = self.inner.run();
+        self.number("run", result)
+    }
+
+    fn persist(&mut self) -> Result<i32, Error> {
+        let result = self.inner.persist();
+        self.number("persist", result)
+    }
+
+    fn next_timer(&mut self) -> Result<Option<i64>, Error> {
+        let result = self.inner.next_timer();
+        if let Ok(time) = &result {
+            self.tape.note(format!(
+                r#"{{"call": "next_timer", "result": {}}}"#,
+                time.unwrap_or(-1)
+            ));
+        }
+        result
+    }
+
+    fn spawn(&mut self, input: &[u8]) -> Result<Vec<u8>, Error> {
+        let result = self.inner.spawn(input);
+        self.bytes("spawn", Some(input), result)
+    }
+
+    fn send(&mut self, input: &[u8]) -> Result<Vec<u8>, Error> {
+        let result = self.inner.send(input);
+        self.bytes("send", Some(input), result)
+    }
+
+    fn whereis(&mut self, input: &[u8]) -> Result<Vec<u8>, Error> {
+        let result = self.inner.whereis(input);
+        self.bytes("whereis", Some(input), result)
+    }
+
+    fn status(&mut self) -> Result<Vec<u8>, Error> {
+        let result = self.inner.status();
+        self.bytes("status", None, result)
+    }
+
+    fn take(&mut self) -> Result<Vec<u8>, Error> {
+        let result = self.inner.take();
+        self.bytes("take", None, result)
+    }
+
+    fn check_store(&mut self) -> Result<Vec<u8>, Error> {
+        let result = self.inner.check_store();
+        self.bytes("check_store", None, result)
+    }
+
+    fn asked(&self) -> ravm_wasmtime::backing::Asked {
+        let asked = self.inner.asked();
+        self.tape.note(format!(
+            r#"{{"call": "asked", "reads": {}, "commits": {}, "given": "{:016x}"}}"#,
+            asked.reads, asked.commits, asked.given
+        ));
+        asked
     }
 }
 
@@ -389,6 +559,9 @@ impl<'a> Replay<'a> {
             }
             self.lives += 1;
             let mut instance = self.side.instance(Box::new(Fused::new(store, &self.fuse)));
+            if let Some(writes) = fuse {
+                self.side.fused(writes);
+            }
             for module in &self.modules {
                 instance.load(module).expect("loads");
             }
@@ -557,7 +730,10 @@ impl<'a> Replay<'a> {
             Event::Crash => {
                 self.activate();
             }
-            Event::Fail(writes) => self.fuse.fail_after(*writes),
+            Event::Fail(writes) => {
+                self.fuse.fail_after(*writes);
+                self.side.fused(*writes);
+            }
         }
     }
 

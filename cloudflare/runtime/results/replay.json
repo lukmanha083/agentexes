@@ -1,7 +1,7 @@
 {
-  "ran_at": "2026-12-20T06:34:19.415Z",
+  "ran_at": "2026-12-20T08:13:54.739Z",
   "compatibility_date": "2026-12-01",
-  "version": "1786cb51-712a-42dd-97c5-fd7c9afb50f3",
+  "version": "2eaedf4d-2e0f-4398-b120-24a961358d50",
   "steps": [
     {
       "call": "load",
@@ -310,7 +310,7 @@
   ],
   "check": {
     "compatibility_date": "2026-12-01",
-    "version": "1786cb51-712a-42dd-97c5-fd7c9afb50f3",
+    "version": "2eaedf4d-2e0f-4398-b120-24a961358d50",
     "holds": true,
     "said": "",
     "rows_written": 40,

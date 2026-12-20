@@ -17,6 +17,15 @@
 //! commits, without making them: for a host that is to lose its store
 //! meanwhile (`npm run moved`).
 //!
+//! With `-- sim durable SEED` or `-- sim crashing SEED` it prints the
+//! log of the simulation of that seed as a host of the boundary can
+//! give it (`tests/common/mod.rs`), with the loss of instances and a
+//! store that fails in the second: every call and its answer
+//! ([`common::Tape`]), and the rows at the end. With `-- pump` it
+//! prints the inputs of a shard that has the durable counter, actors
+//! that ask it and one that is busy, for a host that runs the shard by
+//! itself (`npm run pump`).
+//!
 //! A step is `{"call": NAME, ...}`. With `"input"` and `"output"` the
 //! bytes in hexadecimal; with `"result"` the number an export without
 //! bytes gave. `rows` is no call of the boundary: it has how many rows
@@ -28,7 +37,7 @@
 #[path = "../tests/common/mod.rs"]
 mod common;
 
-use common::{asking, opening, sending, spawning};
+use common::{Replay, Side, Tape, asking, hex, opening, sending, sim, spawning};
 use ravm_core::store::MemoryStore;
 use ravm_format::module::{DEFAULT_MAX_MODULE_BYTES, hash};
 use ravm_format::rasm::assemble;
@@ -38,8 +47,58 @@ use ravm_wasmtime::{Boundary, Error};
 
 const COUNTER: &str = include_str!("../../ravm-host/examples/durable_counter.rasm");
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+/// An actor that is a request to the counter: it adds one, asks for the
+/// count and ends with the answer, `{count, N}`; with `no_counter` if
+/// there is none.
+const ASKER: &str = "
+module asker abi 1
+
+func bump/0 export locals 1 stack 3
+    ATOM counter
+    WHEREIS
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    ATOM undefined
+    EQ
+    JUMP_IF_TRUE @none
+    LOAD_LOCAL 0
+    ATOM inc
+    SEND
+    LOAD_LOCAL 0
+    ATOM get
+    SELF
+    MAKE_TUPLE 2
+    SEND
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM no_counter
+    RAISE exit
+end
+";
+
+/// The bytes of the module that `source` assembles to.
+fn assembled(source: &str) -> Vec<u8> {
+    let module = assemble(source, DEFAULT_MAX_MODULE_BYTES).expect("assembles");
+    module.as_bytes().to_vec()
+}
+
+/// The rows of a store as the step `rows`.
+fn rows(store: &MemoryStore) -> String {
+    let rows = store.rows();
+    let mut all = Vec::new();
+    for (table, key, value) in &rows {
+        for part in [table.as_bytes(), key, value] {
+            all.extend_from_slice(&u32::try_from(part.len()).expect("small").to_le_bytes());
+            all.extend_from_slice(part);
+        }
+    }
+    format!(
+        r#"{{"call": "rows", "count": {}, "sha256": "{}"}}"#,
+        rows.len(),
+        hex(&hash(&all))
+    )
 }
 
 /// A host that writes down what it does.
@@ -102,25 +161,12 @@ impl Recorder {
         }
         self.bytes("take", &[], |instance, _| instance.take());
         self.bytes("status", &[], |instance, _| instance.status());
-        let rows = self.store.rows();
-        let mut all = Vec::new();
-        for (table, key, value) in &rows {
-            for part in [table.as_bytes(), key, value] {
-                all.extend_from_slice(&u32::try_from(part.len()).expect("small").to_le_bytes());
-                all.extend_from_slice(part);
-            }
-        }
-        self.steps.push(format!(
-            r#"{{"call": "rows", "count": {}, "sha256": "{}"}}"#,
-            rows.len(),
-            hex(&hash(&all))
-        ));
+        self.steps.push(rows(&self.store));
     }
 
     /// Loads the counter and activates the shard at `now`.
     fn activate(&mut self, now: u64) {
-        let module = assemble(COUNTER, DEFAULT_MAX_MODULE_BYTES).expect("assembles");
-        self.bytes("load", module.as_bytes(), Native::load);
+        self.bytes("load", &assembled(COUNTER), Native::load);
         self.bytes("open", &opening(1, now, &[]), Native::open);
     }
 
@@ -160,11 +206,74 @@ fn spin(reductions: u64) {
     println!("[\n  {}\n]", steps.join(",\n  "));
 }
 
+/// The log of the simulation of `seed`, replayed through the boundary
+/// and written down.
+fn simulated(crashing: bool, seed: u64) {
+    let log = if crashing {
+        sim::generate_crashing(seed)
+    } else {
+        sim::generate_durable(seed)
+    };
+    let tape = Tape::default();
+    let store = MemoryStore::new();
+    let mut replay = Replay::new(
+        Side::Taped(&tape),
+        log.config,
+        &[],
+        false,
+        sim::memory(&store),
+    );
+    for event in &log.events {
+        replay.apply(event);
+    }
+    replay.finish();
+    let mut steps = tape.steps();
+    steps.push(rows(&store));
+    println!("[\n  {}\n]", steps.join(",\n  "));
+}
+
+/// The inputs of a shard that a host runs by itself: the modules, an
+/// opening whose turns may take long, and the spawns of the counter, of
+/// a request that adds one to it, of one that asks it, and of an actor
+/// that never ends its turn.
+fn pump() {
+    let world = common::modules().swap_remove(0);
+    let modules = [assembled(COUNTER), assembled(ASKER), world]
+        .map(|module| format!(r#""{}""#, hex(&module)));
+    let spawns = [
+        ("counter", spawning("durable_counter", "main", &[])),
+        ("bump", spawning("asker", "bump", &[])),
+        ("ask", spawning("durable_counter", "ask", &[])),
+        ("spinner", spawning("w", "spinner", &[])),
+    ]
+    .map(|(name, input)| format!(r#""{name}": "{}""#, hex(&input)));
+    println!(
+        r#"{{"load": [{}], "open": "{}", {}}}"#,
+        modules.join(", "),
+        hex(&opening(1, 0, &[(5, u64::MAX >> 1)])),
+        spawns.join(", ")
+    );
+}
+
 fn main() {
     let mut arguments = std::env::args().skip(1);
-    if arguments.next().as_deref() == Some("spin") {
-        let reductions = arguments.next().and_then(|text| text.parse().ok());
-        return spin(reductions.expect("spin REDUCTIONS"));
+    match arguments.next().as_deref() {
+        Some("spin") => {
+            let reductions = arguments.next().and_then(|text| text.parse().ok());
+            return spin(reductions.expect("spin REDUCTIONS"));
+        }
+        Some("sim") => {
+            let crashing = match arguments.next().as_deref() {
+                Some("durable") => false,
+                Some("crashing") => true,
+                _ => panic!("sim durable SEED, or sim crashing SEED"),
+            };
+            let seed = arguments.next().and_then(|text| text.parse().ok());
+            return simulated(crashing, seed.expect("a seed"));
+        }
+        Some("pump") => return pump(),
+        Some(other) => panic!("no {other}: spin, sim or pump"),
+        None => {}
     }
     let mut host = Recorder::new();
     host.activate(0);

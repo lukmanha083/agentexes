@@ -631,7 +631,7 @@ Any built-in whose cost depends on input size (binary concat, map operations on 
 
 A Durable Object runs only when an event arrives. The shard needs something to keep it running while actors are runnable:
 
-- **Within an event:** after a shard slice, commit if the shard is settled (contract 06 §6.1), then yield to the JS event loop and continue. Incoming events are admitted during the yield. The yield is `scheduler.wait(0)`: about 16 µs, and ten times that after a write, which is committed there (§18, fact 3). Awaiting a promise, the storage or `sync()` admits nothing. The CPU limit counts what one event computes, and a yield does not begin a new count: an event that has run for long ends, and the alarm goes on.
+- **Within an event:** after a shard slice, commit if the shard is settled (contract 06 §6.1), then yield to the JS event loop and continue. Incoming events are admitted during the yield. The yield is `scheduler.wait(0)`: about 16 µs, and ten times that after a write, which is committed there (§18, fact 3). Awaiting a promise, the storage or `sync()` admits nothing. The CPU limit counts what one event computes, and a yield does not begin a new count: an event that has run for long ends, and the alarm goes on. How long is counted in slices: the clock of an event hardly moves while it computes (`platform.md` §13.2).
 - **Across events and evictions:** if runnable durable work remains, an alarm is armed for "now". Alarms are retried by the platform, so durable work cannot be stranded.
 - **Idle:** no runnable actors — the alarm is armed for the earliest timer, or cleared. The DO can then be evicted, and billing stops.
 

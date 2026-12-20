@@ -1,5 +1,7 @@
 import { COUNTS, GIVES, TAKES } from "./module";
 
+import { hex, type Step } from "./shard";
+
 export { Shard } from "./shard";
 
 const CALLS: readonly string[] = [...TAKES, ...GIVES, ...COUNTS];
@@ -12,7 +14,11 @@ const CALLS: readonly string[] = [...TAKES, ...GIVES, ...COUNTS];
  *    GET  /                          what this deployment is
  *    POST /check                     the checks of a store, in a new object
  *    POST /shard/NAME/call/EXPORT    one export; `?now=` for `advance`
- *    POST /shard/NAME/rest           slices until it rests; `?now=`, `?slices=`
+ *    POST /shard/NAME/give/INPUT     spawn, send or whereis of a shard the pump runs
+ *    POST /shard/NAME/request        a spawn, answered with how the actor ended
+ *    POST /shard/NAME/settle         waits until no actor is runnable
+ *    POST /shard/NAME/script         a tape of calls, for a test
+ *    POST /shard/NAME/fuse           `?writes=`, `&cut`: a store that fails, for a test
  *    POST /shard/NAME/rows           the rows of its store
  *    POST /shard/NAME/end            ends the object
  *    POST /shard/NAME/clear          deletes its storage
@@ -38,7 +44,7 @@ export default {
       }
     }
 
-    const asked = /^\/shard\/([a-z0-9_-]{1,64})\/(call\/([a-z_]+)|rest|rows|end|clear)$/.exec(url.pathname);
+    const asked = /^\/shard\/([a-z0-9_-]{1,64})\/((?:call|give)\/([a-z_]+)|request|settle|script|fuse|rows|end|clear)$/.exec(url.pathname);
     if (asked === null) return answer(404, { error: "POST /shard/NAME/call/EXPORT" });
     const [, name, what, call] = asked;
     const shard = env.SHARD.get(env.SHARD.idFromName(name!));
@@ -54,14 +60,33 @@ export default {
         }
         return answer(500, { error: "the object did not end" });
       }
-      if (what === "rest") {
-        const now = Number(url.searchParams.get("now") ?? "0");
-        const slices = Number(url.searchParams.get("slices") ?? "100000");
-        if (![now, slices].every((given) => Number.isSafeInteger(given) && given >= 0)) {
-          return answer(400, { error: "now and slices must be whole numbers from 0 up" });
+      if (what === "settle") return answer(200, await shard.settle());
+      if (what === "script") {
+        // Held before the object is asked: a script takes the place of
+        // the instance that is there.
+        const steps = await request.json().catch(() => null);
+        if (!tape(steps)) return answer(400, { error: "a tape is a list of steps: call, and input, now, writes" });
+        return answer(200, await shard.script(steps));
+      }
+      if (what === "fuse") {
+        const text = url.searchParams.get("writes");
+        const writes = Number(text);
+        if (!text || !Number.isSafeInteger(writes) || writes < 0) return answer(400, { error: "writes must be a whole number from 0 up" });
+        await shard.fuse(writes, url.searchParams.has("cut"));
+        return answer(200, { writes });
+      }
+      if (what === "request" || what!.startsWith("give/")) {
+        const input = new Uint8Array(await request.arrayBuffer());
+        if (what !== "request" && call !== "spawn" && call !== "send" && call !== "whereis") {
+          return answer(404, { error: "give/spawn, give/send or give/whereis" });
         }
-        const { output, ...rest } = await shard.rest(now, slices);
-        return answer(200, { ...rest, output: hex(output), memory_bytes: await shard.memory_bytes() });
+        const given = what === "request" ? await shard.request(input) : await shard.give(call as "spawn", input);
+        const { output, reason, ...rest } = given as { output?: Uint8Array; reason?: Uint8Array };
+        return answer(200, {
+          ...rest,
+          ...(output === undefined ? {} : { output: hex(output) }),
+          ...(reason === undefined ? {} : { reason: hex(reason) }),
+        });
       }
       if (!CALLS.includes(call!)) return answer(404, { error: `no export ${call}`, calls: CALLS });
       const now = Number(url.searchParams.get("now") ?? "0");
@@ -89,8 +114,22 @@ async function allowed(request: Request, env: Env): Promise<boolean> {
   return crypto.subtle.timingSafeEqual(mine!, theirs!);
 }
 
-function hex(bytes: Uint8Array): string {
-  return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+/** Whether `steps` is a tape as `Shard.script` takes it. */
+function tape(steps: unknown): steps is Step[] {
+  const count = (value: unknown) => value === undefined || (Number.isSafeInteger(value) && (value as number) >= 0);
+  const hexed = (value: unknown) => value === undefined || (typeof value === "string" && /^(?:[0-9a-f]{2})*$/.test(value));
+  return (
+    Array.isArray(steps) &&
+    steps.every(
+      (step: unknown) =>
+        typeof step === "object" &&
+        step !== null &&
+        typeof (step as Step).call === "string" &&
+        hexed((step as Step).input) &&
+        count((step as Step).now) &&
+        count((step as Step).writes),
+    )
+  );
 }
 
 function said(error: unknown): string {

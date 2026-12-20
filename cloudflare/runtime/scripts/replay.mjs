@@ -11,65 +11,23 @@
 // are run first, in an object of their own. With --save the result is
 // also written to results/replay.json, or to results/AS.json, which is
 // kept in the repository (docs/ravm/platform.md §12).
-import { execFileSync } from "node:child_process";
-import { writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-
-const { RUNTIME_URL, RUNTIME_TOKEN } = process.env;
-if (!RUNTIME_URL || !RUNTIME_TOKEN) {
-  console.error("RUNTIME_URL and RUNTIME_TOKEN must be set: see docs/ravm/platform.md §12");
-  process.exit(2);
-}
+import { about, ask, bytes, keep, saving, shard as named, transcript } from "./door.mjs";
 
 const given = process.argv.slice(2);
-const saving = given.find((word) => word === "--save" || word.startsWith("--save="));
-const as = saving?.slice("--save=".length) || "replay";
-if (saving && !/^[a-z0-9_-]+$/.test(as)) {
-  console.error("--save=AS: AS is lower-case letters, digits, - and _");
-  process.exit(2);
-}
+const as = saving(given, "replay");
+const steps = transcript();
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-const transcript = JSON.parse(
-  execFileSync("cargo", ["run", "--quiet", "--locked", "-p", "ravm-wasmtime", "--example", "transcript"], {
-    cwd: root,
-    encoding: "utf8",
-    maxBuffer: 64 << 20,
-    stdio: ["ignore", "pipe", "inherit"],
-  }),
-);
-
-async function ask(path, body) {
-  const response = await fetch(new URL(path, RUNTIME_URL), {
-    method: path === "/" ? "GET" : "POST",
-    headers: { Authorization: `Bearer ${RUNTIME_TOKEN}` },
-    body,
-  });
-  const text = await response.text();
-  if (!response.ok) throw new Error(`${path}: ${response.status} ${text}`);
-  return JSON.parse(text);
-}
-
-const bytes = (hex) => Uint8Array.from(hex.match(/../g) ?? [], (pair) => Number.parseInt(pair, 16));
-
-const about = await ask("/");
-const result = {
-  ran_at: new Date().toISOString(),
-  compatibility_date: about.compatibility_date,
-  version: about.version,
-  steps: [],
-};
+const result = { ...(await about()), steps: [] };
 if (given.includes("--check")) {
   result.check = await ask("/check");
   console.log("the checks of a store:", result.check.holds ? "hold" : result.check.said);
 }
 
 // A shard of this run alone, whose storage is deleted afterwards.
-const shard = `/shard/replay-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+const shard = named("replay");
 const differs = [];
 try {
-  for (const [at, step] of transcript.entries()) {
+  for (const [at, step] of steps.entries()) {
     const noted = { call: step.call };
     if (step.call === "end") {
       noted.ended = (await ask(`${shard}/end`)).ended;
@@ -105,8 +63,5 @@ for (const step of result.steps) {
 for (const line of differs) console.error(line);
 console.log(differs.length === 0 ? "the same as the transcript" : `${differs.length} differences`);
 
-if (saving) {
-  await writeFile(new URL(`../results/${as}.json`, import.meta.url), `${JSON.stringify(result, null, 2)}\n`);
-  console.error(`saved results/${as}.json`);
-}
+await keep(as, result);
 if (differs.length > 0 || result.check?.holds === false) process.exit(1);
