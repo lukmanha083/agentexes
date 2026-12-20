@@ -417,6 +417,16 @@ fn an_actor_whose_rows_cannot_be_read_is_set_aside() {
     assert_eq!(kept(&mut shard, other), list(vec![int(1)]));
     let told = kept(&mut shard, watcher);
     assert!(matches!(&told, Term::List(told) if told.elements().len() == 2));
+    // A message of it that were still in `mailbox` would be held against
+    // the shard, as a row of nobody.
+    assert_eq!(shard.check_stored(), Ok(()));
+    let (key, value) = &table(&store, "quarantine")[1];
+    handle.put("mailbox", key, value).expect("put");
+    handle.commit().expect("commit");
+    assert!(shard.check_stored().is_err());
+    handle.delete("mailbox", key).expect("delete");
+    handle.commit().expect("commit");
+    assert_eq!(shard.check_stored(), Ok(()));
     // The rows that are left are nobody's in the lives that follow.
     drop(shard);
     let mut shard = again(&store);

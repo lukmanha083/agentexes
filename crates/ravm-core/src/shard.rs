@@ -1619,6 +1619,9 @@ pub struct Shard {
     /// reference had then: each is what it was when the recovery was
     /// finished, when it is loaded.
     roused: (BTreeSet<NonZeroU64>, u64),
+    /// The actors that a recovery loaded and has not yet tried to drop
+    /// again, in the order in which it loaded them (06 §7.2).
+    parked: VecDeque<NonZeroU64>,
     /// The durable actors that wait and are in memory, in the order in
     /// which they began to: the time, and the actor. The first is the
     /// next to be dropped from memory (contract 06 §8).
@@ -1666,6 +1669,7 @@ impl Shard {
             over: 0,
             recovering: false,
             roused: (BTreeSet::new(), 0),
+            parked: VecDeque::new(),
             idle: BTreeSet::new(),
             broken: VecDeque::new(),
             moved: (0, 0),
@@ -2326,6 +2330,7 @@ impl Shard {
         // its queue now.
         let starts = !recovering && restored.place == Place::Start;
         let phase = if recovering {
+            self.parked.push_back(serial);
             Phase::Parked {
                 place: restored.place,
             }
@@ -2511,22 +2516,14 @@ impl Shard {
         if self.recovering {
             // None waits yet. Those the recovery loaded are dropped, so
             // that it need not hold all it tells at once (§7.2).
-            let over = self.actors.len().saturating_sub(self.config.max_loaded);
-            if over == 0 {
-                return;
-            }
-            let parked: Vec<NonZeroU64> = self
-                .actors
-                .iter()
-                .filter(|(_, actor)| matches!(actor.phase, Phase::Parked { .. }))
-                .map(|(&serial, _)| serial)
-                .collect();
-            // One that may not be dropped does not stand for another.
+            // One that may not be dropped does not stand for another,
+            // and is not tried again: it waits when the recovery is
+            // finished, and is dropped as any that waits (§7.3).
             let mut dropped = 0;
-            for serial in parked {
-                if dropped == over.min(DROPPED) {
-                    break;
-                }
+            while dropped < DROPPED
+                && self.actors.len() > self.config.max_loaded
+                && let Some(serial) = self.parked.pop_front()
+            {
                 dropped += usize::from(self.passivate(serial));
             }
             return;
@@ -2906,6 +2903,7 @@ impl Shard {
             };
             self.idle.insert((self.now, serial));
         }
+        self.parked.clear();
         self.roused.1 = issued;
         self.fired = self.now;
     }
@@ -5005,7 +5003,7 @@ impl Shard {
             loop {
                 let stored = store.next(table, &from).map_err(failed)?;
                 if let Some((key, _)) = &stored
-                    && (table == rows::STATE || table == rows::MAILBOX)
+                    && table == rows::STATE
                     && aside(key)?
                 {
                     from.clone_from(key);
