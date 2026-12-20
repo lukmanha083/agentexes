@@ -376,6 +376,10 @@ fn an_actor_whose_rows_cannot_be_read_is_set_aside() {
         .expect("put");
     handle.commit().expect("commit");
 
+    let message = table(&store, "mailbox")
+        .into_iter()
+        .find(|(key, _)| key.starts_with(&rows::actor(own)))
+        .expect("its message");
     let mut shard = open(&store, Config::default());
     let records = settle(&mut shard);
     let corrupt = atom("state_corrupt");
@@ -384,14 +388,17 @@ fn an_actor_whose_rows_cannot_be_read_is_set_aside() {
         [(broken, corrupt.clone()), (linked, corrupt.clone())]
     );
     // Its `actor` row is in `quarantine`, behind the incarnation and the
-    // error; its state and its message are where they were; the rest of
-    // it is gone.
+    // error, and its message behind that, under the key it had; its
+    // state is where it was; the rest of it is gone.
     assert_eq!(
         table(&store, "quarantine"),
-        [(
-            rows::actor(own),
-            rows::quarantine(shard.incarnation(), "state_corrupt", &row)
-        )]
+        [
+            (
+                rows::actor(own),
+                rows::quarantine(shard.incarnation(), "state_corrupt", &row)
+            ),
+            message
+        ]
     );
     assert_eq!(store.get("actor", &rows::actor(own)), Ok(None));
     assert_eq!(store.get("state", &rows::state(own, 0)), Ok(Some(bad)));
@@ -402,7 +409,7 @@ fn an_actor_whose_rows_cannot_be_read_is_set_aside() {
             .filter(|(key, _)| key.starts_with(&prefix))
             .count()
     };
-    assert_eq!((of("mailbox"), of("relation")), (1, 0));
+    assert_eq!((of("mailbox"), of("relation")), (0, 0));
     assert_eq!(store.get("name", b"broken"), Ok(None));
     assert_eq!(shard.whereis("broken"), None);
     assert_eq!(shard.actors(), 2);
@@ -410,12 +417,22 @@ fn an_actor_whose_rows_cannot_be_read_is_set_aside() {
     assert_eq!(kept(&mut shard, other), list(vec![int(1)]));
     let told = kept(&mut shard, watcher);
     assert!(matches!(&told, Term::List(told) if told.elements().len() == 2));
+    // A message of it that were still in `mailbox` would be held against
+    // the shard, as a row of nobody.
+    assert_eq!(shard.check_stored(), Ok(()));
+    let (key, value) = &table(&store, "quarantine")[1];
+    handle.put("mailbox", key, value).expect("put");
+    handle.commit().expect("commit");
+    assert!(shard.check_stored().is_err());
+    handle.delete("mailbox", key).expect("delete");
+    handle.commit().expect("commit");
+    assert_eq!(shard.check_stored(), Ok(()));
     // The rows that are left are nobody's in the lives that follow.
     drop(shard);
     let mut shard = again(&store);
     assert!(settle(&mut shard).is_empty());
     assert_eq!(shard.actors(), 0);
-    assert_eq!(table(&store, "quarantine").len(), 1);
+    assert_eq!(table(&store, "quarantine").len(), 2);
 }
 
 #[test]
@@ -553,6 +570,84 @@ fn a_recovery_does_not_hold_all_it_tells() {
     for watcher in watchers {
         assert_eq!(kept(&mut shard, watcher), kept(&mut other, watcher));
     }
+}
+
+#[test]
+fn those_that_one_exit_tells_need_not_be_in_memory_together() {
+    // One lost actor that forty durable ones link with and monitor.
+    let store = MemoryStore::new();
+    let mut shard = open(&store, Config::default());
+    let lost = child(&mut shard, "keeper", vec![list(vec![])], false);
+    let watchers: Vec<Id> = (0..40)
+        .map(|_| child(&mut shard, "watcher", vec![Term::Pid(lost)], true))
+        .collect();
+    drop(shard);
+    store.lose();
+    // What a recovery leaves that keeps them all in memory.
+    let whole = store.copy();
+    let mut other = open(&whole, Config::default());
+    settle(&mut other);
+    // One that keeps four, a piece of the telling in each run.
+    let config = Config {
+        shard_slice: 1,
+        max_loaded: 4,
+        ..Config::default()
+    };
+    let mut shard = open(&store, config);
+    let mut most = 0;
+    while shard.is_recovering() {
+        shard.run();
+        shard.check().expect("agrees with itself");
+        shard.check_stored().expect("is what the store holds");
+        most = most.max(shard.in_memory());
+    }
+    assert!(most <= 6, "{most} in memory");
+    settle(&mut shard);
+    assert_eq!(shard.actors(), 40);
+    for watcher in &watchers {
+        assert_eq!(kept(&mut shard, *watcher), kept(&mut other, *watcher));
+    }
+    // And in a shard that runs: an actor that many monitor is killed,
+    // whose notice none of them takes. One that was told and waits is
+    // dropped before the next is loaded.
+    let store = MemoryStore::new();
+    let mut shard = open(&store, config);
+    let target = child(&mut shard, "keeper", vec![list(vec![])], true);
+    for _ in 0..40 {
+        child(&mut shard, "holder", vec![Term::Pid(target)], true);
+    }
+    settle(&mut shard);
+    assert!(shard.in_memory() <= 4);
+    assert!(shard.kill(target));
+    let mut most = 0;
+    while !shard.is_settled() {
+        shard.run();
+        shard.check().expect("agrees with itself");
+        shard.check_stored().expect("is what the store holds");
+        most = most.max(shard.in_memory());
+    }
+    assert!(most <= 6, "{most} in memory");
+    assert_eq!(shard.actors(), 40);
+    // In one run that tells them all it is no other: each is dropped
+    // when it has been told, and loaded again for its notice.
+    let config = Config {
+        max_loaded: 4,
+        ..Config::default()
+    };
+    let store = MemoryStore::new();
+    let mut shard = open(&store, config);
+    let target = child(&mut shard, "keeper", vec![list(vec![])], true);
+    for _ in 0..40 {
+        child(&mut shard, "holder", vec![Term::Pid(target)], true);
+    }
+    settle(&mut shard);
+    let before = shard.moved();
+    assert!(shard.kill(target));
+    shard.run();
+    assert!(shard.is_settled());
+    let after = shard.moved();
+    assert!(after.1 - before.1 >= 70, "{before:?} {after:?}");
+    assert!(shard.in_memory() <= 4);
 }
 
 #[test]
@@ -722,7 +817,17 @@ fn rows_that_say_what_no_other_row_does_harm_nobody_else() {
     assert_eq!(shard.actors(), 2);
     assert_eq!(shard.mailbox(keeper), Some(0));
     assert_eq!(table(&store, "volatile"), []);
-    assert_eq!(table(&store, "quarantine").len(), 1);
+    // One actor, and its messages with it: the next recovery finds none
+    // of them in `mailbox`.
+    let aside = table(&store, "quarantine");
+    assert_eq!(aside.iter().filter(|(key, _)| key.len() == 8).count(), 1);
+    assert!(aside.len() > 1);
+    let late = rows::actor(late.serial.get());
+    assert!(
+        table(&store, "mailbox")
+            .iter()
+            .all(|(key, _)| !key.starts_with(&late))
+    );
     // A time at which nobody is due goes when it comes.
     assert_eq!(table(&store, "due").len(), 2);
     assert!(shard.next_timer().is_some());

@@ -92,6 +92,15 @@ none:
     RETURN
 end
 
+; Monitors Peer, and waits for ever for a message with a reference of
+; its own, which nobody has: it takes no notice of Peer.
+func holder/1 export locals 1 stack 2
+    LOAD_LOCAL 0
+    MONITOR
+    POP
+    TAIL_CALL asker/0
+end
+
 ; Waits Wait for a message with a reference of its own, which nobody
 ; has, and ends with `timed_out`.
 func patient/1 export locals 1 stack 2
