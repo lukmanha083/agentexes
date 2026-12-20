@@ -16,7 +16,9 @@
     "timers": "node scripts/timers.mjs",
     "memory": "node scripts/memory.mjs",
     "modules": "node scripts/modules.mjs",
-    "adopt": "node scripts/adopt.mjs"
+    "adopt": "node scripts/adopt.mjs",
+    "gateway": "node scripts/gateway.mjs",
+    "terms": "node scripts/terms.mjs"
   },
   "devDependencies": {
     "typescript": "^5.9.0",

@@ -720,6 +720,40 @@ A shard is one thread and one SQLite database, with at most the memory of one is
 
 **Open, decided with distribution (M7), after the measurements of M6:** how the gateway learns which shards have room (proposed above: from reports, with the measure of fill and the interval still to be set from what M6 measures), from which fill on a shard takes no new root actor, how many shards a namespace may have, and how a shard that is added is announced; how a root actor without a name is reached from outside after it is started, since a request from outside is routed by a name and its slot (§10.3) and cannot hold a PID (`contracts/02-rtf.md` §5.1), and a shard that was added holds no slot; how a group that needs more than one shard starts an actor on another shard: that cannot be `SPAWN`, which gives its PID at once and a PID holds the shard that made it, so it would be a request of its own, answered by a message with the PID, with arguments under the rules for leaving a shard; whether names are registered or found across shards (§10.3); how a slot is given to another shard, what becomes of the actors that held its names, of their PIDs and of their stored state and mailboxes, so that two actors never answer for one name; and what a link or a monitor on such an actor sees.
 
+
+### 10.7 The way in from outside (the gateway)
+
+The gateway is the Worker in front of the shards (`cloudflare/runtime/src/gateway.ts`): what a request from outside reaches, and nothing else reaches a shard. It is one namespace with shards that do not yet send to each other (§10.6, M7).
+
+**Routing.** A request names an actor by its registered name, and the name chooses the shard: the first twelve bits of the SHA-256 of the name pick one of 4,096 slots (§10.3), and a slot table of the namespace says which shard holds each. All slots are on shard `"0"` for now. The table is in the Worker's code and changes with the namespace.
+
+**The requests.** Each is `POST /gateway/NAME/ACTION` with a JSON object as its body (contract 02 §10 for the terms in it). A body is at most 1 MiB.
+
+| Action | Body | What the shard does | Answer |
+|---|---|---|---|
+| `start` | `{"module", "function", "args"?: [terms], "durable"?: true\|false}` | spawns the function from outside, at normal priority, as a durable actor if `durable` is true (contract 07 §3.3). The actor registers the name itself | `200` `{"pid": "serial"}` |
+| `send` | `{"message": term}` | finds the actor that holds the name, and sends it the message (contract 07 §3.3). The answer comes when the turn that holds the message is committed | `200` `{"sent": true}`, or `404` `no_actor` when no actor holds the name |
+| `request` | `{"module", "function", "args"?: [terms]}` | spawns a request actor of the function on the shard of the name, and waits until it has ended. The function finds the actor it asks, by name, in the same shard | `200` `{"how": n, "reason": term or null}`: how the actor ended (contract 07 §3.6), and its reason |
+
+A message or an answer that holds a Pid, a closure or a float is refused, as is a request with a field it does not have: `400` `bad_term`. A term of more than 1 MiB is `413`.
+
+**Refusals.** The shard's answer of a refusal (contract 07 §3.7) is given as:
+
+| Refusal | Status | Body |
+|---|---|---|
+| `system_limit`: the shard is at its budget (§7.6), or the overload of §10.5 | `503`, with `Retry-After: 1` | `overloaded` |
+| `mailbox_full` | `503`, with `Retry-After: 1` | `mailbox_full` |
+| `stopped`, `bad_state`: the shard is not open | `503` | `stopped` or `not_open` |
+| `undef`: no such module or function | `404` | `undef` |
+| `noproc`, or no actor holds the name | `404` | `noproc` or `no_actor` |
+| `bad_input`, `bad_term` | `400` | `bad_input` or `bad_term` |
+
+**Order.** Requests in a row, each awaited before the next, are answered in their order: each one is committed before its answer leaves (§8.3). Requests that are sent at once are delivered in the order the shard takes them, and that order is not promised beyond it.
+
+**Who may call.** A bearer token of the deployment, as the door has it (`Authorization: Bearer`). Capabilities of the callers come with M8.
+
+Nothing of a request or an answer is in the repository: the token is a secret of the deployment.
+
 ---
 
 ## 11. Code loading

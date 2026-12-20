@@ -1,20 +1,24 @@
 import { COUNTS, GIVES, TAKES } from "./module";
 
+import { answer, body, said } from "./http";
+import { gateway } from "./gateway";
 import { hex, MODULE_BYTES, moduleKey, type Step } from "./shard";
 
 export { Shard } from "./shard";
 
 const CALLS: readonly string[] = [...TAKES, ...GIVES, ...COUNTS];
 
-/** The door of the Worker until the gateway is there (specification
+/** The door of the Worker, for the scripts; the gateway is beside it (specification
  *  §10.3): each request is one call of the boundary of contract 07 to
  *  the shard it names, with the bytes of the input as its body, and is
  *  answered with what the call gave and what it cost.
  *
  *    GET  /                          what this deployment is
  *    POST /check                     the checks of a store, in a new object
- *    POST /modules                   a module file, kept in R2 under its identity if the runtime takes it;
- *                                    `?as=ID` keeps the bytes under ID unchecked, `?remove=ID` removes it, for a test
+ *    POST /gateway/NAME/start        a root actor spawned by its module and function, which registers NAME itself
+ *    POST /gateway/NAME/send         a message to the actor that holds NAME (specification §10.7)
+ *    POST /gateway/NAME/request      a request actor spawned, answered with how it ended
+ *    POST /modules                   a module file, kept in R2 under its identity if the runtime takes it
  *    POST /shard/NAME/module         the identity of a module in R2 (32 bytes), given to the shard
  *    POST /shard/NAME/call/EXPORT    one export; `?now=` for `advance`
  *    POST /shard/NAME/give/INPUT     spawn, send or whereis of a shard the pump runs; `?end` ends the object after it, for a test
@@ -50,11 +54,20 @@ export default {
       }
     }
 
+    const gate = /^\/gateway\/([^/]+)\/(start|send|request)$/.exec(url.pathname);
+    if (gate !== null) {
+      try {
+        return await gateway(request, gate[1]!, gate[2]!, env.SHARD);
+      } catch (error) {
+        return answer(500, { error: said(error) });
+      }
+    }
+
     if (url.pathname === "/modules") {
       try {
         const bytes = await body(request, MODULE_BYTES);
         if (bytes === null) return answer(413, { error: `a module file is at most ${MODULE_BYTES} bytes` });
-        return await modules(url, bytes, env);
+        return await modules(bytes, env);
       } catch (error) {
         return answer(500, { error: said(error) });
       }
@@ -153,54 +166,10 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
-/** The body of `request`, read until it is more than `most` bytes: then
- *  null, and the rest is not read. */
-async function body(request: Request, most: number): Promise<Uint8Array | null> {
-  if (request.body === null) return new Uint8Array();
-  const parts: Uint8Array[] = [];
-  let length = 0;
-  const reader = request.body.getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    length += value.byteLength;
-    if (length > most) {
-      await reader.cancel();
-      return null;
-    }
-    parts.push(value);
-  }
-  const bytes = new Uint8Array(length);
-  let at = 0;
-  for (const part of parts) {
-    bytes.set(part, at);
-    at += part.byteLength;
-  }
-  return bytes;
-}
-
-/** An identity of a module in text: 64 lower-case hexadecimal digits
- *  (contract 03 §3). */
-const IDENTITY = /^[0-9a-f]{64}$/;
-
 /** `POST /modules`: keeps a module file in R2 under its identity, once
  *  the runtime has taken it as `ravm_load` takes one, in an object of its
- *  own that opens no shard; or, for a test, keeps bytes under an
- *  identity unchecked, or removes what is under one. */
-async function modules(url: URL, bytes: Uint8Array, env: Env): Promise<Response> {
-  const as = url.searchParams.get("as");
-  const remove = url.searchParams.get("remove");
-  for (const identity of [as, remove]) {
-    if (identity !== null && !IDENTITY.test(identity)) return answer(400, { error: "an identity is 64 lower-case hexadecimal digits" });
-  }
-  if (remove !== null) {
-    await env.MODULES.delete(moduleKey(remove));
-    return answer(200, { removed: remove });
-  }
-  if (as !== null) {
-    await env.MODULES.put(moduleKey(as), bytes);
-    return answer(200, { identity: as, checked: false });
-  }
+ *  own that opens no shard. */
+async function modules(bytes: Uint8Array, env: Env): Promise<Response> {
   // A name no shard has: the regex of the shards takes no "~".
   const { result, identity } = await env.SHARD.get(env.SHARD.idFromName("~modules")).validate(bytes);
   if (identity === null) return answer(422, { result, error: "the runtime does not take these bytes as a module" });
@@ -238,15 +207,4 @@ function tape(steps: unknown): steps is Step[] {
         count((step as Step).writes),
     )
   );
-}
-
-function said(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function answer(status: number, body: unknown): Response {
-  return new Response(`${JSON.stringify(body, null, 2)}\n`, {
-    status,
-    headers: { "Content-Type": "application/json; charset=utf-8" },
-  });
 }
