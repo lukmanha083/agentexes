@@ -1,0 +1,22 @@
+[package]
+name = "ravm-wasmtime"
+description = "A host that runs the runtime as a Wasm module in Wasmtime, over any store."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ravm-cf.workspace = true
+ravm-core.workspace = true
+ravm-format.workspace = true
+thiserror = { workspace = true, features = ["std"] }
+wasmtime.workspace = true
+
+[dev-dependencies]
+# The stores the module is run over, and the examples of durable actors.
+ravm-host.workspace = true

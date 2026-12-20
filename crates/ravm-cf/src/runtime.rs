@@ -165,7 +165,9 @@ fn config(input: &mut Reader<'_>) -> Result<Config, Refusal> {
             return Err(Refusal::BadInput);
         }
         last = id;
-        let size = read(usize::try_from(value));
+        // A size is 32 bits wide, as it is in the module, whatever this
+        // is built for (contract 07 §3.2).
+        let size = read(u32::try_from(value)).map(|size| size as usize);
         match id {
             1 => config.actor_slice = value,
             2 => config.shard_slice = value,
