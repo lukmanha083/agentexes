@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 /// The most the module may weigh. The runtime without the boundary was
-/// 562,441 bytes (`docs/ravm/platform.md` §8.1); with it, it was 576,228
+/// 562,441 bytes (`docs/ravm/platform.md` §8.1); with it, it was 576,108
 /// bytes when this bound was set. It is raised by hand, with the
 /// reason, and `platform.md` §8.1 with it.
 const MAX_BYTES: usize = 640_000;

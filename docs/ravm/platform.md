@@ -435,11 +435,11 @@ The runtime with its boundary is the module of `ravm-cf` (contract 07, issue #12
 
 | The module of `ravm-cf` | |
 |---|---|
-| As it is | 576,228 bytes |
-| Compressed with gzip | 197,504 bytes |
-| Compressed with brotli | 149,811 bytes |
+| As it is | 576,108 bytes |
+| Compressed with gzip | 197,194 bytes |
+| Compressed with brotli | 149,749 bytes |
 
-The exports, the two buffers, the layouts of the calls, the store behind the imports with the open transaction in memory, and the conformance checks of a store add 13,787 bytes to the example `isolate`, which has the store in memory in their place. `crates/ravm-cf/tests/module.rs` fails when the module is larger than 640,000 bytes; the bound is raised by hand, with the reason. The experiments Worker goes on loading the example `isolate`.
+The exports, the two buffers, the layouts of the calls, the store behind the imports with the open transaction in memory, and the conformance checks of a store add 13,667 bytes to the example `isolate`, which has the store in memory in their place. `crates/ravm-cf/tests/module.rs` fails when the module is larger than 640,000 bytes; the bound is raised by hand, with the reason. The experiments Worker goes on loading the example `isolate`.
 
 - **The runtime is 188 KiB compressed**, a fifth of the megabyte the specification aims at (§3), and 549 KiB as it is.
 - **A bundle may be 64 MiB as it is, and its compressed size is not counted.** The bytes that were uploaded do not compress, and 63 MiB of them were taken. This is what Cloudflare documents now (Workers limits, as read on 19 December 2026: 64 MiB uncompressed on every plan, and no limit on the compressed size); the 3 MB and 10 MB compressed of specification §3 are no longer there.

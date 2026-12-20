@@ -141,10 +141,12 @@ fn takes(
     let Some(input) = with(None, |instance| Some(core::mem::take(&mut instance.input))) else {
         return Refusal::BadState.code();
     };
-    if usize::try_from(len) != Ok(input.len()) {
-        return Refusal::BadInput.code();
-    }
-    gives(|runtime| call(runtime, &input))
+    gives(|runtime| {
+        if usize::try_from(len) != Ok(input.len()) {
+            return Err(Refusal::BadInput);
+        }
+        call(runtime, &input)
+    })
 }
 
 /// The number of the boundary (contract 07 §1.2).
