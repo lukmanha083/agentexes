@@ -446,13 +446,11 @@ fn an_instance_lost_at_any_write_recovers_as_the_runtime_does_without_wasm() {
         let Some(wasm) = lose(Side::Wasm(module()), &log, &events, write) else {
             break;
         };
-        // Every third is held against the runtime without Wasm, which
-        // is slower: the same sequence, and the same rows.
-        if write % 3 == 0 {
-            let native = lose(Side::Native, &log, &events, write).expect("as many writes");
-            assert!(native.0 == wasm.0, "a loss at write {write} led elsewhere");
-            assert!(native.1 == wasm.1 && native.2 == wasm.2, "write {write}");
-        }
+        // Held against the runtime without Wasm: the same sequence,
+        // and the same rows.
+        let native = lose(Side::Native, &log, &events, write).expect("as many writes");
+        assert!(native.0 == wasm.0, "a loss at write {write} led elsewhere");
+        assert!(native.1 == wasm.1 && native.2 == wasm.2, "write {write}");
         // Losses within one transaction leave the same rows.
         cut += u32::from(last.as_ref() == Some(&wasm.1));
         last = Some(wasm.1);

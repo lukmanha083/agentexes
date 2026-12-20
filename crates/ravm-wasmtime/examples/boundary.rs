@@ -46,7 +46,9 @@ fn arguments() -> Result<(Option<Module>, u64, u64), String> {
     });
     let first = numbers.next().transpose()?.unwrap_or(0);
     let count = numbers.next().transpose()?.unwrap_or(100);
-    if first.checked_add(count).is_none() {
+    // The last seed, not the one after it: a range may end at the
+    // greatest there is.
+    if count > 0 && first.checked_add(count - 1).is_none() {
         return Err(String::from(
             "there are no seeds beyond 18446744073709551615",
         ));
@@ -63,7 +65,7 @@ fn main() -> ExitCode {
         }
     };
     let side = module.as_ref().map_or(Side::Native, Side::Wasm);
-    for seed in first..first + count {
+    for seed in (0..count).map(|offset| first + offset) {
         let mut line = format!("{seed}");
         let mut lives = 0;
         for log in [sim::generate_durable(seed), sim::generate_crashing(seed)] {
