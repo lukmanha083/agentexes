@@ -2095,6 +2095,29 @@ impl Shard {
         arguments: &[Term],
         priority: Priority,
     ) -> Result<Id, SpawnError> {
+        self.spawn_durable(module, function, arguments, priority, false)
+    }
+
+    /// Starts an actor for the host, as [`Shard::spawn`] does, and makes
+    /// it durable when `durable` is set (contract 06 §6.2). A durable
+    /// actor's first continuation is encoded now and stored, and its rows
+    /// are committed before this returns, so the host has its Pid only
+    /// once they are in the store. That needs the shard settled, and a
+    /// continuation within `max_state_bytes`; otherwise the spawn is
+    /// refused with `system_limit`, and nothing is changed.
+    ///
+    /// # Errors
+    ///
+    /// As [`Shard::spawn`], and [`SpawnError::SystemLimit`] for a durable
+    /// spawn the shard cannot store now.
+    pub fn spawn_durable(
+        &mut self,
+        module: u32,
+        function: u32,
+        arguments: &[Term],
+        priority: Priority,
+        durable: bool,
+    ) -> Result<Id, SpawnError> {
         if self.storage.stopped.get().is_some() {
             return Err(SpawnError::Stopped);
         }
@@ -2123,11 +2146,32 @@ impl Shard {
         process
             .start(&self.release, index, function, &words)
             .map_err(|_| SpawnError::SystemLimit)?;
+        // A durable actor is stored as it is at its start, as a durable
+        // child is (contract 06 §4.5).
+        let mut state = Vec::new();
+        if durable {
+            if !self.is_settled() {
+                return Err(SpawnError::SystemLimit);
+            }
+            // What a turn may take bounds the encoding too: one that pauses
+            // is refused, since the Pid is given in this call. A
+            // continuation is at most `max_state_bytes` (contract 06 §4.5).
+            let mut settle = Settle::new(0, self.config.max_state_bytes);
+            let mut budget = Budget::new(self.config.max_turn_reductions);
+            match settle.run(&process, &self.release, &self.atoms, &mut budget) {
+                Ok(Step::Done((child, bytes))) if budget.overdrawn() == 0 => {
+                    process = child;
+                    state = bytes;
+                }
+                Ok(Step::Done(_) | Step::Paused) | Err(_) => return Err(SpawnError::SystemLimit),
+            }
+        }
         // There must be room for it in the shard's budget (specification
         // §7.6).
         let held = u64::try_from(process.held_words())
             .unwrap_or(u64::MAX)
-            .saturating_mul(8);
+            .saturating_mul(8)
+            .saturating_add(u64::try_from(state.len()).unwrap_or(u64::MAX));
         if self.memory.0.saturating_add(held) > self.budget() {
             return Err(SpawnError::SystemLimit);
         }
@@ -2147,7 +2191,12 @@ impl Shard {
         let serial = serial.ok_or(SpawnError::SystemLimit)?;
         let pid = Word::local_pid(serial.get()).ok_or(SpawnError::SystemLimit)?;
         self.free -= 1;
-        self.admit(serial, pid, process, priority, false, None);
+        self.admit(serial, pid, process, priority, durable, None);
+        self.store_child(serial, priority, durable, state);
+        self.recount(serial);
+        if durable && !self.persist() {
+            return Err(SpawnError::Stopped);
+        }
         Ok(self.pid(serial))
     }
 
@@ -2618,6 +2667,31 @@ impl Shard {
         self.uncount(before);
         self.memory.0 = self.memory.0.wrapping_add(now.0);
         self.memory.1 = self.memory.1.wrapping_add(now.1);
+    }
+
+    /// Stores what a durable actor that was just admitted begins with: its
+    /// `actor` row, its state and its first `due` row (contract 06 §4.5).
+    /// Nothing is done for a volatile one.
+    fn store_child(
+        &mut self,
+        child: NonZeroU64,
+        priority: Priority,
+        durable: bool,
+        state: Vec<u8>,
+    ) {
+        if durable && let Some(actor) = self.actors.get_mut(&child) {
+            self.storage.durable += 1;
+            actor.clean = true;
+            if self.storage.store.is_some() {
+                let own = child.get();
+                self.storage.put_actor(own, priority, false, &actor.stored);
+                actor.stored.pieces = self.storage.put_state(own, &state, 0);
+                actor.stored.due = Some(0);
+                self.storage.put(rows::DUE, &rows::due(0, own), &[]);
+            } else {
+                actor.state = state;
+            }
+        }
     }
 
     /// Counts the children of a commit that begins, until they are born.
@@ -3974,19 +4048,7 @@ impl Shard {
                 }
                 self.uncount((born, born));
                 self.admit(child, pid, *process, priority, durable, Some(serial));
-                if durable && let Some(actor) = self.actors.get_mut(&child) {
-                    self.storage.durable += 1;
-                    actor.clean = true;
-                    if self.storage.store.is_some() {
-                        let own = child.get();
-                        self.storage.put_actor(own, priority, false, &actor.stored);
-                        actor.stored.pieces = self.storage.put_state(own, &state, 0);
-                        actor.stored.due = Some(0);
-                        self.storage.put(rows::DUE, &rows::due(0, own), &[]);
-                    } else {
-                        actor.state = state;
-                    }
-                }
+                self.store_child(child, priority, durable, state);
                 self.recount(child);
                 self.bind(serial, child, bond);
             }

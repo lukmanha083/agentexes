@@ -794,3 +794,24 @@ Run on 20 December 2026; the result is `cloudflare/runtime/results/modules.json`
 - An actor that waits for a module: nothing in the shard waits for R2, so one that calls a module that is not there ends with `undef`.
 - A module is never removed from a shard: one that no actor needs is kept, and loaded at every activation.
 
+## 17. A durable actor started from outside (issue #95)
+
+The host starts a durable actor with `ravm_spawn`, whose input has a flag for it (contract 07 §3.3, number 4): `Shard::spawn_durable`, which `Shard::spawn` calls with the flag off.
+
+- **The continuation is encoded when the host asks**, as a durable child is at its start (contract 06 §4.5), and its rows are committed before the call returns: the `actor` row, the `state` pieces and the `due` row (contract 06 §6.2). The host has the Pid only once they are in the store.
+- **It needs a settled shard**, so that the commit is whole, and a continuation within `max_state_bytes`. Otherwise the spawn is refused with `system_limit` and nothing is changed.
+- **The simulation** starts its durable actors this way (`Event::Adopt`, both sides). The world's `durable/2`, which a volatile actor used to start one, is gone.
+
+### 17.1 How to run it
+
+`npm run adopt -- --save` starts the durable counter from outside, sends it `inc`, ends the object, and asks for the count in the next life.
+
+### 17.2 What was found
+
+Run on 20 December 2026; the result is `cloudflare/runtime/results/adopt.json`. The store had 168 rows before the spawn and 172 after it, and after the object was ended the next life counted from one.
+
+### 17.3 What is not there yet
+
+- A spawn from outside with a Pid argument is not made: a Pid is not part of the input from outside (contract 02 §5). In the simulation the Pid goes through a stand-in actor, as before.
+- Which name a durable actor starts under is the module's own function (`start` above); a deployment's named root actors are a matter of the gateway (#132).
+

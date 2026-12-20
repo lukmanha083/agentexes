@@ -188,10 +188,16 @@ fn opening(shard: u32, now: u64, config: &[(u8, u64)]) -> Vec<u8> {
 
 /// The input of `ravm_spawn`.
 fn spawning(module: &str, function: &str, arguments: &[Term]) -> Vec<u8> {
+    spawning_as(module, function, arguments, false)
+}
+
+/// The input of `ravm_spawn`, for a durable actor when `durable`.
+fn spawning_as(module: &str, function: &str, arguments: &[Term], durable: bool) -> Vec<u8> {
     let mut input = Vec::new();
     bytes(&mut input, module.as_bytes());
     bytes(&mut input, function.as_bytes());
     input.push(2);
+    input.push(u8::from(durable));
     write_uleb(&mut input, arguments.len() as u64);
     for argument in arguments {
         bytes(&mut input, &document(argument));
@@ -708,6 +714,53 @@ fn an_actor_whose_module_is_not_loaded_ends_with_undef() {
             serial,
             how: 8,
             reason: Some(atom("undef")),
+        }]
+    );
+}
+
+#[test]
+fn a_durable_actor_started_from_outside_is_taken_as_begun() {
+    let host = Fake::default();
+    let (mut runtime, _) = opened(&host, &[]);
+    let output = runtime
+        .spawn(&spawning_as("durable_counter", "start", &[], true))
+        .expect("spawns");
+    let counter = u64::from_le_bytes(output.try_into().expect("a serial"));
+    // Committed with its Pid, so the record is there before any `ravm_run`.
+    assert!(news(&mut runtime).iter().any(|record| matches!(
+        record,
+        News::Began { serial, durable: true, .. } if *serial == counter
+    )));
+}
+
+#[test]
+fn a_durable_actor_started_from_outside_is_there_in_the_next_instance() {
+    let host = Fake::default();
+    let (mut runtime, _) = opened(&host, &[]);
+    // `start` registers the counter and counts from 0: started from
+    // outside, as durable, it is stored before the Pid is given.
+    let output = runtime
+        .spawn(&spawning_as("durable_counter", "start", &[], true))
+        .expect("spawns");
+    let counter = u64::from_le_bytes(output.try_into().expect("a serial"));
+    rest(&mut runtime);
+    assert_eq!(runtime.send(&sending(counter, &atom("inc"))), Ok(vec![]));
+    rest(&mut runtime);
+    drop(runtime);
+
+    let (mut runtime, output) = opened(&host, &[]);
+    assert_eq!(output, [2, 1], "the second incarnation, which recovers");
+    rest(&mut runtime);
+    assert_eq!(whereis(&mut runtime, "counter"), counter);
+    assert_eq!(runtime.send(&sending(counter, &atom("stop"))), Ok(vec![]));
+    rest(&mut runtime);
+    let count = Term::tuple(vec![atom("count"), Term::Integer(1)]).expect("a tuple");
+    assert_eq!(
+        news(&mut runtime),
+        [News::Ended {
+            serial: counter,
+            how: 2,
+            reason: Some(count),
         }]
     );
 }

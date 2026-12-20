@@ -52,16 +52,6 @@ const #{}
 const #{priority => high}
 const #{durable => true}
 
-; Spawns w:Function on Arguments as a durable actor, and returns.
-func durable/2 export locals 2 stack 4
-    ATOM w
-    LOAD_LOCAL 0
-    LOAD_LOCAL 1
-    CONST 2
-    SPAWN
-    RETURN
-end
-
 ; Takes messages for ever.
 func sink/0 export locals 0 stack 1
     ATOM infinity
@@ -786,6 +776,13 @@ pub fn spawn(shard: &mut Shard, function: &str, arguments: &[Term]) -> Result<Id
     shard.spawn(module, function, arguments, Priority::Normal)
 }
 
+/// Spawns `w:function` on `arguments` from outside, as a durable actor.
+pub fn adopt(shard: &mut Shard, function: &str, arguments: &[Term]) -> Result<Id, SpawnError> {
+    let module = shard.atoms().lookup("w").expect("module atom");
+    let function = shard.atoms().lookup(function).expect("function atom");
+    shard.spawn_durable(module, function, arguments, Priority::Normal, true)
+}
+
 /// Numbers from a seed, the same on every platform (SplitMix64).
 pub struct Rng(u64);
 
@@ -817,6 +814,9 @@ impl Rng {
 pub enum Event {
     /// Spawn `w:function` on the arguments.
     Spawn(&'static str, Vec<Term>),
+    /// Spawn `w:function` on the arguments from outside, as a durable
+    /// actor (contract 06 §6.2).
+    Adopt(&'static str, Vec<Term>),
     /// Send a message to the actor with this serial.
     Send(u64, Term),
     /// Kill the actor with this serial.
@@ -1009,7 +1009,7 @@ fn log(seed: u64, durable: bool) -> Log {
                     .map(|arg| argument(&mut rng, *arg))
                     .collect();
                 if durable && kept.below(5) < 2 {
-                    Event::Spawn("durable", vec![atom(function), Term::list(arguments)])
+                    Event::Adopt(function, arguments)
                 } else {
                     Event::Spawn(function, arguments)
                 }
@@ -1372,6 +1372,15 @@ impl Replay {
         let came_to = match event {
             Event::Spawn(function, arguments) => {
                 match spawn(&mut self.shard, function, arguments) {
+                    Ok(pid) => pid.serial.get(),
+                    Err(SpawnError::Undefined) => panic!("the world has no {function}"),
+                    Err(SpawnError::BadArg) => u64::MAX,
+                    Err(SpawnError::SystemLimit) => u64::MAX - 1,
+                    Err(SpawnError::Stopped) => u64::MAX - 2,
+                }
+            }
+            Event::Adopt(function, arguments) => {
+                match adopt(&mut self.shard, function, arguments) {
                     Ok(pid) => pid.serial.get(),
                     Err(SpawnError::Undefined) => panic!("the world has no {function}"),
                     Err(SpawnError::BadArg) => u64::MAX,

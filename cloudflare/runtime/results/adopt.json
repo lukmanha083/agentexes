@@ -1,0 +1,12 @@
+{
+  "ran_at": "2026-12-20T19:05:11.998Z",
+  "compatibility_date": "2026-12-01",
+  "version": "2a4c3496-aaf4-4f95-9e57-c117cb4fa308",
+  "started": {
+    "rows_before": 168,
+    "rows_after": 172
+  },
+  "count": "0108020305636f756e740102",
+  "went_on": true,
+  "wrong": []
+}
