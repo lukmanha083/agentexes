@@ -1,0 +1,321 @@
+{
+  "ran_at": "2026-12-20T06:34:19.415Z",
+  "compatibility_date": "2026-12-01",
+  "version": "1786cb51-712a-42dd-97c5-fd7c9afb50f3",
+  "steps": [
+    {
+      "call": "load",
+      "result": 32,
+      "rows_written": 0,
+      "rows_read": 0,
+      "commits": 0,
+      "memory_bytes": 1179648
+    },
+    {
+      "call": "open",
+      "result": 2,
+      "rows_written": 170,
+      "rows_read": 2,
+      "commits": 1,
+      "memory_bytes": 1245184
+    },
+    {
+      "call": "spawn",
+      "result": 8,
+      "rows_written": 0,
+      "rows_read": 0,
+      "commits": 0,
+      "memory_bytes": 1245184
+    },
+    {
+      "call": "run",
+      "result": 0,
+      "rows_written": 13,
+      "rows_read": 4,
+      "commits": 1,
+      "memory_bytes": 1245184
+    },
+    {
+      "call": "take",
+      "result": 48,
+      "rows_written": 0,
+      "rows_read": 0,
+      "commits": 0,
+      "memory_bytes": 1245184
+    },
+    {
+      "call": "status",
+      "result": 5,
+      "rows_written": 0,
+      "rows_read": 0,
+      "commits": 0,
+      "memory_bytes": 1245184
+    },
+    {
+      "call": "rows",
+      "count": 170,
+      "sha256": "cf94dec798cf07612999a62a56d3533108991651086feea5e79200f63e750d83",
+      "database_bytes": 32768
+    },
+    {
+      "call": "whereis",
+      "result": 8,
+      "rows_written": 0,
+      "rows_read": 0,
+      "commits": 0,
+      "memory_bytes": 1245184
+    },
+    {
+      "call": "send",
+      "result": 0,
+      "rows_written": 0,
+      "rows_read": 0,
+      "commits": 0,
+      "memory_bytes": 1245184
+    },
+    {
+      "call": "advance",
+      "result": 0,
+      "rows_written": 0,
+      "rows_read": 0,
+      "commits": 0,
+      "memory_bytes": 1245184
+    },
+    {
+      "call": "run",
+      "result": 0,
+      "rows_written": 2,
+      "rows_read": 0,
+      "commits": 1,
+      "memory_bytes": 1245184
+    },
+    {
+      "call": "take",
+      "result": 0,
+      "rows_written": 0,
+      "rows_read": 0,
+      "commits": 0,
+      "memory_bytes": 1245184
+    },
+    {
+      "call": "status",
+      "result": 5,
+      "rows_written": 0,
+      "rows_read": 0,
+      "commits": 0,
+      "memory_bytes": 1245184
+    },
+    {
+      "call": "rows",
+      "count": 170,
+      "sha256": "a5229840e6adcd45608fd2525c6a159c598e1961d0c851e8e4d40ad50e6d65ee",
+      "database_bytes": 32768
+    },
+    {
+      "call": "send",
+      "result": 0,
+      "rows_written": 0,
+      "rows_read": 0,
+      "commits": 0,
+      "memory_bytes": 1245184
+    },
+    {
+      "call": "advance",
+      "result": 0,
+      "rows_written": 0,
+      "rows_read": 0,
+      "commits": 0,
+      "memory_bytes": 1245184
+    },
+    {
+      "call": "run",
+      "result": 0,
+      "rows_written": 2,
+      "rows_read": 0,
+      "commits": 1,
+      "memory_bytes": 1245184
+    },
+    {
+      "call": "take",
+      "result": 0,
+      "rows_written": 0,
+      "rows_read": 0,
+      "commits": 0,
+      "memory_bytes": 1245184
+    },
+    {
+      "call": "status",
+      "result": 5,
+      "rows_written": 0,
+      "rows_read": 0,
+      "commits": 0,
+      "memory_bytes": 1245184
+    },
+    {
+      "call": "rows",
+      "count": 170,
+      "sha256": "5fbb077ab8e94d8a49309a9dbb5f096bdf9f788772fd62e2a8ce258b69580a2f",
+      "database_bytes": 32768
+    },
+    {
+      "call": "send",
+      "result": 0,
+      "rows_written": 0,
+      "rows_read": 0,
+      "commits": 0,
+      "memory_bytes": 1245184
+    },
+    {
+      "call": "advance",
+      "result": 0,
+      "rows_written": 0,
+      "rows_read": 0,
+      "commits": 0,
+      "memory_bytes": 1245184
+    },
+    {
+      "call": "run",
+      "result": 0,
+      "rows_written": 2,
+      "rows_read": 0,
+      "commits": 1,
+      "memory_bytes": 1245184
+    },
+    {
+      "call": "take",
+      "result": 0,
+      "rows_written": 0,
+      "rows_read": 0,
+      "commits": 0,
+      "memory_bytes": 1245184
+    },
+    {
+      "call": "status",
+      "result": 5,
+      "rows_written": 0,
+      "rows_read": 0,
+      "commits": 0,
+      "memory_bytes": 1245184
+    },
+    {
+      "call": "rows",
+      "count": 170,
+      "sha256": "61f5b4fac851f882705c88604f785a251b117c2298a46e83c82d0d86163193d3",
+      "database_bytes": 32768
+    },
+    {
+      "call": "end",
+      "ended": "ended on request"
+    },
+    {
+      "call": "load",
+      "result": 32,
+      "rows_written": 0,
+      "rows_read": 0,
+      "commits": 0,
+      "memory_bytes": 1179648
+    },
+    {
+      "call": "open",
+      "result": 2,
+      "rows_written": 5,
+      "rows_read": 177,
+      "commits": 2,
+      "memory_bytes": 1245184
+    },
+    {
+      "call": "run",
+      "result": 0,
+      "rows_written": 0,
+      "rows_read": 0,
+      "commits": 0,
+      "memory_bytes": 1245184
+    },
+    {
+      "call": "take",
+      "result": 0,
+      "rows_written": 0,
+      "rows_read": 0,
+      "commits": 0,
+      "memory_bytes": 1245184
+    },
+    {
+      "call": "status",
+      "result": 5,
+      "rows_written": 0,
+      "rows_read": 0,
+      "commits": 0,
+      "memory_bytes": 1245184
+    },
+    {
+      "call": "rows",
+      "count": 170,
+      "sha256": "34ba1906d0b839bdc29f3bc6122fa7bfec55e550deb8509f83286249f7d65004",
+      "database_bytes": 32768
+    },
+    {
+      "call": "whereis",
+      "result": 8,
+      "rows_written": 0,
+      "rows_read": 1,
+      "commits": 0,
+      "memory_bytes": 1245184
+    },
+    {
+      "call": "send",
+      "result": 0,
+      "rows_written": 0,
+      "rows_read": 6,
+      "commits": 0,
+      "memory_bytes": 1245184
+    },
+    {
+      "call": "advance",
+      "result": 0,
+      "rows_written": 0,
+      "rows_read": 0,
+      "commits": 0,
+      "memory_bytes": 1245184
+    },
+    {
+      "call": "run",
+      "result": 0,
+      "rows_written": 2,
+      "rows_read": 0,
+      "commits": 1,
+      "memory_bytes": 1245184
+    },
+    {
+      "call": "take",
+      "result": 0,
+      "rows_written": 0,
+      "rows_read": 0,
+      "commits": 0,
+      "memory_bytes": 1245184
+    },
+    {
+      "call": "status",
+      "result": 5,
+      "rows_written": 0,
+      "rows_read": 0,
+      "commits": 0,
+      "memory_bytes": 1245184
+    },
+    {
+      "call": "rows",
+      "count": 170,
+      "sha256": "25a9267d59f19747a6f8362627ff4d4e9b260f7a8b46d6d936362246b12976d0",
+      "database_bytes": 32768
+    }
+  ],
+  "check": {
+    "compatibility_date": "2026-12-01",
+    "version": "1786cb51-712a-42dd-97c5-fd7c9afb50f3",
+    "holds": true,
+    "said": "",
+    "rows_written": 40,
+    "rows_read": 33,
+    "commits": 3
+  },
+  "same_as_the_transcript": true
+}

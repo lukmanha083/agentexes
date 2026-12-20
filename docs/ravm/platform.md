@@ -561,7 +561,7 @@ The numbers are those of specification §18.
 | 8 | Whether an object can restart its own isolate, and the cost | #110 | Its object, yes, with `abort`, for about 14 ms; not its isolate (§9.1) |
 | 9 | Wasm memory near 128 MB | #109 | The isolate is reset, near 192 MiB here; nothing is refused, and the store is what is left (§8.2) |
 | 10 | How a deploy rolls over live objects; two versions at once | #110 | The Worker within seconds, busy objects five minutes later, each replaced whole; two versions meanwhile, and old code that cannot write may run on (§9.2, §9.3) |
-| 11 | What is billed for a commit | #106 | Rows written and read; four written for a durable turn, whatever it holds (§5.2) |
+| 11 | What is billed for a commit | #106 | Rows written and read; four written for a durable turn, whatever it holds, and two through the store that keeps the open transaction in memory (§5.2), which is what a shard in a Durable Object writes (§12.2) |
 | 12 | Whether several shards share one isolate and its memory | #109 | Mostly an isolate each, sometimes shared; it cannot be chosen (§8.3) |
 
 ## 11. What was decided from the results (issue #111)
@@ -581,3 +581,54 @@ M6a ends when every fact is written back and what the results change in the desi
 | Two versions at once (§9.2, §9.3) | **Two releases of the runtime that follow each other read each other**: what is stored, and what is sent between shards (specification §11). The version in a channel's messages is part of M7, the procedure of an upgrade part of M9 | Every deploy has both for five minutes, and a deploy in shares for as long as it is left so |
 
 What the adapter of M6 must do for the rest is listed in specification §12.5.
+
+## 12. The runtime in a Durable Object (issue #127)
+
+The Worker of `cloudflare/runtime/` runs a shard: the module of `ravm-cf` (contract 07) in a Durable Object over SQLite, with the imports of the contract written by hand over the object's database (`src/store.ts`). It is another Worker than that of the experiments, with its own token.
+
+### 12.1 How to run it
+
+What is needed is what §3 names. Then:
+
+```
+cd cloudflare/runtime
+npm ci
+npm run check                                   # the module of ravm-cf, and types
+npm run deploy                                  # prints the address
+openssl rand -hex 32 | tee /dev/stderr | npx wrangler secret put RUNTIME_TOKEN
+```
+
+Keep the address and the token in `cloudflare/runtime/.runtime.env`, which git ignores, as `RUNTIME_URL=…` and `RUNTIME_TOKEN=…`. Then:
+
+```
+set -a; . ./.runtime.env; set +a
+npm run replay -- --check                       # the checks of a store, and the durable counter
+npm run replay -- --check --save                # and keeps the result
+npm run moved -- --save                         # an object that is moved while its shard computes
+```
+
+A Worker without the secret answers nobody. `npx wrangler dev` runs it on the local machine, with `RUNTIME_TOKEN=…` in `.dev.vars`: the answers and the rows are the same there, and what is counted and timed there says nothing about Cloudflare. Each run uses a shard of its own and deletes its storage afterwards.
+
+`replay` makes the calls a host makes to run the durable counter of `ravm-host`'s examples, as the runtime without Wasm made them over a store in memory (`cargo run -p ravm-wasmtime --example transcript`), and holds every answer, and the SHA-256 of all rows after every step, against what that runtime gave. The object does not yet activate itself: the calls `load` and `open` are part of what is replayed, in every life of the object (issue #131).
+
+### 12.2 What was found
+
+Run on 20 December 2026 with compatibility date 2026-12-01 and `wrangler` 4.176.0; the results are `cloudflare/runtime/results/replay.json` and `moved.json`. The Worker is 580 KiB as it is uploaded, 199 KiB with gzip, and starts in 2 ms as `wrangler` reports it.
+
+- **The checks every store must pass hold in a Durable Object** (`ravm_core::conformance`, through `ravm_check_store` and the imports): 40 rows written and 33 read in 3 commits.
+- **The same calls give the same bytes.** Every answer of the 33 calls, and the rows after each of the 6 steps at which they are compared, are those of the runtime without Wasm over a store in memory (contract 07 §5).
+- **A durable turn writes two rows and reads none**, in one commit: the continuation and the shard's clock, as §5.2 found with the writes replayed. The three turns before the object is ended and the one after it cost the same.
+- **The first activation writes 170 rows** in one commit and reads 2: the atoms of the standard library and of the module, once for a shard. Spawning the counter and running it to its first receive writes 13 and reads 4.
+- **An object that is ended with `abort` goes on at its last commit.** The next instance opens as incarnation 2, recovering; the counter is found under its name with the same serial, and takes the next message. That activation writes 5 rows in 2 commits and reads 177, nearly all of them the atoms; the first message to the counter then reads 6 rows, the actor that was not in memory, and `whereis` one.
+- **The instance is 1,245,184 bytes of Wasm memory** with the counter loaded, and the database 32,768 bytes.
+
+**A write that is refused** (`moved.json`). A durable actor that never ends its turn computes, slice after slice with `scheduler.wait(0)` between them, until its turn is ended at 150,000,000 reductions and the shard commits. Other requests are sent to the object every 250 ms meanwhile. The object was moved, as in §6.4: the request sent 1.2 s after the start was the first that another instance answered, one that knew of no shard (`bad_state`), and two before it had been answered by the shard. The old instance computed on for 3.2 s in all, and its commit was then refused by the database with "Durable Object reset because its code was updated." The adapter did what specification §12.5 asks: the import answered −2, the slice returned `stopped`, the instance was dropped, and what had been committed before was taken and nothing else. The rows afterwards were those of the last commit that was accepted, and the next activation opened as incarnation 2, recovering, with the actor runnable again.
+
+Three runs before it went the same way, with the move after 1.1 to 1.2 s. It says that the path is taken and ends as it should, and not how often an object is moved.
+
+### 12.3 What is not there yet
+
+- The object activates itself in no life: its modules and its parameters come from its caller (issue #131).
+- Nothing runs the shard but the door: no loop over events with a deadline, no alarm for its timers (issues #128, #129).
+- The shard is not warmed up before it takes work (§6.4). It is correct without that, since a move is a loss of memory like any other, and computing for 1.5 s first would rely on what Cloudflare does not document and delay the first request of every new shard by as much. The cost is that a new shard may lose what is volatile once, early in its life.
+

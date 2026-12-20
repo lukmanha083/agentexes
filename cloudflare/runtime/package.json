@@ -1,0 +1,22 @@
+{
+  "name": "ravm-runtime",
+  "private": true,
+  "type": "module",
+  "description": "The Worker that runs a shard of RAVM in a Durable Object: the adapter of contract 07 over the object's SQLite.",
+  "scripts": {
+    "module": "node scripts/module.mjs",
+    "types": "wrangler types",
+    "check": "npm run module && wrangler types && tsc --noEmit",
+    "dev": "npm run module && wrangler dev",
+    "deploy": "npm run module && wrangler deploy",
+    "replay": "node scripts/replay.mjs",
+    "moved": "node scripts/moved.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.0",
+    "wrangler": "^4.173.1"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  }
+}
