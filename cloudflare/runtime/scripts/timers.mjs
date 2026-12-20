@@ -139,12 +139,15 @@ if (doing("far")) {
       if (ended.ended === undefined) throw new Error(`the object did not end: ${JSON.stringify(ended)}`);
       const found = await rung(shard, memory, Date.now() + 5_000);
       const client = performance.now() - began;
+      // Without a record in the next life, whether the alarm is still
+      // armed, asked before the count, which activates the shard too.
+      const left = found === null ? (await ask(`${shard}/watch`)).armed : null;
       const now = await count(shard);
       const row = {
         asked_ms: ms,
-        // Where the alarm fired: in the next life, or in the one that
-        // was ending, whose record is lost.
-        fired_in: found === null ? "the life that ended" : "the next life",
+        // Where the alarm fired: in the next life; not in it, if no
+        // alarm is left there; or not seen.
+        fired_in: found !== null ? "the next life" : left === null ? "not the next life" : "not seen",
         activated: found?.activated ?? null,
         late_ms: found === null || found.due < 0 ? null : found.fired - found.due,
         seen_at_the_client_ms: found === null ? null : Math.round(client),
@@ -153,7 +156,8 @@ if (doing("far")) {
       };
       if (found?.failed !== undefined) row.failed = found.failed;
       far.push(row);
-      if (!row.counted || (found !== null && (!row.activated || (row.late_ms !== null && row.late_ms < 0)))) wrong += 1;
+      const bad = found !== null && (!row.activated || row.failed !== undefined || (row.late_ms !== null && row.late_ms < 0));
+      if (!row.counted || row.fired_in === "not seen" || bad) wrong += 1;
       counted = now;
     }
     result.far = far;

@@ -705,21 +705,21 @@ Run on 20 December 2026 with compatibility date 2026-12-01 and `wrangler` 4.176.
 |---|---|---|---|---|---|---|---|---|---|---|
 | In the object, median | 1 | 2 | 5 | 10 | 20 | 50 | 100 | 200 | 500 | 1000 |
 | Late, most | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
-| At the caller, median | 47 | 49 | 46 | 53 | 61 | 97 | 141 | 239 | 541 | 1041 |
+| At the caller, median | 75 | 47 | 41 | 48 | 61 | 88 | 138 | 238 | 539 | 1039 |
 
-Every request ended with `timeout`, none before its time, in two slices of the shard. Those of 15 ms or less are the pump's own wait, and the rest alarms that fired in the same memory: the 10 ms that §6.3 found an alarm armed for now to take are not seen here, since an alarm for 20 ms or more from now is on time. Two runs before gave the same, late by 1 ms at most.
+Every request ended with `timeout`, none before its time, in two slices of the shard. Those of 15 ms or less are the pump's own wait, and the rest alarms that fired in the same memory: the 10 ms that §6.3 found an alarm armed for now to take are not seen here, since an alarm for 20 ms or more from now is on time. Three runs before gave the same, late by 1 ms at most.
 
 **Out of memory** (`far`): for each timeout, `later` was started and the object ended as soon as that was committed, and the alarm was left to bring the shard back.
 
 | Asked, ms | 1 | 2 | 5 | 10 | 20 | 50 | 100 | 200 | 500 | 1000 |
 |---|---|---|---|---|---|---|---|---|---|---|
-| Fired in | the life that ended | | | the next | | | | | | |
-| Late, ms | – | – | – | 2301 | 199 | 162 | 113 | 16 | 0 | 0 |
-| Seen at the caller, ms | – | – | – | 2395 | 353 | 342 | 349 | 362 | 593 | 1057 |
+| Fired in | not the next life | | | the next | | | | | | |
+| Late, ms | – | – | – | 2393 | 200 | 148 | 120 | 34 | 0 | 0 |
+| Seen at the caller, ms | – | – | – | 2438 | 332 | 324 | 349 | 349 | 599 | 1049 |
 
 - **An alarm brings the shard back.** For 20 ms and more it fired in a memory that was new, activated the shard from its store and the table of its activation, and the timeout fired: the counter counted one more, and no alarm was armed afterwards. The next life of an object begins some 0.3 s after the last ended, so a timeout shorter than that is late by the difference, and one of 0.5 s or more is on time.
-- **A timeout shorter than the end of the object fires in the life that ends.** For 1 to 5 ms the alarm came while the old memory was still there, after `abort`: it activated the shard in it, the timeout fired and its commit was kept, and the record of the alarm was lost with that memory. For 10 ms the alarm was cut off by the end and the platform rang it again, 2.2 to 2.4 s later, in the next life (§6.3: a retry). The four runs before the kept one went the same way for 1 to 10 ms. These are the times of a test that ends an object on purpose: an object that is evicted after 150 s without an event has no timeout that near.
-- **A minute out of memory** (`minute`). A durable actor with a timeout of 60 s was started, the object ended, and nothing asked of it for 65 s. The alarm fired 12 ms late in a new memory, activated the shard, and the counter counted one more. Two runs before were 10 and 11 ms late.
+- **A timeout shorter than the end of the object fires in the life that ends.** For 1 to 5 ms the next life had no record of the alarm and no alarm armed, before anything was asked of the shard: the alarm had come while the old memory was still there, after `abort`. The timeout had fired and its commit was kept, as the count showed; the record of the alarm was lost with that memory. That is what is inferred, since the record cannot be seen. For 10 ms the alarm was cut off by the end and the platform rang it again, 2.2 to 2.4 s later, in the next life (§6.3: a retry). The five runs before the kept one went the same way for 1 to 10 ms. These are the times of a test that ends an object on purpose: an object that is evicted after 150 s without an event has no timeout that near.
+- **A minute out of memory** (`minute`). A durable actor with a timeout of 60 s was started, the object ended, and nothing asked of it for 65 s. The alarm fired 12 ms late in a new memory, activated the shard, and the counter counted one more. Three runs before were 10, 11 and 12 ms late.
 - **An alarm that finds nothing** (`stale`). The alarm was armed by hand for 2 s from then, on a shard with nothing due, and the transaction after it was lost: the object was ended at its first write. The alarm fired in the next life, activated the shard, found no timeout (−1), ran one slice in which nothing ended, and armed nothing. The count was what it was before.
 
 The checks of §12 and §13 (`replay`, `pump`, `sim` for the seeds 0 to 9) were run again with the alarm and the activation, and give what they gave.

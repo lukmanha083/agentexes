@@ -532,13 +532,11 @@ export class Shard extends DurableObject<Env> {
     const began = Date.now();
     const slices = this.slices;
     let ended: string | undefined;
-    if (this.#activate()) {
-      try {
-        await this.#wait<void>((waiter) => this.#idle.push(waiter));
-      } catch (error) {
-        if (!(error instanceof Failed)) throw error;
-        ended = error.message;
-      }
+    try {
+      if (this.#activate()) await this.#wait<void>((waiter) => this.#idle.push(waiter));
+    } catch (error) {
+      if (!(error instanceof Failed)) throw error;
+      ended = error.message;
     }
     return {
       idle: ended === undefined && this.#runtime !== null,
