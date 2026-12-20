@@ -130,6 +130,9 @@ export class Store {
   reads = 0;
   /** For the tests of the adapter, and nothing else (`Probe`). */
   probe: Probe | null = null;
+  /** Rows of the host's own, written in the transaction of the next
+   *  commit and with it (contract 07 §6.3). */
+  beside: (() => void) | null = null;
 
   /** The tables the database has. One that it has not has no row. */
   readonly #tables = new Set<string>();
@@ -245,14 +248,17 @@ export class Store {
         if (writes === null) return Number(this.#fail("a commit that is not the layout of the contract"));
         // A commit of nothing is a commit, and asks nothing of the
         // database (§4.3).
+        const beside = this.beside;
+        this.beside = null;
         try {
-          if (writes.length === 0) this.#burn();
+          if (writes.length === 0 && beside === null) this.#burn();
           else {
             this.storage.transactionSync(() => {
               for (const write of writes) {
                 this.#burn();
                 this.#write(write);
               }
+              beside?.();
               this.#burn();
             });
           }

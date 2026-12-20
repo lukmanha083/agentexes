@@ -609,7 +609,7 @@ npm run moved -- --save                         # an object that is moved while 
 
 A Worker without the secret answers nobody. `npx wrangler dev` runs it on the local machine, with `RUNTIME_TOKEN=…` in `.dev.vars`: the answers and the rows are the same there, and what is counted and timed there says nothing about Cloudflare. Each run uses a shard of its own and deletes its storage afterwards.
 
-`replay` makes the calls a host makes to run the durable counter of `ravm-host`'s examples, as the runtime without Wasm made them over a store in memory (`cargo run -p ravm-wasmtime --example transcript`), and holds every answer, and the SHA-256 of all rows after every step, against what that runtime gave. The object does not yet activate itself: the calls `load` and `open` are part of what is replayed, in every life of the object (issue #131).
+`replay` makes the calls a host makes to run the durable counter of `ravm-host`'s examples, as the runtime without Wasm made them over a store in memory (`cargo run -p ravm-wasmtime --example transcript`), and holds every answer, and the SHA-256 of all rows after every step, against what that runtime gave. The calls `load` and `open` are part of what is replayed, in every life of the object: the object also activates itself from what it was last opened with (§14), and the replay does not rely on that.
 
 ### 12.2 What was found
 
@@ -628,8 +628,7 @@ Three runs before it went the same way, with the move after 1.1 to 1.2 s. It say
 
 ### 12.3 What is not there yet
 
-- The object activates itself in no life: its modules and its parameters come from its caller (issue #131).
-- No alarm is armed for the timers of a shard (issue #129). What runs the shard is in §13.
+- The modules and the parameters of a shard come from its caller, who activates it first; a later life activates itself from what it was given (§14). Where they come from otherwise is issue #131.
 - The shard is not warmed up before it takes work (§6.4). It is correct without that, since a move is a loss of memory like any other, and computing for 1.5 s first would rely on what Cloudflare does not document and delay the first request of every new shard by as much. The cost is that a new shard may lose what is volatile once, early in its life.
 
 ## 13. The pump (issue #128)
@@ -672,6 +671,60 @@ The Worker is 592 KiB as it is uploaded, 202 KiB with gzip.
 
 ### 13.3 What is not there yet
 
-- The shard is told the time in every slice, and no alarm is armed for its earliest timer: a shard with a timer and nothing runnable waits for the next event (issue #129).
-- An alarm that finds an object without its shard does nothing: the object does not activate itself (issue #131). Work that an alarm was to go on with then waits for the next activation by a caller.
+- The alarm for the timers of a shard, and the activation of a shard that an alarm or an input finds out of memory, are §14.
 - The request of the door is a spawn. What a request from outside is, and how its answer is addressed, comes with the gateway.
+
+## 14. Alarm timers (issue #129)
+
+The time of a shard in its object (specification §9.6) is in `src/shard.ts` too:
+
+- **The one alarm** is armed when no actor is runnable, for the first timeout of the shard (`ravm_next_timer`, which is the earliest row of `due` when the shard has not loaded it), and disarmed without one. After a commit that leaves an actor runnable, and when an event ends with one, it is armed for now. It is armed again only when that changes, since each arming is billed as a row written (§6.3).
+- **Before the news.** The arming begins before anybody is told of the commit (contract 07 §6.2), so that an object that ends right after an answer has its alarm. Whether the output gate holds the answer until the alarm is armed, as it does for a write, was not measured (specification §12.5); the test that ends an object after an answer waits for `sync()` first.
+- **A timeout that is near** (15 ms or less) is waited for by the pump, with `scheduler.wait`, once: an alarm for a time that near would come some 10 ms late (§6.3). The alarm is armed all the same, for a shard that loses its memory meanwhile, and an event that arrives ends the wait.
+- **An alarm carries no time.** It activates the shard if it is not in memory, and the pump tells the shard the time, which fires what is due, and goes on with what is runnable. One that finds nothing does that and no more, and arms nothing. An alarm whose shard cannot be activated, or is dropped before the alarm is through, fails, and the platform rings it again.
+- **The object activates itself** from what it was last opened with: the input of `ravm_open` and the modules loaded before it, which the adapter keeps in a table of its own (`h_activation`, contract 07 §6.3), written in the transaction that opens the shard. An input, a `settle` or an alarm that finds no shard in memory activates it from there, and so does one that finds an instance that was never opened; an object that was never opened has no shard. Where the modules come from otherwise is issue #131.
+
+### 14.1 How to run it
+
+With what §12.1 names:
+
+```
+npm run timers -- --save                        # timeouts in memory and out of it, a minute out of memory, and an alarm that finds nothing
+npm run timers -- far                           # one part: near, far, minute or stale
+```
+
+The inputs come from `cargo run --release -p ravm-wasmtime --example transcript -- timers`: the durable counter, a request `wait/1` that ends with `timeout` after the milliseconds it is given, and `later/1`, which starts a durable actor that adds one to the counter after the milliseconds of its list. What an alarm found and did is kept by the object in its memory, for a test (`POST /shard/NAME/watch`): when it fired, the first timeout before the shard was told the time, whether it had to activate the shard, and what it armed. `POST /shard/NAME/give/spawn?end` ends the object as soon as the input is committed, and `POST /shard/NAME/ring?in=` arms the alarm by hand.
+
+### 14.2 What was found
+
+Run on 20 December 2026 with compatibility date 2026-12-01 and `wrangler` 4.176.0; the result is `cloudflare/runtime/results/timers.json`. The Worker is 599 KiB as it is uploaded, 204 KiB with gzip.
+
+**In memory** (`near`): five requests for each timeout, each an actor that waits for that long and ends with `timeout`, answered when it ended.
+
+| Asked, ms | 1 | 2 | 5 | 10 | 20 | 50 | 100 | 200 | 500 | 1000 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| In the object, median | 1 | 2 | 5 | 10 | 20 | 50 | 100 | 200 | 500 | 1000 |
+| Late, most | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| At the caller, median | 50 | 49 | 74 | 53 | 58 | 89 | 142 | 241 | 542 | 1040 |
+
+Every request ended with `timeout`, none before its time, in two slices of the shard. Those of 15 ms or less are the pump's own wait, and the rest alarms that fired in the same memory: the 10 ms that §6.3 found an alarm armed for now to take are not seen here, since an alarm for 20 ms or more from now is on time. Five runs before gave the same, late by 1 ms at most.
+
+**Out of memory** (`far`): for each timeout, `later` was started and the object ended as soon as that was committed, and the alarm was left to bring the shard back.
+
+| Asked, ms | 1 | 2 | 5 | 10 | 20 | 50 | 100 | 200 | 500 | 1000 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Fired in | not seen | | | the next life | | | | | | |
+| Late, ms | – | – | – | 2325 | 203 | 213 | 127 | 52 | 0 | 0 |
+| Seen at the caller, ms | – | – | – | 2374 | 353 | 381 | 359 | 378 | 604 | 1102 |
+
+- **An alarm brings the shard back.** For 20 ms and more it fired in a memory that was new, activated the shard from its store and the table of its activation, and the timeout fired: the counter counted one more, and no alarm was armed afterwards. The next life of an object begins some 0.3 s after the last ended, so a timeout shorter than that is late by the difference, and one of 0.5 s or more is on time.
+- **Where a timeout shorter than the end of the object fires was not seen.** For 1 to 5 ms the next life had no record of an alarm, and no alarm armed, before anything was asked of the shard; the count had gone up when it was next asked. That fits an alarm that came in the old memory while it ended, after `abort`, and kept its commit; it fits as well an alarm that was never armed, with the timeout fired by the activation that the count asked for. The test cannot tell the two apart, and says so: it lists those timeouts as inconclusive (`far_inconclusive`). For 10 ms the alarm fired in the next life 2.2 to 2.4 s late, which is the delay of a retry (§6.3): the likeliest reading is an alarm that began in the old memory and was cut off by its end. The seven runs before the kept one went the same way for 1 to 10 ms. These are the times of a test that ends an object on purpose: an object that is evicted after 150 s without an event has no timeout that near.
+- **A minute out of memory** (`minute`). A durable actor with a timeout of 60 s was started, the object ended, and nothing asked of it for 65 s. The alarm fired 10 ms late in a new memory, activated the shard, and the counter counted one more. Five runs before were 10 to 12 ms late.
+- **An alarm that finds nothing** (`stale`). The alarm was armed by hand for 2 s from then, on a shard with nothing due, and the transaction after it was lost: the object was ended at its first write. The alarm fired in the next life, activated the shard, found no timeout (−1), ran one slice in which nothing ended, and armed nothing. The count was what it was before.
+
+The checks of §12 and §13 (`replay`, `pump`, `sim` for the seeds 0 to 9) were run again with the alarm and the activation, and give what they gave.
+
+### 14.3 What is not there yet
+
+- An alarm that cannot activate the shard fails, and the platform rings it again, six times at the most. A shard that fails at the same place each time needs an operator (contract 07 §6.4); nothing counts the failures yet (issue #130).
+- What the pump waits for in memory is bounded by 15 ms and nothing else: a shard with many timeouts that near waits once for each.

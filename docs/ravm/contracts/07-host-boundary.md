@@ -221,7 +221,7 @@ The module asks for tables, keys and values; how a host keeps them is the adapte
 2. **Inputs, then a commit, then the news.** After an input the host calls `ravm_run` or `ravm_persist`, and tells nobody that the input was taken before one of them has left nothing open.
 3. **Slices with room between them.** After a `ravm_run` that returned 1 the host lets other events in before the next (specification §9.5), and gives their inputs between the two.
 4. **What leaves, after the commit.** The host calls `ravm_take` after a commit and lets out only what it gave. Whether it must also wait until the commit is durable is contract 06 §2.3: a host whose engine holds back what leaves until then need not.
-5. **The alarm last.** When no actor is runnable the host arms its one alarm for `ravm_next_timer`, or for now if `ravm_run` returned 1 and the event ends; without a timer and without work it arms none (specification §9.5).
+5. **The alarm before the news.** When no actor is runnable the host arms its one alarm for `ravm_next_timer`, and without a timer it arms none. After a commit that leaves an actor runnable, and when an event ends with one, it arms the alarm for now, unless one is armed for no later than now. It begins to arm it before it tells anybody of the commit, so that an object that ends right after an answer has its alarm: the alarm is what brings back the work that was left (specification §9.5).
 
 ### 6.3 What a host must not do
 

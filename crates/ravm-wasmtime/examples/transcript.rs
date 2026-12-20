@@ -24,7 +24,10 @@
 //! ([`common::Tape`]), and the rows at the end. With `-- pump` it
 //! prints the inputs of a shard that has the durable counter, actors
 //! that ask it and one that is busy, for a host that runs the shard by
-//! itself (`npm run pump`).
+//! itself (`npm run pump`). With `-- timers` it prints the inputs of a
+//! shard whose actors wait for a time: a request that ends after that
+//! many milliseconds, and a durable actor that adds one to the counter
+//! after them (`npm run timers`).
 //!
 //! A step is `{"call": NAME, ...}`. With `"input"` and `"output"` the
 //! bytes in hexadecimal; with `"result"` the number an export without
@@ -77,6 +80,49 @@ none:
     RAISE exit
 end
 ";
+
+/// Actors that wait: `wait/1` is a request that ends with `timeout`
+/// after that many milliseconds, and `later/1` starts a durable actor
+/// that adds one to the counter after the milliseconds its list holds,
+/// and then ends.
+const SLEEPER: &str = "
+module sleeper abi 1
+const #{durable => true}
+
+func wait/1 export locals 1 stack 1
+    LOAD_LOCAL 0
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM timeout
+    RAISE exit
+end
+
+func later/1 export locals 1 stack 4
+    ATOM sleeper
+    ATOM then_inc
+    LOAD_LOCAL 0
+    CONST 0
+    SPAWN
+    RETURN
+end
+
+func then_inc/1 export locals 1 stack 2
+    LOAD_LOCAL 0
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM counter
+    WHEREIS
+    ATOM inc
+    SEND
+    ATOM done
+    RAISE exit
+end
+";
+
+/// The timeouts that `timers` prints inputs for, in milliseconds.
+const TIMEOUTS: [i64; 11] = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 60_000];
 
 /// The bytes of the module that `source` assembles to.
 fn assembled(source: &str) -> Vec<u8> {
@@ -255,6 +301,32 @@ fn pump() {
     );
 }
 
+/// The inputs of a shard whose actors wait for a time: the modules, an
+/// opening, the counter and a request that asks it, and for each of
+/// [`TIMEOUTS`] a request that waits that long and the start of a
+/// durable actor that adds one to the counter after it.
+fn timers() {
+    let modules =
+        [assembled(COUNTER), assembled(SLEEPER)].map(|module| format!(r#""{}""#, hex(&module)));
+    let each = |function: &str, argument: fn(i64) -> Term| {
+        TIMEOUTS
+            .map(|ms| {
+                let input = spawning("sleeper", function, &[argument(ms)]);
+                format!(r#""{ms}": "{}""#, hex(&input))
+            })
+            .join(", ")
+    };
+    println!(
+        r#"{{"load": [{}], "open": "{}", "counter": "{}", "ask": "{}", "wait": {{{}}}, "later": {{{}}}}}"#,
+        modules.join(", "),
+        hex(&opening(1, 0, &[])),
+        hex(&spawning("durable_counter", "main", &[])),
+        hex(&spawning("durable_counter", "ask", &[])),
+        each("wait", Term::Integer),
+        each("later", |ms| Term::list(vec![Term::Integer(ms)])),
+    );
+}
+
 fn main() {
     let mut arguments = std::env::args().skip(1);
     match arguments.next().as_deref() {
@@ -272,7 +344,8 @@ fn main() {
             return simulated(crashing, seed.expect("a seed"));
         }
         Some("pump") => return pump(),
-        Some(other) => panic!("no {other}: spin, sim or pump"),
+        Some("timers") => return timers(),
+        Some(other) => panic!("no {other}: spin, sim, pump or timers"),
         None => {}
     }
     let mut host = Recorder::new();

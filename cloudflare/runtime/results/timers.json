@@ -1,0 +1,220 @@
+{
+  "ran_at": "2026-12-20T10:47:48.078Z",
+  "compatibility_date": "2026-12-01",
+  "version": "c2c6fbc3-9a07-4c22-a635-de6ba17f0aca",
+  "near": [
+    {
+      "asked_ms": 1,
+      "in_the_object_median_ms": 1,
+      "late_least_ms": 0,
+      "late_most_ms": 0,
+      "at_the_client_median_ms": 49.5,
+      "slices_median": 2,
+      "lives": 1
+    },
+    {
+      "asked_ms": 2,
+      "in_the_object_median_ms": 2,
+      "late_least_ms": 0,
+      "late_most_ms": 0,
+      "at_the_client_median_ms": 48.9,
+      "slices_median": 2,
+      "lives": 1
+    },
+    {
+      "asked_ms": 5,
+      "in_the_object_median_ms": 5,
+      "late_least_ms": 0,
+      "late_most_ms": 0,
+      "at_the_client_median_ms": 74.3,
+      "slices_median": 2,
+      "lives": 1
+    },
+    {
+      "asked_ms": 10,
+      "in_the_object_median_ms": 10,
+      "late_least_ms": 0,
+      "late_most_ms": 0,
+      "at_the_client_median_ms": 53.3,
+      "slices_median": 2,
+      "lives": 1
+    },
+    {
+      "asked_ms": 20,
+      "in_the_object_median_ms": 20,
+      "late_least_ms": 0,
+      "late_most_ms": 0,
+      "at_the_client_median_ms": 58.2,
+      "slices_median": 2,
+      "lives": 1
+    },
+    {
+      "asked_ms": 50,
+      "in_the_object_median_ms": 50,
+      "late_least_ms": 0,
+      "late_most_ms": 0,
+      "at_the_client_median_ms": 88.9,
+      "slices_median": 2,
+      "lives": 1
+    },
+    {
+      "asked_ms": 100,
+      "in_the_object_median_ms": 100,
+      "late_least_ms": 0,
+      "late_most_ms": 0,
+      "at_the_client_median_ms": 141.8,
+      "slices_median": 2,
+      "lives": 1
+    },
+    {
+      "asked_ms": 200,
+      "in_the_object_median_ms": 200,
+      "late_least_ms": 0,
+      "late_most_ms": 0,
+      "at_the_client_median_ms": 241.1,
+      "slices_median": 2,
+      "lives": 1
+    },
+    {
+      "asked_ms": 500,
+      "in_the_object_median_ms": 500,
+      "late_least_ms": 0,
+      "late_most_ms": 0,
+      "at_the_client_median_ms": 541.5,
+      "slices_median": 2,
+      "lives": 1
+    },
+    {
+      "asked_ms": 1000,
+      "in_the_object_median_ms": 1000,
+      "late_least_ms": 0,
+      "late_most_ms": 0,
+      "at_the_client_median_ms": 1040.1,
+      "slices_median": 2,
+      "lives": 1
+    }
+  ],
+  "far": [
+    {
+      "asked_ms": 1,
+      "fired_in": "not seen",
+      "alarm_left": false,
+      "activated": null,
+      "late_ms": null,
+      "seen_at_the_client_ms": null,
+      "armed_after": null,
+      "counted": true
+    },
+    {
+      "asked_ms": 2,
+      "fired_in": "not seen",
+      "alarm_left": false,
+      "activated": null,
+      "late_ms": null,
+      "seen_at_the_client_ms": null,
+      "armed_after": null,
+      "counted": true
+    },
+    {
+      "asked_ms": 5,
+      "fired_in": "not seen",
+      "alarm_left": false,
+      "activated": null,
+      "late_ms": null,
+      "seen_at_the_client_ms": null,
+      "armed_after": null,
+      "counted": true
+    },
+    {
+      "asked_ms": 10,
+      "fired_in": "the next life",
+      "alarm_left": null,
+      "activated": true,
+      "late_ms": 2325,
+      "seen_at_the_client_ms": 2374,
+      "armed_after": null,
+      "counted": true
+    },
+    {
+      "asked_ms": 20,
+      "fired_in": "the next life",
+      "alarm_left": null,
+      "activated": true,
+      "late_ms": 203,
+      "seen_at_the_client_ms": 353,
+      "armed_after": null,
+      "counted": true
+    },
+    {
+      "asked_ms": 50,
+      "fired_in": "the next life",
+      "alarm_left": null,
+      "activated": true,
+      "late_ms": 213,
+      "seen_at_the_client_ms": 381,
+      "armed_after": null,
+      "counted": true
+    },
+    {
+      "asked_ms": 100,
+      "fired_in": "the next life",
+      "alarm_left": null,
+      "activated": true,
+      "late_ms": 127,
+      "seen_at_the_client_ms": 359,
+      "armed_after": null,
+      "counted": true
+    },
+    {
+      "asked_ms": 200,
+      "fired_in": "the next life",
+      "alarm_left": null,
+      "activated": true,
+      "late_ms": 52,
+      "seen_at_the_client_ms": 378,
+      "armed_after": null,
+      "counted": true
+    },
+    {
+      "asked_ms": 500,
+      "fired_in": "the next life",
+      "alarm_left": null,
+      "activated": true,
+      "late_ms": 0,
+      "seen_at_the_client_ms": 604,
+      "armed_after": null,
+      "counted": true
+    },
+    {
+      "asked_ms": 1000,
+      "fired_in": "the next life",
+      "alarm_left": null,
+      "activated": true,
+      "late_ms": 0,
+      "seen_at_the_client_ms": 1102,
+      "armed_after": null,
+      "counted": true
+    }
+  ],
+  "far_inconclusive": [
+    1,
+    2,
+    5
+  ],
+  "minute": {
+    "activated": true,
+    "late_ms": 10,
+    "armed_after": null,
+    "counted": true
+  },
+  "stale": {
+    "lost": true,
+    "activated": true,
+    "due": -1,
+    "slices": 1,
+    "ended": 0,
+    "armed_after": null,
+    "armed_when_seen": null,
+    "counted": false
+  }
+}
