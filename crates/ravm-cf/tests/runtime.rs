@@ -719,6 +719,21 @@ fn an_actor_whose_module_is_not_loaded_ends_with_undef() {
 }
 
 #[test]
+fn a_durable_actor_started_from_outside_is_taken_as_begun() {
+    let host = Fake::default();
+    let (mut runtime, _) = opened(&host, &[]);
+    let output = runtime
+        .spawn(&spawning_as("durable_counter", "start", &[], true))
+        .expect("spawns");
+    let counter = u64::from_le_bytes(output.try_into().expect("a serial"));
+    // Committed with its Pid, so the record is there before any `ravm_run`.
+    assert!(news(&mut runtime).iter().any(|record| matches!(
+        record,
+        News::Began { serial, durable: true, .. } if *serial == counter
+    )));
+}
+
+#[test]
 fn a_durable_actor_started_from_outside_is_there_in_the_next_instance() {
     let host = Fake::default();
     let (mut runtime, _) = opened(&host, &[]);

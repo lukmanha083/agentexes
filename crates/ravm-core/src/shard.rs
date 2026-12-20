@@ -2159,11 +2159,11 @@ impl Shard {
             let mut settle = Settle::new(0, self.config.max_state_bytes);
             let mut budget = Budget::new(self.config.max_turn_reductions);
             match settle.run(&process, &self.release, &self.atoms, &mut budget) {
-                Ok(Step::Done((child, bytes))) => {
+                Ok(Step::Done((child, bytes))) if budget.overdrawn() == 0 => {
                     process = child;
                     state = bytes;
                 }
-                Ok(Step::Paused) | Err(_) => return Err(SpawnError::SystemLimit),
+                Ok(Step::Done(_) | Step::Paused) | Err(_) => return Err(SpawnError::SystemLimit),
             }
         }
         // There must be room for it in the shard's budget (specification

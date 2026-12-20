@@ -533,6 +533,10 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
         };
         let spawned = shard.spawn_durable(module, function, &arguments, priority, durable);
         self.stopped()?;
+        // A durable spawn is committed, so its record is taken now.
+        if durable && spawned.is_ok() {
+            self.news()?;
+        }
         match spawned {
             Ok(pid) => Ok(pid.serial.get().to_le_bytes().to_vec()),
             Err(SpawnError::Undefined) => Err(Refusal::Undef),
