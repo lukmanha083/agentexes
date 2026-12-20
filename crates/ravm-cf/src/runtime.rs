@@ -508,6 +508,11 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
             2 => Priority::Normal,
             _ => return Err(Refusal::BadInput),
         };
+        let durable = match read(input.u8())? {
+            0 => false,
+            1 => true,
+            _ => return Err(Refusal::BadInput),
+        };
         let count = read(input.uleb64())?;
         if count > 255 {
             return Err(Refusal::BadInput);
@@ -526,7 +531,7 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
         else {
             return Err(Refusal::Undef);
         };
-        let spawned = shard.spawn(module, function, &arguments, priority);
+        let spawned = shard.spawn_durable(module, function, &arguments, priority, durable);
         self.stopped()?;
         match spawned {
             Ok(pid) => Ok(pid.serial.get().to_le_bytes().to_vec()),

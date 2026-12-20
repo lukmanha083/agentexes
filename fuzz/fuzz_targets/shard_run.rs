@@ -200,7 +200,10 @@ impl World<'_> {
                             }
                         })
                         .collect();
-                    let spawned = shard.spawn(module, entry.name, &arguments, Priority::Normal);
+                    // A high bit of `to` makes the actor durable (contract 06 §6.2).
+                    let durable = to >> 63 == 1;
+                    let spawned =
+                        shard.spawn_durable(module, entry.name, &arguments, Priority::Normal, durable);
                     spawned.map_or(0, |pid| pid.serial.get())
                 }
                 1 => u64::from(shard.send(pid(serial), &message(*to)).is_ok()),

@@ -15,7 +15,8 @@
     "pump": "node scripts/pump.mjs",
     "timers": "node scripts/timers.mjs",
     "memory": "node scripts/memory.mjs",
-    "modules": "node scripts/modules.mjs"
+    "modules": "node scripts/modules.mjs",
+    "adopt": "node scripts/adopt.mjs"
   },
   "devDependencies": {
     "typescript": "^5.9.0",

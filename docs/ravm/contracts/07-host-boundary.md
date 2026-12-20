@@ -36,7 +36,7 @@ All arguments and results of the functions are `i32` or `i64`. An `i32` that is 
 
 ### 1.2 The number of the boundary
 
-`ravm_abi() → i32` gives the number of this contract's boundary: **3**. A host calls it first and runs the module only if the number is the one the host was written for. The number is raised when a call is added, removed or changed; the host and the module of one build always agree, so a mismatch is a build that was put together wrongly, and is not something a deploy with two versions brings about (specification §11): each object has the module of its own version.
+`ravm_abi() → i32` gives the number of this contract's boundary: **4**. A host calls it first and runs the module only if the number is the one the host was written for. The number is raised when a call is added, removed or changed; the host and the module of one build always agree, so a mismatch is a build that was put together wrongly, and is not something a deploy with two versions brings about (specification §11): each object has the module of its own version.
 
 ## 2. How bytes cross
 
@@ -115,7 +115,7 @@ A host loads, before every `ravm_open`, every module it gave the shard in an ear
 
 | Export | Input | Output | |
 |---|---|---|---|
-| `ravm_spawn(len: i32) → i32` | `module: text`, `function: text`, `priority: u8` (0 max, 1 high, 2 normal), a `uleb` count of at most 255 and that many `term` | `serial: u64` of the new actor's Pid | An actor made from outside (contract 05 §5). It is volatile |
+| `ravm_spawn(len: i32) → i32` | `module: text`, `function: text`, `priority: u8` (0 max, 1 high, 2 normal), `durable: u8` (0 volatile, 1 durable), a `uleb` count of at most 255 and that many `term` | `serial: u64` of the new actor's Pid | An actor made from outside (contract 05 §5). A durable one is stored before this call returns: its rows are committed, and it is there in the next instance (contract 06 §6.2). Refused with `system_limit` if the shard is not settled or its continuation does not fit (contract 06 §4.5). A `durable` other than 0 or 1 is `bad_input` |
 | `ravm_send(len: i32) → i32` | `serial: u64`, `term` | | A message to the actor of this shard with that serial, which arrives at once (contract 05 §3) |
 | `ravm_whereis(len: i32) → i32` | `name: text` | `serial: u64`, or 0 if no actor has the name | The registry of the shard (contract 05 §6) |
 

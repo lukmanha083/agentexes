@@ -43,7 +43,7 @@
 #[path = "../tests/common/mod.rs"]
 mod common;
 
-use common::{Replay, Side, Tape, asking, hex, opening, sending, sim, spawning};
+use common::{Replay, Side, Tape, asking, hex, opening, sending, sim, spawning, spawning_as};
 use ravm_core::store::MemoryStore;
 use ravm_format::module::{DEFAULT_MAX_MODULE_BYTES, hash};
 use ravm_format::rasm::assemble;
@@ -278,15 +278,11 @@ impl Recorder {
 fn spin(reductions: u64) {
     let world = &common::modules()[0];
     let config = [(5, reductions)];
-    let spinner = Term::atom("spinner").expect("an atom");
     let steps = [
         ("load", hex(world)),
         ("open", hex(&opening(1, 0, &config))),
         // Durable, so that the slice has rows to commit when it ends.
-        (
-            "spawn",
-            hex(&spawning("w", "durable", &[spinner, Term::Nil])),
-        ),
+        ("spawn", hex(&spawning_as("w", "spinner", &[], true))),
     ]
     .map(|(call, input)| format!(r#"{{"call": "{call}", "input": "{input}"}}"#));
     println!("[\n  {}\n]", steps.join(",\n  "));
@@ -380,10 +376,11 @@ fn memory() {
     let inc = sending(0, &Term::atom("inc").expect("an atom"));
     let infinity = Term::atom("infinity").expect("an atom");
     println!(
-        r#"{{"load": [{}], "open": "{}", "counter": "{}", "where": "{}", "ask": "{}", "hold": "{}", "hold_for": "{}", "inc": "{}", "stop": "{}"}}"#,
+        r#"{{"load": [{}], "open": "{}", "counter": "{}", "start": "{}", "where": "{}", "ask": "{}", "hold": "{}", "hold_for": "{}", "inc": "{}", "stop": "{}"}}"#,
         modules.join(", "),
         hex(&opening(1, 0, &[])),
         hex(&spawning("durable_counter", "main", &[])),
+        hex(&spawning_as("durable_counter", "start", &[], true)),
         hex(&asking("counter")),
         hex(&spawning("durable_counter", "ask", &[])),
         hex(&spawning(

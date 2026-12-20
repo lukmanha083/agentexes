@@ -335,10 +335,16 @@ pub fn parameters(config: &Config) -> Vec<(u8, u64)> {
 
 /// The input of `ravm_spawn`, at the priority `normal`.
 pub fn spawning(module: &str, function: &str, arguments: &[Term]) -> Vec<u8> {
+    spawning_as(module, function, arguments, false)
+}
+
+/// The input of `ravm_spawn`, for a durable actor when `durable`.
+pub fn spawning_as(module: &str, function: &str, arguments: &[Term], durable: bool) -> Vec<u8> {
     let mut input = Vec::new();
     bytes(&mut input, module.as_bytes());
     bytes(&mut input, function.as_bytes());
     input.push(2);
+    input.push(u8::from(durable));
     write_uleb(&mut input, arguments.len() as u64);
     for argument in arguments {
         term(&mut input, argument);
@@ -667,31 +673,18 @@ impl<'a> Replay<'a> {
     pub fn apply(&mut self, event: &Event) {
         self.sequence.push(0);
         match event {
-            Event::Spawn(function, arguments) => {
-                let (function, arguments, durable) = match (*function, &arguments[..]) {
-                    ("durable", [Term::Atom(function), list]) => {
-                        let arguments = match list {
-                            Term::List(list) => list.elements().to_vec(),
-                            _ => Vec::new(),
-                        };
-                        (function.as_str().to_owned(), arguments, true)
-                    }
-                    _ => ((*function).to_owned(), arguments.clone(), false),
-                };
-                let name = Term::atom(&function).expect("an atom");
-                let input = match (&arguments[..], durable) {
-                    ([Term::Pid(_), rest @ ..], durable) => {
+            Event::Spawn(function, arguments) | Event::Adopt(function, arguments) => {
+                let durable = matches!(event, Event::Adopt(..));
+                let input = match &arguments[..] {
+                    [Term::Pid(_), rest @ ..] => {
+                        let name = Term::atom(function).expect("an atom");
                         let rest = Term::list(rest.iter().map(outside).collect());
                         let stand_in = if durable { "durably" } else { "about" };
                         spawning("b", stand_in, &[name, rest])
                     }
-                    (arguments, true) => {
-                        let list = Term::list(arguments.iter().map(outside).collect());
-                        spawning("w", "durable", &[name, list])
-                    }
-                    (arguments, false) => {
+                    arguments => {
                         let arguments: Vec<Term> = arguments.iter().map(outside).collect();
-                        spawning("w", &function, &arguments)
+                        spawning_as("w", function, &arguments, durable)
                     }
                 };
                 let result = self.instance().spawn(&input);

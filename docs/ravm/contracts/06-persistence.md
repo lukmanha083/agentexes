@@ -441,7 +441,7 @@ Inputs from outside:
 | Input | Writes |
 |---|---|
 | A message for a durable actor | `put` a `mailbox` row |
-| A spawn of a durable actor | As the spawn of a durable child above. Its continuation is encoded when the host asks, and the spawn is refused with `system_limit` on the conditions of §4.5 |
+| A spawn of a durable actor | As the spawn of a durable child above. Its continuation is encoded when the host asks, and the spawn is refused with `system_limit` on the conditions of §4.5. It is made when the shard is settled, and its rows are committed before its Pid is given (issue #95) |
 | A name given to a durable actor | `put` the `name` row and the row of kind `0x04` |
 | A time | `clock`, once in the transaction |
 | A kill | What the exit writes |
