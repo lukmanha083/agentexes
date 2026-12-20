@@ -96,7 +96,7 @@ Inside the buffers, as in the other contracts: fixed integers are little-endian;
 | 7 | `max_mailbox_messages` | | | |
 | 8 | `max_mailbox_bytes` | | | |
 
-`max_message_bytes` above 1 MiB is refused: a row holds a message (contract 06 §2.1).
+`max_message_bytes` above 1 MiB is refused: a row holds a message (contract 06 §2.1). So is a value above 2³² − 1 for a parameter that counts actors, words, messages, monitors or bytes (every one but `actor_slice`, `shard_slice`, `max_turn_reductions` and `passivate_after`): the module's memory is addressed with 32 bits, and a host that wants no limit gives 2³² − 1.
 
 ### 3.3 Time and running
 

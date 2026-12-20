@@ -97,6 +97,9 @@ jobs:
       # it for every seed, a night for one in 25.
       NIGHT: ${{ github.event_name == 'schedule' && github.run_number || '0' }}
       SEEDS: ${{ github.event_name == 'schedule' && '100000' || '2000' }}
+      # Through the boundary, where the module in Wasmtime is the slow
+      # side: fewer at night.
+      BOUNDARY_SEEDS: ${{ github.event_name == 'schedule' && '20000' || '2000' }}
       EVERY: ${{ github.event_name == 'schedule' && '25' || '1' }}
     steps:
       - uses: actions/checkout@v7
@@ -128,6 +131,23 @@ jobs:
             --target wasm32-wasip1 -- "$((NIGHT * 100000))" "$SEEDS" > trees-wasm.txt
       - name: The commit sequences of the trees are the same
         run: cmp trees-native.txt trees-wasm.txt
+      # Through the boundary of contract 07 (specification §12.4): the
+      # runtime without Wasm and the module in Wasmtime are given the
+      # same calls, and give the same bytes and ask the same of the
+      # store, also across the instances that are lost.
+      - name: Build the module
+        run: cargo build --locked --profile wasm-release --target wasm32-unknown-unknown -p ravm-cf
+      - name: Replay the logs through the boundary, without Wasm
+        run: |
+          cargo run --release --locked -p ravm-wasmtime --example boundary -- \
+            native "$((NIGHT * 100000))" "$BOUNDARY_SEEDS" > boundary-native.txt
+      - name: Replay the logs through the module in Wasmtime
+        run: |
+          cargo run --release --locked -p ravm-wasmtime --example boundary -- \
+            target/wasm32-unknown-unknown/wasm-release/ravm_cf.wasm \
+            "$((NIGHT * 100000))" "$BOUNDARY_SEEDS" > boundary-wasm.txt
+      - name: The commit sequences through the boundary are the same
+        run: cmp boundary-native.txt boundary-wasm.txt
       - name: Upload what was replayed
         if: failure()
         uses: actions/upload-artifact@v7
@@ -138,4 +158,6 @@ jobs:
             wasm.txt
             trees-native.txt
             trees-wasm.txt
+            boundary-native.txt
+            boundary-wasm.txt
           if-no-files-found: ignore

@@ -26,11 +26,14 @@ ravm-format = { path = "crates/ravm-format" }
 ravm-core = { path = "crates/ravm-core" }
 ravm-host = { path = "crates/ravm-host" }
 ravm-std = { path = "crates/ravm-std" }
+ravm-cf = { path = "crates/ravm-cf" }
 
 thiserror = { version = "2.0.21", default-features = false }
 sha2 = { version = "0.11.3", default-features = false }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 criterion = "0.8.2"
+# The Wasmtime host only (`ravm-wasmtime`): to compile and run a module, no more.
+wasmtime = { version = "51.0.2", default-features = false, features = ["runtime", "cranelift", "std"] }
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }
 
 # Used for the Wasm artefact deployed to Cloudflare (M6).

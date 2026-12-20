@@ -22,7 +22,9 @@
 //! This file is used by `tests/simulation.rs`, `tests/crash.rs` and by
 //! `examples/simulate.rs`, and has no other file of the tests in it. The
 //! fault-injection suite of `ravm-std` uses its replay over a world of its
-//! own (`crates/ravm-std/tests/common/tree.rs`).
+//! own (`crates/ravm-std/tests/common/tree.rs`), and the Wasmtime host
+//! turns its logs into what a host of the boundary can do
+//! (`crates/ravm-wasmtime/tests/common/mod.rs`).
 #![allow(dead_code)] // Each user takes a part of this.
 
 use std::cell::Cell;

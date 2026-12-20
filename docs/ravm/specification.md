@@ -769,7 +769,7 @@ A second later use: running a whole shard's runtime natively in a Container when
 | Wasmtime | Confirms the Wasm build behaves identically |
 | Durable Object | Production |
 
-All three run the same conformance suite. The second and the third reach the runtime as one Wasm module: what it exports and imports, and what a host owes it, is `contracts/07-host-boundary.md`.
+All three run the same conformance suite. The second and the third reach the runtime as one Wasm module: what it exports and imports, and what a host owes it, is `contracts/07-host-boundary.md`. The Wasmtime host is the crate `ravm-wasmtime` (M6): it backs the imports with the stores of the native host, and holds every run through the module against the same runtime built without Wasm, over the same imports (`docs/engineering_setup.md` §6.3).
 
 ### 12.5 What the Durable Object adapter does
 
@@ -888,7 +888,7 @@ The examples of durable actors are `crates/ravm-host/examples/durable_counter.ra
 
 ### 15.1 Crate layout
 
-Five crates, split further only when a boundary proves real. `ravm-format` is implemented (M1) and `ravm-core` holds the sequential VM (M2) and the shard with its actors and scheduler (M3), and `ravm-std` the standard library (M4); `ravm-host` holds the store in a SQLite file and the native host over it (M5); `ravm-cf` holds the runtime as a Wasm module (M6, contract 07).
+Six crates, split further only when a boundary proves real. `ravm-format` is implemented (M1) and `ravm-core` holds the sequential VM (M2) and the shard with its actors and scheduler (M3), and `ravm-std` the standard library (M4); `ravm-host` holds the store in a SQLite file and the native host over it (M5); `ravm-cf` holds the runtime as a Wasm module (M6, contract 07), and `ravm-wasmtime` the host that runs that module in Wasmtime (M6).
 
 | Crate | Content |
 |---|---|
@@ -897,6 +897,7 @@ Five crates, split further only when a boundary proves real. `ravm-format` is im
 | `ravm-host` | The native host and its SQLite store. The host trait comes with host calls (M8); the simulation harness is with the tests of `ravm-core`, and the conformance checks of a store are in `ravm-core` so that every adapter can run them |
 | `ravm-std` | Standard-library modules and their build |
 | `ravm-cf` | Wasm entry point, DO adapter, gateway Worker |
+| `ravm-wasmtime` | The Wasmtime host: the module's imports over any store, and the runtime without Wasm behind the same calls, to compare |
 
 ### 15.2 Testing strategy
 
