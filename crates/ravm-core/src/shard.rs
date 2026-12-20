@@ -1041,7 +1041,8 @@ impl Actor {
             .saturating_mul(8)
             .saturating_add(bytes(self.mailbox_bytes))
             .saturating_add(bytes(self.sent.1))
-            .saturating_add(self.spawned);
+            .saturating_add(self.spawned)
+            .saturating_add(self.process.spawning_bytes());
         let held = live
             .saturating_add(bytes(self.state.len()))
             .saturating_add(bytes(self.written.as_ref().map_or(0, Vec::len)));
@@ -3232,9 +3233,12 @@ impl Shard {
                 room: u64::try_from(self.config.shard_bytes)
                     .unwrap_or(u64::MAX)
                     .saturating_sub(self.memory.0),
+                // What is counted already: a child that is still being
+                // made is, with its spawner, until the spawn ends.
                 base: u64::try_from(actor.sent.1)
                     .unwrap_or(u64::MAX)
-                    .saturating_add(actor.spawned),
+                    .saturating_add(actor.spawned)
+                    .saturating_add(actor.process.spawning_bytes()),
                 effects: &mut actor.effects,
                 free: &mut self.free,
                 spawned: &mut actor.spawned,

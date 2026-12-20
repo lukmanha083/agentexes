@@ -459,6 +459,18 @@ impl Process {
             .saturating_add(self.collection.as_ref().map_or(0, Collection::reserved))
     }
 
+    /// The words of a child that a `SPAWN` cut short is still making, at
+    /// eight bytes: they count for the shard's budget with the spawner
+    /// (specification §7.6).
+    pub(crate) fn spawning_bytes(&self) -> u64 {
+        match &self.walk {
+            Some(Walk::Spawn(spawning)) => u64::try_from(spawning.child.held_words())
+                .unwrap_or(u64::MAX)
+                .saturating_mul(8),
+            _ => 0,
+        }
+    }
+
     /// What a child that is not yet born counts for the shard's budget
     /// (specification §7.6): its words, at eight bytes, and its stored
     /// state.
@@ -1601,10 +1613,7 @@ impl Process {
                     return Err(error(known::SYSTEM_LIMIT));
                 }
                 let room = most_bytes.saturating_sub(bytes);
-                // Nor more than the shard's budget leaves (specification
-                // §7.6).
-                let left = usize::try_from(turn.left()).unwrap_or(usize::MAX);
-                let limit = turn.max_message_bytes.min(room).min(left);
+                let limit = turn.max_message_bytes.min(room);
                 // A reason travels without a version byte: it becomes a
                 // part of the message that tells of it.
                 let encode = if signal {
@@ -1624,8 +1633,9 @@ impl Process {
             Ok(Step::Done(bytes)) => {
                 // A size is of the term, without a document's version byte.
                 let size = bytes.len() - usize::from(!sending.signal && !bytes.is_empty());
-                // An encoding that was paused may find less room in the
-                // shard's budget than when it began: others have run.
+                // Nor more than the shard's budget leaves (specification
+                // §7.6), as it is when the message is whole: an encoding
+                // that was cut short may find more room or less.
                 if u64::try_from(size).unwrap_or(u64::MAX) > turn.left() {
                     return Err(error(known::SYSTEM_LIMIT));
                 }
