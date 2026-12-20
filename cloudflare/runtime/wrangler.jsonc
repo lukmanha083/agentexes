@@ -2,6 +2,7 @@
 // until the pipeline is there:
 //
 //   npm install && npm run check
+//   npx wrangler r2 bucket create ravm-modules   (once)
 //   npx wrangler deploy
 //   npx wrangler secret put RUNTIME_TOKEN
 //
@@ -16,6 +17,8 @@
   "observability": { "enabled": true },
   "version_metadata": { "binding": "VERSION" },
   "vars": { "COMPATIBILITY_DATE": "2026-12-01" },
+  // Modules, under their identity (docs/ravm/platform.md §16).
+  "r2_buckets": [{ "binding": "MODULES", "bucket_name": "ravm-modules" }],
   "durable_objects": {
     "bindings": [{ "name": "SHARD", "class_name": "Shard" }]
   },

@@ -765,3 +765,30 @@ The checks of §12, §13 and §14 (`replay`, `pump`, `sim` for the seeds 0 to 9,
 - An actor's heap is not held against the budget while it grows: one actor can hold up to `actor_words`, and many that run at once can pass the budget by as much. Tying the heap to the budget is not done.
 - The count leaves out the open transaction of the store, the atoms and the code, and the room the allocator keeps over; those are what the mark of the restart sees, as the gap between the memory and the count.
 - A full shard refuses messages too, so it cannot be told to end an actor: it gets room back when actors end, or when durable ones wait and are as their continuations have them. Dropping them from memory gives the memory back, and changes nothing that is admitted. Whether a message that ends an actor should be let through is a question for the gateway (#132).
+
+## 16. Modules from R2 (issue #131)
+
+A program that is not in the runtime is a module in R2 (specification §11):
+
+- `POST /modules` takes a module file and keeps it in the bucket `ravm-modules` under `modules/` and the 64 hexadecimal digits of its identity, once the runtime has taken it as `ravm_load` takes one, in an object of its own that opens no shard. Bytes the runtime does not take are refused (422).
+- `POST /shard/NAME/module` takes an identity, 32 bytes, and gives the shard that module: to the shard that runs, activated first if it is not in memory; to the instance that a host is to open; or to a new one. The object reads R2, checks the SHA-256, and calls `ravm_load`. A module that is loaded into a shard that runs is kept in `h_activation`, the table of what the shard is activated with, in the same event: every later life loads it before its opening. One the instance has is not read again (`cached`). An identity that R2 has nothing under is refused (404, `absent`), and bytes that are not the module of their identity too (422, `hash_mismatch`); the shard is as it was.
+- The bucket is made once, by hand: `npx wrangler r2 bucket create ravm-modules`.
+
+### 16.1 How to run it
+
+With what §12.1 names: `npm run modules -- --save`. It keeps the durable counter in R2, opens a shard with the standard library alone, gives it the counter, has it count one, ends the object and asks for the count again; then gives a module to a shard before its opening, and asks for an identity R2 has nothing under and for one whose bytes are not its module (put there with `POST /modules?as=`, and removed after).
+
+### 16.2 What was found
+
+Run on 20 December 2026; the result is `cloudflare/runtime/results/modules.json`.
+
+- **A program that is not in the runtime runs from R2, and goes on after its object was ended.** Before the counter was given, a spawn of it was `undef` (−4). Given by its identity, it was loaded from R2 into the shard that ran, it counted one, and after the object was ended the next life had it and the count.
+- **What it costs**: 343 ms seen from outside to read and load the module the first time, where an answer from a shard that had it took 68 ms: some 270 ms of R2 and the hash, once for each module a shard has. Given before the opening, to an object that was new, it took 667 ms.
+- **What is refused is refused, and changes nothing**: 404 for an identity R2 has nothing under, 422 for bytes that are not the module of their identity, and 422 for an upload that is not a module; the counter went on with its count.
+
+### 16.3 What is not there yet
+
+- Which module a name means: a release (specification §11, M8). Until then a host names the module it gives, and a name the shard has is not given again with other bytes (`bad_module`).
+- An actor that waits for a module: nothing in the shard waits for R2, so one that calls a module that is not there ends with `undef`.
+- A module is never removed from a shard: one that no actor needs is kept, and loaded at every activation.
+

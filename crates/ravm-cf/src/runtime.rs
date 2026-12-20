@@ -342,16 +342,24 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
     }
 
     /// `ravm_load`: adds the module file `input` to the release the
-    /// shard will run, and gives its identity.
+    /// shard will run, or to that of the shard that runs, and gives its
+    /// identity.
     ///
     /// # Errors
     ///
-    /// [`Refusal::BadState`] after `ravm_open`, and
     /// [`Refusal::BadModule`] for bytes that are not a valid module or
-    /// have the name of one that is loaded.
+    /// have the name of one that is loaded, or whose atoms the shard's
+    /// table cannot take; after `ravm_open`, what [`Self::shard`] refuses.
     pub fn load(&mut self, input: &[u8]) -> Result<Vec<u8>, Refusal> {
+        if !matches!(self.state, State::Before(_)) {
+            let (shard, _) = self.shard()?;
+            let module =
+                Module::decode(input, DEFAULT_MAX_MODULE_BYTES).map_err(|_| Refusal::BadModule)?;
+            shard.add_module(&module).map_err(|_| Refusal::BadModule)?;
+            return Ok(module.hash().to_vec());
+        }
         let State::Before(modules) = &mut self.state else {
-            return Err(self.shard().err().unwrap_or(Refusal::BadState));
+            return Err(Refusal::BadState);
         };
         let module =
             Module::decode(input, DEFAULT_MAX_MODULE_BYTES).map_err(|_| Refusal::BadModule)?;

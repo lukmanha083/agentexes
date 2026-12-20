@@ -560,7 +560,9 @@ fn what_is_not_the_call_is_refused_and_changes_nothing() {
         Ok(vec![0, 0, 0, 1, 0, 0]),
         "and it runs on"
     );
-    assert_eq!(runtime.load(program.as_bytes()), Err(Refusal::BadState));
+    // A module of a name the release has is refused after it too.
+    assert_eq!(runtime.load(program.as_bytes()), Err(Refusal::BadModule));
+    assert_eq!(runtime.load(lists.as_bytes()), Err(Refusal::BadModule));
     assert_eq!(runtime.check_store(), Err(Refusal::BadState));
     let rows = host.store.rows();
     let spawned = |runtime: &mut Runtime<Fake>, input: Vec<u8>| runtime.spawn(&input);
@@ -637,6 +639,77 @@ fn a_shard_refuses_what_its_budget_has_no_room_for() {
         Err(Refusal::SystemLimit)
     );
     assert_eq!(runtime.send(&sending(counter, &atom("inc"))), Ok(vec![]));
+}
+
+#[test]
+fn a_module_loaded_into_the_shard_that_runs_is_there_in_the_next_instance() {
+    let host = Fake::default();
+    let mut runtime = Runtime::new(host.clone());
+    runtime.open(&opening(1, 0, &[])).expect("opens");
+    let spawning_counter = spawning("durable_counter", "main", &[]);
+    assert_eq!(runtime.spawn(&spawning_counter), Err(Refusal::Undef));
+    // Loaded after the opening, the counter runs.
+    let counter = module(COUNTER);
+    assert_eq!(
+        runtime.load(counter.as_bytes()),
+        Ok(counter.hash().to_vec())
+    );
+    assert_eq!(runtime.load(counter.as_bytes()), Err(Refusal::BadModule));
+    spawn(&mut runtime, "durable_counter", "main", &[]);
+    rest(&mut runtime);
+    let serial = whereis(&mut runtime, "counter");
+    assert_eq!(runtime.send(&sending(serial, &atom("inc"))), Ok(vec![]));
+    rest(&mut runtime);
+    drop(runtime);
+
+    // The next instance loads it before the opening, as a host does
+    // with every module it loaded (contract 07 §6.3).
+    let (mut runtime, output) = opened(&host, &[]);
+    assert_eq!(output, [2, 1]);
+    rest(&mut runtime);
+    assert_eq!(runtime.send(&sending(serial, &atom("stop"))), Ok(vec![]));
+    rest(&mut runtime);
+    let count = Term::tuple(vec![atom("count"), Term::Integer(1)]).expect("a tuple");
+    assert_eq!(
+        news(&mut runtime),
+        [News::Ended {
+            serial,
+            how: 2,
+            reason: Some(count),
+        }]
+    );
+}
+
+#[test]
+fn an_actor_whose_module_is_not_loaded_ends_with_undef() {
+    let host = Fake::default();
+    let (mut runtime, _) = opened(&host, &[]);
+    spawn(&mut runtime, "durable_counter", "main", &[]);
+    rest(&mut runtime);
+    let serial = whereis(&mut runtime, "counter");
+    news(&mut runtime);
+    drop(runtime);
+
+    // Without the counter's module, the counter cannot be loaded: it
+    // ends when it is first looked for (contract 06 §9.3), and the
+    // message finds nobody.
+    let mut runtime = Runtime::new(host.clone());
+    runtime.load(module(PROGRAM).as_bytes()).expect("loads");
+    runtime.open(&opening(1, 0, &[])).expect("opens");
+    rest(&mut runtime);
+    assert_eq!(
+        runtime.send(&sending(serial, &atom("inc"))),
+        Err(Refusal::NoProc)
+    );
+    rest(&mut runtime);
+    assert_eq!(
+        news(&mut runtime),
+        [News::Ended {
+            serial,
+            how: 8,
+            reason: Some(atom("undef")),
+        }]
+    );
 }
 
 #[test]

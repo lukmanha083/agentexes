@@ -162,10 +162,20 @@ fn what_a_call_refuses_it_refuses_in_wasm_as_without() {
         ]);
         assert_eq!(instance.whereis(&asking("door")), Ok(vec![0; 8]));
         assert_eq!(instance.status(), Ok(vec![0, 0, 0, 1, 0, 0]));
+        // A module is loaded into the shard that runs, and one of a name
+        // that it has is refused.
+        let fresh = assemble(
+            "module fresh abi 1\nfunc f/0 export locals 0 stack 1\n    NIL\n    RETURN\nend\n",
+            DEFAULT_MAX_MODULE_BYTES,
+        )
+        .expect("assembles");
+        assert_eq!(instance.load(fresh.as_bytes()), Ok(fresh.hash().to_vec()));
+        answers.push(refusal(instance.load(fresh.as_bytes())));
+        assert!(instance.spawn(&spawning("fresh", "f", &[])).is_ok());
         answers
     });
     assert_eq!(answers[0], answers[1]);
-    assert_eq!(answers[0], [-2, -2, -9, -2, -3, -2, -4, -8, -6, -3]);
+    assert_eq!(answers[0], [-2, -2, -9, -2, -3, -2, -4, -8, -6, -3, -9]);
 }
 
 /// The steps of the durable counter of `ravm-host`'s examples, through

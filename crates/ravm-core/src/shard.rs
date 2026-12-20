@@ -167,6 +167,7 @@ use core::cell::Cell;
 use core::num::NonZeroU64;
 
 use ravm_format::instr::Opcode;
+use ravm_format::module::Module;
 use ravm_format::rtf::{
     AtomTable as _, Context, DecodeOptions, VERSION, decode_document, encode_document, encode_term,
 };
@@ -175,7 +176,7 @@ use ravm_format::term::{Id, Term, TermType};
 use crate::arena::Arena;
 use crate::atoms::{AtomError, AtomTable, known};
 use crate::budget::{Budget, Step};
-use crate::code::Release;
+use crate::code::{LoadError, LoadedModule, Release};
 use crate::interp::{
     Class, Outcome, Persist, Place, Process, Restore, RestoreError, Restored, Settle, SettleError,
     Timeout,
@@ -5289,6 +5290,26 @@ impl Shard {
     #[must_use]
     pub fn release(&self) -> &Release {
         &self.release
+    }
+
+    /// Adds `module` to the release of the shard that runs (contract 07
+    /// §3.1), and gives its index there. What its actors run is not
+    /// changed: a module is only added. Its atoms that the table does not
+    /// hold are added to it, and written at the next commit like any
+    /// other (contract 06 §5.2).
+    ///
+    /// # Errors
+    ///
+    /// [`LoadError::Duplicate`] if the release has a module of its name,
+    /// and nothing is changed; the other errors of
+    /// [`LoadedModule::load`].
+    pub fn add_module(&mut self, module: &Module) -> Result<usize, LoadError> {
+        let name = self.atoms.lookup(module.name());
+        if name.is_some_and(|name| self.release.by_name(name).is_some()) {
+            return Err(LoadError::Duplicate);
+        }
+        let loaded = LoadedModule::load(module, self.id, &mut self.atoms)?;
+        self.release.add(loaded)
     }
 
     /// The continuation of the durable actor `pid` as its last commit left

@@ -1,13 +1,15 @@
 import { Store } from "./store";
 
 /** The number of the boundary this host is written for (contract 07 §1.2). */
-export const ABI = 2;
+export const ABI = 3;
 
 /** A result that ends the life of an instance: an operation of the store
  *  failed (contract 07 §3.7). */
 export const STOPPED = -1;
 /** A call that the state of the instance does not allow. */
 export const BAD_STATE = -2;
+/** The result of a module the runtime does not take (contract 07 §3.7). */
+export const BAD_MODULE = -9;
 
 /** The exports that take the bytes of the input buffer and give bytes. */
 export const TAKES = ["load", "open", "spawn", "send", "whereis"] as const;

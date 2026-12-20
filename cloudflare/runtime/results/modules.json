@@ -1,0 +1,42 @@
+{
+  "ran_at": "2026-12-20T15:11:29.861Z",
+  "compatibility_date": "2026-12-01",
+  "version": "9ac0529d-ca9f-4824-b6ac-71a11eeada1f",
+  "upload": {
+    "identity": "8c02ac9757ea5a1998e7bd6eee1e6ba7cc632381c3444cc57ccc9ac91fd5e120",
+    "status": 200,
+    "not_a_module": 422
+  },
+  "running": {
+    "spawn_without_module": -4,
+    "first": {
+      "result": 32,
+      "cached": false,
+      "ms": 343
+    },
+    "again": {
+      "cached": true,
+      "ms": 68
+    },
+    "count": "0108020305636f756e740102",
+    "went_on": true,
+    "after_end": {
+      "cached": true,
+      "ms": 87
+    },
+    "absent": {
+      "status": 404,
+      "error": "absent"
+    },
+    "mismatch": {
+      "status": 422,
+      "error": "hash_mismatch"
+    }
+  },
+  "before_open": {
+    "result": 32,
+    "ms": 667,
+    "count": "0108020305636f756e740102"
+  },
+  "wrong": []
+}
