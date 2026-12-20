@@ -349,7 +349,8 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
     ///
     /// [`Refusal::BadModule`] for bytes that are not a valid module or
     /// have the name of one that is loaded, or whose atoms the shard's
-    /// table cannot take; after `ravm_open`, what [`Self::shard`] refuses.
+    /// table cannot take; after `ravm_open`, also what a shard that has
+    /// stopped or failed refuses.
     pub fn load(&mut self, input: &[u8]) -> Result<Vec<u8>, Refusal> {
         if !matches!(self.state, State::Before(_)) {
             let (shard, _) = self.shard()?;
