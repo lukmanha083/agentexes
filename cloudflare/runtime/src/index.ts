@@ -1,6 +1,6 @@
 import { COUNTS, GIVES, TAKES } from "./module";
 
-import { hex, type Step } from "./shard";
+import { hex, MODULE_BYTES, moduleKey, type Step } from "./shard";
 
 export { Shard } from "./shard";
 
@@ -13,6 +13,9 @@ const CALLS: readonly string[] = [...TAKES, ...GIVES, ...COUNTS];
  *
  *    GET  /                          what this deployment is
  *    POST /check                     the checks of a store, in a new object
+ *    POST /modules                   a module file, kept in R2 under its identity if the runtime takes it;
+ *                                    `?as=ID` keeps the bytes under ID unchecked, `?remove=ID` removes it, for a test
+ *    POST /shard/NAME/module         the identity of a module in R2 (32 bytes), given to the shard
  *    POST /shard/NAME/call/EXPORT    one export; `?now=` for `advance`
  *    POST /shard/NAME/give/INPUT     spawn, send or whereis of a shard the pump runs; `?end` ends the object after it, for a test
  *    POST /shard/NAME/request        a spawn, answered with how the actor ended
@@ -47,7 +50,17 @@ export default {
       }
     }
 
-    const asked = /^\/shard\/([a-z0-9_-]{1,64})\/((?:call|give)\/([a-z_]+)|request|settle|script|fuse|watch|ring|mark|rows|end|clear)$/.exec(url.pathname);
+    if (url.pathname === "/modules") {
+      try {
+        const bytes = await body(request, MODULE_BYTES);
+        if (bytes === null) return answer(413, { error: `a module file is at most ${MODULE_BYTES} bytes` });
+        return await modules(url, bytes, env);
+      } catch (error) {
+        return answer(500, { error: said(error) });
+      }
+    }
+
+    const asked = /^\/shard\/([a-z0-9_-]{1,64})\/((?:call|give)\/([a-z_]+)|request|settle|script|fuse|watch|ring|mark|module|rows|end|clear)$/.exec(url.pathname);
     if (asked === null) return answer(404, { error: "POST /shard/NAME/call/EXPORT" });
     const [, name, what, call] = asked;
     const shard = env.SHARD.get(env.SHARD.idFromName(name!));
@@ -64,6 +77,15 @@ export default {
         return answer(500, { error: "the object did not end" });
       }
       if (what === "settle") return answer(200, await shard.settle());
+      if (what === "module") {
+        const input = await body(request, 32);
+        if (input === null || input.length !== 32) return answer(400, { error: "the identity of a module is 32 bytes" });
+        const identity = hex(input);
+        const fetched = await shard.module(identity);
+        if (fetched.error === "absent") return answer(404, { ...fetched, identity });
+        if (fetched.error === "hash_mismatch") return answer(422, { ...fetched, identity });
+        return answer(200, { ...fetched, identity });
+      }
       if (what === "watch") return answer(200, await shard.watch());
       if (what === "ring") {
         const text = url.searchParams.get("in");
@@ -130,6 +152,61 @@ export default {
     }
   },
 } satisfies ExportedHandler<Env>;
+
+/** The body of `request`, read until it is more than `most` bytes: then
+ *  null, and the rest is not read. */
+async function body(request: Request, most: number): Promise<Uint8Array | null> {
+  if (request.body === null) return new Uint8Array();
+  const parts: Uint8Array[] = [];
+  let length = 0;
+  const reader = request.body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    length += value.byteLength;
+    if (length > most) {
+      await reader.cancel();
+      return null;
+    }
+    parts.push(value);
+  }
+  const bytes = new Uint8Array(length);
+  let at = 0;
+  for (const part of parts) {
+    bytes.set(part, at);
+    at += part.byteLength;
+  }
+  return bytes;
+}
+
+/** An identity of a module in text: 64 lower-case hexadecimal digits
+ *  (contract 03 §3). */
+const IDENTITY = /^[0-9a-f]{64}$/;
+
+/** `POST /modules`: keeps a module file in R2 under its identity, once
+ *  the runtime has taken it as `ravm_load` takes one, in an object of its
+ *  own that opens no shard; or, for a test, keeps bytes under an
+ *  identity unchecked, or removes what is under one. */
+async function modules(url: URL, bytes: Uint8Array, env: Env): Promise<Response> {
+  const as = url.searchParams.get("as");
+  const remove = url.searchParams.get("remove");
+  for (const identity of [as, remove]) {
+    if (identity !== null && !IDENTITY.test(identity)) return answer(400, { error: "an identity is 64 lower-case hexadecimal digits" });
+  }
+  if (remove !== null) {
+    await env.MODULES.delete(moduleKey(remove));
+    return answer(200, { removed: remove });
+  }
+  if (as !== null) {
+    await env.MODULES.put(moduleKey(as), bytes);
+    return answer(200, { identity: as, checked: false });
+  }
+  // A name no shard has: the regex of the shards takes no "~".
+  const { result, identity } = await env.SHARD.get(env.SHARD.idFromName("~modules")).validate(bytes);
+  if (identity === null) return answer(422, { result, error: "the runtime does not take these bytes as a module" });
+  await env.MODULES.put(moduleKey(identity), bytes);
+  return answer(200, { result, identity, checked: true });
+}
 
 /** Whether the request carries the token of this deployment. The address
  *  of a Worker is public and a shard costs what it writes, so nothing is

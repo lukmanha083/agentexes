@@ -24,7 +24,7 @@ The aim is that **a host can be written from this document alone**, and that two
 | H7 | **The boundary has a number**, which the host asks for before anything else. A host and a module with different numbers do not run together | §1.2 |
 | H8 | **What leaves a shard is given only for transactions that are committed.** The module holds back what the open transaction did; a host cannot let it out by mistake | §5.5 |
 
-What is not here yet, and by which issue it comes: an answer to a request from outside and the form of a request (the gateway, #132), a module that is loaded after activation (#131), messages to other shards (M7), host calls (M8). Each adds calls and raises the number of §1.2; none changes a call defined here.
+What is not here yet, and by which issue it comes: an answer to a request from outside and the form of a request (the gateway, #132), messages to other shards (M7), releases and host calls (M8). Each adds calls and raises the number of §1.2; none changes a call defined here.
 
 ## 1. The module
 
@@ -36,7 +36,7 @@ All arguments and results of the functions are `i32` or `i64`. An `i32` that is 
 
 ### 1.2 The number of the boundary
 
-`ravm_abi() → i32` gives the number of this contract's boundary: **2**. A host calls it first and runs the module only if the number is the one the host was written for. The number is raised when a call is added, removed or changed; the host and the module of one build always agree, so a mismatch is a build that was put together wrongly, and is not something a deploy with two versions brings about (specification §11): each object has the module of its own version.
+`ravm_abi() → i32` gives the number of this contract's boundary: **3**. A host calls it first and runs the module only if the number is the one the host was written for. The number is raised when a call is added, removed or changed; the host and the module of one build always agree, so a mismatch is a build that was put together wrongly, and is not something a deploy with two versions brings about (specification §11): each object has the module of its own version.
 
 ## 2. How bytes cross
 
@@ -69,15 +69,19 @@ Inside the buffers, as in the other contracts: fixed integers are little-endian;
 
 ## 3. What the module exports
 
-### 3.1 Before the shard
+### 3.1 Before the shard, and modules
 
 | Export | Input | Output | |
 |---|---|---|---|
 | `ravm_abi() → i32` | | | §1.2 |
-| `ravm_load(len: i32) → i32` | The bytes of a module file (contract 03) | Its identity, 32 bytes (contract 03 §3) | Decodes and validates the module and adds it to the release the shard will run. The modules of the standard library are in the runtime and are not loaded |
+| `ravm_load(len: i32) → i32` | The bytes of a module file (contract 03) | Its identity, 32 bytes (contract 03 §3) | Decodes and validates the module and adds it to the release the shard will run, or to that of the shard that runs. The modules of the standard library are in the runtime and are not loaded |
 | `ravm_open(len: i32) → i32` | `shard: u32`, `now: u64`, `config` (§3.2) | `incarnation: uleb`, `recovering: u8` | Activates the shard over the store (contract 06 §7.1), at the time `now`. Once, after every `ravm_load` |
 
-`ravm_load` after `ravm_open` is refused (`bad_state`) in this version. Every other export of §3.3 to §3.6 before `ravm_open` has succeeded is refused in the same way.
+Every export of §3.3 to §3.6 before `ravm_open` has succeeded is refused (`bad_state`).
+
+`ravm_load` after `ravm_open` adds the module to the release of the shard that runs. A module is only added: what an actor runs does not change, and one of a name the release has is refused (`bad_module`), whatever its bytes. Its atoms that the shard's table does not hold are added to it and written with the next commit (contract 06 §5.2). Nothing in the shard waits for a module: a host gives a module before it gives what needs it, and a spawn of a function of a module that is not there is `undef`, as is a `CALL_EXT` to one (contract 05 §8.3). Which module a name means, and a module in place of another, are a release's (specification §11), which comes with M8.
+
+A host loads, before every `ravm_open`, every module it gave the shard in an earlier life: a continuation names the modules it runs, and an actor whose module is not loaded exits with `undef` when it is loaded (contract 06 §9.3). The host keeps them so that each life has them, in the same store if it can, and writes there that it gave one before it gives the shard anything that needs it.
 
 `ravm_open` reads the store through the imports, and writes: the activation is a transaction (contract 06 §7.1), which is committed before the call returns. If it fails, nothing is activated and the instance is dropped (§6.4).
 
@@ -147,14 +151,14 @@ A negative result is one of:
 | | Name | Meaning |
 |---|---|---|
 | −1 | `stopped` | An operation of the store failed, now or before: the shard runs no actor and takes no input (contract 06 §9.1). The host follows §6.4 |
-| −2 | `bad_state` | The call is not one for this moment: before `ravm_open`, a second `ravm_open`, `ravm_load` after it |
+| −2 | `bad_state` | The call is not one for this moment: before `ravm_open`, a second `ravm_open` |
 | −3 | `bad_input` | The input is not the layout of the call, has bytes left over, or names a parameter that is not one |
 | −4 | `undef` | `ravm_spawn`: no such module, or it exports no such function with that many arguments |
 | −5 | `system_limit` | The shard admits no more actors; its budget (`shard_bytes`) has no room for the actor or the message (specification §7.6); the arguments of a spawn do not fit an actor's memory; a result is too long to be given |
 | −6 | `noproc` | `ravm_send`: no such actor is alive. The message is dropped (contract 05 §3.6) |
 | −7 | `mailbox_full` | `ravm_send`: the mailbox is full. The message is dropped (contract 05 §3.5) |
 | −8 | `bad_term` | A `term` of the input does not decode as input from outside (contract 02 §8) |
-| −9 | `bad_module` | `ravm_load`: the bytes are not a valid module (contract 03 §6), or one with its name is loaded or is in the standard library. `ravm_open`: a module that was loaded cannot be made ready for the shard (its atoms do not fit the atom table) |
+| −9 | `bad_module` | `ravm_load`: the bytes are not a valid module (contract 03 §6), or one with its name is loaded or is in the standard library, or, after `ravm_open`, its atoms do not fit the shard's table. `ravm_open`: a module that was loaded cannot be made ready for the shard (its atoms do not fit the atom table) |
 | −16 to −31 | | `ravm_open` did not activate the shard (contract 06 §9.2): −16 the store has a format the build does not read, −17 it is another shard's, −18 a row of the shard itself is missing or cannot be read, −19 a stored atom is not one, −20 there are more stored atoms than the table takes |
 
 Only `stopped` and a failed `ravm_open` end the life of the instance (§6.4). A second `ravm_open` is not one: it is refused, and the shard that runs is as it was. After any other error the shard is as it was before the call.
@@ -247,7 +251,7 @@ The host then drops the instance and everything it took from it that it has not 
 | | Comes with |
 |---|---|
 | A request from outside that is answered, and the form of both | The gateway, #132 |
-| A module that is loaded after activation, and an actor that waits for one | #131 |
+| An actor that waits for a module; a release, and a module in place of another | M8 |
 | Messages to and from other shards | M7 |
 | Host calls and their results | M8 |
 | The slices of a trace (`Record::Slice`), and reading an actor's state for introspection | M9 |

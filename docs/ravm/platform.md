@@ -594,6 +594,7 @@ What is needed is what §3 names. Then:
 cd cloudflare/runtime
 npm ci
 npm run check                                   # the module of ravm-cf, and types
+npx wrangler r2 bucket create ravm-modules      # once: the modules (§16)
 npm run deploy                                  # prints the address
 openssl rand -hex 32 | tee /dev/stderr | npx wrangler secret put RUNTIME_TOKEN
 ```
@@ -628,7 +629,7 @@ Three runs before it went the same way, with the move after 1.1 to 1.2 s. It say
 
 ### 12.3 What is not there yet
 
-- The modules and the parameters of a shard come from its caller, who activates it first; a later life activates itself from what it was given (§14). Where they come from otherwise is issue #131.
+- The modules and the parameters of a shard come from its caller, who activates it first; a later life activates itself from what it was given (§14). A module may also come from R2 by its identity (§16); which module a name means is a release's, which comes with M8.
 - The shard is not warmed up before it takes work (§6.4). It is correct without that, since a move is a loss of memory like any other, and computing for 1.5 s first would rely on what Cloudflare does not document and delay the first request of every new shard by as much. The cost is that a new shard may lose what is volatile once, early in its life.
 
 ## 13. The pump (issue #128)
@@ -682,7 +683,7 @@ The time of a shard in its object (specification §9.6) is in `src/shard.ts` too
 - **Before the news.** The arming begins before anybody is told of the commit (contract 07 §6.2), so that an object that ends right after an answer has its alarm. Whether the output gate holds the answer until the alarm is armed, as it does for a write, was not measured (specification §12.5); the test that ends an object after an answer waits for `sync()` first.
 - **A timeout that is near** (15 ms or less) is waited for by the pump, with `scheduler.wait`, once: an alarm for a time that near would come some 10 ms late (§6.3). The alarm is armed all the same, for a shard that loses its memory meanwhile, and an event that arrives ends the wait.
 - **An alarm carries no time.** It activates the shard if it is not in memory, and the pump tells the shard the time, which fires what is due, and goes on with what is runnable. One that finds nothing does that and no more, and arms nothing. An alarm whose shard cannot be activated, or is dropped before the alarm is through, fails, and the platform rings it again.
-- **The object activates itself** from what it was last opened with: the input of `ravm_open` and the modules loaded before it, which the adapter keeps in a table of its own (`h_activation`, contract 07 §6.3), written in the transaction that opens the shard. An input, a `settle` or an alarm that finds no shard in memory activates it from there, and so does one that finds an instance that was never opened; an object that was never opened has no shard. Where the modules come from otherwise is issue #131.
+- **The object activates itself** from what it was last opened with: the input of `ravm_open` and the modules loaded before it or into the shard that runs (§16), which the adapter keeps in a table of its own (`h_activation`, contract 07 §6.3), written in the transaction that opens the shard. An input, a `settle` or an alarm that finds no shard in memory activates it from there, and so does one that finds an instance that was never opened; an object that was never opened has no shard. A module given from R2 is kept there with the others (§16).
 
 ### 14.1 How to run it
 
@@ -765,3 +766,31 @@ The checks of §12, §13 and §14 (`replay`, `pump`, `sim` for the seeds 0 to 9,
 - An actor's heap is not held against the budget while it grows: one actor can hold up to `actor_words`, and many that run at once can pass the budget by as much. Tying the heap to the budget is not done.
 - The count leaves out the open transaction of the store, the atoms and the code, and the room the allocator keeps over; those are what the mark of the restart sees, as the gap between the memory and the count.
 - A full shard refuses messages too, so it cannot be told to end an actor: it gets room back when actors end, or when durable ones wait and are as their continuations have them. Dropping them from memory gives the memory back, and changes nothing that is admitted. Whether a message that ends an actor should be let through is a question for the gateway (#132).
+
+## 16. Modules from R2 (issue #131)
+
+A program that is not in the runtime is a module in R2 (specification §11):
+
+- `POST /modules` takes a module file and keeps it in the bucket `ravm-modules` under `modules/` and the 64 hexadecimal digits of its identity, once the runtime has taken it as `ravm_load` takes one, in an object of its own that opens no shard. Bytes the runtime does not take are refused (422).
+- `POST /shard/NAME/module` takes an identity, 32 bytes, and gives the shard that module (`POST /shard/NAME/call/load` gives one by its bytes, and keeps it in the same way): to the shard that runs, activated first if it is not in memory; to the instance that a host is to open; or to a new one. The object reads R2, checks the SHA-256, and calls `ravm_load`. A module that is loaded into a shard that runs is kept in `h_activation`, the table of what the shard is activated with, in the same event: every later life loads it before its opening. One the instance has is not read again (`cached`). An identity that R2 has nothing under is refused (404, `absent`), and bytes that are not the module of their identity too (422, `hash_mismatch`); the shard is as it was.
+- The bucket is made once, by hand: `npx wrangler r2 bucket create ravm-modules`.
+
+### 16.1 How to run it
+
+With what §12.1 names: `npm run modules -- --save`. It keeps the durable counter in R2, opens a shard with the standard library alone, gives it the counter, has it count one, ends the object and asks for the count again; then gives a module to a shard before its opening, and asks for an identity R2 has nothing under and for one whose bytes are not its module (put there with `POST /modules?as=`, and removed after).
+
+### 16.2 What was found
+
+Run on 20 December 2026; the result is `cloudflare/runtime/results/modules.json`.
+
+- **A program that is not in the runtime runs from R2, and goes on after its object was ended.** Before the counter was given, a spawn of it was `undef` (−4). Given by its identity, it was loaded from R2 into the shard that ran, it counted one, and after the object was ended the next life had it and the count.
+- **What it costs**: 135 to 343 ms seen from outside to read and load the module the first time, in two runs, where an answer from a shard that had it took 45 to 68 ms: some 90 to 270 ms of R2 and the hash, once for each module a shard has. Given before the opening, to an object that was new, it took 410 to 667 ms.
+- **A module given by `call/load` to the shard that runs is kept too**: the next life had it.
+- **What is refused is refused, and changes nothing**: 404 for an identity R2 has nothing under, 422 for bytes that are not the module of their identity, and 422 for an upload that is not a module; the counter went on with its count.
+
+### 16.3 What is not there yet
+
+- Which module a name means: a release (specification §11, M8). Until then a host names the module it gives, and a name the shard has is not given again with other bytes (`bad_module`).
+- An actor that waits for a module: nothing in the shard waits for R2, so one that calls a module that is not there ends with `undef`.
+- A module is never removed from a shard: one that no actor needs is kept, and loaded at every activation.
+

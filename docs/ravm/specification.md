@@ -453,7 +453,7 @@ A shard has one budget, `shard_bytes` (contract 07 §3.2): what its actors may h
 - A message from outside is refused in the same way, and `SEND` and `EXIT_SIGNAL` raise `system_limit` for a message that would (contract 05 §3.5), held against the room there is when the message is encoded whole: one whose encoding was cut short may find more or less than when it began.
 - An actor is never refused when it is loaded, nor a notice of an exit, nor a message when its turn commits: what it is for was accepted before. And an actor's own heap grows within `actor_words` whatever the budget: the budget is passed by what runs, and comes back when it ends or waits.
 
-A full shard refuses a request, which is a spawn, and a message, so it gets room back when its actors end, or when durable ones wait. Loading a module after activation is not done in this version (contract 07 §3.1); it is to be refused in the same way (issue #131).
+A full shard refuses a request, which is a spawn, and a message, so it gets room back when its actors end, or when durable ones wait. After activation, `ravm_load` adds a module to the release of the running shard (contract 07 §3.1). The addition is only an addition: a module whose name the release already has is refused with `bad_module`, and a refused module leaves the shard unchanged, its atoms included.
 
 **When it nears the budget**, past seven eighths of it by the whole count, the shard drops from memory the durable actors that have waited longest (§8.5, contract 06 §8).
 
@@ -731,6 +731,8 @@ A shard is one thread and one SQLite database, with at most the memory of one is
 - An actor waiting deep inside nested calls (not in a standard server loop) stays on its old release until it returns to a boundary. Old modules are kept while any actor refers to them.
 
 This gives BEAM's hot code loading without its hardest edge: there is never a forced kill of processes running old code.
+
+As implemented in M6, before releases (M8): a module is added to a running shard only, never replaced; one whose name is taken is refused (`bad_module`), and its atoms are written with the next commit. A module is kept in R2 under the hexadecimal digits of its identity, once the runtime has taken it, through a door of the Worker (`platform.md` §16). A host gives a shard a module by its identity: the adapter reads it from R2, checks that the SHA-256 of the bytes is the identity (contract 03 §3), and loads it, before the opening or into the shard that runs (contract 07 §3.1). The object keeps the module with what the shard is activated with, so every later life loads it before its opening, and R2 is read once for each module a shard has. Nothing in the shard waits for R2: the host asks for a module before it gives what needs it, and a spawn or a `CALL_EXT` of a module that is not there is `undef`. An identity that R2 has nothing under, and bytes that are not the module of their identity (`hash_mismatch`), are refused to the host, and the shard is as it was.
 
 Runtime upgrades (a new RAVM build) are different: continuations must be readable by the new runtime. The continuation format is versioned, and each runtime release states which versions it reads.
 

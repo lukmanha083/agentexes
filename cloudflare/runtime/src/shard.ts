@@ -1,7 +1,10 @@
 import { DurableObject } from "cloudflare:workers";
 import module from "./built/ravm_cf.wasm";
-import { BAD_STATE, Failed, GIVES, Runtime, STOPPED, TAKES } from "./module";
+import { BAD_MODULE, BAD_STATE, Failed, GIVES, Runtime, STOPPED, TAKES } from "./module";
 import { probe } from "./store";
+
+/** The most a module file is (contract 03 §4: 1 MiB). */
+export const MODULE_BYTES = 1 << 20;
 
 /** What a call of the boundary came to, as it is told outside the object. */
 export interface Answer {
@@ -117,6 +120,18 @@ const ACTIVATION = "h_activation";
  *  bytes and more than `ratio` times what the shard held when it was
  *  opened and what its actors hold now. A first mark, which M9 may set
  *  otherwise. */
+/** The key in R2 of the module whose identity is `identity`, in hex
+ *  (contract 03 §3). */
+export const moduleKey = (identity: string): string => `modules/${identity}`;
+
+/** What asking a shard for a module gave: the result of `ravm_load`,
+ *  whether the instance had it, and why R2 gave none. */
+export interface Fetched {
+  result: number;
+  cached?: boolean;
+  error?: "absent" | "hash_mismatch";
+}
+
 export interface Mark {
   floor: number;
   ratio: number;
@@ -198,6 +213,8 @@ export class Shard extends DurableObject<Env> {
   readonly #rung: Rung[] = [];
   /** The size of the memory when the shard was opened in it. */
   #base = 0;
+  /** The identities of the modules the instance has, in hex. */
+  #loaded = new Set<string>();
   /** When the object ends itself, and whether it is to. */
   #mark: Mark = MARK;
   #restart = false;
@@ -233,7 +250,16 @@ export class Shard extends DurableObject<Env> {
       const called = exported(runtime, name, () => input, now);
       if (called === null) throw new TypeError(`no export ${name}`);
       [result, output = new Uint8Array()] = called;
-      if (name === "load" && result >= 0) this.#given.push(input);
+      if (name === "load" && result >= 0) {
+        // A module given to the shard that runs is kept with what it is
+        // activated with, in this event: every later life loads it
+        // before its opening (contract 07 §3.1). A write that fails
+        // drops the instance below, and what it had with it.
+        if (this.#opened) {
+          this.ctx.storage.sql.exec(`INSERT INTO ${ACTIVATION} (n, bytes) VALUES ((SELECT MAX(n) + 1 FROM ${ACTIVATION}), ?1)`, input);
+        } else this.#given.push(input);
+        this.#loaded.add(hex(output));
+      }
       if (name === "open" && result >= 0) {
         this.#opened = true;
         this.#base = runtime.memory_bytes();
@@ -307,8 +333,9 @@ export class Shard extends DurableObject<Env> {
       const runtime = new Runtime(module, this.ctx.storage);
       this.#runtime = runtime;
       for (const file of modules) {
-        const [result] = runtime.takes("load", file);
+        const [result, identity] = runtime.takes("load", file);
         if (result < 0) why ??= `a module was refused: ${result}`;
+        else this.#loaded.add(hex(identity));
       }
       if (why === null) {
         const [result] = runtime.takes("open", open);
@@ -326,6 +353,42 @@ export class Shard extends DurableObject<Env> {
       throw new Failed(why);
     }
     return true;
+  }
+
+  /** Whether `bytes` is a module the runtime takes, as `ravm_load`
+   *  says before an opening, which reads and writes nothing: its result,
+   *  and its identity in hex. */
+  async validate(bytes: Uint8Array): Promise<{ result: number; identity: string | null }> {
+    const [result, identity] = new Runtime(module, this.ctx.storage).takes("load", bytes);
+    return { result, identity: result >= 0 ? hex(identity) : null };
+  }
+
+  /** Gives the shard the module of `identity`, in hex, from R2
+   *  (specification §11): to the shard that runs, activated first if it
+   *  is not in memory, or to the instance a host opens, or to a new one
+   *  that a host is to open. Nothing in the shard waits for it: the host
+   *  asks for a module before it gives what needs it. One the instance
+   *  has is not read again; one that is loaded into a shard that runs
+   *  is kept with what the shard is activated with, in the same event,
+   *  so that every later life loads it before its opening. */
+  async module(identity: string): Promise<Fetched> {
+    if (!this.#activate() && this.#runtime === null) this.#instance();
+    if (this.#loaded.has(identity)) return { result: 32, cached: true };
+    const object = await this.env.MODULES.get(moduleKey(identity));
+    if (object === null) return { result: BAD_MODULE, error: "absent" };
+    // No module is larger (contract 03 §4): what is cannot be the module
+    // of its identity, and is not read.
+    if (object.size > MODULE_BYTES) return { result: BAD_MODULE, error: "hash_mismatch" };
+    const bytes = new Uint8Array(await object.arrayBuffer());
+    // The bytes are the module of that identity, or none (contract 03 §3).
+    if (hex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))) !== identity) {
+      return { result: BAD_MODULE, error: "hash_mismatch" };
+    }
+    // The instance may have changed while R2 was read.
+    if (!this.#activate() && this.#runtime === null) this.#instance();
+    if (this.#loaded.has(identity)) return { result: 32, cached: true };
+    const { result } = await this.call("load", bytes, 0);
+    return { result, cached: false };
   }
 
   /** Arms the one alarm of the object for `at`, or disarms it with
@@ -501,6 +564,7 @@ export class Shard extends DurableObject<Env> {
     this.#runtime = null;
     this.#opened = false;
     this.#given = [];
+    this.#loaded.clear();
     this.#wake?.();
     const lost = new Failed(why);
     for (const waiter of [...this.#committed.splice(0), ...this.#idle.splice(0), ...this.#asked.values()]) {
