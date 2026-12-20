@@ -77,6 +77,8 @@ try {
     running = false;
     ended_ms = Date.now() - began;
   });
+  // Handled at once, and thrown again where it is awaited below.
+  run.catch(() => {});
   const others = [];
   while (running) {
     await new Promise((done) => setTimeout(done, 250));
@@ -86,7 +88,7 @@ try {
     others.push({ asked_ms: asked, answered_ms: Date.now() - began, result: status.result });
   }
   const ran = await run;
-  result.run_ms = Date.now() - began;
+  result.run_ms = ended_ms;
   result.run = ran;
   // −2 is `bad_state`: an instance that was not activated answered.
   // Only what was answered while the slices ran is counted: afterwards the

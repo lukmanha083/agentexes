@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import module from "./built/ravm_cf.wasm";
-import { Failed, GIVES, Runtime, STOPPED, TAKES } from "./module";
+import { BAD_STATE, Failed, GIVES, Runtime, STOPPED, TAKES } from "./module";
 
 /** What a call of the boundary came to, as it is told outside the object. */
 export interface Answer {
@@ -77,6 +77,11 @@ export class Shard extends DurableObject<Env> {
       if (store.failed !== null || (result === STOPPED && name !== "next_timer")) {
         ended = store.failed ?? "the shard has stopped";
         if (name !== "take") [, output] = runtime.gives("take");
+      } else if (name === "open" && result < 0 && result !== BAD_STATE) {
+        // An activation that failed ends the instance, which had no
+        // shard to take anything from (contract 07 §6.4). One that is
+        // refused because a shard is open changes nothing.
+        ended = "the shard was not opened";
       }
     } catch (error) {
       if (error instanceof TypeError) throw error;
