@@ -1,6 +1,6 @@
 [alias]
 lint = "clippy --workspace --all-targets --locked -- -D warnings"
-wasm-check = "build --locked --target wasm32-unknown-unknown -p ravm-format -p ravm-core"
+wasm-check = "build --locked --target wasm32-unknown-unknown -p ravm-format -p ravm-core -p ravm-cf"
 wasm-test = "test --locked --target wasm32-wasip1 -p ravm-format -p ravm-core"
 
 [target.wasm32-wasip1]

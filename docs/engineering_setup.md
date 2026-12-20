@@ -9,7 +9,7 @@
 
 | Item | File | State |
 |---|---|---|
-| Cargo workspace, five crates | `Cargo.toml`, `crates/*` | `ravm-format` holds terms, RTF, the module format, the instruction table, the code validator and the RASM assembler (M1, released as `ravm-v0.1.0`); `ravm-core` holds the arena, the interpreter and the collector (M2, released as `ravm-v0.2.0`) and the shard with its actors and scheduler (M3, released as `ravm-v0.3.0`); `ravm-std` holds the standard library, written in RASM (M4, released as `ravm-v0.4.0`); `ravm-core` also holds persistence, and `ravm-host` the store in a SQLite file and the native host (M5, released as `ravm-v0.5.0`); `ravm-cf` is empty |
+| Cargo workspace, five crates | `Cargo.toml`, `crates/*` | `ravm-format` holds terms, RTF, the module format, the instruction table, the code validator and the RASM assembler (M1, released as `ravm-v0.1.0`); `ravm-core` holds the arena, the interpreter and the collector (M2, released as `ravm-v0.2.0`) and the shard with its actors and scheduler (M3, released as `ravm-v0.3.0`); `ravm-std` holds the standard library, written in RASM (M4, released as `ravm-v0.4.0`); `ravm-core` also holds persistence, and `ravm-host` the store in a SQLite file and the native host (M5, released as `ravm-v0.5.0`); `ravm-cf` holds the runtime as a Wasm module, the boundary of contract 07 (M6) |
 | Pinned toolchain | `rust-toolchain.toml` | Rust 1.99.1, with `rustfmt`, `clippy` and both Wasm targets |
 | Lint policy | `[workspace.lints]` in `Cargo.toml` | `unsafe` forbidden everywhere |
 | Command aliases, Wasm test runner | `.cargo/config.toml` | |
@@ -46,9 +46,11 @@ Everything CI runs can be run locally. What a development machine needs:
 | `ravm-core` | Yes | `ravm-format`; to measure the library, `ravm-std` (a development dependency) | M2 |
 | `ravm-host` | No | `ravm-core`, `ravm-format`; `rusqlite` | M5 |
 | `ravm-std` | Yes | `ravm-format`; to build it, `ravm-format` again (its assembler); to test it, `ravm-core` | M4 |
-| `ravm-cf` | No | `ravm-core` | M6 |
+| `ravm-cf` | No | `ravm-core`, `ravm-format`, `ravm-std` | M6 |
 
 `ravm-host` (since M5) holds the store of a shard in a SQLite file (`sqlite`) and the native host, which runs one shard over such a file and goes on at the next start where it was (`native`, and the program `ravm-host`). Its tests run the conformance checks of a store (`ravm_core::conformance`, which every adapter runs: contract 06 §2.4) against the file, replay logs of the simulation of `ravm-core` over the file and over memory and compare commit sequences and rows, also across the loss of the shard's memory, stop and start the host on `examples/counter.rasm`, and run the examples of durable actors (`examples/durable_counter.rasm`, `examples/idle_actors.rasm`) over both stores. They write their files under Cargo's directory for test files.
+
+`ravm-cf` (since M6) is the runtime as a Wasm module: a `cdylib` for `wasm32-unknown-unknown` that exports and imports exactly what contract 07 says, and a library beside it, so that what is behind the exports is tested natively. `runtime` is what the exports do, over bytes; `host` is the imports as a trait and the store made of them, which the shard uses under `ravm_core::pending`; `abi`, which is built for Wasm only, is the exports and imports themselves (§5.1). It uses `std`, for the allocator and the one instance it holds, and no platform API: the module imports the store and nothing else. Its tests run the runtime over a host whose store is in memory (`tests/runtime.rs`: the layouts, what is refused, what leaves the shard and when, and that the rows are those of a shard without the boundary), and build the module and read its import and export sections (`tests/module.rs`), which also holds the bound on its size. Running the module in a host is the Wasmtime host's (#126).
 
 `ravm-std` holds no Rust besides the list of its modules. Its sources are RASM files in `crates/ravm-std/rasm/`, which its build script assembles and validates into module files: a source that does not assemble fails the build with its file and line. Its tests (`tests/library.rs`) run the cases of `tests/suite/` as actors of a shard and require a case for every exported function.
 
@@ -79,7 +81,7 @@ Everything CI runs can be run locally. What a development machine needs:
 | `criterion` | 0.8 | dev, benches | M2 | Benchmarks kept as regressions |
 | `rusqlite` | 0.44 | `ravm-host` | M5 | The store of a native shard in a SQLite file (contract 06 §2.4). With two features and not its defaults: `bundled`, which compiles the SQLite that `libsqlite3-sys` carries (3.55) into the binary, so that every machine and CI run the same engine and none needs a library installed, at the cost of a C compiler at build time; and `cache`, which keeps prepared statements, since every operation of the store is one. Not the default `ffi-sqlite-wasm-rs`: the adapter is native only. Licences: `rusqlite` and `libsqlite3-sys` are MIT, SQLite itself is in the public domain, and what they bring (`bitflags`, `smallvec`, `hashlink` with `hashbrown` and `foldhash`, the two `fallible-*` iterators, and at build time `cc`, `pkg-config`, `vcpkg`) is MIT or Apache-2.0, `foldhash` Zlib: all on the list of `deny.toml` |
 | `wasmtime` | to pin at M6 | `ravm-host` (optional feature) | M6 | Wasmtime host for the conformance suite |
-| `worker` | 0.9 | `ravm-cf` | M6 | Cloudflare Workers and Durable Objects bindings |
+| `worker` | — | — | — | Not used: the module has plain exports and imports, and the Durable Object's side is TypeScript written by hand (contract 07, H1) |
 
 Written by hand rather than imported: LEB128, the term encoding, the arena and collector, the interpreter loop. These are the product.
 
@@ -93,7 +95,7 @@ Module hashes use SHA-256, not BLAKE3 (`ravm/contracts/03-module-format.md` §3)
 
 | Rule | Enforced by |
 |---|---|
-| No `unsafe` | `unsafe_code = "forbid"` |
+| No `unsafe` | `unsafe_code = "forbid"`, with one exception (§5.1) |
 | No warnings | `RUSTFLAGS=-D warnings` in CI |
 | Formatting | `cargo fmt --check` |
 | No `unwrap`, `todo!`, `dbg!` left in | Clippy lints |
@@ -101,6 +103,18 @@ Module hashes use SHA-256, not BLAKE3 (`ravm/contracts/03-module-format.md` §3)
 | Core has no platform access | `no_std`, plus the `wasm32-unknown-unknown` build |
 
 If the arena later needs `unsafe` for performance, that is a recorded decision for one module, with the lint relaxed only there.
+
+### 5.1 The one exception: the exports and imports of the Wasm module
+
+Rust (edition 2024) has a function exported under its own name only by `#[unsafe(no_mangle)]`, and the functions of a host declared only in an `unsafe extern` block. Both are counted as `unsafe` code by the lint, and a Wasm module without them exports and imports nothing. So `ravm-cf` does not take the lints of the workspace as they are: its `Cargo.toml` repeats them with `unsafe_code = "deny"`, and its module `src/abi.rs`, and no other, allows it.
+
+The exception is for those two declarations and nothing else:
+
+- **No pointer is read or written through.** Bytes cross the boundary without it (contract 07 §2): the host is given the address of a buffer the module owns (a `Vec<u8>`) and writes there, and the module reads its own buffer. For an import the module gives the address and length of a slice of its own, and the host reads or fills it. The imports are declared `safe fn`, so calling them needs no `unsafe` block, and there is none in the crate.
+- **No `static mut`.** The one instance is in a `thread_local!` with a `RefCell`; an export that is called while another is under way is refused, and does not find the instance borrowed twice.
+- **What is behind the exports is not in that file.** `runtime.rs` and `host.rs` are under `deny`, as the rest of the workspace is under `forbid`.
+
+`cargo lint` runs natively and does not see `abi.rs`, which is built for Wasm only: CI runs Clippy over `ravm-cf` for `wasm32-unknown-unknown` as well (§6.1).
 
 ## 6. Continuous integration
 
@@ -110,7 +124,9 @@ If the arena later needs `unsafe` for performance, that is a recorded decision f
 |---|---|---|
 | **lint** | `cargo fmt --check`; `cargo lint`; `cargo doc` | Style, Clippy findings, broken or missing docs |
 | **test** | `cargo test --workspace --locked` | Native behaviour |
-| **wasm** | `cargo wasm-check`; `cargo wasm-test` (under Wasmtime) | Platform dependencies in the core; native/Wasm differences |
+| **wasm** | `cargo wasm-check`, which also builds `ravm-cf`; Clippy over `ravm-cf` for `wasm32-unknown-unknown`; `cargo wasm-test` (under Wasmtime) | Platform dependencies in the core; native/Wasm differences |
+
+The **test** job builds the module of `ravm-cf` with the profile `wasm-release`, reads what it imports and exports, and fails when it is larger than the bound in `crates/ravm-cf/tests/module.rs` (640,000 bytes; `ravm/platform.md` §8.1).
 | **deny** | `cargo deny check`, for the workspace and for `fuzz/` | Vulnerable, yanked, wrongly licensed or off-registry dependencies |
 
 The **wasm** job is the important one. It runs the same test suite in WebAssembly from the first line of VM code, long before anything is deployed, so "native and Wasm behave identically" is checked continuously instead of discovered at M6.
