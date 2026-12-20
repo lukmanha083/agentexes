@@ -634,6 +634,10 @@ struct Commit {
     /// signal for `serial` is held (contract 05 §4.8).
     open: bool,
     after: After,
+    /// What the children among the effects count for the budget until
+    /// they are born ([`Process::born_bytes`]), which [`Shard::memory`]
+    /// holds.
+    unborn: u64,
 }
 
 /// What follows a commit.
@@ -2614,6 +2618,12 @@ impl Shard {
         self.memory.1 = self.memory.1.wrapping_add(now.1);
     }
 
+    /// Counts the children of a commit that begins, until they are born.
+    fn carry(&mut self, unborn: u64) {
+        self.memory.0 = self.memory.0.wrapping_add(unborn);
+        self.memory.1 = self.memory.1.wrapping_add(unborn);
+    }
+
     /// Takes off what an actor was counted as holding.
     fn uncount(&mut self, counted: (u64, u64)) {
         self.memory.0 = self.memory.0.wrapping_sub(counted.0);
@@ -3410,7 +3420,7 @@ impl Shard {
             actor.mailbox_bytes = actor.mailbox_bytes.saturating_sub(taken);
         }
         let effects = core::mem::take(&mut actor.effects);
-        actor.spawned = 0;
+        let unborn = core::mem::take(&mut actor.spawned);
         self.receivers(&effects);
         if let Some(refused) = self.refused(serial, &effects) {
             // Its row goes with the actor's others, at the exit.
@@ -3443,11 +3453,13 @@ impl Shard {
                     .delete(rows::DUE, &rows::due(time, serial.get()));
             }
         }
+        self.carry(unborn);
         self.commit = Some(Commit {
             serial,
             effects: effects.into_iter(),
             open: true,
             after: After::Receive { reference, timeout },
+            unborn,
         });
     }
 
@@ -3615,7 +3627,7 @@ impl Shard {
         // From here on a signal finds nobody (§4.8).
         actor.phase = Phase::Ending;
         let effects = core::mem::take(&mut actor.effects);
-        actor.spawned = 0;
+        let unborn = core::mem::take(&mut actor.spawned);
         let refused = if exit.committed() {
             self.receivers(&effects);
             self.refused(serial, &effects)
@@ -3627,11 +3639,13 @@ impl Shard {
         // turn did.
         let at = self.records.len();
         if exit.committed() {
+            self.carry(unborn);
             self.commit = Some(Commit {
                 serial,
                 effects: effects.into_iter(),
                 open: true,
                 after: After::Exit { exit, at },
+                unborn,
             });
         } else {
             self.abort(effects);
@@ -3949,6 +3963,11 @@ impl Shard {
                 state,
                 bond,
             } => {
+                let born = process.born_bytes(&state);
+                if let Some(commit) = &mut self.commit {
+                    commit.unborn = commit.unborn.wrapping_sub(born);
+                }
+                self.uncount((born, born));
                 self.admit(child, pid, *process, priority, durable, Some(serial));
                 if durable && let Some(actor) = self.actors.get_mut(&child) {
                     self.storage.durable += 1;
@@ -4842,6 +4861,23 @@ impl Shard {
             )?;
             memory.0 = memory.0.wrapping_add(actor.counted.0);
             memory.1 = memory.1.wrapping_add(actor.counted.1);
+        }
+        if let Some(commit) = &self.commit {
+            let unborn = commit
+                .effects
+                .as_slice()
+                .iter()
+                .filter_map(|effect| match effect {
+                    Effect::Spawn { child, state, .. } => Some(child.born_bytes(state)),
+                    _ => None,
+                })
+                .fold(0u64, u64::wrapping_add);
+            holds(
+                commit.unborn == unborn,
+                "the children of a commit are counted wrong",
+            )?;
+            memory.0 = memory.0.wrapping_add(unborn);
+            memory.1 = memory.1.wrapping_add(unborn);
         }
         holds(
             memory == self.memory,

@@ -445,7 +445,7 @@ The mark is therefore only what makes a collection during a turn cheap: the regi
 
 ### 7.6 Shard memory budget
 
-A shard has one budget, `shard_bytes` (contract 07 §3.2): what its actors may hold together. As implemented in M6 (`ravm-core`, module `shard`) the shard counts, for each actor in memory, the words of its terms and of their marks, of its frames as they are reserved and of the room a collection in progress took, at eight bytes each; the bytes of the messages in its mailbox, of those its turn has sent and of the actors its turn has spawned, as they encode; and, without a store, the bytes of its continuation. The count is kept as the actors change, and is the same on every platform, since it counts what is in use and not what the allocator gave. It is not the size of the Wasm memory: it leaves out the shard's own tables, the atoms, the code and what the allocator keeps over.
+A shard has one budget, `shard_bytes` (contract 07 §3.2): what its actors may hold together. As implemented in M6 (`ravm-core`, module `shard`) the shard counts, for each actor in memory, the words of its terms and of their marks, of its frames as they are reserved and of the room a collection in progress took, at eight bytes each; the bytes of the messages in its mailbox, of those its turn has sent and of the actors its turn has spawned, as they encode, the last until the turn's commit has made them; and, without a store, the bytes of its continuation. The count is kept as the actors change, and is the same on every platform, since it counts what is in use and not what the allocator gave. It is not the size of the Wasm memory: it leaves out the shard's own tables, the atoms, the code and what the allocator keeps over.
 
 **Admission** holds against the budget the part of that count that does not depend on what the shard keeps in memory: every actor but a durable one that is as its continuation has it (contract 06 §8). So a refusal is the same in a run that drops actors from memory early, late or never, and with a store or without one (P11):
 
@@ -453,7 +453,7 @@ A shard has one budget, `shard_bytes` (contract 07 §3.2): what its actors may h
 - A message from outside is refused in the same way, and `SEND` and `EXIT_SIGNAL` raise `system_limit` for a message that would (contract 05 §3.5).
 - An actor is never refused when it is loaded, nor a notice of an exit, nor a message when its turn commits: what it is for was accepted before. And an actor's own heap grows within `actor_words` whatever the budget: the budget is passed by what runs, and comes back when it ends or waits.
 
-A full shard refuses a request, which is a spawn, and a message, so it gets room back when its actors end or wait. Loading a module after activation is not done in this version (contract 07 §3.1); it is to be refused in the same way (issue #131).
+A full shard refuses a request, which is a spawn, and a message, so it gets room back when its actors end, or when durable ones wait. Loading a module after activation is not done in this version (contract 07 §3.1); it is to be refused in the same way (issue #131).
 
 **When it nears the budget**, past seven eighths of it by the whole count, the shard drops from memory the durable actors that have waited longest (§8.5, contract 06 §8).
 

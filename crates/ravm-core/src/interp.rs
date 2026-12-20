@@ -459,6 +459,16 @@ impl Process {
             .saturating_add(self.collection.as_ref().map_or(0, Collection::reserved))
     }
 
+    /// What a child that is not yet born counts for the shard's budget
+    /// (specification §7.6): its words, at eight bytes, and its stored
+    /// state.
+    pub(crate) fn born_bytes(&self, state: &[u8]) -> u64 {
+        u64::try_from(self.held_words())
+            .unwrap_or(u64::MAX)
+            .saturating_mul(8)
+            .saturating_add(u64::try_from(state.len()).unwrap_or(u64::MAX))
+    }
+
     /// How many collections have finished.
     #[must_use]
     pub fn collections(&self) -> u64 {
@@ -1913,10 +1923,7 @@ impl Process {
         }
         // The child is held until the turn commits: there must be room in
         // the shard's budget for it (specification §7.6).
-        let held = u64::try_from(child.held_words())
-            .unwrap_or(u64::MAX)
-            .saturating_mul(8)
-            .saturating_add(u64::try_from(state.len()).unwrap_or(u64::MAX));
+        let held = child.born_bytes(&state);
         if held > turn.left() {
             return Err(error(known::SYSTEM_LIMIT));
         }

@@ -426,8 +426,11 @@ export class Shard extends DurableObject<Env> {
         if (this.#runtime !== runtime) return;
         // A memory that has grown far past what is alive is given back:
         // the alarm ends the object when nothing waits for it, and one
-        // that found something waiting is armed again here.
-        if (this.#grown(runtime)) {
+        // that found something waiting is armed again here. Not while a
+        // request waits for its actor, which may be for long: the alarm
+        // stays armed for the shard's timers, and the idle pump after
+        // the request has ended arms it for now.
+        if (this.#grown(runtime) && this.#asked.size === 0) {
           this.#restart = true;
           await this.#arm(Date.now());
           return;
