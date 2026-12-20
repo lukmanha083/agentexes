@@ -1,0 +1,96 @@
+import { Store } from "./store";
+
+/** The number of the boundary this host is written for (contract 07 §1.2). */
+export const ABI = 1;
+
+/** A result that ends the life of an instance: an operation of the store
+ *  failed (contract 07 §3.7). */
+export const STOPPED = -1;
+/** A call that the state of the instance does not allow. */
+export const BAD_STATE = -2;
+
+/** The exports that take the bytes of the input buffer and give bytes. */
+export const TAKES = ["load", "open", "spawn", "send", "whereis"] as const;
+/** The exports that take nothing and give bytes. */
+export const GIVES = ["status", "take", "check_store"] as const;
+/** The exports that give a number. */
+export const COUNTS = ["advance", "run", "persist", "next_timer"] as const;
+
+type Exports = {
+  memory: WebAssembly.Memory;
+  ravm_abi(): number;
+  ravm_input(length: number): number;
+  ravm_output(): number;
+  ravm_advance(now: bigint): number;
+  ravm_next_timer(): bigint;
+} & Record<`ravm_${(typeof TAKES)[number]}`, (length: number) => number> &
+  Record<`ravm_${(typeof GIVES)[number] | "run" | "persist"}`, () => number>;
+
+/** The instance failed: it is to be dropped (contract 07 §6.4). */
+export class Failed extends Error {}
+
+/** One instance of the runtime as a Wasm module, over a store: one life
+ *  of a shard. What it exports is called here and nowhere else, one call
+ *  at a time, and none of its imports waits (contract 07 §6.1). */
+export class Runtime {
+  readonly store: Store;
+  readonly #exports: Exports;
+
+  constructor(module: WebAssembly.Module, storage: DurableObjectStorage) {
+    this.store = new Store(storage, () => new Uint8Array(this.#exports.memory.buffer));
+    const instance = new WebAssembly.Instance(module, { ravm_host: this.store.imports() });
+    this.#exports = instance.exports as unknown as Exports;
+    const abi = this.#exports.ravm_abi();
+    if (abi !== ABI) throw new Failed(`the module's boundary is number ${abi}, and this host is written for ${ABI}`);
+  }
+
+  /** How many bytes the memory of the instance is (specification §7.6). */
+  memory_bytes(): number {
+    return this.#exports.memory.buffer.byteLength;
+  }
+
+  /** The bytes a call left in the output buffer, of which it returned the
+   *  length; nothing for a call that was refused. */
+  #output(result: number): Uint8Array {
+    if (result <= 0) return new Uint8Array();
+    // Read again after every call: the memory may have grown.
+    const at = this.#exports.ravm_output() >>> 0;
+    return new Uint8Array(this.#exports.memory.buffer).slice(at, at + result);
+  }
+
+  /** Calls an export that takes `input` and gives bytes: its result, and
+   *  what it gave. */
+  takes(call: (typeof TAKES)[number], input: Uint8Array): [number, Uint8Array] {
+    const at = this.#exports.ravm_input(input.length) >>> 0;
+    if (at === 0) throw new Failed("the module gave no input buffer");
+    new Uint8Array(this.#exports.memory.buffer).set(input, at);
+    const result = this.#exports[`ravm_${call}`](input.length);
+    return [result, this.#output(result)];
+  }
+
+  /** Calls an export that takes nothing and gives bytes. */
+  gives(call: (typeof GIVES)[number]): [number, Uint8Array] {
+    const result = this.#exports[`ravm_${call}`]();
+    return [result, this.#output(result)];
+  }
+
+  /** Tells the shard the time, in milliseconds. */
+  advance(now: number): number {
+    return this.#exports.ravm_advance(BigInt(now));
+  }
+
+  /** One shard slice. */
+  run(): number {
+    return this.#exports.ravm_run();
+  }
+
+  /** Ends the open transaction if the shard is settled. */
+  persist(): number {
+    return this.#exports.ravm_persist();
+  }
+
+  /** The time at which the first timeout expires, or −1. */
+  next_timer(): number {
+    return Number(this.#exports.ravm_next_timer());
+  }
+}
