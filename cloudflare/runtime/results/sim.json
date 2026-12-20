@@ -1,0 +1,270 @@
+{
+  "ran_at": "2026-12-20T08:15:24.639Z",
+  "compatibility_date": "2026-12-01",
+  "version": "2eaedf4d-2e0f-4398-b120-24a961358d50",
+  "first": 0,
+  "count": 20,
+  "seeds": [
+    {
+      "seed": 0,
+      "durable": {
+        "calls": 29490,
+        "lives": 1,
+        "same": true
+      },
+      "crashing": {
+        "calls": 847,
+        "lives": 12,
+        "same": true
+      }
+    },
+    {
+      "seed": 1,
+      "durable": {
+        "calls": 324,
+        "lives": 1,
+        "same": true
+      },
+      "crashing": {
+        "calls": 424,
+        "lives": 13,
+        "same": true
+      }
+    },
+    {
+      "seed": 2,
+      "durable": {
+        "calls": 387,
+        "lives": 1,
+        "same": true
+      },
+      "crashing": {
+        "calls": 498,
+        "lives": 13,
+        "same": true
+      }
+    },
+    {
+      "seed": 3,
+      "durable": {
+        "calls": 279,
+        "lives": 1,
+        "same": true
+      },
+      "crashing": {
+        "calls": 374,
+        "lives": 10,
+        "same": true
+      }
+    },
+    {
+      "seed": 4,
+      "durable": {
+        "calls": 13416,
+        "lives": 1,
+        "same": true
+      },
+      "crashing": {
+        "calls": 2332,
+        "lives": 11,
+        "same": true
+      }
+    },
+    {
+      "seed": 5,
+      "durable": {
+        "calls": 17383,
+        "lives": 1,
+        "same": true
+      },
+      "crashing": {
+        "calls": 12371,
+        "lives": 4,
+        "same": true
+      }
+    },
+    {
+      "seed": 6,
+      "durable": {
+        "calls": 442,
+        "lives": 1,
+        "same": true
+      },
+      "crashing": {
+        "calls": 177,
+        "lives": 3,
+        "same": true
+      }
+    },
+    {
+      "seed": 7,
+      "durable": {
+        "calls": 1113,
+        "lives": 1,
+        "same": true
+      },
+      "crashing": {
+        "calls": 1972,
+        "lives": 8,
+        "same": true
+      }
+    },
+    {
+      "seed": 8,
+      "durable": {
+        "calls": 174,
+        "lives": 1,
+        "same": true
+      },
+      "crashing": {
+        "calls": 139,
+        "lives": 3,
+        "same": true
+      }
+    },
+    {
+      "seed": 9,
+      "durable": {
+        "calls": 198,
+        "lives": 1,
+        "same": true
+      },
+      "crashing": {
+        "calls": 221,
+        "lives": 2,
+        "same": true
+      }
+    },
+    {
+      "seed": 10,
+      "durable": {
+        "calls": 220,
+        "lives": 1,
+        "same": true
+      },
+      "crashing": {
+        "calls": 279,
+        "lives": 9,
+        "same": true
+      }
+    },
+    {
+      "seed": 11,
+      "durable": {
+        "calls": 6369,
+        "lives": 1,
+        "same": true
+      },
+      "crashing": {
+        "calls": 616,
+        "lives": 11,
+        "same": true
+      }
+    },
+    {
+      "seed": 12,
+      "durable": {
+        "calls": 148,
+        "lives": 1,
+        "same": true
+      },
+      "crashing": {
+        "calls": 168,
+        "lives": 4,
+        "same": true
+      }
+    },
+    {
+      "seed": 13,
+      "durable": {
+        "calls": 126,
+        "lives": 1,
+        "same": true
+      },
+      "crashing": {
+        "calls": 152,
+        "lives": 7,
+        "same": true
+      }
+    },
+    {
+      "seed": 14,
+      "durable": {
+        "calls": 888,
+        "lives": 1,
+        "same": true
+      },
+      "crashing": {
+        "calls": 879,
+        "lives": 9,
+        "same": true
+      }
+    },
+    {
+      "seed": 15,
+      "durable": {
+        "calls": 37071,
+        "lives": 1,
+        "same": true
+      },
+      "crashing": {
+        "calls": 7664,
+        "lives": 3,
+        "same": true
+      }
+    },
+    {
+      "seed": 16,
+      "durable": {
+        "calls": 194,
+        "lives": 1,
+        "same": true
+      },
+      "crashing": {
+        "calls": 237,
+        "lives": 7,
+        "same": true
+      }
+    },
+    {
+      "seed": 17,
+      "durable": {
+        "calls": 1790,
+        "lives": 1,
+        "same": true
+      },
+      "crashing": {
+        "calls": 1124,
+        "lives": 9,
+        "same": true
+      }
+    },
+    {
+      "seed": 18,
+      "durable": {
+        "calls": 8065,
+        "lives": 1,
+        "same": true
+      },
+      "crashing": {
+        "calls": 2518,
+        "lives": 14,
+        "same": true
+      }
+    },
+    {
+      "seed": 19,
+      "durable": {
+        "calls": 264,
+        "lives": 1,
+        "same": true
+      },
+      "crashing": {
+        "calls": 309,
+        "lives": 5,
+        "same": true
+      }
+    }
+  ],
+  "same_as_the_native_run": true
+}

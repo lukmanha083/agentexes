@@ -34,6 +34,17 @@ type Write =
   | { tag: typeof DELETE_RANGE; table: string; from: Uint8Array; to: Uint8Array }
   | { tag: typeof DELETE_FROM; table: string; from: Uint8Array };
 
+/** FNV-1a of 64 bits, carried on from `hash` over the length of `bytes`
+ *  in eight bytes, little-endian, and over `bytes`. */
+function digest(hash: bigint, bytes: Uint8Array): bigint {
+  const length = new Uint8Array(8);
+  new DataView(length.buffer).setBigUint64(0, BigInt(bytes.length), true);
+  for (const part of [length, bytes]) {
+    for (const byte of part) hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x0000_0100_0000_01b3n);
+  }
+  return hash;
+}
+
 /** The writes of a commit, if `bytes` are the layout of contract 07 §4.3. */
 function decode(bytes: Uint8Array): Write[] | null {
   let at = 0;
@@ -76,6 +87,26 @@ function decode(bytes: Uint8Array): Write[] | null {
   return writes;
 }
 
+/** What a test asks of a store, to hold a shard in a Durable Object
+ *  against one elsewhere and to lose it where it chooses. */
+export interface Probe {
+  /** How many more writes and commits succeed: every one after them
+   *  fails, as the fuse of the simulation's store does. With `cut`, the
+   *  one that would fail is what `cut` is called at, and so is the
+   *  moment after a commit, which counts as one more. */
+  fuse: number | null;
+  /** Ends the object. */
+  cut: (() => void) | null;
+  /** A digest of every transaction that was given, committed or not
+   *  (FNV-1a of 64 bits over the length and the bytes of each). */
+  given: bigint;
+}
+
+/** A new probe, which does nothing yet. */
+export function probe(): Probe {
+  return { fuse: null, cut: null, given: 0xcbf2_9ce4_8422_2325n };
+}
+
 /** The imports of the module (contract 07 §4) over the SQLite of a
  *  Durable Object: the tables of contract 06 §2.4, a key and a value
  *  each, with the statements of the SQLite file of `ravm-host`, so that
@@ -94,8 +125,11 @@ export class Store {
    *  billed. */
   rows_written = 0;
   rows_read = 0;
-  /** How many transactions were committed. */
+  /** How many transactions were committed, and how many reads were made. */
   commits = 0;
+  reads = 0;
+  /** For the tests of the adapter, and nothing else (`Probe`). */
+  probe: Probe | null = null;
 
   /** The tables the database has. One that it has not has no row. */
   readonly #tables = new Set<string>();
@@ -132,9 +166,21 @@ export class Store {
     return rows;
   }
 
+  /** One step of the probe's fuse. */
+  #burn(): void {
+    const probe = this.probe;
+    if (probe === null || probe.fuse === null) return;
+    if (probe.fuse === 0) {
+      probe.cut?.();
+      throw new Error("the fuse of a test has burnt");
+    }
+    probe.fuse -= 1;
+  }
+
   /** One row of a search over `table`, kept for `take`. */
   #search(table: string | null, statement: (name: string) => string, bound: Uint8Array[]): bigint {
     if (this.failed !== null || table === null) return FAILED;
+    this.reads += 1;
     if (!this.#tables.has(table)) return NONE;
     try {
       const row = this.#exec(statement(`"t_${table}"`), ...bound)[0];
@@ -193,20 +239,36 @@ export class Store {
       },
       commit: (at, length) => {
         if (this.failed !== null) return Number(FAILED);
-        const writes = decode(bytes(at, length));
+        const given = bytes(at, length);
+        if (this.probe !== null) this.probe.given = digest(this.probe.given, given);
+        const writes = decode(given);
         if (writes === null) return Number(this.#fail("a commit that is not the layout of the contract"));
         // A commit of nothing is a commit, and asks nothing of the
         // database (§4.3).
-        if (writes.length > 0) {
-          try {
+        try {
+          if (writes.length === 0) this.#burn();
+          else {
             this.storage.transactionSync(() => {
-              for (const write of writes) this.#write(write);
+              for (const write of writes) {
+                this.#burn();
+                this.#write(write);
+              }
+              this.#burn();
             });
+          }
+        } catch (error) {
+          return Number(this.#fail(error));
+        }
+        this.commits += 1;
+        // A test may end the object here, with the commit made and
+        // nothing of it let out yet.
+        if (this.probe?.cut) {
+          try {
+            this.#burn();
           } catch (error) {
             return Number(this.#fail(error));
           }
         }
-        this.commits += 1;
         return 0;
       },
     };

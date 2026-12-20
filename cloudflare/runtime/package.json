@@ -10,7 +10,9 @@
     "dev": "npm run module && wrangler dev",
     "deploy": "npm run module && wrangler deploy",
     "replay": "node scripts/replay.mjs",
-    "moved": "node scripts/moved.mjs"
+    "moved": "node scripts/moved.mjs",
+    "sim": "node scripts/sim.mjs",
+    "pump": "node scripts/pump.mjs"
   },
   "devDependencies": {
     "typescript": "^5.9.0",

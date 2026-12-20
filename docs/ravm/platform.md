@@ -629,6 +629,49 @@ Three runs before it went the same way, with the move after 1.1 to 1.2 s. It say
 ### 12.3 What is not there yet
 
 - The object activates itself in no life: its modules and its parameters come from its caller (issue #131).
-- Nothing runs the shard but the door: no loop over events with a deadline, no alarm for its timers (issues #128, #129).
+- No alarm is armed for the timers of a shard (issue #129). What runs the shard is in §13.
 - The shard is not warmed up before it takes work (§6.4). It is correct without that, since a move is a loss of memory like any other, and computing for 1.5 s first would rely on what Cloudflare does not document and delay the first request of every new shard by as much. The cost is that a new shard may lose what is volatile once, early in its life.
 
+## 13. The pump (issue #128)
+
+What keeps a shard running in its object (specification §9.5) is in `src/shard.ts` of the runtime Worker: one loop of shard slices for an object, whatever number of events wait for it.
+
+- **A slice** is `ravm_advance` with the time, `ravm_run`, and `ravm_take`: what the shard committed is told to whoever waits for it, and nothing else is (contract 07 §3.6, §6.2). Then `scheduler.wait(0)`, which lets other events in (§6.1).
+- **An event that arrives while the loop runs** gives its input between two slices, with the time before it, and waits. It starts no second loop.
+- **An input is answered when its transaction is committed.** If nothing is runnable and the input is still open, the loop asks for the commit (`ravm_persist`). The gate of the object holds the answer until the commit is durable (§7.1), so the loop waits for no `sync()`.
+- **The loop ends when nothing is runnable.** It also ends, with an alarm armed for now that goes on, when no event waits for anything of the shard, and after 4,000 slices or 10 s by the clock, since the limit on computing counts one event (§6.2).
+- **An instance that fails is dropped**, and every event that waits fails with the reason: a write that was refused, `stopped`, or a trap (contract 07 §6.4).
+
+Until the gateway is there, a request is an actor spawned from outside, answered with how it ended (`POST /shard/NAME/request`): the answer leaves when the transaction the actor ended in is committed.
+
+### 13.1 How to run it
+
+With what §12.1 names:
+
+```
+npm run pump -- --save                          # a request beside a busy actor; an object ended at every step of a request
+npm run sim -- --save                           # logs of the simulation, replayed in an object
+npm run sim -- 100 50                           # the seeds 100 to 149
+```
+
+`pump` and `sim` take their inputs from `cargo run --release -p ravm-wasmtime --example transcript` (`-- pump`, `-- sim durable SEED`, `-- sim crashing SEED`). For `sim` that is every call a host of the boundary makes to replay a log of the simulation (`ravm-wasmtime`'s `tests/common/mod.rs`), with what the runtime without Wasm answered and, after every step, how many rows its imports were asked for, how many transactions they were given and a digest of those transactions. The object makes the same calls (`POST /shard/NAME/script`, the calls of one instance as one request) and is ended where the log loses its instance. The loop above does not run them: the calls are those of the log and no others.
+
+### 13.2 What was found
+
+Run on 20 December 2026 with compatibility date 2026-12-01 and `wrangler` 4.176.0; the results are `cloudflare/runtime/results/pump.json`, `sim.json` and `moved.json`.
+
+- **A request is answered in the slice it arrives in, also beside an actor that never ends its turn** (`pump.json`, `busy`). Thirty requests that ask the durable counter for its count, each an actor that sends to it and ends with the reply, were answered after one shard slice each: with nothing else runnable, and beside a volatile actor that computes without end. At the caller the median was 42.6 ms without the busy actor and 47.9 ms beside it; three runs before gave 38.4 and 45.5, 40.9 and 44.1, 48.9 and 52.6. A shard slice is 150,000 reductions, some 2.5 ms here (§6.2), and an actor's slice 2,000: the request and the counter have their turns among those of the busy actor. Inside the object the time cannot be taken: its clock gave the same millisecond before and after every request.
+- **The object was moved while the busy actor ran**, in two of four runs (§6.4): one request failed at its caller with "Durable Object reset because its code was updated.", the next instance knew of no shard, and the script activated it again from its store and spawned the busy actor again. The counter was there with its count.
+- **Nothing leaves for a transaction that was lost** (`pump.json`, `lost`). A request that adds one to the counter is one transaction of four writes. The object was ended (`abort`) before each of the four writes, before the commit, and just after the commit with nothing waited for: six places, each in an object of its own. In none was the request answered, and in all six the next instance found the count as it was before. The last of them is §9.1 again: a commit that nothing waited for is lost with the object, and no answer had left for it. With a fuse one longer the request went through, was answered, and its count was in the store.
+- **The logs of the simulation give in an object what they give natively** (`sim.json`). For the seeds 0 to 19, the log with durable actors (126 to 37,071 calls, one instance) and the same log with instances that are lost and a store that fails among its events (139 to 12,371 calls, 2 to 14 instances): every answer, the counts of rows read and of transactions, the digest of the transactions given to the imports, and the rows at the end are those of the runtime without Wasm.
+- **An alarm goes on with work that no event waits for.** A durable actor with a turn of 30,000,000 reductions (some 200 slices) was spawned and nothing more was asked of the shard: the spawn was answered after 146 ms at the caller, and the rows of the commit that ends the turn were there when they were next looked for, 735 ms after the start. One run, and not kept as a result.
+- **The clock of an event hardly moves while it computes.** The event that waited for the shard of `moved.json` saw 899 slices in 403 ms by the object's clock, while 3.4 s passed at its caller. So the bound that ends a long event is the count of slices; the 10 s by the clock are met only by an event that waits.
+- **A write that is refused ends the loop as it ended the call of §12.2** (`moved.json`, now run by the loop): the object was moved, the commit of the old instance was refused, the instance was dropped and the event that waited was told why. The first request that another instance answered was sent 2.4 s after the start this time, after six that the shard had answered.
+
+The Worker is 592 KiB as it is uploaded, 202 KiB with gzip.
+
+### 13.3 What is not there yet
+
+- The shard is told the time in every slice, and no alarm is armed for its earliest timer: a shard with a timer and nothing runnable waits for the next event (issue #129).
+- An alarm that finds an object without its shard does nothing: the object does not activate itself (issue #131). Work that an alarm was to go on with then waits for the next activation by a caller.
+- The request of the door is a spawn. What a request from outside is, and how its answer is addressed, comes with the gateway.
