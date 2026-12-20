@@ -200,8 +200,8 @@ impl World<'_> {
                             }
                         })
                         .collect();
-                    // A high bit of `to` makes the actor durable (contract 06 §6.2).
-                    let durable = to >> 63 == 1;
+                    // Bit 6 of `to` makes the actor durable (contract 06 §6.2).
+                    let durable = (to >> 6) & 1 == 1;
                     let spawned =
                         shard.spawn_durable(module, entry.name, &arguments, Priority::Normal, durable);
                     spawned.map_or(0, |pid| pid.serial.get())
