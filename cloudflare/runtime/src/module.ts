@@ -1,7 +1,7 @@
 import { Store } from "./store";
 
 /** The number of the boundary this host is written for (contract 07 §1.2). */
-export const ABI = 1;
+export const ABI = 2;
 
 /** A result that ends the life of an instance: an operation of the store
  *  failed (contract 07 §3.7). */
@@ -92,5 +92,27 @@ export class Runtime {
   /** The time at which the first timeout expires, or −1. */
   next_timer(): number {
     return Number(this.#exports.ravm_next_timer());
+  }
+
+  /** What the actors in memory hold, in bytes, as the shard counts it
+   *  (`ravm_status`, contract 07 §3.5); null if it was refused. */
+  held(): number | null {
+    const [result, status] = this.gives("status");
+    if (result < 0) return null;
+    // Two counts and three flags come first.
+    let at = 0;
+    const uleb = (): number => {
+      let value = 0;
+      for (let shift = 1; ; shift *= 128) {
+        const byte = status[at++];
+        if (byte === undefined) throw new Failed("a status that ends too soon");
+        value += (byte & 0x7f) * shift;
+        if (byte < 0x80) return value;
+      }
+    };
+    uleb();
+    uleb();
+    at += 3;
+    return uleb();
   }
 }

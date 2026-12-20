@@ -13,7 +13,8 @@
     "moved": "node scripts/moved.mjs",
     "sim": "node scripts/sim.mjs",
     "pump": "node scripts/pump.mjs",
-    "timers": "node scripts/timers.mjs"
+    "timers": "node scripts/timers.mjs",
+    "memory": "node scripts/memory.mjs"
   },
   "devDependencies": {
     "typescript": "^5.9.0",

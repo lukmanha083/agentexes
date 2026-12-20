@@ -56,6 +56,8 @@ enum Phase {
 #[derive(Debug)]
 pub(crate) struct Collection {
     floor: usize,
+    /// The words taken for the copies and their marks when it began.
+    reserved: usize,
     /// The copies. Word `i` will be word `floor + i` of the arena.
     to: Vec<Word>,
     /// One bit per word of `to`, set where an object begins.
@@ -84,6 +86,7 @@ impl Collection {
             .map_err(|_| CollectError::NoMemory)?;
         Ok(Self {
             floor,
+            reserved: young.saturating_add(young.div_ceil(64)),
             to,
             marks,
             phase: Phase::Roots(0),
@@ -91,6 +94,11 @@ impl Collection {
             plain: 0,
             pending: None,
         })
+    }
+
+    /// The words taken for the copies and their marks.
+    pub(crate) fn reserved(&self) -> usize {
+        self.reserved
     }
 
     /// The word to use in place of `word`: the same word, unless it points

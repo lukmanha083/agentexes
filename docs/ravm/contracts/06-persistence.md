@@ -552,7 +552,9 @@ Its mailbox need not be empty: an actor in front of `RECEIVE_REF` may hold messa
 
 A passive actor is an actor of the shard like any other: it counts for `max_actors` (05 §5.2), which is why the number of durable actors is stored (§5.1).
 
-When the host does so, and how many actors it keeps loaded, is its policy (P11). A volatile actor is never dropped: it has no stored state.
+When the host does so, and how many actors it keeps loaded, is its policy (P11): after a while, when too many are in memory, or when what they hold nears the shard's budget (specification §7.6, §8.5). A volatile actor is never dropped: it has no stored state.
+
+What the shard holds against its budget when it admits an actor or a message leaves out every durable actor that is as its continuation has it, in memory or not (specification §7.6). So whether one is dropped changes nothing that is refused, and the policy stays one that cannot be observed. Loading an actor is never refused: what it is loaded for was accepted before.
 
 ### 8.2 What dropping writes
 

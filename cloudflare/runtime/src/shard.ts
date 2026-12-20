@@ -70,6 +70,8 @@ export interface Rung {
   armed: number | null;
   /** Why it failed, if it did. */
   failed?: string;
+  /** Whether it ended the object to give its memory back. */
+  restarted?: boolean;
 }
 
 /** A step of a tape, and what it came to. */
@@ -109,6 +111,17 @@ const NEAR_MS = 15;
  *  object activates itself from in a later life, until its modules come
  *  from elsewhere (issue #131). */
 const ACTIVATION = "h_activation";
+
+/** When an object ends itself to give its Wasm memory back, which never
+ *  shrinks (specification §7.6): when the memory is more than `floor`
+ *  bytes and more than `ratio` times what the shard held when it was
+ *  opened and what its actors hold now. A first mark, which M9 may set
+ *  otherwise. */
+export interface Mark {
+  floor: number;
+  ratio: number;
+}
+const MARK: Mark = { floor: 32 << 20, ratio: 2 };
 
 export function hex(bytes: Uint8Array): string {
   return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -183,6 +196,11 @@ export class Shard extends DurableObject<Env> {
   #wake: (() => void) | null = null;
   /** The last alarms of this memory, for a test. */
   readonly #rung: Rung[] = [];
+  /** The size of the memory when the shard was opened in it. */
+  #base = 0;
+  /** When the object ends itself, and whether it is to. */
+  #mark: Mark = MARK;
+  #restart = false;
   /** The mark of this memory. */
   readonly memory = crypto.randomUUID();
 
@@ -216,7 +234,10 @@ export class Shard extends DurableObject<Env> {
       if (called === null) throw new TypeError(`no export ${name}`);
       [result, output = new Uint8Array()] = called;
       if (name === "load" && result >= 0) this.#given.push(input);
-      if (name === "open" && result >= 0) this.#opened = true;
+      if (name === "open" && result >= 0) {
+        this.#opened = true;
+        this.#base = runtime.memory_bytes();
+      }
       // What was committed before the shard stopped may still leave it,
       // and nothing else (contract 07 §3.6).
       // Of `next_timer`, −1 is that there is no timer.
@@ -269,8 +290,13 @@ export class Shard extends DurableObject<Env> {
     if (sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", ACTIVATION).toArray().length === 0) {
       return this.#runtime !== null;
     }
-    // An instance that was made and never opened gives way to the shard.
-    if (this.#runtime !== null) this.#drop("an instance that was not opened gives way to the shard");
+    // An instance that was made and never opened gives way to the shard,
+    // unless a host is loading modules into it to open it itself: then
+    // the event fails, and is not run over another activation.
+    if (this.#runtime !== null) {
+      if (this.#given.length > 0) throw new Failed("a host is activating the shard");
+      this.#drop("an instance that was not opened gives way to the shard");
+    }
     const [open, ...modules] = sql
       .exec<{ bytes: ArrayBuffer }>(`SELECT bytes FROM ${ACTIVATION} ORDER BY n`)
       .toArray()
@@ -287,7 +313,10 @@ export class Shard extends DurableObject<Env> {
       if (why === null) {
         const [result] = runtime.takes("open", open);
         if (result < 0) why = runtime.store.failed ?? `the shard was not opened: ${result}`;
-        else this.#opened = true;
+        else {
+          this.#opened = true;
+          this.#base = runtime.memory_bytes();
+        }
       }
     } catch (error) {
       why = trapped(error);
@@ -312,6 +341,25 @@ export class Shard extends DurableObject<Env> {
       this.#armed = undefined;
       this.#drop(error instanceof Error ? error.message : String(error));
     }
+  }
+
+  /** Whether the memory of the instance is past the mark. */
+  #grown(runtime: Runtime): boolean {
+    const memory = runtime.memory_bytes();
+    const held = runtime.held();
+    return held !== null && memory > this.#mark.floor && memory > this.#mark.ratio * (this.#base + held);
+  }
+
+  /** Whether nothing waits for the shard or for the object: no event,
+   *  no commit, no actor's end and no pump. */
+  #quiet(): boolean {
+    return (
+      this.#waiting === 0 &&
+      this.#pumping === null &&
+      this.#committed.length === 0 &&
+      this.#idle.length === 0 &&
+      this.#asked.size === 0
+    );
   }
 
   /** Starts the pump if it does not run, and gives it. A pump that
@@ -381,14 +429,31 @@ export class Shard extends DurableObject<Env> {
         for (const waiter of this.#idle.splice(0)) waiter.resolve();
         await arming;
         if (this.#runtime !== runtime) return;
+        // A memory that has grown far past what is alive is given back:
+        // the alarm ends the object when nothing waits for it, and one
+        // that found something waiting is armed again here. Not while a
+        // request waits for its actor, which may be for long: the alarm
+        // stays armed for the shard's timers, and the idle pump after
+        // the request has ended arms it for now.
+        if (this.#grown(runtime) && this.#asked.size === 0) {
+          this.#restart = true;
+          await this.#arm(Date.now());
+          return;
+        }
         // A timeout that is near is waited for here, once: one that is
         // still the first after the shard was told its time is left to
-        // the alarm.
+        // the alarm. A wait that something else ended first is not
+        // counted, and none is begun past the bounds of the event: the
+        // alarm is armed for it.
         const wait = timer - Date.now();
         if (timer < 0 || timer === waited || wait > NEAR_MS) return;
-        waited = timer;
-        await Promise.race([scheduler.wait(Math.max(wait, 0)), new Promise<void>((woken) => (this.#wake = woken))]);
+        if (slices >= EVENT_SLICES || Date.now() - began >= EVENT_MS) return;
+        const woken = await Promise.race([
+          scheduler.wait(Math.max(wait, 0)).then(() => false),
+          new Promise<boolean>((wake) => (this.#wake = () => wake(true))),
+        ]);
         this.#wake = null;
+        if (!woken) waited = timer;
         continue;
       }
       if (this.#waiting === 0 || slices >= EVENT_SLICES || Date.now() - began >= EVENT_MS) {
@@ -559,6 +624,22 @@ export class Shard extends DurableObject<Env> {
     const rung: Rung = { fired: Date.now(), activated: this.#runtime === null, due: null, slices: 0, ended: 0, armed: null };
     this.#rung.push(rung);
     if (this.#rung.length > 64) this.#rung.shift();
+    // The object ends itself to give its memory back, at its last
+    // commit, which every answer it gave waited for (specification
+    // §7.6). The alarm is armed again first: the next life activates
+    // the shard from its store, and arms it for the shard's timers.
+    // What was found when the alarm was armed may not hold any more: the
+    // memory is held against the mark again here.
+    const restart = this.#restart && this.#runtime !== null && this.#opened && this.#grown(this.#runtime);
+    this.#restart = false;
+    if (restart && this.#quiet()) {
+      rung.restarted = true;
+      this.#drop("the object ends itself to give its memory back");
+      await this.ctx.storage.setAlarm(Date.now());
+      await this.ctx.storage.sync();
+      this.ctx.abort("the object ends itself to give its memory back");
+      return;
+    }
     const { slices, ended } = this;
     try {
       if (!this.#activate()) return;
@@ -586,14 +667,34 @@ export class Shard extends DurableObject<Env> {
   /** For a test: the alarms of this memory, what the object says is
    *  armed, and whether a shard is in memory. It asks nothing of the
    *  shard. */
-  async watch(): Promise<{ memory: string; now: number; open: boolean; armed: number | null; rung: Rung[] }> {
+  async watch(): Promise<{
+    memory: string;
+    now: number;
+    open: boolean;
+    armed: number | null;
+    rung: Rung[];
+    memory_bytes: number;
+    base: number;
+    held: number | null;
+    restart: boolean;
+  }> {
+    const runtime = this.#opened ? this.#runtime : null;
     return {
       memory: this.memory,
       now: Date.now(),
       open: this.#runtime !== null,
       armed: await this.ctx.storage.getAlarm(),
       rung: this.#rung,
+      memory_bytes: this.#runtime?.memory_bytes() ?? 0,
+      base: this.#base,
+      held: runtime?.held() ?? null,
+      restart: this.#restart,
     };
+  }
+
+  /** For a test: when the object ends itself to give its memory back. */
+  async mark(mark: Mark): Promise<void> {
+    this.#mark = mark;
   }
 
   /** For a test: arms the alarm for `ms` from now, whatever the shard

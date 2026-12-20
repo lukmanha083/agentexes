@@ -994,6 +994,10 @@ fn log(seed: u64, durable: bool) -> Log {
         // a while, or never.
         max_loaded: [0, 3, usize::MAX][(seed % 3) as usize],
         passivate_after: [0, 40, u64::MAX][(seed / 3 % 3) as usize],
+        // What the actors may hold together: so little that spawns and
+        // sends are refused, enough that few are, or no limit. Not drawn
+        // either, so that the events are what they were.
+        shard_bytes: [4 << 10, 32 << 10, usize::MAX][(seed / 9 % 3) as usize],
     };
     let count = 20 + rng.below(100);
     let events = (0..count)
@@ -1319,6 +1323,9 @@ impl Replay {
                 "{pid:?} is gone and did not end"
             );
         }
+        // What admission counts is the same whatever is in memory, with
+        // a store or without one (specification §7.6).
+        self.number(self.shard.memory().0);
     }
 
     /// The actors that began and have not ended, in the order of their

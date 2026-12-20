@@ -368,15 +368,16 @@ fn a_shard_is_there_again_in_the_next_instance() {
     let counter = whereis(&mut runtime, "counter");
     assert_eq!(runtime.send(&sending(counter, &atom("inc"))), Ok(vec![]));
     rest(&mut runtime);
-    assert_eq!(runtime.status(), Ok(vec![1, 1, 0, 1, 0]));
+    // The last is what the actors in memory hold, in bytes.
+    assert_eq!(runtime.status(), Ok(vec![1, 1, 0, 1, 0, 80]));
     drop(runtime);
 
     let (mut runtime, output) = opened(&host, &[]);
     assert_eq!(output, [2, 1], "the second incarnation, which recovers");
-    assert_eq!(runtime.status(), Ok(vec![1, 0, 1, 1, 1]));
+    assert_eq!(runtime.status(), Ok(vec![1, 0, 1, 1, 1, 0]));
     rest(&mut runtime);
     // The counter was loaded by nothing: it waits, in the store.
-    assert_eq!(runtime.status(), Ok(vec![1, 0, 0, 1, 0]));
+    assert_eq!(runtime.status(), Ok(vec![1, 0, 0, 1, 0, 0]));
     assert_eq!(whereis(&mut runtime, "counter"), counter);
     assert_eq!(runtime.send(&sending(counter, &atom("stop"))), Ok(vec![]));
     rest(&mut runtime);
@@ -389,7 +390,7 @@ fn a_shard_is_there_again_in_the_next_instance() {
             reason: Some(count),
         }]
     );
-    assert_eq!(runtime.status(), Ok(vec![0, 0, 0, 1, 0]));
+    assert_eq!(runtime.status(), Ok(vec![0, 0, 0, 1, 0, 0]));
 
     // Another shard's store is not opened, and the instance is over.
     let mut runtime = Runtime::new(host.clone());
@@ -525,7 +526,11 @@ fn what_is_not_the_call_is_refused_and_changes_nothing() {
         runtime.open(&input)
     };
     assert_eq!(refused(vec![1, 0, 0]), Err(Refusal::BadInput));
-    assert_eq!(refused(opening(1, 0, &[(15, 1)])), Err(Refusal::BadInput));
+    assert_eq!(refused(opening(1, 0, &[(16, 1)])), Err(Refusal::BadInput));
+    assert_eq!(
+        refused(opening(1, 0, &[(15, 1 << 32)])),
+        Err(Refusal::BadInput)
+    );
     assert_eq!(refused(opening(1, 0, &[(0, 1)])), Err(Refusal::BadInput));
     assert_eq!(
         refused(opening(1, 0, &[(2, 1), (1, 1)])),
@@ -544,13 +549,17 @@ fn what_is_not_the_call_is_refused_and_changes_nothing() {
     over.push(0);
     assert_eq!(refused(over), Err(Refusal::BadInput));
     // Every parameter is taken.
-    let all: Vec<(u8, u64)> = (1..=14).map(|id| (id, 1_000)).collect();
+    let all: Vec<(u8, u64)> = (1..=15).map(|id| (id, 1_000)).collect();
     assert!(refused(opening(1, 0, &all)).is_ok());
 
     // After it.
     assert!(runtime.open(&opening(1, 0, &[(3, 2)])).is_ok());
     assert_eq!(runtime.open(&opening(1, 0, &[])), Err(Refusal::BadState));
-    assert_eq!(runtime.status(), Ok(vec![0, 0, 0, 1, 0]), "and it runs on");
+    assert_eq!(
+        runtime.status(),
+        Ok(vec![0, 0, 0, 1, 0, 0]),
+        "and it runs on"
+    );
     assert_eq!(runtime.load(program.as_bytes()), Err(Refusal::BadState));
     assert_eq!(runtime.check_store(), Err(Refusal::BadState));
     let rows = host.store.rows();
@@ -605,6 +614,29 @@ fn what_is_not_the_call_is_refused_and_changes_nothing() {
         spawned(&mut runtime, spawning("t", "timed", &waits)),
         Err(Refusal::SystemLimit)
     );
+}
+
+#[test]
+fn a_shard_refuses_what_its_budget_has_no_room_for() {
+    // No room for any actor.
+    let (mut runtime, _) = opened(&Fake::default(), &[(15, 1)]);
+    assert_eq!(
+        runtime.spawn(&spawning("durable_counter", "main", &[])),
+        Err(Refusal::SystemLimit)
+    );
+    assert_eq!(runtime.status(), Ok(vec![0, 0, 0, 1, 0, 0]));
+    // Room for the counter, which holds nothing that is counted once it
+    // waits as its continuation has it, and not for a large message.
+    let (mut runtime, _) = opened(&Fake::default(), &[(15, 4_096)]);
+    spawn(&mut runtime, "durable_counter", "main", &[]);
+    rest(&mut runtime);
+    let counter = whereis(&mut runtime, "counter");
+    let large = Term::binary(vec![0; 8_192]).expect("a binary");
+    assert_eq!(
+        runtime.send(&sending(counter, &large)),
+        Err(Refusal::SystemLimit)
+    );
+    assert_eq!(runtime.send(&sending(counter, &atom("inc"))), Ok(vec![]));
 }
 
 #[test]

@@ -286,6 +286,8 @@ fuzz_target!(|data: &[u8]| {
             // No actor that waits is kept in memory, or all are.
             max_loaded: if small(1) { 0 } else { usize::MAX },
             passivate_after: if small(2) { 0 } else { u64::MAX },
+            // So little that spawns and sends are refused, or no limit.
+            shard_bytes: if small(4) { 4 << 10 } else { usize::MAX },
         },
         events: events.as_chunks().0,
     };

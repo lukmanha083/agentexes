@@ -36,7 +36,7 @@ All arguments and results of the functions are `i32` or `i64`. An `i32` that is 
 
 ### 1.2 The number of the boundary
 
-`ravm_abi() → i32` gives the number of this contract's boundary: **1**. A host calls it first and runs the module only if the number is the one the host was written for. The number is raised when a call is added, removed or changed; the host and the module of one build always agree, so a mismatch is a build that was put together wrongly, and is not something a deploy with two versions brings about (specification §11): each object has the module of its own version.
+`ravm_abi() → i32` gives the number of this contract's boundary: **2**. A host calls it first and runs the module only if the number is the one the host was written for. The number is raised when a call is added, removed or changed; the host and the module of one build always agree, so a mismatch is a build that was put together wrongly, and is not something a deploy with two versions brings about (specification §11): each object has the module of its own version.
 
 ## 2. How bytes cross
 
@@ -93,7 +93,7 @@ Inside the buffers, as in the other contracts: fixed integers are little-endian;
 | 4 | `actor_words` | | 12 | `max_state_bytes` |
 | 5 | `max_turn_reductions` | | 13 | `max_loaded` |
 | 6 | `max_message_bytes` | | 14 | `passivate_after` |
-| 7 | `max_mailbox_messages` | | | |
+| 7 | `max_mailbox_messages` | | 15 | `shard_bytes` |
 | 8 | `max_mailbox_bytes` | | | |
 
 `max_message_bytes` above 1 MiB is refused: a row holds a message (contract 06 §2.1). So is a value above 2³² − 1 for a parameter that counts actors, words, messages, monitors or bytes (every one but `actor_slice`, `shard_slice`, `max_turn_reductions` and `passivate_after`): the module's memory is addressed with 32 bits, and a host that wants no limit gives 2³² − 1.
@@ -121,9 +121,9 @@ An input is part of the open transaction and is durable when that is committed: 
 
 ### 3.5 What the shard is
 
-`ravm_status() → i32` gives, in the output buffer: `actors: uleb` (alive), `in_memory: uleb`, `runnable: u8`, `settled: u8`, `recovering: u8`. It changes nothing and reads no row.
+`ravm_status() → i32` gives, in the output buffer: `actors: uleb` (alive), `in_memory: uleb`, `runnable: u8`, `settled: u8`, `recovering: u8`, `held: uleb`. It changes nothing and reads no row.
 
-How much memory the instance holds is not asked of the module: the host reads the size of `memory` (specification §7.6).
+`held` is what the actors in memory hold, in bytes, as the shard counts it (specification §7.6): words as eight bytes, messages and continuations as what they encode to. It is the same for every build of the module. How much memory the instance holds is not asked of the module: the host reads the size of `memory`, and holds the one against the other to see how much of the memory is not in use (specification §7.6).
 
 ### 3.6 What leaves the shard
 
@@ -150,7 +150,7 @@ A negative result is one of:
 | −2 | `bad_state` | The call is not one for this moment: before `ravm_open`, a second `ravm_open`, `ravm_load` after it |
 | −3 | `bad_input` | The input is not the layout of the call, has bytes left over, or names a parameter that is not one |
 | −4 | `undef` | `ravm_spawn`: no such module, or it exports no such function with that many arguments |
-| −5 | `system_limit` | The shard admits no more actors; the arguments of a spawn do not fit an actor's memory; a result is too long to be given |
+| −5 | `system_limit` | The shard admits no more actors; its budget (`shard_bytes`) has no room for the actor or the message (specification §7.6); the arguments of a spawn do not fit an actor's memory; a result is too long to be given |
 | −6 | `noproc` | `ravm_send`: no such actor is alive. The message is dropped (contract 05 §3.6) |
 | −7 | `mailbox_full` | `ravm_send`: the mailbox is full. The message is dropped (contract 05 §3.5) |
 | −8 | `bad_term` | A `term` of the input does not decode as input from outside (contract 02 §8) |

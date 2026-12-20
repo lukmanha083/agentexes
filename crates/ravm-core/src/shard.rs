@@ -268,6 +268,9 @@ pub struct Config {
     /// After how many milliseconds of waiting a durable actor is dropped
     /// from memory whatever room there is.
     pub passivate_after: u64,
+    /// The bytes the actors of the shard may hold together
+    /// (specification §7.6), as [`Shard::memory`] counts them.
+    pub shard_bytes: usize,
 }
 
 impl Default for Config {
@@ -289,6 +292,9 @@ impl Default for Config {
             max_state_bytes: 8 << 20,
             max_loaded: 1 << 12,
             passivate_after: 60_000,
+            // Some 1.7 times as much was the size of the Wasm memory when
+            // a shard was full (`platform.md` §15), within 128 MB.
+            shard_bytes: 48 << 20,
         }
     }
 }
@@ -628,6 +634,10 @@ struct Commit {
     /// signal for `serial` is held (contract 05 §4.8).
     open: bool,
     after: After,
+    /// What the children among the effects count for the budget until
+    /// they are born ([`Process::born_bytes`]), which [`Shard::memory`]
+    /// holds.
+    unborn: u64,
 }
 
 /// What follows a commit.
@@ -667,6 +677,13 @@ pub(crate) struct Turn<'a> {
     pub(crate) effects: &'a mut Vec<Effect>,
     /// Actors the shard can still admit.
     pub(crate) free: &'a mut usize,
+    /// What the actors the turn has spawned hold, in bytes.
+    pub(crate) spawned: &'a mut u64,
+    /// What the shard's budget left when the slice began, in bytes
+    /// (specification §7.6), and what the turn had sent and spawned
+    /// then: what it sends and spawns after is held against the rest.
+    pub(crate) room: u64,
+    pub(crate) base: u64,
     /// The memory limit of a new actor.
     pub(crate) child_words: usize,
     /// The most bytes a durable child's continuation encodes to.
@@ -762,6 +779,15 @@ impl Changes {
 }
 
 impl Turn<'_> {
+    /// What the shard's budget leaves for the messages and the actors
+    /// the turn makes from here, in bytes.
+    pub(crate) fn left(&self) -> u64 {
+        let made = u64::try_from(self.sent.1)
+            .unwrap_or(u64::MAX)
+            .saturating_add(*self.spawned);
+        self.room.saturating_sub(made.saturating_sub(self.base))
+    }
+
     /// The actors and the names as they are without the turn.
     fn known(&self) -> Known<'_> {
         Known {
@@ -994,6 +1020,35 @@ struct Actor {
     trap_exit: bool,
     /// The monitors the turn in progress has made.
     monitored: usize,
+    /// What the actors the turn in progress has spawned hold until it
+    /// commits, in bytes.
+    spawned: u64,
+    /// What [`Shard::memory`] counts of it.
+    counted: (u64, u64),
+}
+
+impl Actor {
+    /// What the actor holds, in bytes, as the shard counts it: the part
+    /// that its admission checks count, and all of it (specification
+    /// §7.6). Words count eight bytes and messages and continuations what
+    /// they encode to, so the count is the same on every platform. A
+    /// durable actor that is as its continuation has it counts nothing
+    /// in the first: whether it is in memory then is the shard's choice
+    /// (contract 06 §8).
+    fn figures(&self) -> (u64, u64) {
+        let bytes = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
+        let live = bytes(self.process.held_words())
+            .saturating_mul(8)
+            .saturating_add(bytes(self.mailbox_bytes))
+            .saturating_add(bytes(self.sent.1))
+            .saturating_add(self.spawned)
+            .saturating_add(self.process.spawning_bytes());
+        let held = live
+            .saturating_add(bytes(self.state.len()))
+            .saturating_add(bytes(self.written.as_ref().map_or(0, Vec::len)));
+        let pinned = if self.durable && self.clean { 0 } else { live };
+        (pinned, held)
+    }
 }
 
 /// What the store holds of one actor, as far as the next write depends on
@@ -1501,7 +1556,8 @@ pub enum SpawnError {
     /// There are more than 255 arguments.
     #[error("badarg")]
     BadArg,
-    /// The shard admits no more actors, or the arguments do not fit an
+    /// The shard admits no more actors, has no room in its budget for
+    /// this one ([`Config::shard_bytes`]), or the arguments do not fit an
     /// actor's memory.
     #[error("system_limit")]
     SystemLimit,
@@ -1540,8 +1596,9 @@ pub enum OpenError {
 /// Why [`Shard::send`] delivered nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SendError {
-    /// The message is larger than `max_message_bytes`, or holds an atom
-    /// the full atom table has no place for.
+    /// The message is larger than `max_message_bytes`, the shard's
+    /// budget has no room for it ([`Config::shard_bytes`]), or it holds an
+    /// atom the full atom table has no place for.
     #[error("system_limit")]
     SystemLimit,
     /// The receiver's mailbox is full: the message is dropped (contract 05
@@ -1633,6 +1690,9 @@ pub struct Shard {
     /// How often an actor was dropped from memory, and how often one
     /// was loaded because it was needed.
     moved: (u64, u64),
+    /// What the actors in memory hold, in bytes, as [`Actor::figures`]
+    /// counts it: the part that admission counts, and all of it.
+    memory: (u64, u64),
     /// Slices given to `high` in a row while `normal` waited.
     high_run: u32,
     records: Vec<Record>,
@@ -1673,6 +1733,7 @@ impl Shard {
             idle: BTreeSet::new(),
             broken: VecDeque::new(),
             moved: (0, 0),
+            memory: (0, 0),
             high_run: 0,
             records: Vec::new(),
             trace: false,
@@ -1930,6 +1991,16 @@ impl Shard {
         self.actors.len()
     }
 
+    /// What the actors in memory hold, in bytes (specification §7.6):
+    /// the part that spawning and sending are held against
+    /// ([`Config::shard_bytes`]), which leaves out the durable actors that
+    /// are as their continuations have them, and all of it. Words count
+    /// eight bytes, and messages and continuations what they encode to.
+    #[must_use]
+    pub fn memory(&self) -> (u64, u64) {
+        self.memory
+    }
+
     /// How often this shard has dropped an actor from its memory, and
     /// how often it has loaded one that was needed (contract 06 §8).
     /// Nothing an actor can see depends on either.
@@ -2051,6 +2122,14 @@ impl Shard {
         process
             .start(&self.release, index, function, &words)
             .map_err(|_| SpawnError::SystemLimit)?;
+        // There must be room for it in the shard's budget (specification
+        // §7.6).
+        let held = u64::try_from(process.held_words())
+            .unwrap_or(u64::MAX)
+            .saturating_mul(8);
+        if self.memory.0.saturating_add(held) > self.budget() {
+            return Err(SpawnError::SystemLimit);
+        }
         let settled = self.is_settled();
         let serial = Issuer {
             serials: &mut self.serials,
@@ -2112,8 +2191,11 @@ impl Shard {
                 watchers: BTreeMap::new(),
                 trap_exit: false,
                 monitored: 0,
+                spawned: 0,
+                counted: (0, 0),
             },
         );
+        self.recount(serial);
         self.live.insert(serial);
         self.count += 1;
         self.queues[priority.queue()].push_back(serial);
@@ -2397,6 +2479,8 @@ impl Shard {
                 watchers,
                 trap_exit,
                 monitored: 0,
+                spawned: 0,
+                counted: (0, 0),
             },
         );
         self.live.insert(serial);
@@ -2405,6 +2489,7 @@ impl Shard {
         if roused && let Some(actor) = self.actors.get_mut(&serial) {
             actor.rouse(place, self.id, self.roused.1);
         }
+        self.recount(serial);
         None
     }
 
@@ -2500,14 +2585,56 @@ impl Shard {
             self.names.remove(&name);
         }
         self.live.remove(&serial);
-        self.actors.remove(&serial);
+        if let Some(actor) = self.actors.remove(&serial) {
+            self.uncount(actor.counted);
+        }
         self.moved.0 += 1;
         true
     }
 
+    /// Whether what the actors in memory hold is near the shard's budget:
+    /// past seven eighths of it. Then the durable actors that have waited
+    /// longest are dropped from memory (contract 06 §8.1); when is the
+    /// shard's choice, which nothing can see (P11).
+    fn pressed(&self) -> bool {
+        let budget = self.budget();
+        self.memory.1 > budget - budget / 8
+    }
+
+    /// [`Config::shard_bytes`], as the count is kept.
+    fn budget(&self) -> u64 {
+        u64::try_from(self.config.shard_bytes).unwrap_or(u64::MAX)
+    }
+
+    /// Counts again what the actor `serial` holds, if it is in memory
+    /// ([`Shard::memory`]).
+    fn recount(&mut self, serial: NonZeroU64) {
+        let Some(actor) = self.actors.get_mut(&serial) else {
+            return;
+        };
+        let now = actor.figures();
+        let before = core::mem::replace(&mut actor.counted, now);
+        self.uncount(before);
+        self.memory.0 = self.memory.0.wrapping_add(now.0);
+        self.memory.1 = self.memory.1.wrapping_add(now.1);
+    }
+
+    /// Counts the children of a commit that begins, until they are born.
+    fn carry(&mut self, unborn: u64) {
+        self.memory.0 = self.memory.0.wrapping_add(unborn);
+        self.memory.1 = self.memory.1.wrapping_add(unborn);
+    }
+
+    /// Takes off what an actor was counted as holding.
+    fn uncount(&mut self, counted: (u64, u64)) {
+        self.memory.0 = self.memory.0.wrapping_sub(counted.0);
+        self.memory.1 = self.memory.1.wrapping_sub(counted.1);
+    }
+
     /// Drops from memory the durable actors that have waited longer than
     /// the shard lets them, and, while more actors are in memory than it
-    /// keeps there, those that have waited longest (contract 06 §8.1).
+    /// keeps there or what they hold is near its budget, those that have
+    /// waited longest (contract 06 §8.1).
     /// At most [`DROPPED`] in one call.
     fn relieve(&mut self) {
         if self.storage.store.is_none() {
@@ -2521,7 +2648,7 @@ impl Shard {
             // finished, and is dropped as any that waits (§7.3).
             let mut dropped = 0;
             while dropped < DROPPED
-                && self.actors.len() > self.config.max_loaded
+                && (self.actors.len() > self.config.max_loaded || self.pressed())
                 && let Some(serial) = self.parked.pop_front()
             {
                 dropped += usize::from(self.passivate(serial));
@@ -2542,6 +2669,7 @@ impl Shard {
             && refused.len() < tried
             && let Some(&(since, serial)) = self.idle.first()
             && (self.actors.len() > self.config.max_loaded
+                || self.pressed()
                 || self.now.saturating_sub(since) >= self.config.passivate_after)
         {
             self.idle.remove(&(since, serial));
@@ -2852,6 +2980,7 @@ impl Shard {
                 if let Phase::Parked { place } = actor.phase {
                     actor.rouse(place, self.id, issued);
                     self.queues[actor.priority.queue()].push_back(serial);
+                    self.recount(serial);
                 }
                 continue;
             }
@@ -2947,7 +3076,12 @@ impl Shard {
 
     fn slice(&mut self) -> Progress {
         let mut left = self.config.shard_slice.max(1);
+        // The actor that ran last, whose memory is counted again.
+        let mut ran = None;
         loop {
+            if let Some(serial) = ran.take() {
+                self.recount(serial);
+            }
             if self.storage.stopped.get().is_some() {
                 break;
             }
@@ -2990,6 +3124,7 @@ impl Shard {
             let Some(serial) = self.pick() else {
                 return Progress::Idle;
             };
+            ran = Some(serial);
             // One that a recovery put in its queue is loaded when its
             // slice comes, if nothing needed it before (06 §7.3).
             if self.roused.0.contains(&serial) {
@@ -3095,8 +3230,18 @@ impl Shard {
                     records: self.records.len(),
                     settled: true,
                 },
+                room: u64::try_from(self.config.shard_bytes)
+                    .unwrap_or(u64::MAX)
+                    .saturating_sub(self.memory.0),
+                // What is counted already: a child that is still being
+                // made is, with its spawner, until the spawn ends.
+                base: u64::try_from(actor.sent.1)
+                    .unwrap_or(u64::MAX)
+                    .saturating_add(actor.spawned)
+                    .saturating_add(actor.process.spawning_bytes()),
                 effects: &mut actor.effects,
                 free: &mut self.free,
+                spawned: &mut actor.spawned,
                 child_words: self.config.actor_words,
                 max_state_bytes: self.config.max_state_bytes,
                 names: &self.names,
@@ -3258,6 +3403,9 @@ impl Shard {
             };
             self.exit(serial, exit);
         }
+        if let Some(serial) = ran {
+            self.recount(serial);
+        }
         if self.is_runnable() {
             Progress::More
         } else {
@@ -3276,6 +3424,7 @@ impl Shard {
             actor.mailbox_bytes = actor.mailbox_bytes.saturating_sub(taken);
         }
         let effects = core::mem::take(&mut actor.effects);
+        let unborn = core::mem::take(&mut actor.spawned);
         self.receivers(&effects);
         if let Some(refused) = self.refused(serial, &effects) {
             // Its row goes with the actor's others, at the exit.
@@ -3308,11 +3457,13 @@ impl Shard {
                     .delete(rows::DUE, &rows::due(time, serial.get()));
             }
         }
+        self.carry(unborn);
         self.commit = Some(Commit {
             serial,
             effects: effects.into_iter(),
             open: true,
             after: After::Receive { reference, timeout },
+            unborn,
         });
     }
 
@@ -3365,6 +3516,7 @@ impl Shard {
             next: actor.first_candidate(reference, self.id, self.serials.next_reference()),
         };
         self.queues[actor.priority.queue()].push_back(serial);
+        self.recount(serial);
     }
 
     /// The actors of this shard that `effects` send to or monitor are in
@@ -3479,6 +3631,7 @@ impl Shard {
         // From here on a signal finds nobody (§4.8).
         actor.phase = Phase::Ending;
         let effects = core::mem::take(&mut actor.effects);
+        let unborn = core::mem::take(&mut actor.spawned);
         let refused = if exit.committed() {
             self.receivers(&effects);
             self.refused(serial, &effects)
@@ -3490,11 +3643,13 @@ impl Shard {
         // turn did.
         let at = self.records.len();
         if exit.committed() {
+            self.carry(unborn);
             self.commit = Some(Commit {
                 serial,
                 effects: effects.into_iter(),
                 open: true,
                 after: After::Exit { exit, at },
+                unborn,
             });
         } else {
             self.abort(effects);
@@ -3509,6 +3664,7 @@ impl Shard {
         let Some(actor) = self.actors.remove(&serial) else {
             return;
         };
+        self.uncount(actor.counted);
         let Actor {
             process,
             links,
@@ -3630,7 +3786,7 @@ impl Shard {
             // What an exit tells need not all be in memory at once: one
             // that was told and waits may be dropped before the next is
             // loaded (contract 06 §8.1).
-            if self.actors.len() > self.config.max_loaded {
+            if self.actors.len() > self.config.max_loaded || self.pressed() {
                 self.relieve();
             }
         }
@@ -3811,6 +3967,11 @@ impl Shard {
                 state,
                 bond,
             } => {
+                let born = process.born_bytes(&state);
+                if let Some(commit) = &mut self.commit {
+                    commit.unborn = commit.unborn.wrapping_sub(born);
+                }
+                self.uncount((born, born));
                 self.admit(child, pid, *process, priority, durable, Some(serial));
                 if durable && let Some(actor) = self.actors.get_mut(&child) {
                     self.storage.durable += 1;
@@ -3825,6 +3986,7 @@ impl Shard {
                         actor.state = state;
                     }
                 }
+                self.recount(child);
                 self.bind(serial, child, bond);
             }
             // What `refused` could not foresee is an exit signal of
@@ -4159,6 +4321,7 @@ impl Shard {
                 actor.unpaid += 1;
             }
         }
+        self.recount(serial);
     }
 
     /// Gives up the effects of a turn that does not commit (contract 05
@@ -4247,6 +4410,16 @@ impl Shard {
                 > self.config.max_mailbox_bytes
         {
             return Err(SendError::MailboxFull);
+        }
+        // There must be room for it in the shard's budget (specification
+        // §7.6).
+        if self
+            .memory
+            .0
+            .saturating_add(u64::try_from(size(&bytes)).unwrap_or(u64::MAX))
+            > self.budget()
+        {
+            return Err(SendError::SystemLimit);
         }
         // The receiver reads the message with the shard's atoms: they must
         // all be in the table. Only a message that is delivered adds any,
@@ -4364,6 +4537,7 @@ impl Shard {
                 actor.clean = false;
                 actor.phase = Phase::Running;
                 self.queues[actor.priority.queue()].push_back(serial);
+                self.recount(serial);
                 fired += 1;
             }
         }
@@ -4682,6 +4856,36 @@ impl Shard {
                 == self.config.max_actors.checked_add(self.over)
                 && (self.free == 0 || self.over == 0),
             "the count of free places is wrong",
+        )?;
+        let mut memory = (0u64, 0u64);
+        for actor in self.actors.values() {
+            holds(
+                actor.counted == actor.figures(),
+                "what an actor holds is counted wrong",
+            )?;
+            memory.0 = memory.0.wrapping_add(actor.counted.0);
+            memory.1 = memory.1.wrapping_add(actor.counted.1);
+        }
+        if let Some(commit) = &self.commit {
+            let unborn = commit
+                .effects
+                .as_slice()
+                .iter()
+                .filter_map(|effect| match effect {
+                    Effect::Spawn { child, state, .. } => Some(child.born_bytes(state)),
+                    _ => None,
+                })
+                .fold(0u64, u64::wrapping_add);
+            holds(
+                commit.unborn == unborn,
+                "the children of a commit are counted wrong",
+            )?;
+            memory.0 = memory.0.wrapping_add(unborn);
+            memory.1 = memory.1.wrapping_add(unborn);
+        }
+        holds(
+            memory == self.memory,
+            "what the actors hold is counted wrong",
         )
     }
 
@@ -5216,6 +5420,9 @@ end
             },
             effects: &mut effects,
             free: &mut free,
+            spawned: &mut 0,
+            room: u64::MAX,
+            base: 0,
             child_words: words,
             max_state_bytes: usize::MAX,
             names: &BTreeMap::new(),
@@ -5338,6 +5545,9 @@ end
                 },
                 effects: &mut Vec::new(),
                 free: &mut 0,
+                spawned: &mut 0,
+                room: u64::MAX,
+                base: 0,
                 child_words: 0,
                 max_state_bytes: usize::MAX,
                 names: &BTreeMap::new(),

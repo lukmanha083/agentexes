@@ -31,7 +31,7 @@ The specification left these open. Each is the simplest rule that gives one outc
 | C12 | An asynchronous host call does **not** end the turn. It returns a Reference; the request starts after the turn commits; the reply is the message `{host_reply, Ref, Result}` | §9 |
 | C13 | Stored state that cannot be decoded makes that actor exit with `state_corrupt`; the shard keeps running | §8.3 |
 | C14 | `EXIT_SIGNAL` with reason `normal` sent to oneself is treated like any other target (Erlang has a special case) | §4.3 |
-| C15 | **One turn may send only so much**: `SEND` raises `system_limit` once the turn has sent `max_turn_messages` messages or `max_turn_message_bytes` bytes, wherever they are addressed. A turn holds what it sends until it commits, and the mailbox limits (C3) are checked only then | §3.5 |
+| C15 | **One turn may send only so much**: `SEND` raises `system_limit` once the turn has sent `max_turn_messages` messages or `max_turn_message_bytes` bytes, wherever they are addressed, and once its messages would take the shard past its budget (specification §7.6). A turn holds what it sends until it commits, and the mailbox limits (C3) are checked only then | §3.5 |
 | C16 | `RECEIVE_REF` may skip every message that arrived **before the shard issued the reference**, whoever made it: such a message cannot contain it. Only for a reference this shard did not issue is the whole mailbox examined | §3.3 |
 | C17 | Finding and taking a message is **the beginning of the turn it starts**: it is charged to the receiver and counts for that turn's ceiling, like the rest of the turn | §3.3, §2.7 |
 | C18 | A final turn that commits is checked **while the actor still exists**: what it sent to itself must fit its own mailbox like any other message, although that mailbox is then discarded | §2.5 |
@@ -289,6 +289,7 @@ What happens at a limit (decision D10, made precise):
 | Situation | Outcome |
 |---|---|
 | A `SEND` would take the messages its turn has sent beyond `max_turn_messages` or `max_turn_message_bytes`, wherever they are addressed | `SEND` raises `system_limit`. A turn holds what it sends until it commits (§2.2), so this is what bounds the memory one turn can hold in messages; the mailbox limits below are checked only at commit, and not at all for a destination that does not exist |
+| A `SEND` would take what the shard holds past its budget, `shard_bytes` (specification §7.6) | `SEND` raises `system_limit`, as for the turn's own limits. What the budget counts is the same whatever the shard keeps in memory, so the same `SEND` raises it in every run |
 | A turn's `SEND` to an actor **in the same shard** would exceed that actor's limits when the effect is applied (§2.4) | The sending turn is aborted; the sender exits with `mailbox_full` (§2.4). Nothing is raised at `SEND` |
 | A turn's messages to **another shard** would exceed that shard's outbox limit at commit | The sending turn is aborted; the sender exits with `outbox_full` |
 | A message from another shard arrives and the receiver's mailbox is full | The message is dropped and counted. The sender, whose turn committed long ago, is not told |
@@ -476,7 +477,7 @@ The child is always created in the spawner's shard and bound to the spawner's re
 
 1. The operands are checked (§5.1).
 2. `module` is resolved through the spawner's release, and the function `function` with arity `length(args)` is looked up (§10). If the module is not in the release, cannot be loaded, or does not export that function, the instruction raises **`undef` in the spawner**.
-3. If the shard cannot admit another actor (specification §7.6), the instruction raises `system_limit`. So does `SPAWN_MONITOR` when the spawner holds as many monitors as it may (§4.5): its monitor on the child is one of them.
+3. If the shard cannot admit another actor (specification §7.6), the instruction raises `system_limit`: it has as many as it admits (`max_actors`), or its budget (`shard_bytes`) has no room for the child as it is made, with its arguments. So does `SPAWN_MONITOR` when the spawner holds as many monitors as it may (§4.5): its monitor on the child is one of them.
 4. A new Pid is allocated (§7); for `SPAWN_MONITOR` also a new Reference.
 5. For a durable child, its first continuation is encoded, at the spawner's cost. If it is larger than `max_state_bytes`, or what decoding it gives does not fit the child's memory, the instruction raises `system_limit` (contract 06 §4.5).
 6. The spawn effect is buffered. The instruction returns the Pid, or `{Pid, Ref}` for `SPAWN_MONITOR`.

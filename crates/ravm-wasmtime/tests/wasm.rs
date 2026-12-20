@@ -161,7 +161,7 @@ fn what_a_call_refuses_it_refuses_in_wasm_as_without() {
             refusal(instance.whereis(&[9])),
         ]);
         assert_eq!(instance.whereis(&asking("door")), Ok(vec![0; 8]));
-        assert_eq!(instance.status(), Ok(vec![0, 0, 0, 1, 0]));
+        assert_eq!(instance.status(), Ok(vec![0, 0, 0, 1, 0, 0]));
         answers
     });
     assert_eq!(answers[0], answers[1]);
@@ -193,7 +193,7 @@ fn count(instance: &mut dyn Boundary) -> u64 {
         assert_eq!(instance.advance(time), Ok(0));
         rest(instance);
     }
-    assert_eq!(instance.status(), Ok(vec![1, 1, 0, 1, 0]));
+    assert_eq!(instance.status(), Ok(vec![1, 1, 0, 1, 0, 80]));
     serial
 }
 
@@ -228,14 +228,14 @@ fn a_durable_counter_leaves_the_rows_in_wasm_that_it_leaves_without() {
         instance.load(counter.as_bytes()).expect("loads");
         assert_eq!(instance.open(&opening(1, 20, &[])), Ok(vec![2, 1]));
         rest(&mut instance);
-        assert_eq!(instance.status(), Ok(vec![1, 0, 0, 1, 0]));
+        assert_eq!(instance.status(), Ok(vec![1, 0, 0, 1, 0, 0]));
         assert_eq!(
             instance.whereis(&asking("counter")),
             Ok(serial.to_le_bytes().to_vec())
         );
         assert_eq!(instance.send(&sending(serial, &atom("inc"))), Ok(vec![]));
         rest(&mut instance);
-        assert_eq!(instance.status(), Ok(vec![1, 1, 0, 1, 0]));
+        assert_eq!(instance.status(), Ok(vec![1, 1, 0, 1, 0, 80]));
     }
 }
 
