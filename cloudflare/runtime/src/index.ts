@@ -14,11 +14,13 @@ const CALLS: readonly string[] = [...TAKES, ...GIVES, ...COUNTS];
  *    GET  /                          what this deployment is
  *    POST /check                     the checks of a store, in a new object
  *    POST /shard/NAME/call/EXPORT    one export; `?now=` for `advance`
- *    POST /shard/NAME/give/INPUT     spawn, send or whereis of a shard the pump runs
+ *    POST /shard/NAME/give/INPUT     spawn, send or whereis of a shard the pump runs; `?end` ends the object after it, for a test
  *    POST /shard/NAME/request        a spawn, answered with how the actor ended
  *    POST /shard/NAME/settle         waits until no actor is runnable
  *    POST /shard/NAME/script         a tape of calls, for a test
  *    POST /shard/NAME/fuse           `?writes=`, `&cut`: a store that fails, for a test
+ *    POST /shard/NAME/watch          the alarms of its memory, for a test
+ *    POST /shard/NAME/ring           `?in=`: arms the alarm by hand, for a test
  *    POST /shard/NAME/rows           the rows of its store
  *    POST /shard/NAME/end            ends the object
  *    POST /shard/NAME/clear          deletes its storage
@@ -44,7 +46,7 @@ export default {
       }
     }
 
-    const asked = /^\/shard\/([a-z0-9_-]{1,64})\/((?:call|give)\/([a-z_]+)|request|settle|script|fuse|rows|end|clear)$/.exec(url.pathname);
+    const asked = /^\/shard\/([a-z0-9_-]{1,64})\/((?:call|give)\/([a-z_]+)|request|settle|script|fuse|watch|ring|rows|end|clear)$/.exec(url.pathname);
     if (asked === null) return answer(404, { error: "POST /shard/NAME/call/EXPORT" });
     const [, name, what, call] = asked;
     const shard = env.SHARD.get(env.SHARD.idFromName(name!));
@@ -61,6 +63,14 @@ export default {
         return answer(500, { error: "the object did not end" });
       }
       if (what === "settle") return answer(200, await shard.settle());
+      if (what === "watch") return answer(200, await shard.watch());
+      if (what === "ring") {
+        const text = url.searchParams.get("in");
+        const ms = Number(text);
+        if (!text || !Number.isSafeInteger(ms) || ms < 0) return answer(400, { error: "in must be a whole number from 0 up" });
+        await shard.ring(ms);
+        return answer(200, { in: ms });
+      }
       if (what === "script") {
         // Held before the object is asked: a script takes the place of
         // the instance that is there.
@@ -80,7 +90,18 @@ export default {
         if (what !== "request" && call !== "spawn" && call !== "send" && call !== "whereis") {
           return answer(404, { error: "give/spawn, give/send or give/whereis" });
         }
-        const given = what === "request" ? await shard.request(input) : await shard.give(call as "spawn", input);
+        let given;
+        if (what === "request") given = await shard.request(input);
+        else {
+          const end = url.searchParams.has("end");
+          try {
+            given = await shard.give(call as "spawn", input, end);
+          } catch (error) {
+            // The object ended itself once the input was committed.
+            if (!end) throw error;
+            return answer(200, { ended: said(error) });
+          }
+        }
         const { output, reason, ...rest } = given as { output?: Uint8Array; reason?: Uint8Array };
         return answer(200, {
           ...rest,

@@ -12,7 +12,8 @@
     "replay": "node scripts/replay.mjs",
     "moved": "node scripts/moved.mjs",
     "sim": "node scripts/sim.mjs",
-    "pump": "node scripts/pump.mjs"
+    "pump": "node scripts/pump.mjs",
+    "timers": "node scripts/timers.mjs"
   },
   "devDependencies": {
     "typescript": "^5.9.0",

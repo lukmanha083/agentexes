@@ -49,6 +49,27 @@ export interface Asked extends Ended {
   ms: number;
   /** What is left of the fuse of a test, if there is one. */
   fuse: number | null;
+  /** The mark of the memory that answered: another mark is another
+   *  life of the object. */
+  memory: string;
+}
+
+/** What an alarm found and did, for a test to read. */
+export interface Rung {
+  /** The time when it fired. */
+  fired: number;
+  /** Whether it had to activate the shard, which was not in memory. */
+  activated: boolean;
+  /** The first timeout of the shard before it was told the time, −1
+   *  for none; null if there was no shard to ask. */
+  due: number | null;
+  /** How many slices it ran, and how many actors ended in them. */
+  slices: number;
+  ended: number;
+  /** What the alarm was armed for afterwards, or null for none. */
+  armed: number | null;
+  /** Why it failed, if it did. */
+  failed?: string;
 }
 
 /** A step of a tape, and what it came to. */
@@ -75,6 +96,19 @@ const BEGAN = 0x01;
  *  (`platform.md` §6.2). */
 const EVENT_MS = 10_000;
 const EVENT_SLICES = 4_000;
+
+/** A timeout that is no further off than this is waited for by the pump
+ *  of a shard that is in memory: an alarm for a time that near comes
+ *  some 10 ms late (`platform.md` §6.3). The alarm is armed all the
+ *  same, for a shard that loses its memory meanwhile. */
+const NEAR_MS = 15;
+
+/** The table of the host's own (contract 07 §6.3) that holds what the
+ *  shard was activated with: row 0 the input of `ravm_open`, and the
+ *  module files after it in the order they were loaded. It is what an
+ *  object activates itself from in a later life, until its modules come
+ *  from elsewhere (issue #131). */
+const ACTIVATION = "h_activation";
 
 export function hex(bytes: Uint8Array): string {
   return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -118,8 +152,10 @@ function exported(runtime: Runtime, name: string, input: () => Uint8Array, now: 
  *  `settle`, `alarm`). `call` is one export and nothing else, for a host
  *  that makes every call itself: the two are not for the same shard at
  *  once, since a `take` by hand takes what the pump would have told.
- *  The object does not activate itself yet, and arms no alarm for its
- *  timers: those are the issues after this one. */
+ *  The pump arms the one alarm of the object for the first timeout of
+ *  the shard, and an object that lost its memory activates itself from
+ *  what a caller last activated it with (`call`, with `load` and
+ *  `open`): where its modules come from otherwise is issue #131. */
 export class Shard extends DurableObject<Env> {
   #runtime: Runtime | null = null;
   /** The pump, while it runs. */
@@ -131,8 +167,21 @@ export class Shard extends DurableObject<Env> {
   #committed: Waiter<void>[] = [];
   readonly #asked = new Map<bigint, Waiter<Ended>>();
   #idle: Waiter<void>[] = [];
-  /** How many slices the pump has run in this memory. */
+  /** How many slices the pump has run in this memory, and how many
+   *  actors it was told had ended. */
   slices = 0;
+  ended = 0;
+  /** The module files this instance was given by `call`, for the
+   *  activation that is kept when it is opened. */
+  #given: Uint8Array[] = [];
+  /** What the alarm is armed for, null for none; not known at first. */
+  #armed: number | null | undefined = undefined;
+  /** Ends the wait of a pump that waits for a timeout that is near. */
+  #wake: (() => void) | null = null;
+  /** The last alarms of this memory, for a test. */
+  readonly #rung: Rung[] = [];
+  /** The mark of this memory. */
+  readonly memory = crypto.randomUUID();
 
   /** The instance, made if there is none. */
   #instance(): Runtime {
@@ -154,9 +203,16 @@ export class Shard extends DurableObject<Env> {
     let output: Uint8Array = new Uint8Array();
     let ended: string | undefined;
     try {
+      // What the shard is opened with is kept in the commit of its
+      // activation, for the lives after this one.
+      if (name === "open") {
+        const modules = this.#given;
+        store.beside = () => this.#keep(input, modules);
+      }
       const called = exported(runtime, name, () => input, now);
       if (called === null) throw new TypeError(`no export ${name}`);
       [result, output = new Uint8Array()] = called;
+      if (name === "load" && result >= 0) this.#given.push(input);
       // What was committed before the shard stopped may still leave it,
       // and nothing else (contract 07 §3.6).
       // Of `next_timer`, −1 is that there is no timer.
@@ -176,6 +232,7 @@ export class Shard extends DurableObject<Env> {
       result = STOPPED;
       ended = trapped(error);
     }
+    store.beside = null;
     if (ended !== undefined) this.#drop(ended);
     return {
       result,
@@ -187,8 +244,73 @@ export class Shard extends DurableObject<Env> {
     };
   }
 
-  /** Starts the pump if it does not run, and gives it. */
+  /** Writes down what the shard is activated with, in the transaction
+   *  it is called in. */
+  #keep(open: Uint8Array, modules: Uint8Array[]): void {
+    const sql = this.ctx.storage.sql;
+    sql.exec(`CREATE TABLE IF NOT EXISTS ${ACTIVATION} (n INTEGER PRIMARY KEY, bytes BLOB NOT NULL)`);
+    sql.exec(`DELETE FROM ${ACTIVATION}`);
+    for (const [n, bytes] of [open, ...modules].entries()) {
+      sql.exec(`INSERT INTO ${ACTIVATION} (n, bytes) VALUES (?1, ?2)`, n, bytes);
+    }
+  }
+
+  /** Activates the shard if it is not in memory, from what it was last
+   *  activated with: whether there is a shard now. An object that was
+   *  never activated has none. An activation that fails drops the
+   *  instance and throws (contract 07 §6.4). */
+  #activate(): boolean {
+    if (this.#runtime !== null) return true;
+    const sql = this.ctx.storage.sql;
+    if (sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", ACTIVATION).toArray().length === 0) {
+      return false;
+    }
+    const [open, ...modules] = sql
+      .exec<{ bytes: ArrayBuffer }>(`SELECT bytes FROM ${ACTIVATION} ORDER BY n`)
+      .toArray()
+      .map(({ bytes }) => new Uint8Array(bytes));
+    if (open === undefined) return false;
+    let why: string | null = null;
+    try {
+      const runtime = new Runtime(module, this.ctx.storage);
+      this.#runtime = runtime;
+      for (const file of modules) {
+        const [result] = runtime.takes("load", file);
+        if (result < 0) why ??= `a module was refused: ${result}`;
+      }
+      if (why === null) {
+        const [result] = runtime.takes("open", open);
+        if (result < 0) why = runtime.store.failed ?? `the shard was not opened: ${result}`;
+      }
+    } catch (error) {
+      why = trapped(error);
+    }
+    if (why !== null) {
+      this.#drop(why);
+      throw new Failed(why);
+    }
+    return true;
+  }
+
+  /** Arms the one alarm of the object for `at`, or disarms it with
+   *  null; nothing is written for an alarm that is armed for that
+   *  already. A new arming replaces the old (`platform.md` §6.3). */
+  async #arm(at: number | null): Promise<void> {
+    if (at === this.#armed) return;
+    this.#armed = at;
+    try {
+      if (at === null) await this.ctx.storage.deleteAlarm();
+      else await this.ctx.storage.setAlarm(at);
+    } catch (error) {
+      this.#armed = undefined;
+      this.#drop(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  /** Starts the pump if it does not run, and gives it. A pump that
+   *  waits for a timeout goes on at once. */
   #pump(): Promise<void> {
+    this.#wake?.();
     this.#pumping ??= this.#slices().finally(() => {
       this.#pumping = null;
     });
@@ -207,6 +329,8 @@ export class Shard extends DurableObject<Env> {
    *  one event, and a yield begins no new count (`platform.md` §6.2). */
   async #slices(): Promise<void> {
     const began = Date.now();
+    /** The timeout that was last waited for here. */
+    let waited = -1;
     for (let slices = 1; ; slices += 1) {
       const runtime = this.#runtime;
       if (runtime === null) return;
@@ -233,17 +357,34 @@ export class Shard extends DurableObject<Env> {
         this.#drop(store.failed ?? (result === STOPPED ? "the shard has stopped" : `the shard refused to run: ${result}`));
         return;
       }
-      if (store.commits > commits || result === 0) for (const waiter of this.#committed.splice(0)) waiter.resolve();
+      const committed = store.commits > commits;
+      // The alarm is armed before anybody is told of a commit, so that
+      // it outlives an object that ends right after the answer
+      // (contract 07 §6.2): for the first timeout, in memory or in
+      // `due`, and none without one, when nothing is runnable; for now
+      // when something is, so that a later life goes on with it
+      // (specification §9.5). An alarm due by now is enough for that.
+      const timer = result === 0 ? runtime.next_timer() : -1;
+      let arming: Promise<void> | null = null;
+      if (result === 0) arming = this.#arm(timer < 0 ? null : timer);
+      else if (committed && !(this.#armed != null && this.#armed <= Date.now())) arming = this.#arm(Date.now());
+      if (committed || result === 0) for (const waiter of this.#committed.splice(0)) waiter.resolve();
       if (result === 0) {
         for (const waiter of this.#idle.splice(0)) waiter.resolve();
-        return;
+        await arming;
+        if (this.#runtime !== runtime) return;
+        // A timeout that is near is waited for here, once: one that is
+        // still the first after the shard was told its time is left to
+        // the alarm.
+        const wait = timer - Date.now();
+        if (timer < 0 || timer === waited || wait > NEAR_MS) return;
+        waited = timer;
+        await Promise.race([scheduler.wait(Math.max(wait, 0)), new Promise<void>((woken) => (this.#wake = woken))]);
+        this.#wake = null;
+        continue;
       }
       if (this.#waiting === 0 || slices >= EVENT_SLICES || Date.now() - began >= EVENT_MS) {
-        try {
-          await this.ctx.storage.setAlarm(Date.now());
-        } catch (error) {
-          this.#drop(error instanceof Error ? error.message : String(error));
-        }
+        await this.#arm(Date.now());
         return;
       }
       await scheduler.wait(0);
@@ -275,6 +416,7 @@ export class Shard extends DurableObject<Env> {
         reason = records.slice(at, at + length);
         at += length;
       }
+      this.ended += 1;
       this.#asked.get(serial)?.resolve({ how, reason });
       this.#asked.delete(serial);
     }
@@ -284,6 +426,8 @@ export class Shard extends DurableObject<Env> {
    *  whoever waits for something of it (contract 07 §6.4). */
   #drop(why: string): void {
     this.#runtime = null;
+    this.#given = [];
+    this.#wake?.();
     const lost = new Failed(why);
     for (const waiter of [...this.#committed.splice(0), ...this.#idle.splice(0), ...this.#asked.values()]) {
       waiter.reject(lost);
@@ -306,7 +450,7 @@ export class Shard extends DurableObject<Env> {
   /** An input from outside (contract 07 §3.4), with the time before it.
    *  Null if it was refused, with the answer that says so in `refused`. */
   #input(name: (typeof TAKES)[number], input: Uint8Array, refused: (answer: Given) => void): Uint8Array | null {
-    const runtime = this.#runtime;
+    const runtime = this.#activate() ? this.#runtime : null;
     if (runtime === null) {
       refused({ result: BAD_STATE, output: new Uint8Array() });
       return null;
@@ -332,11 +476,18 @@ export class Shard extends DurableObject<Env> {
    *  and not before: nobody is told of an input that may be lost
    *  (contract 07 §6.2). The gate of the object holds the answer until
    *  that commit is durable (`platform.md` §7.1). */
-  async give(name: "spawn" | "send" | "whereis", input: Uint8Array): Promise<Given> {
+  async give(name: "spawn" | "send" | "whereis", input: Uint8Array, end = false): Promise<Given> {
     let answer: Given | undefined;
     const output = this.#input(name, input, (refused) => (answer = refused));
     if (output === null) return answer!;
     await this.#wait<void>((waiter) => this.#committed.push(waiter));
+    // For a test: the object is ended as soon as the input is
+    // committed, with what was written waited for.
+    if (end) {
+      this.#drop("ended by a test");
+      await this.ctx.storage.sync();
+      this.ctx.abort("ended by a test");
+    }
     return { result: output.length, output };
   }
 
@@ -362,6 +513,7 @@ export class Shard extends DurableObject<Env> {
       slices: this.slices - slices,
       ms: Date.now() - began,
       fuse: store?.probe?.fuse ?? null,
+      memory: this.memory,
     };
   }
 
@@ -371,7 +523,7 @@ export class Shard extends DurableObject<Env> {
     const began = Date.now();
     const slices = this.slices;
     let ended: string | undefined;
-    if (this.#runtime !== null) {
+    if (this.#activate()) {
       try {
         await this.#wait<void>((waiter) => this.#idle.push(waiter));
       } catch (error) {
@@ -387,16 +539,56 @@ export class Shard extends DurableObject<Env> {
     };
   }
 
-  /** The alarm goes on with what an event left runnable. A shard that
-   *  lost its memory meanwhile has nobody to activate it here yet. */
+  /** The alarm (specification §9.5, §9.6): it activates a shard that
+   *  is not in memory, and the pump tells it the time, which fires the
+   *  timeouts that are due, and goes on with what an event left
+   *  runnable. An alarm carries no time. One that finds nothing due
+   *  and nothing runnable does nothing else, and arms none.
+   *
+   *  It fails if the shard cannot be activated, and the platform then
+   *  rings it again. */
   override async alarm(): Promise<void> {
-    if (this.#runtime === null) return;
-    this.#waiting += 1;
+    this.#armed = null;
+    const rung: Rung = { fired: Date.now(), activated: this.#runtime === null, due: null, slices: 0, ended: 0, armed: null };
+    this.#rung.push(rung);
+    if (this.#rung.length > 64) this.#rung.shift();
+    const { slices, ended } = this;
     try {
-      await this.#pump();
+      if (!this.#activate()) return;
+      rung.due = this.#runtime!.next_timer();
+      this.#waiting += 1;
+      try {
+        await this.#pump();
+      } finally {
+        this.#waiting -= 1;
+      }
+    } catch (error) {
+      rung.failed = trapped(error);
+      throw error;
     } finally {
-      this.#waiting -= 1;
+      rung.slices = this.slices - slices;
+      rung.ended = this.ended - ended;
+      rung.armed = this.#armed ?? null;
     }
+  }
+
+  /** For a test: the alarms of this memory, what the object says is
+   *  armed, and whether a shard is in memory. It asks nothing of the
+   *  shard. */
+  async watch(): Promise<{ memory: string; now: number; open: boolean; armed: number | null; rung: Rung[] }> {
+    return {
+      memory: this.memory,
+      now: Date.now(),
+      open: this.#runtime !== null,
+      armed: await this.ctx.storage.getAlarm(),
+      rung: this.#rung,
+    };
+  }
+
+  /** For a test: arms the alarm for `ms` from now, whatever the shard
+   *  has due. */
+  async ring(ms: number): Promise<void> {
+    await this.#arm(Date.now() + ms);
   }
 
   /** For a test: the store of the instance fails once it has taken
@@ -511,6 +703,7 @@ export class Shard extends DurableObject<Env> {
   /** Deletes everything the object has stored, and drops the instance. */
   async clear(): Promise<void> {
     this.#drop("the storage of the shard is deleted");
+    this.#armed = null;
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
   }
