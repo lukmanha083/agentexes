@@ -163,6 +163,11 @@ if (doing("far")) {
       counted = now;
     }
     result.far = far;
+    // What `far` cannot say: a timeout whose alarm was not seen counted
+    // all the same, which the request that read the count can do alone.
+    const unseen = far.filter((row) => row.fired_in === "not seen").map((row) => row.asked_ms);
+    result.far_inconclusive = unseen;
+    if (unseen.length > 0) console.error(`far: inconclusive for ${unseen.join(", ")} ms: no alarm was seen in the next life`);
   } finally {
     await ask(`${shard}/clear`);
   }
