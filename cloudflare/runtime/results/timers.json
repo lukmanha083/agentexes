@@ -1,14 +1,14 @@
 {
-  "ran_at": "2026-12-20T09:39:01.068Z",
+  "ran_at": "2026-12-20T10:12:28.347Z",
   "compatibility_date": "2026-12-01",
-  "version": "09fbda66-5159-447d-a6a3-a0d175b6d550",
+  "version": "504378b1-c85d-44db-85f6-9d0e4bb8a1e5",
   "near": [
     {
       "asked_ms": 1,
       "in_the_object_median_ms": 1,
       "late_least_ms": 0,
       "late_most_ms": 0,
-      "at_the_client_median_ms": 63.7,
+      "at_the_client_median_ms": 46.7,
       "slices_median": 2,
       "lives": 1
     },
@@ -17,7 +17,7 @@
       "in_the_object_median_ms": 2,
       "late_least_ms": 0,
       "late_most_ms": 0,
-      "at_the_client_median_ms": 65.6,
+      "at_the_client_median_ms": 48.5,
       "slices_median": 2,
       "lives": 1
     },
@@ -35,7 +35,7 @@
       "in_the_object_median_ms": 10,
       "late_least_ms": 0,
       "late_most_ms": 0,
-      "at_the_client_median_ms": 48.4,
+      "at_the_client_median_ms": 52.9,
       "slices_median": 2,
       "lives": 1
     },
@@ -44,7 +44,7 @@
       "in_the_object_median_ms": 20,
       "late_least_ms": 0,
       "late_most_ms": 0,
-      "at_the_client_median_ms": 57.4,
+      "at_the_client_median_ms": 60.8,
       "slices_median": 2,
       "lives": 1
     },
@@ -53,7 +53,7 @@
       "in_the_object_median_ms": 50,
       "late_least_ms": 0,
       "late_most_ms": 0,
-      "at_the_client_median_ms": 89.1,
+      "at_the_client_median_ms": 96.8,
       "slices_median": 2,
       "lives": 1
     },
@@ -62,7 +62,7 @@
       "in_the_object_median_ms": 100,
       "late_least_ms": 0,
       "late_most_ms": 0,
-      "at_the_client_median_ms": 139.3,
+      "at_the_client_median_ms": 140.7,
       "slices_median": 2,
       "lives": 1
     },
@@ -71,7 +71,7 @@
       "in_the_object_median_ms": 200,
       "late_least_ms": 0,
       "late_most_ms": 0,
-      "at_the_client_median_ms": 237.2,
+      "at_the_client_median_ms": 239.3,
       "slices_median": 2,
       "lives": 1
     },
@@ -80,7 +80,7 @@
       "in_the_object_median_ms": 500,
       "late_least_ms": 0,
       "late_most_ms": 0,
-      "at_the_client_median_ms": 539.7,
+      "at_the_client_median_ms": 541,
       "slices_median": 2,
       "lives": 1
     },
@@ -88,8 +88,8 @@
       "asked_ms": 1000,
       "in_the_object_median_ms": 1000,
       "late_least_ms": 0,
-      "late_most_ms": 1,
-      "at_the_client_median_ms": 1038.7,
+      "late_most_ms": 0,
+      "at_the_client_median_ms": 1041.3,
       "slices_median": 2,
       "lives": 1
     }
@@ -126,8 +126,8 @@
       "asked_ms": 10,
       "fired_in": "the next life",
       "activated": true,
-      "late_ms": 2387,
-      "seen_at_the_client_ms": 2439,
+      "late_ms": 2301,
+      "seen_at_the_client_ms": 2395,
       "armed_after": null,
       "counted": true
     },
@@ -135,8 +135,8 @@
       "asked_ms": 20,
       "fired_in": "the next life",
       "activated": true,
-      "late_ms": 198,
-      "seen_at_the_client_ms": 330,
+      "late_ms": 199,
+      "seen_at_the_client_ms": 353,
       "armed_after": null,
       "counted": true
     },
@@ -144,8 +144,8 @@
       "asked_ms": 50,
       "fired_in": "the next life",
       "activated": true,
-      "late_ms": 160,
-      "seen_at_the_client_ms": 328,
+      "late_ms": 162,
+      "seen_at_the_client_ms": 342,
       "armed_after": null,
       "counted": true
     },
@@ -154,7 +154,7 @@
       "fired_in": "the next life",
       "activated": true,
       "late_ms": 113,
-      "seen_at_the_client_ms": 337,
+      "seen_at_the_client_ms": 349,
       "armed_after": null,
       "counted": true
     },
@@ -162,8 +162,8 @@
       "asked_ms": 200,
       "fired_in": "the next life",
       "activated": true,
-      "late_ms": 2,
-      "seen_at_the_client_ms": 317,
+      "late_ms": 16,
+      "seen_at_the_client_ms": 362,
       "armed_after": null,
       "counted": true
     },
@@ -172,7 +172,7 @@
       "fired_in": "the next life",
       "activated": true,
       "late_ms": 0,
-      "seen_at_the_client_ms": 563,
+      "seen_at_the_client_ms": 593,
       "armed_after": null,
       "counted": true
     },
@@ -181,14 +181,14 @@
       "fired_in": "the next life",
       "activated": true,
       "late_ms": 0,
-      "seen_at_the_client_ms": 1078,
+      "seen_at_the_client_ms": 1057,
       "armed_after": null,
       "counted": true
     }
   ],
   "minute": {
     "activated": true,
-    "late_ms": 10,
+    "late_ms": 12,
     "armed_after": null,
     "counted": true
   },

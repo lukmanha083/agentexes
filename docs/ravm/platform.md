@@ -681,8 +681,8 @@ The time of a shard in its object (specification §9.6) is in `src/shard.ts` too
 - **The one alarm** is armed when no actor is runnable, for the first timeout of the shard (`ravm_next_timer`, which is the earliest row of `due` when the shard has not loaded it), and disarmed without one. After a commit that leaves an actor runnable, and when an event ends with one, it is armed for now. It is armed again only when that changes, since each arming is billed as a row written (§6.3).
 - **Before the news.** The arming begins before anybody is told of the commit (contract 07 §6.2), so that an object that ends right after an answer has its alarm. Whether the output gate holds the answer until the alarm is armed, as it does for a write, was not measured (specification §12.5); the test that ends an object after an answer waits for `sync()` first.
 - **A timeout that is near** (15 ms or less) is waited for by the pump, with `scheduler.wait`, once: an alarm for a time that near would come some 10 ms late (§6.3). The alarm is armed all the same, for a shard that loses its memory meanwhile, and an event that arrives ends the wait.
-- **An alarm carries no time.** It activates the shard if it is not in memory, and the pump tells the shard the time, which fires what is due, and goes on with what is runnable. One that finds nothing does that and no more, and arms nothing.
-- **The object activates itself** from what it was last opened with: the input of `ravm_open` and the modules loaded before it, which the adapter keeps in a table of its own (`h_activation`, contract 07 §6.3), written in the transaction that opens the shard. An input, a `settle` or an alarm that finds no shard in memory activates it from there; an object that was never opened has no shard. Where the modules come from otherwise is issue #131.
+- **An alarm carries no time.** It activates the shard if it is not in memory, and the pump tells the shard the time, which fires what is due, and goes on with what is runnable. One that finds nothing does that and no more, and arms nothing. An alarm whose shard cannot be activated, or is dropped before the alarm is through, fails, and the platform rings it again.
+- **The object activates itself** from what it was last opened with: the input of `ravm_open` and the modules loaded before it, which the adapter keeps in a table of its own (`h_activation`, contract 07 §6.3), written in the transaction that opens the shard. An input, a `settle` or an alarm that finds no shard in memory activates it from there, and so does one that finds an instance that was never opened; an object that was never opened has no shard. Where the modules come from otherwise is issue #131.
 
 ### 14.1 How to run it
 
@@ -704,22 +704,22 @@ Run on 20 December 2026 with compatibility date 2026-12-01 and `wrangler` 4.176.
 | Asked, ms | 1 | 2 | 5 | 10 | 20 | 50 | 100 | 200 | 500 | 1000 |
 |---|---|---|---|---|---|---|---|---|---|---|
 | In the object, median | 1 | 2 | 5 | 10 | 20 | 50 | 100 | 200 | 500 | 1000 |
-| Late, most | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
-| At the caller, median | 64 | 66 | 46 | 48 | 57 | 89 | 139 | 237 | 540 | 1039 |
+| Late, most | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| At the caller, median | 47 | 49 | 46 | 53 | 61 | 97 | 141 | 239 | 541 | 1041 |
 
-Every request ended with `timeout`, none before its time, in two slices of the shard. Those of 15 ms or less are the pump's own wait, and the rest alarms that fired in the same memory: the 10 ms that §6.3 found an alarm armed for now to take are not seen here, since an alarm for 20 ms or more from now is on time. A run before gave the same, late by 0 ms everywhere.
+Every request ended with `timeout`, none before its time, in two slices of the shard. Those of 15 ms or less are the pump's own wait, and the rest alarms that fired in the same memory: the 10 ms that §6.3 found an alarm armed for now to take are not seen here, since an alarm for 20 ms or more from now is on time. Two runs before gave the same, late by 1 ms at most.
 
 **Out of memory** (`far`): for each timeout, `later` was started and the object ended as soon as that was committed, and the alarm was left to bring the shard back.
 
 | Asked, ms | 1 | 2 | 5 | 10 | 20 | 50 | 100 | 200 | 500 | 1000 |
 |---|---|---|---|---|---|---|---|---|---|---|
 | Fired in | the life that ended | | | the next | | | | | | |
-| Late, ms | – | – | – | 2387 | 198 | 160 | 113 | 2 | 0 | 0 |
-| Seen at the caller, ms | – | – | – | 2439 | 330 | 328 | 337 | 317 | 563 | 1078 |
+| Late, ms | – | – | – | 2301 | 199 | 162 | 113 | 16 | 0 | 0 |
+| Seen at the caller, ms | – | – | – | 2395 | 353 | 342 | 349 | 362 | 593 | 1057 |
 
 - **An alarm brings the shard back.** For 20 ms and more it fired in a memory that was new, activated the shard from its store and the table of its activation, and the timeout fired: the counter counted one more, and no alarm was armed afterwards. The next life of an object begins some 0.3 s after the last ended, so a timeout shorter than that is late by the difference, and one of 0.5 s or more is on time.
-- **A timeout shorter than the end of the object fires in the life that ends.** For 1 to 5 ms the alarm came while the old memory was still there, after `abort`: it activated the shard in it, the timeout fired and its commit was kept, and the record of the alarm was lost with that memory. For 10 ms the alarm was cut off by the end and the platform rang it again, 2.2 to 2.4 s later, in the next life (§6.3: a retry). Two runs before the kept one went the same way. These are the times of a test that ends an object on purpose: an object that is evicted after 150 s without an event has no timeout that near.
-- **A minute out of memory** (`minute`). A durable actor with a timeout of 60 s was started, the object ended, and nothing asked of it for 65 s. The alarm fired 10 ms late in a new memory, activated the shard, and the counter counted one more. A run before was 11 ms late.
+- **A timeout shorter than the end of the object fires in the life that ends.** For 1 to 5 ms the alarm came while the old memory was still there, after `abort`: it activated the shard in it, the timeout fired and its commit was kept, and the record of the alarm was lost with that memory. For 10 ms the alarm was cut off by the end and the platform rang it again, 2.2 to 2.4 s later, in the next life (§6.3: a retry). The four runs before the kept one went the same way for 1 to 10 ms. These are the times of a test that ends an object on purpose: an object that is evicted after 150 s without an event has no timeout that near.
+- **A minute out of memory** (`minute`). A durable actor with a timeout of 60 s was started, the object ended, and nothing asked of it for 65 s. The alarm fired 12 ms late in a new memory, activated the shard, and the counter counted one more. Two runs before were 10 and 11 ms late.
 - **An alarm that finds nothing** (`stale`). The alarm was armed by hand for 2 s from then, on a shard with nothing due, and the transaction after it was lost: the object was ended at its first write. The alarm fired in the next life, activated the shard, found no timeout (−1), ran one slice in which nothing ended, and armed nothing. The count was what it was before.
 
 The checks of §12 and §13 (`replay`, `pump`, `sim` for the seeds 0 to 9) were run again with the alarm and the activation, and give what they gave.

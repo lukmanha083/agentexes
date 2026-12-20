@@ -31,6 +31,9 @@ const TIMEOUTS = Object.keys(inputs.wait).map(Number);
 /** How many requests `near` makes for each timeout. */
 const TIMES = 5;
 
+/** The end of the reason `timeout`, the atom's name in hexadecimal. */
+const TIMEOUT = Buffer.from("timeout").toString("hex");
+
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const middle = (numbers) => numbers.toSorted((a, b) => a - b)[numbers.length >> 1];
 const tenth = (number) => Math.round(number * 10) / 10;
@@ -114,7 +117,8 @@ if (doing("near")) {
         lives: new Set(answers.map((answer) => answer.memory)).size,
       });
       // Every request ends with `timeout`, and none before its time.
-      if (new Set(answers.map((answer) => `${answer.how} ${answer.reason}`)).size !== 1 || Math.min(...late) < 0) wrong += 1;
+      const reasons = new Set(answers.map((answer) => `${answer.how} ${answer.reason}`));
+      if (reasons.size !== 1 || !answers[0].reason?.endsWith(TIMEOUT) || Math.min(...late) < 0) wrong += 1;
     }
     result.near = near;
   } finally {
@@ -176,7 +180,9 @@ if (doing("minute")) {
       counted: now !== zero,
       ...(found?.failed === undefined ? {} : { failed: found.failed }),
     };
-    if (!result.minute.counted) wrong += 1;
+    // The alarm, and not a later request, brought the shard back.
+    const m = result.minute;
+    if (!m.counted || m.activated !== true || m.failed !== undefined || m.late_ms === null || m.late_ms < 0) wrong += 1;
   } finally {
     await ask(`${shard}/clear`);
   }
