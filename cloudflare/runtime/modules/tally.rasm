@@ -1,0 +1,136 @@
+; A tally under a name it is given: what the clients of the remote suite
+; count on, several at once (`scripts/clients.mjs`). They start it as a
+; durable actor, from outside.
+;
+; It takes {add, K}, which adds K; {add, K, From}, which adds K and sends
+; From {total, N}, the total with that K in it; {get, From}, which sends
+; From {total, N}; and `stop`, at which it ends with {total, N}.
+module tally abi 1
+; The names a tally may be given from outside: a request holds no atom
+; that the shard does not know (contract 02 §5).
+const [c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, s0, s1]
+
+; Takes the name, and counts from 0. The name is stored with the actor.
+func start/1 export locals 1 stack 2
+    LOAD_LOCAL 0
+    SELF
+    REGISTER
+    INT 0
+    TAIL_CALL total/1
+end
+
+; The server, with the total N.
+func total/1 export locals 2 stack 4
+    ATOM infinity
+    RECEIVE @again
+    STORE_LOCAL 1
+    LOAD_LOCAL 1
+    ATOM stop
+    EQ
+    JUMP_IF_TRUE @stop
+    LOAD_LOCAL 1
+    TEST_ARITY 3 @two
+    LOAD_LOCAL 1
+    GET_ELEMENT 0
+    ATOM add
+    EQ
+    JUMP_IF_FALSE @again
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    GET_ELEMENT 1
+    ADD
+    STORE_LOCAL 0
+    LOAD_LOCAL 1
+    GET_ELEMENT 2               ; From
+    ATOM total
+    LOAD_LOCAL 0
+    MAKE_TUPLE 2
+    SEND
+    JUMP @again
+two:
+    LOAD_LOCAL 1
+    TEST_ARITY 2 @again         ; anything else is dropped
+    LOAD_LOCAL 1
+    GET_ELEMENT 0
+    ATOM add
+    EQ
+    JUMP_IF_TRUE @add
+    LOAD_LOCAL 1
+    GET_ELEMENT 0
+    ATOM get
+    EQ
+    JUMP_IF_FALSE @again
+    LOAD_LOCAL 1
+    GET_ELEMENT 1               ; From
+    ATOM total
+    LOAD_LOCAL 0
+    MAKE_TUPLE 2
+    SEND
+again:
+    LOAD_LOCAL 0
+    TAIL_CALL total/1
+add:
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    GET_ELEMENT 1
+    ADD
+    TAIL_CALL total/1
+stop:
+    ATOM total
+    LOAD_LOCAL 0
+    MAKE_TUPLE 2
+    RAISE exit
+end
+
+; A request: adds K to the tally Name and ends with its answer,
+; {total, N}; with `no_tally` if there is none of that name, and with
+; `timeout` if it does not answer in ten seconds.
+func add/2 export locals 3 stack 4
+    LOAD_LOCAL 0
+    WHEREIS
+    STORE_LOCAL 2
+    LOAD_LOCAL 2
+    ATOM undefined
+    EQ
+    JUMP_IF_TRUE @none
+    LOAD_LOCAL 2
+    ATOM add
+    LOAD_LOCAL 1
+    SELF
+    MAKE_TUPLE 3
+    SEND
+    INT 10000
+    RECEIVE @late
+    RAISE exit
+late:
+    ATOM timeout
+    RAISE exit
+none:
+    ATOM no_tally
+    RAISE exit
+end
+
+; A request: asks the tally Name for its total and ends with the answer.
+func read/1 export locals 2 stack 3
+    LOAD_LOCAL 0
+    WHEREIS
+    STORE_LOCAL 1
+    LOAD_LOCAL 1
+    ATOM undefined
+    EQ
+    JUMP_IF_TRUE @none
+    LOAD_LOCAL 1
+    ATOM get
+    SELF
+    MAKE_TUPLE 2
+    SEND
+    INT 10000
+    RECEIVE @late
+    RAISE exit
+late:
+    ATOM timeout
+    RAISE exit
+none:
+    ATOM no_tally
+    RAISE exit
+end
