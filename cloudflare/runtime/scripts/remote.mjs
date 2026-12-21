@@ -9,12 +9,18 @@
 //                 counter with what each cost
 //   sim           event logs of the simulation, with instances that are
 //                 lost and a store that fails
+//   pump          the object ended at every write and commit of a request:
+//                 no answer for a transaction that was lost
+//   losses        the shard loses its memory in each way that was found,
+//                 an abort, a move, a reset, being left idle and, with
+//                 RUNTIME_WORKER, a deploy, and counts on from its last
+//                 commit (some eight minutes with the deploy)
 //
 //   RUNTIME_URL=… RUNTIME_TOKEN=… npm run remote -- [--save]
 //
 // Every part is run, also after one that failed. With --save the result
-// is kept as results/remote.json, and that of the conformance run as
-// results/conformance.json.
+// is kept as results/remote.json, and those of the conformance run and
+// of the losses as results/conformance.json and results/losses.json.
 import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,10 +34,17 @@ const save = process.argv.includes("--save");
  *  many. Seed 0 has the longest log of the first twenty. */
 const SEEDS = ["0", "5"];
 
+/** The losses of a shard that are run: all of them where there is a
+ *  Worker to deploy anew (`RUNTIME_WORKER`, which a release gives), and
+ *  without the deploy otherwise. */
+const LOSSES = ["abort", "move", "reset", "idle", ...(process.env.RUNTIME_WORKER ? ["deploy"] : [])];
+
 const PARTS = [
   ["conformance", ["conformance.mjs", ...(save ? ["--save"] : [])]],
   ["replay", ["replay.mjs", "--check"]],
   ["sim", ["sim.mjs", ...SEEDS]],
+  ["pump", ["pump.mjs", "lost"]],
+  ["losses", ["losses.mjs", ...LOSSES, ...(save ? ["--save"] : [])]],
 ];
 
 const result = { ...(await about()), parts: {} };

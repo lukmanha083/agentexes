@@ -135,7 +135,9 @@ if (check.status !== 0) {
 // The remote suite, for a release that asks for it: it runs in shards
 // of its own, which it clears, beside those of the deployment.
 if (suite) {
-  const remote = spawnSync("node", ["scripts/remote.mjs"], against);
+  // With the name of the Worker, so that it is deployed anew in the
+  // middle of the suite, as it is: the loss of a shard by a deploy.
+  const remote = spawnSync("node", ["scripts/remote.mjs"], { ...against, env: { ...against.env, RUNTIME_WORKER: name } });
   if (remote.status !== 0) {
     rollback("the remote suite failed", before);
     fail("the remote suite failed");

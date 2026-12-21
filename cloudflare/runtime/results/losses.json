@@ -1,0 +1,67 @@
+{
+  "ran_at": "2026-12-21T13:05:17.385Z",
+  "compatibility_date": "2026-12-01",
+  "version": "25c5f24e-4fe2-45dc-b4d0-0f58c85b8a5b",
+  "losses": {
+    "abort": {
+      "requests": 45,
+      "answered": 45,
+      "failed": 0,
+      "refused": 0,
+      "last_seen": 45,
+      "count_after": 45,
+      "lost": true,
+      "new_version": false,
+      "ended": 8,
+      "wrong": []
+    },
+    "move": {
+      "requests": 43,
+      "answered": 43,
+      "failed": 0,
+      "refused": 0,
+      "last_seen": 43,
+      "count_after": 43,
+      "lost": true,
+      "new_version": false,
+      "moved_after_ms": 2261,
+      "wrong": []
+    },
+    "idle": {
+      "requests": 3,
+      "answered": 3,
+      "failed": 0,
+      "refused": 0,
+      "last_seen": 3,
+      "count_after": 3,
+      "lost": true,
+      "new_version": false,
+      "left_alone_ms": 170000,
+      "wrong": []
+    },
+    "reset": {
+      "requests": 10,
+      "answered": 10,
+      "failed": 0,
+      "refused": 0,
+      "last_seen": 10,
+      "count_after": 10,
+      "lost": true,
+      "new_version": false,
+      "wrong": []
+    },
+    "deploy": {
+      "requests": 300,
+      "answered": 300,
+      "failed": 0,
+      "refused": 0,
+      "last_seen": 300,
+      "count_after": 300,
+      "lost": true,
+      "new_version": true,
+      "replaced_after_ms": 298222,
+      "wrong": []
+    }
+  },
+  "wrong": []
+}

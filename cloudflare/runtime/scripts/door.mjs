@@ -25,14 +25,16 @@ export function transcript(...words) {
 }
 
 /** One request to the door: the answer, or an error that says what it
- *  answered instead. `body` is bytes, or text that is JSON. */
-export async function ask(path, body) {
+ *  answered instead. `body` is bytes, or text that is JSON; `within` is
+ *  how long it may take, in milliseconds. */
+export async function ask(path, body, within = 300_000) {
   const response = await fetch(new URL(path, RUNTIME_URL), {
     method: path === "/" ? "GET" : "POST",
     headers: { Authorization: `Bearer ${RUNTIME_TOKEN}` },
     body,
-    // No request of a script waits longer: a timeout of a minute is the longest.
-    signal: AbortSignal.timeout(300_000),
+    // No request of a script waits longer than five minutes (a timeout of
+    // a minute is the longest); a caller that must go on gives less.
+    signal: AbortSignal.timeout(within),
   });
   const text = await response.text();
   if (!response.ok) {

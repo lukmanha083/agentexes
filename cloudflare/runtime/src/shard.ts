@@ -213,6 +213,8 @@ export class Shard extends DurableObject<Env> {
   readonly #rung: Rung[] = [];
   /** The size of the memory when the shard was opened in it. */
   #base = 0;
+  /** Memory a test had the object take, to be reset with it. */
+  readonly #ballast: Uint8Array[] = [];
   /** The identities of the modules the instance has, in hex. */
   #loaded = new Set<string>();
   /** When the object ends itself, and whether it is to. */
@@ -733,6 +735,7 @@ export class Shard extends DurableObject<Env> {
    *  shard. */
   async watch(): Promise<{
     memory: string;
+    version: string;
     now: number;
     open: boolean;
     armed: number | null;
@@ -745,6 +748,7 @@ export class Shard extends DurableObject<Env> {
     const runtime = this.#opened ? this.#runtime : null;
     return {
       memory: this.memory,
+      version: this.env.VERSION.id,
       now: Date.now(),
       open: this.#runtime !== null,
       armed: await this.ctx.storage.getAlarm(),
@@ -754,6 +758,18 @@ export class Shard extends DurableObject<Env> {
       held: runtime?.held() ?? null,
       restart: this.#restart,
     };
+  }
+
+  /** For a test: takes `mib` MiB of memory, eight at a time with a wait
+   *  after each, and holds them: past its limit the platform resets the
+   *  isolate with all that is in it, which it looks at when an event
+   *  waits (`platform.md` §8.2). Answers only if it was let have them. */
+  async bloat(mib: number): Promise<{ held_mib: number }> {
+    for (let held = 0; held < mib; held += 8) {
+      this.#ballast.push(new Uint8Array(Math.min(8, mib - held) << 20).fill(1));
+      await scheduler.wait(20);
+    }
+    return { held_mib: this.#ballast.reduce((all, part) => all + part.length, 0) >> 20 };
   }
 
   /** For a test: when the object ends itself to give its memory back. */
@@ -885,6 +901,7 @@ export class Shard extends DurableObject<Env> {
   /** Deletes everything the object has stored, and drops the instance. */
   async clear(): Promise<void> {
     this.#drop("the storage of the shard is deleted");
+    this.#ballast.length = 0;
     this.#armed = null;
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();

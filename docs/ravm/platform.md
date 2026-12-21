@@ -866,11 +866,11 @@ After the suites the Durable Object runs the examples of durable actors of `ravm
 
 ### 19.1 How to run it
 
-`npm run conformance -- --save` runs the suites and the examples against a deployment, eight cases at once, each in an object of its own that is cleared afterwards. A case whose request failed, by the network or by an error of the platform, is run again in another object, twice at most, since that is no answer of the runtime; a word after it runs the cases whose name holds it. `npm run remote` is the remote suite of the pipeline (`docs/engineering_setup.md` §7): the conformance run, then `npm run replay -- --check` (the checks of a store, and the durable counter with what each call cost), then `npm run sim -- 0 5` (event logs of the simulation, with instances that are lost and a store that fails, §13). It runs every part and gives one result. `npm run release -- NAME --suite` runs it after the gateway check, and rolls back if it fails: previews and staging are released so.
+`npm run conformance -- --save` runs the suites and the examples against a deployment, eight cases at once, each in an object of its own that is cleared afterwards. A case whose request failed, by the network or by an error of the platform, is run again in another object, twice at most, since that is no answer of the runtime; a word after it runs the cases whose name holds it. `npm run remote` is the remote suite of the pipeline (`docs/engineering_setup.md` §7), whose parts for the losses of a shard are in §20: the conformance run, then `npm run replay -- --check` (the checks of a store, and the durable counter with what each call cost), then `npm run sim -- 0 5` (event logs of the simulation, with instances that are lost and a store that fails, §13). It runs every part and gives one result. `npm run release -- NAME --suite` runs it after the gateway check, and rolls back if it fails: previews and staging are released so.
 
 ### 19.2 What was found
 
-Run on 2026-12-21 against a Worker that a release had just deployed (version `180811aa-8b77-4eef-a316-169425a6c6ba`); the results are `cloudflare/runtime/results/conformance.json` and `remote.json`.
+Run on 2026-12-21 against a Worker that a release had just deployed (version `180811aa-8b77-4eef-a316-169425a6c6ba`). `cloudflare/runtime/results/conformance.json` and `remote.json` hold a later run of the same day, that of §20.2, with the same results.
 
 | Part | What ran | Result | Time |
 |---|---|---|---|
@@ -886,7 +886,53 @@ Run on 2026-12-21 against a Worker that a release had just deployed (version `18
 
 ### 19.3 What is not there yet
 
-- The losses of a shard in every way that §6 to §9 found (the move after computing, a deploy while it runs, a reset over the memory limit, being left idle), each held against the last commit: `npm run pump`, `moved`, `memory` and `timers` have a part of each, and are not parts of the remote suite.
 - Several clients at once through the gateway, also with a shard that is lost and a deploy in the middle.
 - A case runs through `script` of the door, which makes the calls of a host one after another with the time the tape says. The pump (§13) is not what runs it: that is held by `npm run pump` and by the gateway check.
+
+## 20. The losses of a shard (issue #133)
+
+A shard loses its memory in five ways that §6 to §9 found, and for the shard each is the recovery of contract 06 §7: the store is what counts. `npm run losses` brings each of them about in a deployed object and holds what a client saw against what the next life has.
+
+The client counts a durable counter up, one request after another. A request adds one and is answered with the count, when its turn is committed (specification §8.3). So of every loss four things must hold, and each answer is held against the one before as it comes: no count is seen twice, and each is more than the one before; each is one more than the one before, and at most one more for each request between them that failed (after 3 and one request that failed, 4 or 5); the count afterwards is the last one answered, or more by at most the requests that failed since; and the next request is answered with one more. A request that failed, with no answer of the Worker, may have been committed or not, which a client cannot know: it is not held against the shard, up to three for a loss, and one for each end of `abort`. A request the shard refused added nothing, and counts among those. Any other answer that is no count is wrong, a request that found no counter for one. Before the loss three requests must be answered with 1, 2 and 3; a request that fails there, or while the shard is made, is no answer of the runtime, and the loss is begun again in another object. That the object's memory is another afterwards is read from the mark of its memory (`watch`), and after a deploy the version of its code.
+
+| Loss | How it is brought about | Section |
+|---|---|---|
+| `abort` | The object is ended eight times, each while requests are made | §9.1 |
+| `move` | An actor that never ends its turn makes a new object compute, until the platform moves it; ten seconds at most | §6.4 |
+| `reset` | The object takes memory eight MiB at a time (`bloat` of the door, for a test) until the platform resets its isolate | §8.2 |
+| `idle` | Nothing is asked of the object for 170 s | §6.3 |
+| `deploy` | The Worker is deployed anew as it is, a new version, while the object is asked every second, until its version is another; seven minutes at most | §9.2 |
+
+The abort at every step of a turn is `npm run pump -- lost` (§13): the object is ended at each write and commit of a request, and no answer may be seen for a transaction that was lost.
+
+### 20.1 How to run it
+
+`npm run losses -- [KIND…] --save`. Without a kind, all but `deploy`, which needs the name of the Worker in `RUNTIME_WORKER` and the credentials of a release, and is run only if it is named. `idle` only waits, and `abort` and `move` are run while it does; `reset` and `deploy` follow one after the other, since each is the loss of other objects too. The remote suite (`npm run remote`, §19.1) has two parts more: `pump -- lost`, and the losses, with the deploy when a release runs it (`release.mjs` gives the name). With them the suite takes some ten minutes, five of which are the wait for the platform to replace a busy object after a deploy. The deploy is of the Worker that is asked, or it is not made: the address must begin with the name.
+
+### 20.2 What was found
+
+Run on 2026-12-21 against a Worker that a release had just deployed, as a part of the remote suite (`cloudflare/runtime/results/losses.json`, `remote.json`; the version they name is the one before the deploy in the middle):
+
+| Loss | Requests | Failed or refused | Last count answered | Count afterwards | The memory |
+|---|---|---|---|---|---|
+| `abort`, eight times | 45 | 0 | 45 | 45 | Another |
+| `move` | 43 | 0 | 43 | 43 | Another, 2.3 s after the busy actor began |
+| `idle` | 3 | 0 | 3 | 3 | Another after 170 s |
+| `reset` | 10 | 0 | 10 | 10 | Another: the object was not let have 320 MiB |
+| `deploy` | 300 | 0 | 300 | 300 | Another, of the new version, 298 s after the deploy |
+
+- **Every loss was recovered from at the last commit.** Nothing that was answered was lost, no count came twice or from nowhere, and the counter counted on. The object activated itself in each next life (`h_activation`, §14).
+- **A loss costs a client little.** Of 401 requests none failed in this run. In three runs before it one did, at an abort, and it had not been committed: the object ends between two requests of one client far more often than under one, so what this loss adds to `pump -- lost` is the object ending itself whole, with the client still asking.
+- **The move came 2.3 s after the busy actor began**, in four runs: later than the 1.4 s of §6.4, which is the time spent computing and not the time since the first request.
+- **A busy object was replaced 298 s after the deploy**, in four runs, as §9.2 found (299 to 305 s). An object that was asked nothing while the deploy ran was the new version at its next call: a first run of this loss, which did not ask during the deploy, saw it replaced at once.
+- `idle` waited while `abort` and `move` ran in other objects of the same Worker. Objects nearly always have an isolate each (§8.3), so its loss is most likely that of §6.3, but this run cannot tell it from theirs.
+- `pump -- lost` in the same run: no answer without its commit.
+- The whole remote suite took 557 s, of which the losses took 486 s.
+
+### 20.3 What is not there yet
+
+- Several clients at once, also with a loss in the middle: one client is what these runs have.
+- `bloat` is a route of every deployment, behind the token as `end` and `clear` are: what an object took by it is given back when the object ends or is cleared.
+- A reset takes the isolate, with every object in it (§8.3), and a deploy replaces every object of the Worker: on staging the shards of the deployment lose their memory with the suite's. They recover as these do, and the gateway check runs before the suite.
+- What a loss costs in time, the first answer of the next life, is not measured here (§9.1 has it for an object that ends itself).
 

@@ -13,6 +13,7 @@
     "bootstrap": "node scripts/bootstrap.mjs",
     "conformance": "node scripts/conformance.mjs",
     "remote": "node scripts/remote.mjs",
+    "losses": "node scripts/losses.mjs",
     "replay": "node scripts/replay.mjs",
     "moved": "node scripts/moved.mjs",
     "sim": "node scripts/sim.mjs",
