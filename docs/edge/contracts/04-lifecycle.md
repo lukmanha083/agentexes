@@ -124,7 +124,7 @@ Stops the container (§5.2, reason `uninstall`), waits for its instances to end,
 
 An exit is a **failure** if its code is not 0 and not 240. On a failure the supervisor:
 
-1. appends the time to the container's failure list in RTC (§8), dropping entries older than `restart.window`;
+1. appends the time to the container's failure list in RTC (§8), dropping entries older than `restart.window`. The list holds 8 times, which is why `restart.max_failures` is at most 7 (C1 §6);
 2. if the list has more than `restart.max_failures` entries: **escalates** by `restart.escalate`: `stop` → `FAILED`; `reboot` → restart the device; `safe_mode` → restart in safe mode (§9). A `critical` container whose escalation is `stop` makes the device run without it and report it (C6 §5.3);
 3. otherwise, if `policy` is `on_failure` or `always`: `BACKOFF` until `now + min(backoff × 2^(n−1), backoff_max)`, where n is the number of entries, with ±10 % random jitter; if `policy` is `never`: `IDLE`, and its next trigger starts it.
 

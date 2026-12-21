@@ -84,7 +84,7 @@ A trigger is a map with a `kind`:
 |---|---|---|
 | `boot` | — | At every boot of the device, including wake from deep sleep |
 | `install` | — | Once, after the container is installed or updated |
-| `interval` | `period` (ms, ≥ 1,000) | `period` after the container last **ended**. While it runs, the trigger does not fire. The first run is at boot unless `boot` is absent and `delay` (ms) is given |
+| `interval` | `period` (int, ms, ≥ 1,000); `delay` (int, ms, 0 … 86,400,000, optional, default 0) | `period` after the container last **ended**. While it runs, the trigger does not fire. The first run after a boot comes `delay` after it (at once by default); a container that also has a `boot` trigger runs at boot whatever `delay` says |
 | `gpio` | `pin` (int), `level` (`high` / `low`) | When the pin reaches the level, also from deep sleep where the chip supports it as a wake source |
 | `touch` | `pin` (int), `threshold` (int, optional) | When the touch pad is touched, also from deep sleep |
 | `cloud` | `topic` (text) | When a message arrives for the device on that cloud topic (C6 §6). Needs the `cloud` capability with `subscribe` for it |
@@ -98,14 +98,14 @@ A trigger is a map with a `kind`:
 
 ## 6. Restart
 
-`restart`: map, optional. Says what the supervisor does when the container **fails** (C4 §3: an exit with a code other than 0 and other than 240). A clean exit never restarts a container; its triggers start it again.
+`restart`: map, optional. Says what the supervisor does when the container **fails** (C4 §3: an exit with a code other than 0 and other than 240). A clean exit restarts a container only under the policy `always`; otherwise its triggers start it again.
 
 | Key | Type | Default (critical / other) | Rule |
 |---|---|---|---|
 | `policy` | text | `always` / `never` | `never`: wait for the next trigger. `on_failure`: restart after a failure. `always`: restart after a failure and after a clean exit (only for `critical`; refused otherwise) |
 | `backoff` | int ms | 1,000 | First delay before a restart |
 | `backoff_max` | int ms | 300,000 | The delay doubles per failure up to this |
-| `max_failures` | int | 5 | Failures allowed within `window` |
+| `max_failures` | int, 1 … 7 | 5 | Failures allowed within `window`. At most 7: the failure list that survives a reboot holds 8 times (C4 §8), and escalation needs one entry more than this |
 | `window` | int ms | 600,000 | The sliding window failures are counted in |
 | `escalate` | text | `reboot` / `stop` | When `max_failures` is passed: `stop` leaves the container FAILED until its next install or an operator command (C4 §3); `reboot` restarts the device; `safe_mode` restarts the device in safe mode (C4 §9). `reboot` and `safe_mode` are allowed only to `trusted` and `system` containers |
 
@@ -164,6 +164,8 @@ capabilities:
 | `mailbox_count` | messages | 32 | 64 | 256 | Messages queued for one instance |
 | `message_bytes` | bytes | 4,096 | 8,192 | 65,536 | One message, sent or received |
 | `handles` | count | 16 | 64 | 256 | Open handles of one instance (C2 §3) |
+| `watches` | count | 16 | 64 | 256 | Instances one instance watches at once (C3 §8). A `watch` past it is refused `QUOTA_EXCEEDED` |
+| `pending_calls` | count | 16 | 64 | 256 | Requests one instance has sent and not yet had answered (C3 §4). A request past it is refused `QUOTA_EXCEEDED` |
 | `kv_bytes` | bytes | 4,096 | 32,768 | 131,072 | Flash KV of the container, over all its keys (C2 §6.6) |
 | `run_slice` | ms | 2,000 | 5,000 | 10,000 | Longest time an instance may compute without calling `poll` or another call that waits. Passed: the instance is killed with exit 241 (C4 §5.4) |
 | `cpu_share` | permille | 200 | 500 | 1,000 | Share of CPU over 10 s windows. Passed for two windows in a row: killed with exit 241 |

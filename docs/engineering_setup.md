@@ -134,11 +134,11 @@ The exception is for those two declarations and nothing else:
 | **lint** | `cargo fmt --check`; `cargo lint`; `cargo doc` | Style, Clippy findings, broken or missing docs |
 | **test** | `cargo test --workspace --locked` | Native behaviour |
 | **wasm** | `cargo wasm-check`, which also builds `ravm-cf`; Clippy over `ravm-cf` for `wasm32-unknown-unknown`; `cargo wasm-test` (under Wasmtime) | Platform dependencies in the core; native/Wasm differences |
-
-The **test** job also runs the module in Wasmtime (`ravm-wasmtime`, §3), and so needs the target `wasm32-unknown-unknown`. It builds the module of `ravm-cf` with the profile `wasm-release`, reads what it imports and exports, and fails when it is larger than the bound in `crates/ravm-cf/tests/module.rs` (640,000 bytes; `ravm/platform.md` §8.1).
 | **Edge firmware** (`edge.yml`, only when `edge/` changes; not required) | fmt, Clippy and build of `edge/guests/hello` and `edge/firmware`; the app image against a 1.5 MiB budget; the flashable image as an artifact. The esp toolchain is installed by `espup`, whose download is checked against a SHA-256 | A firmware that no longer builds, or outgrows its slot |
 | **Edge dependencies** (`edge.yml`) | `cargo deny check` over the firmware's lock file, with `edge/firmware/deny.toml` | The same as **deny**, for the firmware |
 | **deny** | `cargo deny check`, for the workspace and for `fuzz/` | Vulnerable, yanked, wrongly licensed or off-registry dependencies |
+
+The **test** job also runs the module in Wasmtime (`ravm-wasmtime`, §3), and so needs the target `wasm32-unknown-unknown`. It builds the module of `ravm-cf` with the profile `wasm-release`, reads what it imports and exports, and fails when it is larger than the bound in `crates/ravm-cf/tests/module.rs` (640,000 bytes; `ravm/platform.md` §8.1).
 
 The **wasm** job is the important one. It runs the same test suite in WebAssembly from the first line of VM code, long before anything is deployed, so "native and Wasm behave identically" is checked continuously instead of discovered at M6.
 
@@ -290,7 +290,7 @@ Every pull request carries a component label and a type label. They are applied 
 | Kind | Label | Applied when |
 |---|---|---|
 | Component | `ravm` | Changes under `crates/ravm-*`, `fuzz/`, `cloudflare/` or `docs/ravm/` |
-| Component | `edge` | Changes under `edge/` or to `.github/workflows/edge.yml` |
+| Component | `edge` | Changes under `edge/` or `docs/edge/`, or to `.github/workflows/edge.yml` |
 | Component | `repo` | Changes to `.github/`, CodeRabbit config, root files (including `Cargo.lock`), top-level docs |
 | Type | `design` | Changes under `docs/` |
 | Type | `ci` | Changes to workflows, labeler, release or Dependabot config |

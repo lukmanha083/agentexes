@@ -182,11 +182,23 @@ When the goal's release differs from the installed one, the supervisor, for each
 
 ### 6.2 Replacing a version
 
-1. Download and verify the new manifest and module while the old version keeps running. Install it as `STAGED` (C4 §2.4). If there is no room for both, stop the old version first and say so in the state report: the only case where the old version stops before the new one is verified.
+1. Download and verify the new manifest and module while the old version keeps running. Install it as `STAGED` (C4 §2.4). If the store has no room for both, the supervisor first reclaims the pages of `DELETED` images; if there is still no room, see §6.2.1. The old version is never stopped, and never deleted, before the new one is verified and staged.
 2. Stop the old version (reason `update`).
 3. Start the new version (trigger `install`).
 4. **Health window**: `restart.window` or 60 s, whichever is shorter. If the new version fails (C4 §3.4) within it, stop it, delete it, make the old version `INSTALLED` again, start it, and report the update as failed with the exit event. The goal is not tried again until its `seq` changes.
 5. Otherwise promote: the staged image becomes `INSTALLED`, the old one `DELETED`. Flash KV is kept across the update.
+
+#### 6.2.1 No room for both versions
+
+The update is **not applied**. The container keeps running its old version, the state report carries the update as failed with `NO_SPACE` and the bytes that are missing, and the goal is not tried again until it changes: by removing another container, by a smaller image, or by the entry below.
+
+A goal may mark a container's entry `replace: destructive`, for devices whose store cannot hold two images of it. It is refused for a `critical` container, which must always have a version that runs. For that entry alone the supervisor:
+
+1. writes "destructive replace of `id` to `seq`" in its flash KV;
+2. stops and deletes the old version, then downloads, verifies and installs the new one;
+3. clears the note and starts the new version.
+
+A power cut at any point leaves the note, and the next boot goes on from step 2: the device is without that container until the download succeeds, and says so in every state report (`replacing`). There is no version to go back to, so the health window of step 4 ends in `FAILED`, not in a rollback. An operator chooses this knowingly; the default never loses a running version.
 
 ### 6.3 Atomicity
 
@@ -220,9 +232,20 @@ On the first boot of new firmware, the bootloader starts it in `PENDING_VERIFY`.
 
 Then it calls `firmware.validate` (`esp_ota_mark_app_valid_cancel_rollback`, or `boot_write_img_confirmed`), records the firmware as clean in RTC and flash, and raises the runlevel. If the first condition is not met within the link's connect budget (default 10 min), or the supervisor or a critical container fails before validation, it calls `firmware.rollback` and restarts: the bootloader starts the previous slot. The failed firmware is reported at the next sync.
 
+Validation never waits without end. The supervisor also rolls back when a critical container has no image the new firmware can run (§7.4), and when validation has not completed, for any reason, within the **validation budget**: the connect budget plus 2 min, counted from this boot.
+
 ### 7.4 Containers across a firmware update
 
-Installed containers stay. At the first boot of the new firmware the system manager checks each image's `runtime_abi`, `target` and `aot_version` against the new firmware; an image it can no longer run is marked `DISABLED` with reason `abi`, and the goal is expected to carry a rebuilt version. A release that changes `runtime_abi` major names its rebuilt containers, and the supervisor installs them right after validation.
+Installed containers stay. At the first boot of the new firmware the system manager checks each image's `runtime_abi`, `target` and `aot_version` against the new firmware; an image it can no longer run is marked `DISABLED` with reason `abi`, and the goal is expected to carry a rebuilt version.
+
+A release that changes `runtime_abi` major names its rebuilt containers in the firmware descriptor, and they are in place **before** the new firmware first runs, so that validation (§7.3) can see every critical container run:
+
+1. Before step 4 of §7.2 the old firmware downloads and verifies every rebuilt container the descriptor names and installs each as `STAGED` beside the version that runs. Without room for all of them the firmware update is not started, and is reported failed with `NO_SPACE`.
+2. At the first boot of the new firmware the system manager starts, for each container, the staged image built for it; the old image stays in the store, `DISABLED` with reason `abi`.
+3. After validation the staged images become `INSTALLED` and the old ones `DELETED`.
+4. After a rollback the old firmware finds its own images as it left them, starts them, and deletes the staged ones.
+
+A critical container for which the descriptor names no rebuilt image cannot run under the new firmware; the supervisor does not wait for it and rolls back at once (§7.3).
 
 ### 7.5 Delta updates (OTA 1.1)
 

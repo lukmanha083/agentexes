@@ -48,7 +48,7 @@ Everything above `send` and `recv` is guest library code (C, Rust, Zig): the fra
 | Array | major 4 | List (Nil if empty) |
 | Map | major 5, keys Integer, Bytes or Text | Map |
 
-Not allowed: tags (major 6), indefinite lengths, `undefined`, simple values other than `false`/`true`/`null`, half and single floats, integers outside i64, NaN, ±∞, −0.0, duplicate map keys, and maps whose keys are arrays, maps, floats or bools. These limits are the RAVM term model's (RAVM contract 01): integers are i64, floats are finite and never −0.0.
+Not allowed: a map with both a Text key and a Bytes key (both become a Binary in RAVM, where two such keys with the same bytes would be one, C6 §7), tags (major 6), indefinite lengths, `undefined`, simple values other than `false`/`true`/`null`, half and single floats, integers outside i64, NaN, ±∞, −0.0, duplicate map keys, and maps whose keys are arrays, maps, floats or bools. These limits are the RAVM term model's (RAVM contract 01): integers are i64, floats are finite and never −0.0.
 
 ### 2.2 Limits
 
@@ -96,7 +96,7 @@ The host does not decode the payload. It copies `len` bytes into a buffer owned 
 
 - Each instance has one mailbox, bounded by `mailbox_bytes` and `mailbox_count` of its manifest.
 - A full mailbox refuses with `BUSY`; the sender decides whether to retry. This differs from RAVM, which fails the sending turn: on a device the sender is often a driver loop that must not die because a consumer is slow.
-- Messages of types the host itself sends (TERMINATED, and replies the host makes for a dead provider, §8) are never refused: the host keeps 1 KiB of each mailbox for them.
+- Messages the host itself makes (TERMINATED, and the reply it makes for a dead provider, §8) are never refused and take no room in the mailbox: the host does not queue their bytes. It marks the entry it already keeps, of the watch or of the outstanding request, and makes the message when the receiver calls `recv` and its mailbox holds no message from the dead pid, so that what the pid sent before it ended is read first. How many can be waiting is bounded by `limits.watches` and `limits.pending_calls` (C1 §8), which bound those tables.
 
 ### 3.4 Ordering and delivery
 
@@ -171,7 +171,7 @@ A caller that stops waiting sends Cancel. The provider stops the work if it can 
 
 - `client_id` is chosen by the provider, an integer ≥ 1, unique among its open clients.
 - `OPEN` fails with `VERSION_MISMATCH` if the provider does not provide `uuid` with that major and a minor ≥ the one asked.
-- Before `OPEN`, a client calls `discover` (§6): the host checks the grant there. The provider checks nothing about grants: an `OPEN` from a pid the host let reach it is allowed.
+- **The host checks the grant at every `OPEN`,** not only at `discover`: knowing a provider's pid, from another service or from a message, gives no right to its other services. When a request with procedure 300 is sent, the host reads its arguments and refuses the send with `PERMISSION_DENIED` unless the sender's manifest `consumes` that `uuid` and `major`, the minor asked is at least the entry's `min_minor`, and the receiver is a provider that `discover` would list for this sender (§6.2: it listens for the service, and it is the named `provider` or of an allowed trust level). The provider checks nothing about grants: an `OPEN` that reaches it is allowed.
 
 ### 5.2 Methods
 
@@ -217,6 +217,7 @@ discover(uuid, major, min_minor) -> CBOR array of [pid, service_id, container_id
 
 - Refused with `PERMISSION_DENIED` unless the caller's manifest `consumes` the `uuid` with that `major`.
 - Lists only providers that the caller may use: if the `consumes` entry names a `provider`, only that container's; for an `untrusted` caller without one, only providers of `system` or `trusted` trust.
+- Lists only providers whose `minor` is at least `min_minor`, and at least the `min_minor` of the caller's `consumes` entry (C1 §9) when that is higher: every provider listed can be opened.
 - Sorted by priority, highest first; equal priorities by pid.
 - Empty means no provider runs. See §6.4.
 
@@ -272,7 +273,7 @@ When an instance ends, for any reason, the host, before reporting the exit (C4 �
 1. closes its handles (C2 §3);
 2. removes its `listen`s;
 3. for each instance that `watch`ed it, enqueues `TERMINATED [pid, gid, exit_code]`;
-4. for each request it received and has not answered, enqueues to the caller `RPC_REPLY [id, true, 8, "provider ended"]`, from the dead pid. The host tracks this from the request and reply frames it sees pass: it reads only the first two elements of type 3 and 4 payloads;
+4. for each request it received and has not answered, enqueues to the caller `RPC_REPLY [id, true, 8, "provider ended"]`, from the dead pid. The host tracks this from the request and reply frames it sees pass: it reads only the first two elements of type 3 and 4 payloads, and the arguments of an `OPEN` (§5.1). A request past the sender's `limits.pending_calls` is refused `QUOTA_EXCEEDED`;
 5. drops its mailbox.
 
 Client libraries `watch` every provider they open, and providers `watch` every client: a provider that gets `TERMINATED` for a client closes that client's resources and cancels its work. A client whose provider ended must open again, which finds a new provider through discovery.

@@ -88,7 +88,7 @@ A request and a response are each a COSE_Sign1 (C5 §3.3) with content type `edg
 ### 3.3 When a device syncs
 
 - At boot, after a firmware update, when a container calls `edge-sys-cloud.request_sync`, when a `must arrive` message is queued and the device is awake, and every `sync_interval_ms` of the goal (default `max_offline_ms / 2`, at least 20 s).
-- The supervisor keeps an **offline level** from the time since the last successful sync, as Artemis does: green below `max_offline`, yellow from 1×, orange from 2× (runlevel 2), red from 3× (runlevel 1). Retries come every `sync_interval/2` in yellow and `/4` in orange and red, never more often than every 20 s. From 1× `max_offline` the supervisor also tries the recovery URLs in `edgecfg`, which serve a signed replacement for the control-plane address.
+- The supervisor keeps an **offline level** from the time since the last successful sync, as Artemis does: green below one **offline unit**, yellow from 1×, orange from 2× (runlevel 2), red from 3× (runlevel 1). The offline unit is `max(max_offline_ms, 4 × sync_interval_ms, 5 min)`: `max_offline_ms` itself for a device that sleeps for long, and never zero for an always-awake device (`max_offline_ms: 0`), which would otherwise be red at once, also right after a sync. Retries come every `sync_interval/2` in yellow and `/4` in orange and red, never more often than every 20 s. From one offline unit the supervisor also tries the recovery URLs in `edgecfg`, which serve a signed replacement for the control-plane address.
 - The link's watchdog (C4 §10) restarts the device after `max(5 × max_offline, 2 h)` without a successful sync.
 
 ### 3.4 Time
@@ -142,10 +142,11 @@ The goal is the only object that combines a release with per-device data. The re
 ```
 override = { "enabled": bool,           // false: DISABLED (C4 §3)
              "config": { … },            // merged over the manifest's config, key by key
-             "runlevel": int }           // may lower, never raise above the manifest's
+             "runlevel": int,            // may lower, never raise above the manifest's
+             "replace": "destructive" }  // absent by default; C5 §6.2.1. Refused for a critical container
 ```
 
-Overrides are data. They can switch a container off, change its configuration or lower its priority; they cannot grant a capability, raise a limit, or name a module.
+Overrides are data. They can switch a container off, change its configuration or lower its priority; they cannot grant a capability, raise a limit, or name a module. `replace` gives up the rollback of that one container's updates on a device whose store cannot hold two of its images, and nothing else.
 
 ### 4.4 Reconciliation
 
@@ -217,7 +218,9 @@ A topic is a text of levels separated by `/`, at most 8 levels and 128 bytes. Co
 ### 6.3 Downlink
 
 - The twin queues messages for the device with consecutive sequence numbers and sends those above the device's `down_ack`, oldest first, within the response size.
-- The device delivers each to the containers subscribed to its topic, or holds it 30 s for a container that a `cloud` trigger starts (C4 §6.1), then acknowledges.
+- What `down_ack` means depends on the message's class, as in the uplink:
+  - **Best effort**: the device gives it to the mailboxes of the containers subscribed to its topic, or holds it 30 s for a container that a `cloud` trigger starts (C4 §6.1), then acknowledges. A device that restarts before a container read it has lost it: **at most once**.
+  - **Must arrive**: the device writes it to its downlink journal in flash, and acknowledges only then: `down_ack` says the message is stored on the device, not that anything acted on it. It is given to each subscribed container, which confirms with `edge:cloud@1.ack` when it has acted (C2 §6.11); the journal drops the message when every subscribed container has confirmed, or when it is older than 24 h, or than the `expires_ms` its sender gave it. After a restart of the container or of the device, what is not confirmed is given again, with the same sequence number, which `edge:cloud@1.seq` returns: **at least once** to the container, which must recognise a repeat if acting twice would matter. A journal that is full refuses the message, which the twin keeps and sends again.
 - The twin keeps at most 256 messages or 64 KiB per device; beyond that the oldest best-effort messages are dropped and counted, and a new `must arrive` message is refused to its sender with `BUSY`.
 
 ### 6.4 MQTT over WebSocket
@@ -266,6 +269,7 @@ The gateway decodes a request's CBOR and gives it to RAVM in RTF, in the Externa
 | Array | List, or Nil if empty |
 | Map | Map with the same keys mapped as above |
 
+- A map never has a Text key and a Bytes key at once (C3 §2.1), so no two keys of a document become the same Binary. The gateway refuses a document that has both with `INVALID_ARGUMENT`. Whether a Binary was Text or Bytes is not kept: a twin that needs to know takes it from the schema of the topic.
 - **No other atoms are made from device input.** Map keys stay Binaries, not atoms: RAVM's External context accepts only atoms a shard already knows, and its atom table is bounded (RAVM contract 02 §5). The twin's code matches on Binary keys.
 - No Pid, Reference, Capability or Closure can be expressed, so a device cannot forge identity in RAVM.
 - RAVM to CBOR is the reverse; an Atom other than `true`/`false` is sent as Text of its name, a Tuple as an Array.

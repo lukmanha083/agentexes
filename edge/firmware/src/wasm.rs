@@ -3,7 +3,7 @@
 //! every stage costs in heap. The host API is one function, `edge.log`.
 
 use core::ffi::{c_char, c_void, CStr};
-use std::sync::{Arc, Barrier};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 
 use esp_idf_svc::sys::{self, wamr as w};
@@ -15,15 +15,20 @@ static HELLO_WASM: &[u8] = include_bytes!(env!("EDGE_HELLO_WASM"));
 const WASM_STACK: u32 = 8 * 1024;
 /// Native stack for each container thread: the interpreter runs on it.
 const THREAD_STACK: usize = 16 * 1024;
+/// Instances of the one module that run side by side.
+const CONTAINERS: u32 = 2;
 /// Work per instance: FNV-1a over 1 KiB, this many times.
 const ROUNDS: u32 = 200;
 
-/// A WAMR instance, moved to the thread that runs it and back.
+/// A WAMR instance as its container thread holds it.
 struct Instance(w::wasm_module_inst_t);
-// SAFETY: an instance is used by one thread at a time: created on the main
-// thread, moved to its container thread, and moved back (join) before
-// wasm_runtime_deinstantiate.
+// SAFETY: an instance is used by one thread at a time: the main thread, which
+// created it, does not touch it again until the container thread that was
+// given this copy of the pointer has been joined.
 unsafe impl Send for Instance {}
+
+/// Closed until every container thread has been tried, then opened for all.
+type Gate = Arc<(Mutex<bool>, Condvar)>;
 
 pub fn demo() {
     let base = free_heap();
@@ -56,10 +61,11 @@ pub fn demo() {
     }
     let after_init = stage("runtime init", base);
 
-    // WAMR may keep pointers into the buffer, so it gets its own heap copy.
-    let bytes: &'static mut [u8] = Box::leak(HELLO_WASM.to_vec().into_boxed_slice());
+    // WAMR reads the module from this buffer until the module is unloaded, so
+    // it is a heap copy that lives to the end of this function.
+    let mut bytes = HELLO_WASM.to_vec();
     let mut err = [0 as c_char; 128];
-    // SAFETY: bytes outlives the module (leaked); err is a valid buffer.
+    // SAFETY: bytes is dropped only after wasm_runtime_unload; err is a valid buffer.
     let module = unsafe {
         w::wasm_runtime_load(
             bytes.as_mut_ptr(),
@@ -74,46 +80,35 @@ pub fn demo() {
     }
     let mut last = stage("module loaded", after_init);
 
-    let mut instances = Vec::new();
-    for id in 1..=2u32 {
+    // Owned here, for the cleanup; a container thread gets a copy of the pointer.
+    let mut instances: Vec<w::wasm_module_inst_t> = Vec::new();
+    for id in 1..=CONTAINERS {
         // SAFETY: module is live; err is a valid buffer. Heap 0: the guest has no malloc.
         let inst = unsafe {
             w::wasm_runtime_instantiate(module, WASM_STACK, 0, err.as_mut_ptr(), err.len() as u32)
         };
         if inst.is_null() {
             log::error!("[wasm] instance {id} failed: {}", cstr(err.as_ptr()));
-            return;
+            break;
         }
         // SAFETY: inst is live. The id rides in the pointer, nothing is dereferenced.
         unsafe { w::wasm_runtime_set_custom_data(inst, id as usize as *mut c_void) };
         last = stage(&format!("instance {id}"), last);
-        instances.push((id, Instance(inst)));
+        instances.push(inst);
     }
 
-    // Both containers run at once, each on its own FreeRTOS thread.
-    let start = Arc::new(Barrier::new(instances.len()));
-    let workers: Vec<_> = instances
-        .into_iter()
-        .map(|(id, inst)| {
-            let start = start.clone();
-            thread::Builder::new()
-                .name(format!("wasm-{id}"))
-                .stack_size(THREAD_STACK)
-                .spawn(move || run(id, inst, &start))
-                .expect("spawn container thread")
-        })
-        .collect();
-    let finished: Vec<_> = workers
-        .into_iter()
-        .map(|t| t.join().expect("container thread"))
-        .collect();
+    if instances.len() == CONTAINERS as usize {
+        run_side_by_side(&instances);
+    }
 
-    for inst in finished {
-        // SAFETY: the thread that used it has ended.
-        unsafe { w::wasm_runtime_deinstantiate(inst.0) };
+    // Whatever was created is released, also after a failure above.
+    for inst in instances {
+        // SAFETY: every thread that used an instance has been joined.
+        unsafe { w::wasm_runtime_deinstantiate(inst) };
     }
     // SAFETY: no instance of the module is left.
     unsafe { w::wasm_runtime_unload(module) };
+    drop(bytes);
     // The runtime stays up: later steps keep loading containers into it.
     stage("all freed", base);
     // SAFETY: FFI query without arguments.
@@ -121,25 +116,56 @@ pub fn demo() {
     log::info!("[wasm] lowest free heap so far {low} B");
 }
 
+/// Runs every instance at once, each on its own FreeRTOS thread, and returns
+/// when all of them have ended.
+fn run_side_by_side(instances: &[w::wasm_module_inst_t]) {
+    // Opened once every thread has been tried: a thread that cannot be started
+    // then never leaves the others waiting for it.
+    let gate: Gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let workers: Vec<_> = instances
+        .iter()
+        .zip(1u32..)
+        .filter_map(|(&inst, id)| {
+            let (gate, inst) = (gate.clone(), Instance(inst));
+            thread::Builder::new()
+                .name(format!("wasm-{id}"))
+                .stack_size(THREAD_STACK)
+                .spawn(move || run(id, inst, &gate))
+                .map_err(|e| log::error!("[wasm-{id}] thread not started: {e}"))
+                .ok()
+        })
+        .collect();
+    *gate.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    gate.1.notify_all();
+    for worker in workers {
+        if worker.join().is_err() {
+            log::error!("[wasm] a container thread panicked");
+        }
+    }
+}
+
 /// One container's life on its own thread: call `run(id, ROUNDS)` and time it.
-/// Every path waits at `start` once, so a container that fails to start does
-/// not leave the others waiting for it.
-fn run(id: u32, inst: Instance, start: &Barrier) -> Instance {
+fn run(id: u32, inst: Instance, gate: &Gate) {
     // SAFETY: WAMR calls from a thread other than the one that called
     // full_init need a thread env; destroyed before the thread ends.
     unsafe {
         if !w::wasm_runtime_init_thread_env() {
             log::error!("[wasm-{id}] thread env init failed");
-            start.wait();
-            return inst;
+            return;
         }
         let env = w::wasm_runtime_create_exec_env(inst.0, WASM_STACK);
         let func = w::wasm_runtime_lookup_function(inst.0, c"run".as_ptr());
         if env.is_null() || func.is_null() {
             log::error!("[wasm-{id}] exec env or `run` export missing");
-            start.wait();
         } else {
-            start.wait();
+            drop(
+                gate.1
+                    .wait_while(
+                        gate.0.lock().unwrap_or_else(PoisonError::into_inner),
+                        |open| !*open,
+                    )
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
             let t0 = sys::esp_timer_get_time();
             let mut argv = [id, ROUNDS];
             let ok = w::wasm_runtime_call_wasm(env, func, 2, argv.as_mut_ptr());
@@ -163,7 +189,6 @@ fn run(id: u32, inst: Instance, start: &Barrier) -> Instance {
         }
         w::wasm_runtime_destroy_thread_env();
     }
-    inst
 }
 
 /// Host function `edge.log(ptr, len)`. WAMR has already checked that

@@ -54,7 +54,7 @@ Every function returns `status`:
 
 A function that fills a buffer and is given one too small returns `-11` (`BUFFER_TOO_SMALL`) and writes the length it needs as a `u32` at `need_ptr` if the function has one; otherwise the guest calls it again with a larger buffer. Nothing is consumed by a call that fails this way.
 
-Out-values other than the result are written through pointers the guest passes. A function writes nothing through them when it fails.
+Out-values other than the result are written through pointers the guest passes. A function writes nothing through them when it fails, with one exception: the needed length at `need_ptr` on `BUFFER_TOO_SMALL`.
 
 ### 2.3 Guest memory
 
@@ -69,7 +69,7 @@ Text arguments are (`ptr`, `len`) of UTF-8 without a terminating zero. The host 
 ## 3. Handles
 
 - A handle is a `u32`: bits 0–11 an index into the instance's handle table, bits 12–30 a generation, bit 31 zero. `0` is never a handle.
-- A slot's generation is raised each time it is freed, so a stale handle never names a newer resource: it fails with `NO_SUCH_RESOURCE`.
+- A slot's generation is raised each time it is freed, so a stale handle never names a newer resource: it fails with `NO_SUCH_RESOURCE`. The generation never wraps: a slot freed with its generation at the maximum (2¹⁹ − 1) is retired and not given out again in that instance. An instance with no slot left that is free and not retired gets `QUOTA_EXCEEDED`, as at its `handles` limit.
 - A handle is valid only in the instance that got it. It cannot be sent in a message (C3 §5 has service resources for that).
 - `edge:core@1.close(h)` frees any handle. Closing frees its resource and its slot.
 - An instance may have at most `limits.handles` open (C1 §8). Opening one more fails with `QUOTA_EXCEEDED`.
@@ -297,6 +297,8 @@ Messages to and from the control plane through the supervisor's link (C6 §6). T
 |---|---|
 | `publish(topic_ptr, topic_len, buf, len, flags)` | Queues a message for the cloud. `flags` bit 0 = must arrive (kept in flash until acknowledged, at-least-once); else best effort. ≤ `message_bytes`. `BUSY` when the device's outbound queue is full |
 | `subscribe(topic_ptr, topic_len)` | Handle; messages arrive as `READABLE` on it and are read with `core.read`, one message per read |
+| `ack(h)` | Confirms the message last read from `h`: the container has acted on it. Needed for `must arrive` messages only, which are kept in flash and given again after a restart until confirmed (C6 §6.3); it does nothing for a best-effort message |
+| `seq(h, out_ptr)` | Writes the downlink sequence number (`u64`) of the message last read from `h`, by which a container recognises a message it is given a second time |
 | `state_set(key_ptr, key_len, buf, len)` | Sets one key of the container's reported state (C6 §5.2), sent on the next sync |
 
 ### 6.12 `edge:watchdog@1`
@@ -378,7 +380,7 @@ So that standard toolchains (wasi-libc, Rust `wasm32-wasip1`, TinyGo) work, thes
 
 ## Appendix A — WIT
 
-The same interfaces for stub generators. On device the plain imports of §6 are used; the WIT is the source of truth for guest bindings.
+The form of the interfaces for stub generators, with part of them written out as the example. **This appendix is not complete and nothing is generated from it**: it leaves out interfaces and functions that §6 defines. The complete WIT, one file for each import module, is `edge/wit/`, written at milestone Edge M2 with the guest SDK, and guest bindings are generated from those files. Until they exist, and wherever a WIT file and §6 disagree, the tables of §6 are what a host and a guest follow. On device the plain imports of §6 are used.
 
 ```wit
 package edge:runtime@1.0.0;

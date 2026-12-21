@@ -38,7 +38,7 @@ Two properties do not carry over. First, a Toit GC returns 4 KB pages to the sha
 
 Toit stores installed containers in a dedicated, memory-mapped flash partition. Each allocation is page-aligned and has a header holding magic `0xdeadface`, a checksum, a 16-byte UUID, 5 bytes of metadata, a type, and a size in 4 KB pages. The device writes the image in streamed chunks and **writes the header last, so only a complete write is valid** ([src/flash_allocation.h](https://github.com/toitlang/toit/blob/master/src/flash_allocation.h), [src/resources/image.cc](https://github.com/toitlang/toit/blob/master/src/resources/image.cc)). The checksum covers the mapped virtual address, which guards against flash mapped at an incompatible address. Install is a service resource: `image-writer-open size` reserves a hole or fails with "No space left in flash", `write` streams, and `commit --data --run-boot --run-critical` returns the UUID. Uninstall loops `kill` with 10 ms sleeps until no process runs, then frees the allocation ([system/containers.toit](https://github.com/toitlang/toit/blob/master/system/containers.toit)).
 
-The Wasm store should copy this nearly 1:1: a dedicated partition, a UUID or content hash per image, a flags byte, and header-last commit. One change is needed. WAMR XIP AOT files can still carry relocations into `.rodata`-like sections that "require to patch the AOT code" ([doc/xip.md](https://github.com/bytecodealliance/wasm-micro-runtime/blob/main/doc/xip.md)). The writer must either reject non-XIP-clean files (`wasm_runtime_is_xip_file`) or patch them while streaming, as Toit's relocate-while-writing does.
+The Wasm store should copy this nearly 1:1: a dedicated partition, a UUID or content hash per image, a flags byte, and header-last commit. One change is needed. WAMR XIP AOT files can still carry relocations into `.rodata`-like sections that "require to patch the AOT code" ([doc/xip.md](https://github.com/bytecodealliance/wasm-micro-runtime/blob/main/doc/xip.md)). The writer must either reject files that are not XIP-clean or patch them while streaming, as Toit's relocate-while-writing does. `wasm_runtime_is_xip_file` is not that check: in WAMR 2.4.6 it reads the file's XIP feature flag, not its relocations, so the writer has to read the relocation sections itself.
 
 ### Lifecycle rules are few but precise
 
@@ -148,7 +148,7 @@ Host functions are grouped into import modules named per capability and version,
 | Service procs | OPEN 300 `[sid, uuid, major, minor]` → `[client_id, impl_name, major, minor, patch, tags]`; CLOSE 301; INVOKE 302 `[client_id, method, args]`; CLOSE_RESOURCE 303 |
 | Versioning | Major exact; provider minor ≥ client minor |
 | Discovery | `discover(uuid, wait)`, `listen(...)`, `unlisten`, `watch(pid)`; **enforced against manifest `provides`/`consumes` and `max_priority`**; tie at top priority = error |
-| Handles | `(counter<<1) | notifiable`, scoped to (provider, client_id); ownership checked (`CLIENT_NOT_OWNED`) |
+| Handles | `(counter<<1) \| notifiable`, scoped to (provider, client_id); ownership checked (`CLIENT_NOT_OWNED`) |
 | Backpressure | Provider concurrency (default 16) and queue (default 64) as manifest parameters; per-sender mailbox byte quota at host |
 | Death | Host fans out TERMINATED to watchers; providers cancel and close client resources; clients fail calls with NO_SUCH_PROCESS |
 | Timeouts | Optional `deadline_ms` field in request (improves on Toit's client-only cancel) |
