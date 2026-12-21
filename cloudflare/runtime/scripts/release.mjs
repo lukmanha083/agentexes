@@ -68,11 +68,12 @@ const rollback = (why, before) => {
 };
 
 // A new address answers with a placeholder page until its first request is
-// served: wait for the Worker's own answer (401 without the token) first.
+// served: wait for the Worker's own answer, 401 without the token. Any other
+// status, a 5xx from the platform included, is retried.
 const ready = async (url) => {
   for (let tries = 0; tries < 20; tries++) {
     const answer = await fetch(url, { signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
-    if (answer && answer.status !== 404) return true;
+    if (answer?.status === 401) return true;
     await new Promise((resolve) => setTimeout(resolve, 3000));
   }
   return false;
@@ -81,7 +82,12 @@ const ready = async (url) => {
 const before = await serving();
 const deployed = wrangler(["deploy", "--name", name]);
 process.stdout.write(deployed.stdout ?? "");
-if (deployed.status !== 0) fail("the deploy failed");
+if (deployed.status !== 0) {
+  // The upload may already serve 100% of traffic before a route or trigger
+  // fails: go back to the version before in that case too.
+  rollback("the deploy failed", before);
+  fail("the deploy failed");
+}
 const url = /https:\/\/[^\s]+\.workers\.dev/.exec(deployed.stdout ?? "")?.[0];
 if (!url) {
   rollback("the deploy printed no address", before);
