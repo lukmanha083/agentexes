@@ -1,0 +1,6 @@
+[toolchain]
+# Espressif's Xtensa Rust, installed by espup. The name "esp" cannot carry a
+# version, so the version is pinned where it is installed:
+#   espup install --targets esp32 --toolchain-version 1.100.0.0
+# (README.md, and the workflow .github/workflows/edge.yml).
+channel = "esp"

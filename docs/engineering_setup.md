@@ -22,6 +22,8 @@
 | Git repository | — | `github.com/lukmanha083/agentexes`, public for now |
 | GitHub settings and templates | `SECURITY.md`, `.github/` | See §6.4 |
 | Licence | `LICENSE` | MIT |
+| Edge runtime (second component) | `edge/`, `docs/edge/` | ESP32 firmware and its test container, each a workspace of its own (Xtensa toolchain, `build-std`, `unsafe` FFI), with their own `[lints]`, lock files and `deny.toml`; WAMR as a submodule (`.gitmodules`). Setup and status in `edge/README.md` |
+| Edge CI | `.github/workflows/edge.yml` | Runs when `edge/` changes; see §6.1 |
 
 Not created yet, on purpose: the Cloudflare project and deploy workflow (M6).
 
@@ -36,6 +38,7 @@ Everything CI runs can be run locally. What a development machine needs:
 | Nightly toolchain and `cargo-fuzz` | `rustup toolchain install nightly --profile minimal` and `cargo install cargo-fuzz --locked`. The pinned toolchain stays the default | For fuzzing (§6.2) |
 | `cargo-deny` | `cargo install cargo-deny --locked` | No: the audit runs in CI |
 | CodeRabbit CLI | See §8 | For the local review |
+| `espup`, `ldproxy`, `espflash`, and `uv` for `esptool` | `cargo install espup ldproxy espflash`, then `espup install --targets esp32 --toolchain-version 1.100.0.0`; ESP-IDF is downloaded by the first build. See `edge/README.md` | For the edge firmware only |
 | Node.js 22.19 or later, and a Cloudflare account | `npm ci` in `cloudflare/experiments/` installs `wrangler` and `typescript` at the versions of its lock file | Only to run the experiments of M6a (§7.1) |
 
 ## 3. Crates
@@ -84,6 +87,9 @@ Everything CI runs can be run locally. What a development machine needs:
 | `criterion` | 0.8 | dev, benches | M2 | Benchmarks kept as regressions |
 | `rusqlite` | 0.44 | `ravm-host` | M5 | The store of a native shard in a SQLite file (contract 06 §2.4). With two features and not its defaults: `bundled`, which compiles the SQLite that `libsqlite3-sys` carries (3.55) into the binary, so that every machine and CI run the same engine and none needs a library installed, at the cost of a C compiler at build time; and `cache`, which keeps prepared statements, since every operation of the store is one. Not the default `ffi-sqlite-wasm-rs`: the adapter is native only. Licences: `rusqlite` and `libsqlite3-sys` are MIT, SQLite itself is in the public domain, and what they bring (`bitflags`, `smallvec`, `hashlink` with `hashbrown` and `foldhash`, the two `fallible-*` iterators, and at build time `cc`, `pkg-config`, `vcpkg`) is MIT or Apache-2.0, `foldhash` Zlib: all on the list of `deny.toml` |
 | `wasmtime` | 51.0 | `ravm-wasmtime` | M6 | Runs the module of `ravm-cf` natively, to hold the Wasm build against the native one (specification §12.4). With three features and not its defaults: `runtime` and `cranelift`, to compile and run a module, and `std`. Not the component model, WASI, async, the cache, the pooling allocator, profiling or `wat`: the module has plain exports and imports (contract 07, H1) and is given as bytes. It brings about eighty crates, Cranelift among them, into the builds of the workspace, and into no build of the module or of `ravm-host`. Licence: Apache-2.0 with the LLVM exception. The program `wasmtime` that `cargo wasm-test` runs (§2) is installed apart and may be of another version |
+| `esp-idf-svc`, `log`, `embuild` | 0.54, 0.4, 0.33 | `edge/firmware` only | Edge | ESP-IDF from Rust (Wi-Fi, GPIO, NVS, the event loop), logging, and the build of ESP-IDF itself. Declared in `edge/firmware/Cargo.toml`, a workspace of its own, as `fuzz/` is |
+| `libc` | =0.2.191 | `edge/firmware` only | Edge | Pinned, not chosen: 0.2.192 removed `flock` for ESP-IDF, which `esp-idf-sys` 0.39 still uses. The pin goes when `esp-idf-sys` releases a fix |
+| WAMR (C, a submodule) | 2.4.6 | `edge/firmware` only | Edge | The Wasm runtime of the device: an interpreter and AOT loader small enough for an ESP32, with an ESP-IDF component. Apache-2.0 WITH LLVM-exception. Why WAMR: `docs/edge/research.md` |
 | `worker` | — | — | — | Not used: the module has plain exports and imports, and the Durable Object's side is TypeScript written by hand (contract 07, H1) |
 
 Written by hand rather than imported: LEB128, the term encoding, the arena and collector, the interpreter loop. These are the product.
@@ -128,9 +134,11 @@ The exception is for those two declarations and nothing else:
 | **lint** | `cargo fmt --check`; `cargo lint`; `cargo doc` | Style, Clippy findings, broken or missing docs |
 | **test** | `cargo test --workspace --locked` | Native behaviour |
 | **wasm** | `cargo wasm-check`, which also builds `ravm-cf`; Clippy over `ravm-cf` for `wasm32-unknown-unknown`; `cargo wasm-test` (under Wasmtime) | Platform dependencies in the core; native/Wasm differences |
+| **Edge firmware** (`edge.yml`, only when `edge/` changes; not required) | fmt, Clippy and build of `edge/guests/hello` and `edge/firmware`; the app image against a 1.5 MiB budget; the flashable image as an artifact. The esp toolchain is installed by `espup`, whose download is checked against a SHA-256 | A firmware that no longer builds, or outgrows its slot |
+| **Edge dependencies** (`edge.yml`) | `cargo deny check` over the firmware's lock file, with `edge/firmware/deny.toml` | The same as **deny**, for the firmware |
+| **deny** | `cargo deny check`, for the workspace and for `fuzz/` | Vulnerable, yanked, wrongly licensed or off-registry dependencies |
 
 The **test** job also runs the module in Wasmtime (`ravm-wasmtime`, §3), and so needs the target `wasm32-unknown-unknown`. It builds the module of `ravm-cf` with the profile `wasm-release`, reads what it imports and exports, and fails when it is larger than the bound in `crates/ravm-cf/tests/module.rs` (640,000 bytes; `ravm/platform.md` §8.1).
-| **deny** | `cargo deny check`, for the workspace and for `fuzz/` | Vulnerable, yanked, wrongly licensed or off-registry dependencies |
 
 The **wasm** job is the important one. It runs the same test suite in WebAssembly from the first line of VM code, long before anything is deployed, so "native and Wasm behave identically" is checked continuously instead of discovered at M6.
 
@@ -282,6 +290,7 @@ Every pull request carries a component label and a type label. They are applied 
 | Kind | Label | Applied when |
 |---|---|---|
 | Component | `ravm` | Changes under `crates/ravm-*`, `fuzz/`, `cloudflare/` or `docs/ravm/` |
+| Component | `edge` | Changes under `edge/` or `docs/edge/`, or to `.github/workflows/edge.yml` |
 | Component | `repo` | Changes to `.github/`, CodeRabbit config, root files (including `Cargo.lock`), top-level docs |
 | Type | `design` | Changes under `docs/` |
 | Type | `ci` | Changes to workflows, labeler, release or Dependabot config |
