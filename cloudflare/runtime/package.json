@@ -9,6 +9,7 @@
     "check": "npm run module && wrangler types && tsc --noEmit",
     "dev": "npm run module && wrangler dev",
     "deploy": "npm run module && wrangler deploy",
+    "release": "node scripts/release.mjs",
     "replay": "node scripts/replay.mjs",
     "moved": "node scripts/moved.mjs",
     "sim": "node scripts/sim.mjs",
