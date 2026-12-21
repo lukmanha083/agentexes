@@ -107,7 +107,13 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      # Not cargo-deny-action: its container cannot have the esp toolchain
+      # that edge/firmware/rust-toolchain.toml names, and reading the lock
+      # file needs no Xtensa compiler, so stable is enough.
+      - uses: taiki-e/install-action@v2
         with:
-          # cargo-deny takes the deny.toml beside the manifest.
-          manifest-path: edge/firmware/Cargo.toml
+          tool: cargo-deny
+      - name: cargo deny
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: cargo deny --manifest-path edge/firmware/Cargo.toml check --config edge/firmware/deny.toml
