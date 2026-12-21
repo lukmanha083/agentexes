@@ -91,7 +91,15 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: npx wrangler delete --name ravm-runtime-pr-${{ github.event.pull_request.number }} --force
+        # Through the API: `wrangler delete` also reads KV and containers,
+        # which the token does not need and is not given.
+        run: |
+          name=ravm-runtime-pr-${{ github.event.pull_request.number }}
+          # 404 is a preview that was never made: nothing to remove.
+          code=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$name?force=true")
+          test "$code" = 200 -o "$code" = 404
 
   # A merge to main: the staging Worker, checked by the gateway. Its check
   # run is named "Staging", which production looks for.
