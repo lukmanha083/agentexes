@@ -37,11 +37,35 @@ if (gzip > MAX_GZIP_BYTES) fail("the module is over the compressed bound");
 const wrangler = (args, input) =>
   spawnSync("npx", ["wrangler", ...args], { cwd: root, encoding: "utf8", input, stdio: [input ? "pipe" : "inherit", "pipe", "inherit"] });
 
-const rollback = (why) => {
-  const back = wrangler(["rollback", "--name", name, "--yes", "--message", why]);
-  console.error(back.status === 0 ? "rolled back to the version before" : "the roll back failed: look at the Worker by hand");
+// The version that serves now, to go back to when a release fails. A new
+// Worker has none: nothing is rolled back then.
+const serving = () => {
+  const status = wrangler(["deployments", "status", "--name", name, "--json"]);
+  try {
+    return JSON.parse(status.stdout).versions?.[0]?.version_id;
+  } catch {
+    return undefined;
+  }
 };
 
+const rollback = (why, before) => {
+  if (!before) return console.error("a new Worker has no version before: nothing to roll back to");
+  const back = wrangler(["rollback", before, "--name", name, "--yes", "--message", why]);
+  console.error(back.status === 0 ? `rolled back to ${before}` : "the roll back failed: look at the Worker by hand");
+};
+
+// A new address answers with a placeholder page until its first request is
+// served: wait for the Worker's own answer (401 without the token) first.
+const ready = async (url) => {
+  for (let tries = 0; tries < 20; tries++) {
+    const answer = await fetch(url).catch(() => undefined);
+    if (answer && answer.status !== 404) return true;
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+  }
+  return false;
+};
+
+const before = serving();
 const deployed = wrangler(["deploy", "--name", name]);
 process.stdout.write(deployed.stdout ?? "");
 if (deployed.status !== 0) fail("the deploy failed");
@@ -50,8 +74,13 @@ if (!url) fail("the deploy printed no address");
 
 const secret = wrangler(["secret", "put", "RUNTIME_TOKEN", "--name", name], token);
 if (secret.status !== 0) {
-  rollback("the runtime token could not be set");
+  rollback("the runtime token could not be set", before);
   fail("the secret was not set");
+}
+
+if (!(await ready(url))) {
+  rollback("the address did not answer", before);
+  fail("the Worker did not answer");
 }
 
 const check = spawnSync("node", ["scripts/gateway.mjs"], {
@@ -60,7 +89,7 @@ const check = spawnSync("node", ["scripts/gateway.mjs"], {
   env: { ...process.env, RUNTIME_URL: url, RUNTIME_TOKEN: token },
 });
 if (check.status !== 0) {
-  rollback("the gateway check failed");
+  rollback("the gateway check failed", before);
   fail("the check failed");
 }
 console.log(`released ${name}`);
