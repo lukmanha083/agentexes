@@ -124,12 +124,16 @@ async function tally(to, does, k) {
 /** A tally of this run under `name`, at 0: one that a run left is
  *  stopped first, and its name waited for to be free. */
 async function begin(name) {
-  let free = false;
-  for (let tries = 0; tries < 40 && !free; tries += 1) {
+  let stopped;
+  for (let tries = 0; tries < 40 && stopped?.status !== 404; tries += 1) {
     if (tries > 0) await sleep(100);
-    free = (await call(`/gateway/${name}/send`, { message: { atom: "stop" } })).status === 404;
+    stopped = await call(`/gateway/${name}/send`, { message: { atom: "stop" } });
   }
-  if (!free) throw new Error(`a ${name} that a run left was not stopped`);
+  // A tally that a run left is stopped at once: an answer that stays
+  // another is of a shard that is not open, or of a wrong token.
+  if (stopped.status !== 404) {
+    throw new Error(`${name} was not free: the gateway answers a stop with ${stopped.status ?? "nothing"} (is the shard open with its modules, by npm run bootstrap?)`);
+  }
   // A start that failed may have come through: the one after it then
   // ends at the name, which is taken, and the tally is there all the same.
   let started;
@@ -223,7 +227,7 @@ async function losses() {
   /** A call of the door for the losses, tried three times. */
   const door = async (path) => {
     for (let tries = 0; tries < 3; tries += 1) {
-      const answer = await ask(path).catch(() => null);
+      const answer = await ask(path, undefined, REQUEST_MS).catch(() => null);
       if (answer !== null) return answer;
     }
     return {};
