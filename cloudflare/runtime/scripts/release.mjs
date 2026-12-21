@@ -4,7 +4,9 @@
 // Needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID (the pipeline's
 // secrets, or ~/.config/cloudflare/agentexes.env) and RUNTIME_TOKEN, which
 // becomes the Worker's secret. The module must be built first (`npm run module`).
-// A failed check rolls the Worker back to the version before.
+// After the deploy the shards of `deployment.json` are given their modules
+// and opened (`scripts/bootstrap.mjs`). A failed step rolls the Worker back
+// to the version before.
 
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -68,15 +70,17 @@ const rollback = (why, before) => {
 };
 
 // A new address answers with a placeholder page until its first request is
-// served: wait for the Worker's own answer, 401 without the token. Any other
-// status, a 5xx from the platform included, is retried.
+// served, and for a while after that from some places: wait for the Worker's
+// own answer, 401 without the token, five times in a row. Any other status,
+// a 5xx from the platform included, starts the count again.
 const ready = async (url) => {
-  for (let tries = 0; tries < 20; tries++) {
+  let row = 0;
+  for (let tries = 0; tries < 60 && row < 5; tries++) {
     const answer = await fetch(url, { signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
-    if (answer?.status === 401) return true;
-    await new Promise((resolve) => setTimeout(resolve, 3000));
+    row = answer?.status === 401 ? row + 1 : 0;
+    await new Promise((resolve) => setTimeout(resolve, row > 0 ? 1000 : 3000));
   }
-  return false;
+  return row >= 5;
 };
 
 const before = await serving();
@@ -105,11 +109,16 @@ if (!(await ready(url))) {
   fail("the Worker did not answer");
 }
 
-const check = spawnSync("node", ["scripts/gateway.mjs"], {
-  cwd: root,
-  stdio: "inherit",
-  env: { ...process.env, RUNTIME_URL: url, RUNTIME_TOKEN: token },
-});
+// The deployment's modules and its shards, opened (`deployment.json`),
+// then the check, which needs both.
+const against = { cwd: root, stdio: "inherit", env: { ...process.env, RUNTIME_URL: url, RUNTIME_TOKEN: token } };
+const bootstrap = spawnSync("node", ["scripts/bootstrap.mjs"], against);
+if (bootstrap.status !== 0) {
+  rollback("the bootstrap failed", before);
+  fail("the bootstrap failed");
+}
+
+const check = spawnSync("node", ["scripts/gateway.mjs"], against);
 if (check.status !== 0) {
   rollback("the gateway check failed", before);
   fail("the check failed");

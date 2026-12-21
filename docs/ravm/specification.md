@@ -727,6 +727,8 @@ The gateway is the Worker in front of the shards (`cloudflare/runtime/src/gatewa
 
 **Routing.** A request names an actor by its registered name, and the name chooses the shard: the first twelve bits of the SHA-256 of the name pick one of 4,096 slots (§10.3), and a slot table of the namespace says which shard holds each. All slots are on shard `"0"` for now. The table is in the Worker's code and changes with the namespace.
 
+**Opening.** The gateway opens no shard. A deployment gives its shards their modules and opens them once, before it takes requests: `cloudflare/runtime/deployment.json` names the shards, their parameters (contract 07 §3.2) and the modules, and `npm run bootstrap` does it, as a step of every release (`engineering_setup.md` §7). A request to a shard that was not opened is `503` `not_open`. A shard keeps the number and the parameters of its first opening, and the modules it was given: a bootstrap after that adds the modules it does not have, and changes nothing else.
+
 **The requests.** Each is `POST /gateway/NAME/ACTION` with a JSON object as its body (contract 02 §10 for the terms in it). A body is at most 1 MiB.
 
 | Action | Body | What the shard does | Answer |
@@ -735,7 +737,7 @@ The gateway is the Worker in front of the shards (`cloudflare/runtime/src/gatewa
 | `send` | `{"message": term}` | finds the actor that holds the name, and sends it the message (contract 07 §3.3). The answer comes when the turn that holds the message is committed | `200` `{"sent": true}`, or `404` `no_actor` when no actor holds the name |
 | `request` | `{"module", "function", "args"?: [terms]}` | spawns a request actor of the function on the shard of the name, and waits until it has ended. The function finds the actor it asks, by name, in the same shard | `200` `{"how": n, "reason": term or null}`: how the actor ended (contract 07 §3.6), and its reason |
 
-A message, or the arguments of a request or a start, that holds a Pid, a reference, a capability, a closure, a float or a map is refused, as is a request with a field it does not have: `400` `bad_term`. A term of more than 1 MiB is `413`. An answer is given in the JSON form whatever it holds (contract 02 §10).
+A message, or the arguments of a request or a start, that holds a Pid, a reference, a capability or a closure is refused, as is a request with a field it does not have: `400` `bad_term`. A float and a map are terms of a request (contract 02 §10): a map's pairs in any order, which the gateway puts in the order of terms. A term of more than 1 MiB is `413`. An answer is given in the JSON form whatever it holds (contract 02 §10).
 
 **Refusals.** The shard's answer of a refusal (contract 07 §3.7) is given as:
 

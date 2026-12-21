@@ -31,6 +31,9 @@
 //! of a shard whose actors hold large lists: one that builds a list and
 //! waits with it until a message comes, or for a time (`npm run
 //! memory`).
+//! With `-- assemble FILE…` it prints the module files of those RASM
+//! sources, for a deployment that gives them to its shards (`npm run
+//! bootstrap`).
 //!
 //! A step is `{"call": NAME, ...}`. With `"input"` and `"output"` the
 //! bytes in hexadecimal; with `"result"` the number an export without
@@ -398,6 +401,18 @@ fn memory() {
     );
 }
 
+/// The module files of the RASM sources at `paths`, in their order: what
+/// a deployment gives its shards (`cloudflare/runtime/deployment.json`).
+fn assembling(paths: impl Iterator<Item = String>) {
+    let modules: Vec<String> = paths
+        .map(|path| {
+            let source = std::fs::read_to_string(&path).expect("a source that can be read");
+            format!(r#""{}""#, hex(&assembled(&source)))
+        })
+        .collect();
+    println!(r#"{{"modules": [{}]}}"#, modules.join(", "));
+}
+
 fn main() {
     let mut arguments = std::env::args().skip(1);
     match arguments.next().as_deref() {
@@ -417,7 +432,8 @@ fn main() {
         Some("pump") => return pump(),
         Some("timers") => return timers(),
         Some("memory") => return memory(),
-        Some(other) => panic!("no {other}: spin, sim, pump, timers or memory"),
+        Some("assemble") => return assembling(arguments),
+        Some(other) => panic!("no {other}: spin, sim, pump, timers, memory or assemble"),
         None => {}
     }
     let mut host = Recorder::new();
