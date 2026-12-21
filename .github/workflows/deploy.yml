@@ -1,0 +1,192 @@
+name: Deploy
+
+# The runtime of cloudflare/runtime on Cloudflare (docs/engineering_setup.md §7):
+#   - a pull request gets a Worker of its own, removed when it closes;
+#   - a merge to main puts the staging Worker on the new runtime and checks it;
+#   - a version tag puts the production Worker on the commit that staging checked.
+# Each of them builds the module of ravm-cf first and checks it through the gateway.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+    paths: &paths
+      - "crates/ravm-cf/**"
+      - "crates/ravm-core/**"
+      - "crates/ravm-format/**"
+      - "Cargo.lock"
+      - "cloudflare/runtime/**"
+      - ".github/workflows/deploy.yml"
+  push:
+    # Every merge to main is checked by staging, so a tag always finds the
+    # "Staging" check of its commit (a path filter would leave some without).
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  # A pull request's Worker: the name carries the number, so each has a
+  # Durable Object namespace of its own.
+  preview:
+    name: Preview
+    if: >-
+      github.event_name == 'pull_request' && github.event.action != 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: preview
+    concurrency:
+      group: preview-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: cloudflare/runtime
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: cloudflare/runtime/package-lock.json
+      - run: npm ci
+      - name: Build the module of ravm-cf
+        run: npm run module
+      - name: Release the preview
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          RUNTIME_TOKEN: ${{ secrets.RUNTIME_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: npm run release -- "ravm-runtime-pr-$PR_NUMBER"
+
+  # Closed with the pull request: its Worker, and the objects it kept.
+  preview-teardown:
+    name: Remove the preview
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: preview
+    concurrency:
+      group: preview-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: cloudflare/runtime
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: cloudflare/runtime/package-lock.json
+      - run: npm ci
+      - name: Delete the preview Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        # Through the API: `wrangler delete` also reads KV and containers,
+        # which the token does not need and is not given.
+        run: |
+          name="ravm-runtime-pr-$PR_NUMBER"
+          # 404 is a preview that was never made: nothing to remove.
+          code=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$name?force=true")
+          test "$code" = 200 -o "$code" = 404
+
+  # A merge to main: the staging Worker, checked by the gateway. Its check
+  # run is named "Staging", which production looks for.
+  staging:
+    name: Staging
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: staging
+    concurrency:
+      group: deploy-staging
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: cloudflare/runtime
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: cloudflare/runtime/package-lock.json
+      - run: npm ci
+      - name: Build the module of ravm-cf
+        run: npm run module
+      - name: Release the staging Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          RUNTIME_TOKEN: ${{ secrets.RUNTIME_TOKEN }}
+        run: npm run release -- ravm-runtime-staging
+
+  # A version tag, after the staging check of the same commit passed. The
+  # environment's reviewers approve it by hand.
+  production:
+    name: Production
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: cloudflare/runtime
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: The commit is on main and staging passed for it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          conclusion=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs" \
+            --jq '.check_runs[] | select(.name == "Staging") | .conclusion' | head -n 1)
+          test "$conclusion" = success
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: cloudflare/runtime/package-lock.json
+      - run: npm ci
+      - name: Build the module of ravm-cf
+        run: npm run module
+      - name: Release the production Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          RUNTIME_TOKEN: ${{ secrets.RUNTIME_TOKEN }}
+        run: npm run release -- ravm-runtime
