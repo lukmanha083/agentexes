@@ -114,6 +114,8 @@ jobs:
         with:
           tool: cargo-deny
       - name: cargo deny
+        # Run beside Cargo.toml so that cargo-deny takes the deny.toml there.
+        working-directory: edge/firmware
         env:
           RUSTUP_TOOLCHAIN: stable
-        run: cargo deny --manifest-path edge/firmware/Cargo.toml check --config edge/firmware/deny.toml
+        run: cargo deny check
