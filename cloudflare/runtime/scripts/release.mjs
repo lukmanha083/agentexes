@@ -28,6 +28,9 @@ const fail = (message) => {
 
 if (!name || !/^[a-z0-9][a-z0-9-]*$/.test(name)) fail("usage: npm run release -- NAME");
 if (!token) fail("RUNTIME_TOKEN is not set");
+if (!process.env.CLOUDFLARE_API_TOKEN || !process.env.CLOUDFLARE_ACCOUNT_ID) {
+  fail("CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID are not set");
+}
 
 const module = readFileSync(join(root, "src", "built", "ravm_cf.wasm"));
 const gzip = gzipSync(module, { level: 9 }).length;
@@ -37,15 +40,25 @@ if (gzip > MAX_GZIP_BYTES) fail("the module is over the compressed bound");
 const wrangler = (args, input) =>
   spawnSync("npx", ["wrangler", ...args], { cwd: root, encoding: "utf8", input, stdio: [input ? "pipe" : "inherit", "pipe", "inherit"] });
 
-// The version that serves now, to go back to when a release fails. A new
-// Worker has none: nothing is rolled back then.
-const serving = () => {
+// The version that serves now, to go back to when a release fails. Only a
+// Worker that does not exist yet has none (404 from the API); any other
+// failure to read it stops the release before anything is deployed.
+const serving = async () => {
+  const script = await fetch(
+    `https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/workers/scripts/${name}`,
+    { headers: { Authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}` }, signal: AbortSignal.timeout(10_000) },
+  ).catch(() => undefined);
+  if (script?.status === 404) return undefined;
+  if (script?.status !== 200) fail("cannot read the Worker: nothing is deployed");
   const status = wrangler(["deployments", "status", "--name", name, "--json"]);
+  let version;
   try {
-    return JSON.parse(status.stdout).versions?.[0]?.version_id;
+    version = JSON.parse(status.stdout).versions?.[0]?.version_id;
   } catch {
-    return undefined;
+    version = undefined;
   }
+  if (status.status !== 0 || !version) fail("the serving version cannot be read: nothing is deployed");
+  return version;
 };
 
 const rollback = (why, before) => {
@@ -58,19 +71,22 @@ const rollback = (why, before) => {
 // served: wait for the Worker's own answer (401 without the token) first.
 const ready = async (url) => {
   for (let tries = 0; tries < 20; tries++) {
-    const answer = await fetch(url).catch(() => undefined);
+    const answer = await fetch(url, { signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
     if (answer && answer.status !== 404) return true;
     await new Promise((resolve) => setTimeout(resolve, 3000));
   }
   return false;
 };
 
-const before = serving();
+const before = await serving();
 const deployed = wrangler(["deploy", "--name", name]);
 process.stdout.write(deployed.stdout ?? "");
 if (deployed.status !== 0) fail("the deploy failed");
 const url = /https:\/\/[^\s]+\.workers\.dev/.exec(deployed.stdout ?? "")?.[0];
-if (!url) fail("the deploy printed no address");
+if (!url) {
+  rollback("the deploy printed no address", before);
+  fail("the deploy printed no address");
+}
 
 const secret = wrangler(["secret", "put", "RUNTIME_TOKEN", "--name", name], token);
 if (secret.status !== 0) {

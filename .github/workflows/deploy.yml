@@ -17,8 +17,9 @@ on:
       - "cloudflare/runtime/**"
       - ".github/workflows/deploy.yml"
   push:
+    # Every merge to main is checked by staging, so a tag always finds the
+    # "Staging" check of its commit (a path filter would leave some without).
     branches: [main]
-    paths: *paths
     tags: ["v*"]
   workflow_dispatch:
 
@@ -38,6 +39,7 @@ jobs:
       github.event_name == 'pull_request' && github.event.action != 'closed' &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     environment: preview
     concurrency:
       group: preview-${{ github.event.pull_request.number }}
@@ -72,6 +74,7 @@ jobs:
       github.event_name == 'pull_request' && github.event.action == 'closed' &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     environment: preview
     concurrency:
       group: preview-${{ github.event.pull_request.number }}
@@ -107,6 +110,7 @@ jobs:
     name: Staging
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     environment: staging
     concurrency:
       group: deploy-staging
@@ -140,6 +144,7 @@ jobs:
     name: Production
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     environment: production
     concurrency:
       group: deploy-production

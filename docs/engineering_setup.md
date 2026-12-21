@@ -239,7 +239,7 @@ Pipeline steps: build the runtime with the `wasm-release` profile → check comp
 
 As built (`.github/workflows/deploy.yml`, `cloudflare/runtime/scripts/release.mjs`, `npm run release -- NAME`): a pull request deploys `ravm-runtime-pr-N` and its job for a close deletes it; a merge to `main` deploys `ravm-runtime-staging` under the check run "Staging"; a version tag deploys `ravm-runtime` when that check passed for the same commit, and is on `main`. Every release builds the module, checks its compressed size (at most 250,000 bytes), sets `RUNTIME_TOKEN` as the Worker's secret, runs the gateway check (`npm run gateway`) against the new address, and rolls back when that check fails. Not built yet: D1 migrations (the runtime has no D1), the remote conformance suite of #133 (the gateway check stands in for it), and the check of the stored form in rule 1 below.
 
-Secrets, stored as GitHub environment secrets and never in the repository: `CLOUDFLARE_API_TOKEN` (scoped to Workers, D1 and R2 for this account), `CLOUDFLARE_ACCOUNT_ID`.
+Secrets, stored as GitHub environment secrets and never in the repository: `CLOUDFLARE_API_TOKEN` (scoped to Workers, D1 and R2 for this account), `CLOUDFLARE_ACCOUNT_ID`, and `RUNTIME_TOKEN`, the bearer token of the runtime's door, which the release sets as the Worker's secret and the gateway check sends. The three environments `preview`, `staging` and `production` each hold all three. The preview's teardown deletes its Worker through the API, so it needs no KV or container access.
 
 Two rules specific to RAVM:
 
