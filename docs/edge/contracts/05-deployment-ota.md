@@ -265,7 +265,11 @@ mDNS service `_edge-dev._tcp` with TXT records `id`, `name`, `abi`, `chip`; and,
 
 ### 8.3 Requests
 
-Every request carries `Edge-Auth: <nonce>.<hmac>`, where `hmac` = HMAC-SHA256(token, method ‖ path ‖ nonce ‖ SHA-256(body)), and the nonce is a counter the device has not seen. TLS is optional on a LAN; the HMAC prevents tampering and replay, not reading.
+Every request carries `Edge-Auth: <nonce>.<hmac>`. The nonce is an unsigned 64-bit number in decimal digits. The `hmac` is 64 lower-case hexadecimal digits of HMAC-SHA256 under the token, over these bytes in order: the method, a line feed, the request target as sent (query included), a line feed, the nonce as in the header, a line feed, and the 32 bytes of SHA-256(body). The line feeds keep a digit from moving between the target and the nonce without changing what is signed. TLS is optional on a LAN; the HMAC prevents tampering and replay, not reading.
+
+The device accepts a nonce only when it is higher than every nonce it has accepted, so a client uses the time in milliseconds, or one more than its last nonce if the clock has not moved. The device keeps the highest nonce in RAM, and writes it to flash for every request that is not a `GET`: after a restart, a request that changed something cannot be replayed, while one that only read can be, and tells an attacker nothing they could not already read off the network. Reads are not written so that polling the logs does not wear the flash.
+
+A request that is not authenticated gets `401`; a module larger than the device takes gets `413`.
 
 | Method and path | Does |
 |---|---|
@@ -275,7 +279,7 @@ Every request carries `Edge-Auth: <nonce>.<hmac>`, where `hmac` = HMAC-SHA256(to
 | `PUT /v1/containers/<name>` | Installs it persistently (as an `install` trigger fires) |
 | `DELETE /v1/containers/<name>` | Uninstalls |
 | `POST /v1/containers/<name>/start` / `stop` | |
-| `GET /v1/logs` | Server-sent stream of log lines and lifecycle events |
+| `GET /v1/logs` | Log lines and lifecycle events, each with a sequence number. With `?after=<seq>`, only those after it: a client polls. The numbers begin again at a restart; a `seq` the device has not reached gets every line it has, so that a client notices A server-sent stream is to replace polling |
 | `PUT /v1/firmware` | Firmware descriptor + image; §7 without the control plane: validation needs only the critical containers' 30 s |
 | `GET /v1/state` | The state document of C6 §5.2 |
 

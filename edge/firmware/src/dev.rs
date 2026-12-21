@@ -1,0 +1,282 @@
+//! The development agent (contract C5 §8): a small HTTP API on port 9000
+//! through which the `edge` command line pushes a module and reads its logs,
+//! and a broadcast that lets it find the device. Every request is signed with
+//! the pairing token; a device without a token does not start the agent.
+
+use std::net::UdpSocket;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use edge_proto::{
+    Announce, Token, ABI, ABI_HEADER, ANNOUNCE_PORT, AUTH_HEADER, DEV_PORT, MAX_MODULE,
+};
+use esp_idf_svc::http::server::{Configuration, EspHttpConnection, EspHttpServer, Request};
+use esp_idf_svc::http::Method;
+use esp_idf_svc::io::{EspIOError, Write};
+use esp_idf_svc::nvs::{EspDefaultNvsPartition, EspNvs, NvsDefault};
+use esp_idf_svc::sys::{self, EspError};
+
+use crate::container::{Runner, Status};
+use crate::{lock, logbuf};
+
+/// Name of the one transient container (`PUT /v1/run`).
+const TRANSIENT: &str = "run";
+/// NVS namespace and key of the highest nonce a changing request has used.
+const NVS_NAMESPACE: &str = "edge-dev";
+const NVS_NONCE: &str = "nonce";
+
+/// Who the device says it is, in `/v1/info` and in its announcement.
+#[derive(Clone)]
+pub struct Identity {
+    pub id: String,
+    pub name: String,
+}
+
+/// Decides whether a request is let in.
+struct Gate {
+    token: Token,
+    /// The highest nonce seen, and where it is kept across a restart.
+    seen: Mutex<(u64, EspNvs<NvsDefault>)>,
+}
+
+impl Gate {
+    /// Whether the request is signed with the token and its nonce is new.
+    /// The nonce of a request that changes something is also written to
+    /// flash, so that the request cannot be replayed after a restart; one
+    /// that only reads is not, to spare the flash.
+    fn admits(&self, method: &str, target: &str, body: &[u8], header: Option<&str>) -> bool {
+        let Some(nonce) =
+            header.and_then(|h| edge_proto::verify(&self.token, method, target, body, h))
+        else {
+            return false;
+        };
+        let mut seen = lock(&self.seen);
+        if nonce <= seen.0 {
+            return false;
+        }
+        seen.0 = nonce;
+        if method != "GET" {
+            if let Err(e) = seen.1.set_u64(NVS_NONCE, nonce) {
+                log::warn!("[dev] nonce not saved: {e}");
+            }
+        }
+        true
+    }
+}
+
+/// The running agent. Dropping it stops the HTTP server.
+pub struct Agent {
+    _server: EspHttpServer<'static>,
+}
+
+pub fn start(
+    runner: Arc<Mutex<Runner>>,
+    token: Token,
+    nvs: EspDefaultNvsPartition,
+    identity: Identity,
+) -> Result<Agent, EspError> {
+    let nvs = EspNvs::new(nvs, NVS_NAMESPACE, true)?;
+    let floor = nvs.get_u64(NVS_NONCE)?.unwrap_or(0);
+    let gate = Arc::new(Gate {
+        token,
+        seen: Mutex::new((floor, nvs)),
+    });
+
+    let mut server = EspHttpServer::new(&Configuration {
+        http_port: DEV_PORT,
+        // A handler hashes the body and starts a thread.
+        stack_size: 8 * 1024,
+        ..Default::default()
+    })
+    .map_err(|e| e.0)?;
+
+    let who = identity.clone();
+    route(&mut server, &gate, "/v1/info", Method::Get, move |_, _| {
+        // SAFETY: FFI queries without arguments.
+        let (free, low, uptime) = unsafe {
+            (
+                sys::esp_get_free_heap_size(),
+                sys::esp_get_minimum_free_heap_size(),
+                sys::esp_timer_get_time() / 1000,
+            )
+        };
+        let text = format!(
+            "id={}\nname={}\nabi={ABI}\nchip=esp32\nfirmware={}\nuptime_ms={uptime}\nfree_heap={free}\nlowest_free_heap={low}\n",
+            who.id,
+            who.name,
+            env!("CARGO_PKG_VERSION"),
+        );
+        (200, text)
+    })?;
+
+    let r = runner.clone();
+    route(
+        &mut server,
+        &gate,
+        "/v1/containers",
+        Method::Get,
+        move |_, _| {
+            let text = match lock(&r).status() {
+                Status::Idle => String::new(),
+                Status::Running { run } => format!("name={TRANSIENT} state=running run={run}\n"),
+                Status::Exited { run, code } => {
+                    format!("name={TRANSIENT} state=exited run={run} code={code}\n")
+                }
+            };
+            (200, text)
+        },
+    )?;
+
+    let r = runner.clone();
+    route(
+        &mut server,
+        &gate,
+        "/v1/run",
+        Method::Put,
+        move |_, module| {
+            // Read before the container starts: its first lines come after
+            // this, and so does the end of the one it replaces.
+            let seq = logbuf::last();
+            match lock(&r).run(module) {
+                Ok(run) => (200, format!("run={run}\nseq={seq}\n")),
+                Err(why) => (400, format!("{why}\n")),
+            }
+        },
+    )?;
+
+    let stop = format!("/v1/containers/{TRANSIENT}/stop");
+    route(&mut server, &gate, &stop, Method::Post, move |_, _| {
+        lock(&runner).stop();
+        (200, String::new())
+    })?;
+
+    route(&mut server, &gate, "/v1/logs", Method::Get, |target, _| {
+        let after = target
+            .split_once("?after=")
+            .and_then(|(_, n)| n.parse().ok())
+            .unwrap_or(0);
+        (200, logbuf::after(after))
+    })?;
+
+    announce(identity);
+    log::info!("[dev] agent on port {DEV_PORT}");
+    Ok(Agent { _server: server })
+}
+
+/// Registers `answer` for one path: it gets the request target and body of
+/// a request that passed the gate, and gives a status and a text body.
+fn route<F>(
+    server: &mut EspHttpServer<'static>,
+    gate: &Arc<Gate>,
+    path: &str,
+    method: Method,
+    answer: F,
+) -> Result<(), EspError>
+where
+    F: Fn(&str, Vec<u8>) -> (u16, String) + Send + 'static,
+{
+    let gate = gate.clone();
+    let name = match method {
+        Method::Get => "GET",
+        Method::Put => "PUT",
+        Method::Post => "POST",
+        _ => unreachable!("the agent has no route of another method"),
+    };
+    server.fn_handler(
+        path,
+        method,
+        move |mut request: Request<&mut EspHttpConnection>| -> Result<(), EspIOError> {
+            let (status, text) = match admit(&mut request, &gate, name) {
+                Ok((target, body)) => answer(&target, body),
+                Err(refusal) => refusal,
+            };
+            let headers = [("Content-Type", "text/plain; charset=utf-8")];
+            request
+                .into_response(status, None, &headers)?
+                .write_all(text.as_bytes())
+        },
+    )?;
+    Ok(())
+}
+
+/// Reads a request and puts it to the gate. Gives its target and body, or
+/// the answer that refuses it.
+fn admit(
+    request: &mut Request<&mut EspHttpConnection>,
+    gate: &Gate,
+    method: &str,
+) -> Result<(String, Vec<u8>), (u16, String)> {
+    let refuse = |status, text: &str| Err((status, format!("{text}\n")));
+    if !request.header(ABI_HEADER).is_some_and(edge_proto::abi_runs) {
+        return refuse(406, &format!("this device runs runtime ABI {ABI}"));
+    }
+    let Ok(len) = request
+        .header("Content-Length")
+        .map_or(Ok(0), str::parse::<usize>)
+    else {
+        return refuse(400, "the Content-Length is not a number");
+    };
+    if len > MAX_MODULE {
+        return refuse(413, &format!("a module is at most {MAX_MODULE} bytes"));
+    }
+    let mut body = Vec::new();
+    if body.try_reserve_exact(len).is_err() {
+        return refuse(507, "no memory for the request");
+    }
+    body.resize(len, 0);
+    let mut filled = 0;
+    while filled < body.len() {
+        match request.read(&mut body[filled..]) {
+            Ok(n) if n > 0 => filled += n,
+            _ => return refuse(400, "the request body ended early"),
+        }
+    }
+    let target = request.uri().to_string();
+    if !gate.admits(method, &target, &body, request.header(AUTH_HEADER)) {
+        return refuse(
+            401,
+            "not signed with this device's token, or the nonce is not new",
+        );
+    }
+    Ok((target, body))
+}
+
+/// Broadcasts who the device is every 2 s (C5 §8.2), for networks without
+/// mDNS. The datagram carries no secret.
+fn announce(identity: Identity) {
+    let datagram = Announce {
+        id: identity.id,
+        name: identity.name,
+        abi: ABI.into(),
+        chip: "esp32".into(),
+    }
+    .encode();
+    let spawned = thread::Builder::new()
+        .name("dev-announce".into())
+        .stack_size(4 * 1024)
+        .spawn(move || {
+            let mut said = false;
+            loop {
+                // Bound again after a failure: the socket does not survive
+                // every change of the Wi-Fi link.
+                if let Ok(socket) = UdpSocket::bind(("0.0.0.0", 0)) {
+                    let _ = socket.set_broadcast(true);
+                    while socket
+                        .send_to(&datagram, ("255.255.255.255", ANNOUNCE_PORT))
+                        .is_ok()
+                    {
+                        if !said {
+                            log::info!("[dev] announcing on UDP port {ANNOUNCE_PORT}");
+                            said = true;
+                        }
+                        thread::sleep(Duration::from_secs(2));
+                    }
+                }
+                thread::sleep(Duration::from_secs(2));
+            }
+        });
+    if let Err(e) = spawned {
+        log::warn!("[dev] no announcements: {e}");
+    }
+}

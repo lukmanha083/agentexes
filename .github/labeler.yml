@@ -13,6 +13,7 @@ edge:
   - changed-files:
       - any-glob-to-any-file:
           - "edge/**"
+          - "crates/edge-*/**"
           - "docs/edge/**"
           - ".github/workflows/edge.yml"
 

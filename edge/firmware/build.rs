@@ -1,15 +1,16 @@
-//! Build script: ESP-IDF environment, plus development Wi-Fi credentials
-//! read from the git-ignored `wifi.local.toml` (until provisioning exists).
+//! Build script: ESP-IDF environment, plus the development Wi-Fi credentials
+//! and pairing token, read from the git-ignored `dev.local.toml` (until
+//! provisioning and `edge pair` exist).
 
 use std::fs;
 
 fn main() {
     embuild::espidf::sysenv::output();
 
-    println!("cargo:rerun-if-changed=wifi.local.toml");
+    println!("cargo:rerun-if-changed=dev.local.toml");
     // A line parser for `key = "value"` lines, not TOML: no comments after a
     // value, no escaped quotes. Enough until provisioning (C5) replaces it.
-    let text = fs::read_to_string("wifi.local.toml").unwrap_or_default();
+    let text = fs::read_to_string("dev.local.toml").unwrap_or_default();
     let field = |key: &str| {
         text.lines()
             .filter_map(|l| l.split_once('='))
@@ -17,26 +18,32 @@ fn main() {
             .map(|(_, v)| v.trim().trim_matches('"').to_string())
             .unwrap_or_default()
     };
-    let (ssid, password) = (field("ssid"), field("password"));
+    let (ssid, password, token) = (field("ssid"), field("password"), field("token"));
     assert!(
         ssid.len() <= 32,
-        "wifi.local.toml: ssid is longer than 32 bytes"
+        "dev.local.toml: ssid is longer than 32 bytes"
     );
     assert!(
         password.len() <= 64,
-        "wifi.local.toml: password is longer than 64 bytes"
+        "dev.local.toml: password is longer than 64 bytes"
+    );
+    assert!(
+        token.is_empty() || (token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit())),
+        "dev.local.toml: token is not 64 hexadecimal digits (make one with `openssl rand -hex 32`)"
     );
     // Into a generated source file, not `cargo:rustc-env`: what a build
     // script prints is kept in target/ and shown by `cargo build -vv` and in
     // CI logs, and the password must not be in any of them.
     let out = std::env::var("OUT_DIR").expect("cargo sets OUT_DIR");
     fs::write(
-        format!("{out}/wifi.rs"),
-        format!("const SSID: &str = {ssid:?};\nconst PASSWORD: &str = {password:?};\n"),
+        format!("{out}/local.rs"),
+        format!(
+            "const SSID: &str = {ssid:?};\nconst PASSWORD: &str = {password:?};\nconst TOKEN: &str = {token:?};\n"
+        ),
     )
-    .expect("write wifi.rs to OUT_DIR");
+    .expect("write local.rs to OUT_DIR");
 
-    // The test container, built separately (wasm32, the repository toolchain):
+    // The container run at boot, built separately (wasm32, the repository toolchain):
     //   cd ../guests/hello && cargo build --release
     let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
     let hello =
