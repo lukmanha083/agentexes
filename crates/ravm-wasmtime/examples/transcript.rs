@@ -33,7 +33,10 @@
 //! memory`).
 //! With `-- assemble FILE…` it prints the module files of those RASM
 //! sources, for a deployment that gives them to its shards (`npm run
-//! bootstrap`).
+//! bootstrap`). With `-- conformance` it prints the semantic suite and
+//! the suite of the standard library as a host of the boundary runs
+//! them, each case in a shard of its own, with every answer, and the
+//! examples of durable actors (`npm run conformance`).
 //!
 //! A step is `{"call": NAME, ...}`. With `"input"` and `"output"` the
 //! bytes in hexadecimal; with `"result"` the number an export without
@@ -46,15 +49,19 @@
 #[path = "../tests/common/mod.rs"]
 mod common;
 
-use common::{Replay, Side, Tape, asking, hex, opening, sending, sim, spawning, spawning_as};
+use common::{
+    News, Replay, Side, Tape, asking, hex, news, opening, sending, sim, spawning, spawning_as,
+};
 use ravm_core::store::MemoryStore;
 use ravm_format::module::{DEFAULT_MAX_MODULE_BYTES, hash};
 use ravm_format::rasm::assemble;
 use ravm_format::term::Term;
+use ravm_format::wire::Reader;
 use ravm_wasmtime::native::Native;
 use ravm_wasmtime::{Boundary, Error};
 
 const COUNTER: &str = include_str!("../../ravm-host/examples/durable_counter.rasm");
+const IDLE: &str = include_str!("../../ravm-host/examples/idle_actors.rasm");
 
 /// An actor that is a request to the counter: it adds one, asks for the
 /// count and ends with the answer, `{count, N}`; with `no_counter` if
@@ -240,17 +247,44 @@ impl Recorder {
     }
 
     /// Runs until no actor is runnable, takes what left the shard, and
-    /// notes the rows.
-    fn rest(&mut self) {
+    /// notes the rows. Gives what left the shard.
+    fn rest(&mut self) -> Vec<News> {
         loop {
             let ran = self.instance.run();
             if self.number("run", ran) == 0 {
                 break;
             }
         }
-        self.bytes("take", &[], |instance, _| instance.take());
+        let taken = self.bytes("take", &[], |instance, _| instance.take());
         self.bytes("status", &[], |instance, _| instance.status());
         self.steps.push(rows(&self.store));
+        news(&taken)
+    }
+
+    /// `actors` and `in_memory` of `ravm_status`.
+    fn held(&mut self) -> (u64, u64) {
+        let status = self.bytes("status", &[], |instance, _| instance.status());
+        let mut input = Reader::new(&status);
+        (
+            input.uleb64().expect("actors"),
+            input.uleb64().expect("in memory"),
+        )
+    }
+
+    /// The same as [`Recorder::rest`], and then until the shard has
+    /// dropped from memory what it does not keep there: one run drops a
+    /// bounded number (contract 06 §8.3).
+    fn relieve(&mut self) -> Vec<News> {
+        let records = self.rest();
+        loop {
+            let before = self.held();
+            let ran = self.instance.run();
+            assert_eq!(self.number("run", ran), 0);
+            if self.held() == before {
+                self.steps.push(rows(&self.store));
+                return records;
+            }
+        }
     }
 
     /// Loads the counter and activates the shard at `now`.
@@ -413,6 +447,170 @@ fn assembling(paths: impl Iterator<Item = String>) {
     println!(r#"{{"modules": [{}]}}"#, modules.join(", "));
 }
 
+/// The calls of a host that runs the durable counter, and what it was
+/// answered: it counts, its object is ended, and it counts on.
+fn counter() -> Vec<String> {
+    let mut host = Recorder::new();
+    host.activate(0);
+    host.bytes(
+        "spawn",
+        &spawning("durable_counter", "main", &[]),
+        Native::spawn,
+    );
+    host.rest();
+    let found = host.bytes("whereis", &asking("counter"), Native::whereis);
+    let counter = u64::from_le_bytes(found.try_into().expect("a serial"));
+    for now in [5, 10, 15] {
+        host.inc(counter, now);
+    }
+    // The object is ended, and goes on at its last commit.
+    host.end();
+    host.activate(20);
+    host.rest();
+    host.bytes("whereis", &asking("counter"), Native::whereis);
+    host.inc(counter, 25);
+    host.steps
+}
+
+/// The calls of a host that runs the example of many durable actors
+/// that wait (`ravm-host`'s `idle_actors.rasm`), and what it was
+/// answered: of 600 at most eight are in memory, and none once they
+/// have waited long enough; the next life has them all, each as it was.
+fn idle_actors() -> Vec<String> {
+    const ACTORS: u64 = 600;
+    const LOADED: u64 = 8;
+    const AFTER: u64 = 1_000;
+    let config = [(13, LOADED), (14, AFTER)];
+    let atom = |name| Term::atom(name).expect("an atom");
+    let mut host = Recorder::new();
+    host.bytes("load", &assembled(IDLE), Native::load);
+    host.bytes("open", &opening(1, 0, &config), Native::open);
+    let count = Term::Integer(ACTORS.cast_signed());
+    let spawned = host.bytes(
+        "spawn",
+        &spawning("idle_actors", "main", &[count]),
+        Native::spawn,
+    );
+    let main = u64::from_le_bytes(spawned.try_into().expect("a serial"));
+    let sleepers: Vec<u64> = host
+        .relieve()
+        .iter()
+        .filter_map(|record| match record {
+            News::Began {
+                serial,
+                parent,
+                durable: true,
+            } if *parent == main => Some(*serial),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sleepers.len() as u64, ACTORS);
+    let (actors, in_memory) = host.held();
+    assert!(actors == ACTORS && in_memory <= LOADED, "{in_memory}");
+    for index in [0, 7, 99, 300, 500] {
+        host.bytes(
+            "send",
+            &sending(sleepers[index], &atom("poke")),
+            Native::send,
+        );
+    }
+    host.relieve();
+    host.advance(AFTER.cast_signed());
+    host.relieve();
+    assert_eq!(host.held(), (ACTORS, 0));
+
+    host.end();
+    host.bytes("load", &assembled(IDLE), Native::load);
+    host.bytes("open", &opening(1, AFTER, &config), Native::open);
+    host.relieve();
+    let (actors, in_memory) = host.held();
+    assert!(actors == ACTORS && in_memory <= LOADED, "{in_memory}");
+    for (index, pokes) in [(0, 1), (1, 0), (99, 1), (599, 0)] {
+        host.bytes(
+            "send",
+            &sending(sleepers[index], &atom("stop")),
+            Native::send,
+        );
+        let number = ACTORS.cast_signed() - i64::try_from(index).expect("small");
+        let reason =
+            Term::tuple(vec![Term::Integer(number), Term::Integer(pokes)]).expect("a tuple");
+        let mut said = Vec::new();
+        common::term(&mut said, &reason);
+        let ended = host.relieve();
+        assert!(
+            ended.iter().any(|record| matches!(record, News::Ended {
+                serial, how: 2, reason: Some(reason),
+            } if *serial == sleepers[index] && said.ends_with(reason))),
+            "{ended:?}"
+        );
+    }
+    assert_eq!(host.held().0, ACTORS - 4);
+    host.steps
+}
+
+/// The conformance suites as a host of the boundary runs them
+/// (`tests/common/conformance.rs`): the module files, and for every
+/// case the calls of a shard of its own with what the runtime without
+/// Wasm answered. A step `load` names its module by its place among
+/// the files. A case that did not end as its line says is no tape for
+/// another host, and ends this. After them the examples of durable
+/// actors of `ravm-host`, each a tape of the lives of one shard.
+fn conformance() {
+    let mut files: Vec<String> = Vec::new();
+    let mut suites = Vec::new();
+    for suite in common::conformance::suites() {
+        let first = files.len();
+        files.extend(suite.modules.iter().map(|module| hex(module)));
+        let mut cases = Vec::new();
+        for case in &suite.cases {
+            let tape = Tape::default();
+            let run = common::conformance::run(Side::Taped(&tape), &suite, case);
+            assert!(
+                run.ended.as_ref() == Some(&case.expected),
+                "{} {}: {:?}, and not {:?}",
+                suite.name,
+                case.name,
+                run.ended,
+                case.expected
+            );
+            let mut steps = tape.steps();
+            for (nth, step) in steps.iter_mut().take(suite.modules.len()).enumerate() {
+                let input = format!(r#""input": "{}""#, files[first + nth]);
+                assert!(step.contains(&input), "a case begins with its modules");
+                *step = step.replace(&input, &format!(r#""module": {}"#, first + nth));
+            }
+            cases.push(format!(
+                r#"{{"name": "{}", "how": {}, "steps": [{}]}}"#,
+                case.name,
+                case.expected.how,
+                steps.join(", ")
+            ));
+        }
+        suites.push(format!(
+            "{{\"name\": \"{}\", \"cases\": [\n  {}\n]}}",
+            suite.name,
+            cases.join(",\n  ")
+        ));
+    }
+    let files: Vec<String> = files.iter().map(|file| format!(r#""{file}""#)).collect();
+    let examples = [
+        ("durable_counter", counter()),
+        ("idle_actors", idle_actors()),
+    ]
+    .map(|(name, steps)| {
+        format!(
+            "{{\"name\": \"{name}\", \"steps\": [{}]}}",
+            steps.join(", ")
+        )
+    });
+    println!(
+        "{{\"modules\": [{}],\n\"suites\": [{}],\n\"examples\": [{}]}}",
+        files.join(", "),
+        suites.join(",\n"),
+        examples.join(",\n")
+    );
+}
+
 fn main() {
     let mut arguments = std::env::args().skip(1);
     match arguments.next().as_deref() {
@@ -433,27 +631,11 @@ fn main() {
         Some("timers") => return timers(),
         Some("memory") => return memory(),
         Some("assemble") => return assembling(arguments),
-        Some(other) => panic!("no {other}: spin, sim, pump, timers, memory or assemble"),
+        Some("conformance") => return conformance(),
+        Some(other) => {
+            panic!("no {other}: spin, sim, pump, timers, memory, assemble or conformance")
+        }
         None => {}
     }
-    let mut host = Recorder::new();
-    host.activate(0);
-    host.bytes(
-        "spawn",
-        &spawning("durable_counter", "main", &[]),
-        Native::spawn,
-    );
-    host.rest();
-    let found = host.bytes("whereis", &asking("counter"), Native::whereis);
-    let counter = u64::from_le_bytes(found.try_into().expect("a serial"));
-    for now in [5, 10, 15] {
-        host.inc(counter, now);
-    }
-    // The object is ended, and goes on at its last commit.
-    host.end();
-    host.activate(20);
-    host.rest();
-    host.bytes("whereis", &asking("counter"), Native::whereis);
-    host.inc(counter, 25);
-    println!("[\n  {}\n]", host.steps.join(",\n  "));
+    println!("[\n  {}\n]", counter().join(",\n  "));
 }

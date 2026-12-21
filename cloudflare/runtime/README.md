@@ -24,9 +24,11 @@ A Worker with a Durable Object over SQLite that runs one shard: the runtime as a
 | `scripts/adopt.mjs` | Starts a durable actor from outside, ends its object, and has the next life count from what was stored |
 | `scripts/modules.mjs` | Keeps a module in R2, gives it to a shard that runs and to one before its opening, and has a shard go on with it after its object ended |
 | `scripts/memory.mjs` | Fills a shard until it refuses, and has one whose memory grew give it back by ending its object |
-| `scripts/door.mjs` | What the scripts share |
+| `scripts/conformance.mjs` | Runs the semantic suite, the suite of the standard library and the examples of durable actors in objects, each case held against the runtime without Wasm by every call |
+| `scripts/remote.mjs` | The remote suite of the pipeline: the conformance run, the replay with the checks of a store, and logs of the simulation, with one result |
+| `scripts/door.mjs` | What the scripts share: the door, the transcript, the replay of a tape, a result kept |
 | `results/` | Results that `docs/ravm/platform.md` relies on |
 
-How to deploy and run it, and what was found, are in [`docs/ravm/platform.md`](../../docs/ravm/platform.md) §12 to §18.
+How to deploy and run it, and what was found, are in [`docs/ravm/platform.md`](../../docs/ravm/platform.md) §12 to §19.
 
 It is not part of the Cargo workspace or of CI, and it is deployed by hand until the pipeline is there. No account id, token or address of a deployment belongs in this folder: `.runtime.env` and `.dev.vars` are ignored by git.

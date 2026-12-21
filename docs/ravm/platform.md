@@ -850,3 +850,43 @@ The same run sent a request whose argument is a map with keys of every type a re
 - The slot table has one shard, so every name is in it: a name in another shard would not be found (specification §10.3).
 - An atom in a request is one the shard knows (contract 02 §5): a name that no loaded module holds is refused as `bad_term`.
 
+## 19. Conformance on three hosts (issue #133)
+
+The exit criterion of M6 (specification §15) asks that the conformance suite is the same on the native host, in Wasmtime and in a Durable Object. The suites are those of the crates' own tests, which run a case as a process or on a shard they hold, in slices of several sizes and with collections between: the semantic suite of `ravm-core` (221 cases) and the suite of the standard library (210 cases). Here a case is run by what the boundary of contract 07 has (`crates/ravm-wasmtime/tests/common/conformance.rs`): a shard of its own over a new store, the modules of the suite loaded, the actor of the case spawned from outside, the shard run until nothing is runnable and no timeout is left, with the time told whenever nothing else can happen, and how the actor ended read from `ravm_take`. A case that returns is called by a function that ends with what it returned, since a shard keeps no return value. The semantic suite's module of map instructions is named `mapping`, because the runtime holds the library's `maps` and refuses a second module of that name.
+
+The three hosts are held against each other by every answer of every call, not only by how a case ended:
+
+| Host | How | Held against |
+|---|---|---|
+| Native, the runtime without Wasm | `cargo test -p ravm-wasmtime --test wasm` | What the line of each case says |
+| The module in Wasmtime | The same test | Every result and output of the native run |
+| A Durable Object | `npm run conformance` | The same, from a tape the native run wrote (`transcript -- conformance`) |
+
+After the suites the Durable Object runs the examples of durable actors of `ravm-host` in the same way, each a tape of the lives of one shard with its rows whenever it has come to rest: the counter, which counts on after its object was ended, and 600 actors that wait, of which at most eight are in memory and none once they have waited long enough, and which the next life has as they were.
+
+### 19.1 How to run it
+
+`npm run conformance -- --save` runs the suites and the examples against a deployment, eight cases at once, each in an object of its own that is cleared afterwards. A case whose request failed, by the network or by an error of the platform, is run again in another object, twice at most, since that is no answer of the runtime; a word after it runs the cases whose name holds it. `npm run remote` is the remote suite of the pipeline (`docs/engineering_setup.md` §7): the conformance run, then `npm run replay -- --check` (the checks of a store, and the durable counter with what each call cost), then `npm run sim -- 0 5` (event logs of the simulation, with instances that are lost and a store that fails, §13). It runs every part and gives one result. `npm run release -- NAME --suite` runs it after the gateway check, and rolls back if it fails: previews and staging are released so.
+
+### 19.2 What was found
+
+Run on 2026-12-21 against a Worker that a release had just deployed (version `180811aa-8b77-4eef-a316-169425a6c6ba`); the results are `cloudflare/runtime/results/conformance.json` and `remote.json`.
+
+| Part | What ran | Result | Time |
+|---|---|---|---|
+| Semantic suite | 221 cases, 3,329 calls | The same as the native run | |
+| Suite of the standard library | 210 cases, 3,924 calls | The same | |
+| Examples of durable actors | 2 tapes, 146 steps, one object ended in each | The same, with the rows | 31 s for the three |
+| Store checks and the durable counter | `replay -- --check` | The same as the transcript | 3 s |
+| Simulation | Seeds 0 to 4, each with durable actors and with losses: 47,928 calls, 65 lives | The same as the native run | 24 s |
+
+- **The three hosts agree.** Every case ends as its line says natively; the module in Wasmtime and the module in a Durable Object give every call the bytes the native run gave.
+- **A difference is seen.** A tape with one byte of a reason changed, one with a result changed and one with the digest of the rows changed were each reported at their step.
+- **A new address is not ready when it first answers.** The first release of a new Worker failed in its bootstrap: for some minutes after the first deploy the address answered some requests with a placeholder page, with `404` and error 1042, or with `500`, one in ten still four minutes after the deploy. The release now waits for thirty answers of the Worker in a row from a new address, and five from one that served before.
+
+### 19.3 What is not there yet
+
+- The losses of a shard in every way that §6 to §9 found (the move after computing, a deploy while it runs, a reset over the memory limit, being left idle), each held against the last commit: `npm run pump`, `moved`, `memory` and `timers` have a part of each, and are not parts of the remote suite.
+- Several clients at once through the gateway, also with a shard that is lost and a deploy in the middle.
+- A case runs through `script` of the door, which makes the calls of a host one after another with the time the tape says. The pump (§13) is not what runs it: that is held by `npm run pump` and by the gateway check.
+

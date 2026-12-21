@@ -24,7 +24,7 @@ const CALLS: readonly string[] = [...TAKES, ...GIVES, ...COUNTS];
  *    POST /shard/NAME/give/INPUT     spawn, send or whereis of a shard the pump runs; `?end` ends the object after it, for a test
  *    POST /shard/NAME/request        a spawn, answered with how the actor ended
  *    POST /shard/NAME/settle         waits until no actor is runnable
- *    POST /shard/NAME/script         a tape of calls, for a test
+ *    POST /shard/NAME/script         a tape of calls, and of `rows` between them, for a test
  *    POST /shard/NAME/fuse           `?writes=`, `&cut`: a store that fails, for a test
  *    POST /shard/NAME/watch          the alarms of its memory, for a test
  *    POST /shard/NAME/ring           `?in=`: arms the alarm by hand, for a test

@@ -1,5 +1,6 @@
 // Puts the runtime on one Worker and checks it through the gateway
-// (docs/engineering_setup.md §7): `npm run release -- NAME`.
+// (docs/engineering_setup.md §7): `npm run release -- NAME [--suite]`.
+// With --suite the remote suite is run against it too (`scripts/remote.mjs`).
 //
 // Needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID (the pipeline's
 // secrets, or ~/.config/cloudflare/agentexes.env) and RUNTIME_TOKEN, which
@@ -21,6 +22,7 @@ const MAX_GZIP_BYTES = 250_000;
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..");
 const name = process.argv[2];
+const suite = process.argv.slice(3).includes("--suite");
 const token = process.env.RUNTIME_TOKEN;
 
 const fail = (message) => {
@@ -28,7 +30,7 @@ const fail = (message) => {
   process.exit(1);
 };
 
-if (!name || !/^[a-z0-9][a-z0-9-]*$/.test(name)) fail("usage: npm run release -- NAME");
+if (!name || !/^[a-z0-9][a-z0-9-]*$/.test(name)) fail("usage: npm run release -- NAME [--suite]");
 if (!token) fail("RUNTIME_TOKEN is not set");
 if (!process.env.CLOUDFLARE_API_TOKEN || !process.env.CLOUDFLARE_ACCOUNT_ID) {
   fail("CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID are not set");
@@ -69,18 +71,24 @@ const rollback = (why, before) => {
   console.error(back.status === 0 ? `rolled back to ${before}` : "the roll back failed: look at the Worker by hand");
 };
 
-// A new address answers with a placeholder page until its first request is
-// served, and for a while after that from some places: wait for the Worker's
-// own answer, 401 without the token, five times in a row. Any other status,
-// a 5xx from the platform included, starts the count again.
-const ready = async (url) => {
+// An address answers once the Worker serves it: 401 without the token.
+// A new address does so from some places and not from others for minutes
+// after its first deploy (a placeholder page, 404 with error 1042, 500):
+// measured in December 2026, one request in ten still failed four minutes
+// after the deploy. So a new Worker is waited for until it has answered
+// thirty times in a row, a second apart, and one that served before five
+// times. Any other status starts the count again; ten minutes at most
+// for a new Worker, and three for one that served before.
+const ready = async (url, fresh) => {
+  const needed = fresh ? 30 : 5;
+  const until = Date.now() + (fresh ? 600_000 : 180_000);
   let row = 0;
-  for (let tries = 0; tries < 60 && row < 5; tries++) {
+  while (row < needed && Date.now() < until) {
     const answer = await fetch(url, { signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
     row = answer?.status === 401 ? row + 1 : 0;
     await new Promise((resolve) => setTimeout(resolve, row > 0 ? 1000 : 3000));
   }
-  return row >= 5;
+  return row >= needed;
 };
 
 const before = await serving();
@@ -104,7 +112,7 @@ if (secret.status !== 0) {
   fail("the secret was not set");
 }
 
-if (!(await ready(url))) {
+if (!(await ready(url, before === undefined))) {
   rollback("the address did not answer", before);
   fail("the Worker did not answer");
 }
@@ -122,5 +130,15 @@ const check = spawnSync("node", ["scripts/gateway.mjs"], against);
 if (check.status !== 0) {
   rollback("the gateway check failed", before);
   fail("the check failed");
+}
+
+// The remote suite, for a release that asks for it: it runs in shards
+// of its own, which it clears, beside those of the deployment.
+if (suite) {
+  const remote = spawnSync("node", ["scripts/remote.mjs"], against);
+  if (remote.status !== 0) {
+    rollback("the remote suite failed", before);
+    fail("the remote suite failed");
+  }
 }
 console.log(`released ${name}`);

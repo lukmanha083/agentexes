@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::OnceLock;
 
-use common::{News, Replay, Side, asking, news, opening, sending, sim, spawning};
+use common::{News, Replay, Side, asking, conformance, news, opening, sending, sim, spawning};
 use ravm_cf::runtime::Refusal;
 use ravm_core::store::{MemoryStore, Store, TableRow};
 use ravm_format::module::DEFAULT_MAX_MODULE_BYTES;
@@ -467,4 +467,35 @@ fn an_instance_lost_at_any_write_recovers_as_the_runtime_does_without_wasm() {
         losses += 1;
     }
     assert!(losses > 100 && cut > losses / 2, "{losses} {cut}");
+}
+
+/// The exit criterion of M6 (specification §15): every case of the
+/// semantic suite and of the suite of the standard library ends as its
+/// line says when a host of the boundary runs it, and the module in
+/// Wasmtime answers every call of it as the runtime without Wasm does.
+#[test]
+fn the_conformance_suites_are_the_same_through_the_module_as_without_wasm() {
+    let mut cases = 0;
+    let mut wrong = Vec::new();
+    for suite in conformance::suites() {
+        for case in &suite.cases {
+            cases += 1;
+            let native = conformance::run(Side::Native, &suite, case);
+            if native.ended.as_ref() != Some(&case.expected) {
+                wrong.push(format!(
+                    "{} {}: {:?}, and not {:?}",
+                    suite.name, case.name, native.ended, case.expected
+                ));
+            }
+            let wasm = conformance::run(Side::Wasm(module()), &suite, case);
+            assert!(
+                wasm == native,
+                "{} {} differs in Wasm",
+                suite.name,
+                case.name
+            );
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(cases >= 430, "{cases} cases");
 }

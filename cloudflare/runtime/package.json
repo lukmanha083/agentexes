@@ -11,6 +11,8 @@
     "deploy": "npm run module && wrangler deploy",
     "release": "node scripts/release.mjs",
     "bootstrap": "node scripts/bootstrap.mjs",
+    "conformance": "node scripts/conformance.mjs",
+    "remote": "node scripts/remote.mjs",
     "replay": "node scripts/replay.mjs",
     "moved": "node scripts/moved.mjs",
     "sim": "node scripts/sim.mjs",

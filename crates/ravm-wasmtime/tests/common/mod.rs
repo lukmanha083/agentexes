@@ -22,6 +22,8 @@
 #[path = "../../../ravm-core/tests/common/sim.rs"]
 pub mod sim;
 
+pub mod conformance;
+
 use std::cell::RefCell;
 use std::collections::{BTreeSet, VecDeque};
 use std::rc::Rc;

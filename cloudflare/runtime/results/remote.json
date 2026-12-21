@@ -1,0 +1,20 @@
+{
+  "ran_at": "2026-12-21T11:01:41.841Z",
+  "compatibility_date": "2026-12-01",
+  "version": "180811aa-8b77-4eef-a316-169425a6c6ba",
+  "parts": {
+    "conformance": {
+      "passed": true,
+      "seconds": 31
+    },
+    "replay": {
+      "passed": true,
+      "seconds": 3
+    },
+    "sim": {
+      "passed": true,
+      "seconds": 24
+    }
+  },
+  "passed": true
+}
