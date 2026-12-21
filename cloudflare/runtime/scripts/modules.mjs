@@ -10,7 +10,11 @@
 //   that are not the module of it, are refused, and change nothing.
 //
 //   RUNTIME_URL=… RUNTIME_TOKEN=… npm run modules -- [--save[=AS]]
+import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { about, ask, bytes, keep, saving, shard as named, transcript } from "./door.mjs";
 
@@ -90,6 +94,14 @@ result.upload = { identity, status: uploaded.status, not_a_module: refused.statu
 const running = named("modules");
 const later = named("modules-before");
 const planted = createHash("sha256").update(randomBytes(32)).digest("hex");
+const scratch = mkdtempSync(join(tmpdir(), "ravm-modules-"));
+const plant = join(scratch, "planted");
+writeFileSync(plant, counter);
+// Run from this Worker's folder, where wrangler reads its configuration. The
+// bucket is the one of the Worker that RUNTIME_URL names: local for a dev
+// server, remote otherwise.
+const local = ["localhost", "127.0.0.1"].includes(new URL(process.env.RUNTIME_URL).hostname);
+const wrangler = (args) => execFileSync("npx", ["wrangler", "r2", ...args, local ? "--local" : "--remote"], { stdio: "inherit" });
 try {
   const opened = await ask(`${running}/call/open`, bytes(inputs.open));
   expect(opened.result >= 0, "a shard opens with the standard library alone");
@@ -120,7 +132,9 @@ try {
   // Refusals.
   const absent = await give(running, createHash("sha256").update(randomBytes(32)).digest("hex"));
   expect(absent.status === 404 && absent.error === "absent", "an identity R2 has nothing under is refused");
-  await ask(`/modules?as=${planted}`, counter);
+  // The bytes of the counter kept under another identity, in R2 itself: the
+  // door keeps only what the runtime takes.
+  wrangler(["object", "put", `ravm-modules/modules/${planted}`, "--file", plant]);
   const mismatch = await give(running, planted);
   expect(mismatch.status === 422 && mismatch.error === "hash_mismatch", "bytes that are not the module of their identity are refused");
   const still = await count(running);
@@ -148,9 +162,19 @@ try {
   expect(counted_later === ONE, "and runs the counter");
   result.before_open = { result: loaded.result, ms: loaded.ms, count: counted_later };
 } finally {
-  await ask(`/modules?remove=${planted}`);
-  await ask(`${running}/clear`);
-  await ask(`${later}/clear`);
+  // Each step runs even when an earlier one failed, and a failure is reported.
+  for (const clean of [
+    async () => wrangler(["object", "delete", `ravm-modules/modules/${planted}`]),
+    async () => rmSync(scratch, { recursive: true, force: true }),
+    async () => ask(`${running}/clear`),
+    async () => ask(`${later}/clear`),
+  ]) {
+    try {
+      await clean();
+    } catch (error) {
+      wrong.push(`cleanup: ${error.message}`);
+    }
+  }
 }
 
 result.wrong = wrong;

@@ -815,3 +815,23 @@ Run on 20 December 2026; the result is `cloudflare/runtime/results/adopt.json`. 
 - A spawn from outside with a Pid argument is not made: a Pid is not part of the input from outside (contract 02 §5). In the simulation the Pid goes through a stand-in actor, as before.
 - Which name a durable actor starts under is the module's own function (`start` above); a deployment's named root actors are a matter of the gateway (#132).
 
+## 18. The gateway (issue #132)
+
+The gateway is the Worker's way in from outside (specification §10.7): `POST /gateway/NAME/start`, `send` and `request` take a request as JSON, in the JSON form of terms (contract 02 §10), and name the shard by the slot table. It runs in the Worker that holds the door, with the same token, and the door's routes are kept for the scripts.
+
+### 18.1 How to run it
+
+`npm run terms` checks the term codec against the vectors of contract 02 §3.2 in both directions, with no Worker. `npm run gateway -- --save` then starts a durable counter through the gateway, asks it and counts it up, ends the object, and finds it counting on; it also holds the refusals against what they are. It opens shard `"0"` with the counter loaded, and stops a counter an earlier run left.
+
+### 18.2 What was found
+
+Run on 2026-12-20 against the deployed Worker (version `6d8c86be-6026-4a04-ab31-4feb26b953d2`): the counter answered `[1, 2, 3, 4, 5]` after five `inc` messages in a row, each awaited before the next, and `5` after the object was ended. The refusals came as `absent 404, unknown_module 404, bad_name 400, not_json 400, pid 400, float 400, extra_field 400, too_large 413`. The result is `cloudflare/runtime/results/gateway.json`.
+
+The request actors reuse the door's `request`, so an `ask` that the gateway sends is one spawn of the boundary and one answer after its commit. Nothing was measured of its cost yet; that is part of M6 when the deploy pipeline (#135) exists.
+
+### 18.3 What is not there yet
+
+- A float or a map is refused in a request, and given in an answer (contract 02 §10). A reply from an actor goes to a request actor that asks in the shard, since a request from outside holds no Pid to answer to.
+- The slot table has one shard, so every name is in it: a name in another shard would not be found (specification §10.3).
+- The gateway does not open a shard. A deployment loads its modules and opens the shard `"0"` first (the door's `call/load` and `call/open`), as this test does.
+

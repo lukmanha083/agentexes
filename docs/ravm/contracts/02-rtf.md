@@ -242,3 +242,27 @@ These names are for logs, tests and gateway responses. They are not terms that b
 | `binary_to_term` can create atoms, pids and funs from any bytes unless `safe` is passed | Allowed types fixed per context; outside input can create none of them |
 | Atom cache, distribution header | None |
 | Improper lists, bit strings, bignums | Do not exist |
+
+---
+
+## 10. The JSON form
+
+The gateway (`specification.md` §10.7) takes requests from outside as JSON, and gives answers as JSON; so will the WebSockets of #123. The JSON form is a second encoding of the terms of §3, for a text. It is not RTF: a request is decoded from it and encoded to RTF, and an answer is decoded from RTF and encoded to it. What is not in this form is refused, not approximated.
+
+| Term | JSON |
+|---|---|
+| Integer | a number that is a safe integer, or `{"integer": "−123…"}` for any 64-bit integer, in decimal |
+| Binary | a string, as its UTF-8 bytes; `{"bytes": "ff00"}` for bytes that are not text, in hexadecimal |
+| Atom | `{"atom": "name"}`, 1 to 255 bytes of UTF-8 |
+| Tuple | `{"tuple": [terms]}`, at most 65,535 elements |
+| Nil | `[]` |
+| List | an array of terms, with at least one element |
+| Float | refused in a request. In an answer: `{"float": 1.5}`|
+| Map | refused in a request. In an answer: `{"map": [[key, value], …]}`, the pairs in the order of the document |
+| Pid, reference, capability, closure | refused in a request (§5). In an answer, `{"pid": {"shard": 1, "serial": "2"}}`, and the same for the others, with a closure as `{"closure": {"module": "hex", "index": 3, "captured": [terms]}}` |
+
+A string is a binary, and a binary that is valid UTF-8 is written as a string. So `"hi"` and `{"bytes": "6869"}` are the same term, and the decoder gives the first. A JSON number that is not a safe integer is refused, not rounded.
+
+A request that is not in this form, or holds a term that is refused, is an error of the request (400, `bad_term`), and nothing is sent. A term of more than 1 MiB (§6.2) is refused as too large (413).
+
+The conformance vectors of §3.2 hold in both directions for the forms that have one: `scripts/terms.mjs` in `cloudflare/runtime` checks them.

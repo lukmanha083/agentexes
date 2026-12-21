@@ -1,0 +1,32 @@
+{
+  "ran_at": "2026-12-20T23:53:46.820Z",
+  "compatibility_date": "2026-12-01",
+  "version": "32abf77c-3e32-4213-a35a-41364c94de1c",
+  "start": {
+    "status": 200
+  },
+  "in_order": {
+    "base": 0,
+    "seen": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ]
+  },
+  "after_end": {
+    "count": 5
+  },
+  "refused": {
+    "absent": 404,
+    "unknown_module": 404,
+    "bad_name": 400,
+    "not_json": 400,
+    "pid": 400,
+    "float": 400,
+    "extra_field": 400,
+    "too_large": 413
+  },
+  "wrong": []
+}
