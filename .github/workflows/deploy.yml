@@ -13,6 +13,9 @@ on:
       - "crates/ravm-cf/**"
       - "crates/ravm-core/**"
       - "crates/ravm-format/**"
+      # What the bootstrap and the check assemble and give the shards.
+      - "crates/ravm-wasmtime/**"
+      - "crates/ravm-host/examples/**"
       - "Cargo.lock"
       - "cloudflare/runtime/**"
       - ".github/workflows/deploy.yml"

@@ -16,7 +16,10 @@ A Worker with a Durable Object over SQLite that runs one shard: the runtime as a
 | `scripts/pump.mjs` | Times a request beside an actor that never ends its turn, and ends the object at every step of a request to see that nothing was answered for a transaction that was lost |
 | `scripts/sim.mjs` | Replays event logs of the simulation in an object and holds them against the native run |
 | `scripts/timers.mjs` | Measures timeouts of 1 ms to 1 s in memory and out of it, brings a shard back with an alarm after a minute, and has an alarm find nothing due |
-| `scripts/gateway.mjs` | Starts a durable counter through the gateway, asks and counts it up from outside, ends its object, and has the next life count on; holds the refusals of the gateway against what they are |
+| `deployment.json` | What a deployment has: its shards with their parameters, and the modules they are given |
+| `scripts/bootstrap.mjs` | Gives the shards of `deployment.json` their modules, through R2, and opens them: once for a deployment, before it takes requests |
+| `scripts/release.mjs` | Puts the runtime on a Worker, bootstraps it, checks the gateway through it, and rolls back when a step fails (`docs/engineering_setup.md` §7) |
+| `scripts/gateway.mjs` | Starts a durable counter through the gateway, asks and counts it up from outside, ends its object, and has the next life count on; holds the refusals of the gateway against what they are, and times a request through the gateway and through the door |
 | `scripts/terms.mjs` | Checks the JSON form of terms against the conformance vectors of contract 02 §3.2, in both directions, with no Worker |
 | `scripts/adopt.mjs` | Starts a durable actor from outside, ends its object, and has the next life count from what was stored |
 | `scripts/modules.mjs` | Keeps a module in R2, gives it to a shard that runs and to one before its opening, and has a shard go on with it after its object ended |

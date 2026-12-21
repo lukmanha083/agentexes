@@ -2,18 +2,18 @@
 // counter started from outside through the gateway, asked and counted up
 // from outside, and found counting on after its shard was dropped from
 // memory. Requests in a row are answered in their order. Refusals say what
-// they are.
+// they are. A request is timed through the gateway and through the door.
 //
-// Every name of the gateway is on shard "0" for now (the slot table), so
-// this run opens that shard, with the counter loaded into it. A counter
-// that a run left is stopped first.
+// Every name of the gateway is on shard "0" for now (the slot table). The
+// deployment has opened it with the counter in it (`npm run bootstrap`,
+// which a release runs): this run opens nothing. A counter that a run left
+// is stopped first.
 //
 //   RUNTIME_URL=… RUNTIME_TOKEN=… npm run gateway -- [--save[=AS]]
 import { about, bytes, keep, saving, transcript } from "./door.mjs";
 
 const as = saving(process.argv.slice(2), "gateway");
 const inputs = transcript("memory");
-const counter = bytes(inputs.load[0]);
 const url = new URL(process.env.RUNTIME_URL);
 const SHARD = "/shard/0";
 
@@ -40,19 +40,21 @@ async function raw(path, body) {
   return response.json();
 }
 
+/** How many times a request is timed each way. */
+const ROUNDS = 50;
+
+/** The least, the median and the ninth decile of `times`, in ms. */
+function spread(times) {
+  const sorted = [...times].sort((a, b) => a - b);
+  const at = (part) => Number(sorted[Math.min(sorted.length - 1, Math.floor(part * sorted.length))].toFixed(1));
+  return { least: at(0), median: at(0.5), p90: at(0.9) };
+}
+
 const wrong = [];
 const expect = (holds, what) => holds || wrong.push(what);
 const result = await about();
 
 try {
-  // The shard the gateway names is opened with the counter in it. A shard
-  // that is open already answers `bad_state`, and one with the module
-  // answers `bad_module`: both are what a run before this one left.
-  const loaded = await raw(`${SHARD}/call/load`, counter);
-  expect(loaded.result === 32 || loaded.result === -9, "the counter is loaded into the shard");
-  const opened = await raw(`${SHARD}/call/open`, bytes(inputs.open));
-  expect(opened.result >= 0 || opened.result === -2, "the shard opens");
-
   // A counter that an earlier run left is stopped.
   await call("/gateway/counter/send", { message: { atom: "stop" } });
 
@@ -85,6 +87,40 @@ try {
   expect(count(after.answer.reason) === base + 5, "the counter goes on after its object was ended");
   result.after_end = { count: count(after.answer.reason) };
 
+  // Floats and maps in a request (contract 02 §10). The keys of the map are
+  // of every type a request holds and come in no order: the shard takes
+  // the document only if the gateway put them in the order of terms
+  // (contract 01 §3). The atoms are ones the shard knows: a request holds
+  // no other (contract 02 §5). The function returns, so no reason is given.
+  const keys = [
+    "ab", { bytes: "ff" }, "", [2], [1, 1], [1], [], { map: [[1, 0], [2, 0]] }, { map: [[2, 0]] }, { map: [[1, 3]] }, { map: [] },
+    { tuple: [1, 2] }, { tuple: [{ atom: "stop" }] }, { tuple: [] }, { atom: "inc" }, { atom: "counter" }, { atom: "count" },
+    { float: 1e300 }, { float: 9007199254740994 }, { integer: "9007199254740993" }, { float: 1.5 }, { float: 1 }, 1, -1, { float: -2.5 },
+  ];
+  const got = await call("/gateway/counter/request", {
+    module: "maps",
+    function: "get",
+    args: [{ map: keys.map((key, at) => [key, at]) }, { float: 1 }],
+  });
+  expect(got.status === 200 && got.answer.how === 0, `a request with a float and a map in any order is run: ${got.status} ${got.answer.error ?? got.answer.how}`);
+  result.terms = { status: got.status, how: got.answer.how, reason: got.answer.reason };
+
+  // What the gateway costs: the same request, the actor that asks the
+  // counter, through the gateway and through the door, in turns. The door
+  // takes the input of the spawn as bytes and gives the reason as bytes;
+  // the gateway makes the first from JSON and the second into it.
+  const times = { gateway: [], door: [] };
+  for (let round = 0; round < ROUNDS; round += 1) {
+    let began = performance.now();
+    const through = await call("/gateway/counter/request", { module: "durable_counter", function: "ask" });
+    times.gateway.push(performance.now() - began);
+    began = performance.now();
+    const direct = await raw(`${SHARD}/request`, bytes(inputs.ask));
+    times.door.push(performance.now() - began);
+    expect(through.status === 200 && direct.result === 0, `round ${round}: both requests are answered`);
+  }
+  result.request_ms = { rounds: ROUNDS, gateway: spread(times.gateway), door: spread(times.door) };
+
   // Refusals: what each one is, and that it changes nothing.
   const absent = await call("/gateway/nobody/send", { message: { atom: "inc" } });
   expect(absent.status === 404 && absent.answer.error === "no_actor", "a name nobody holds is refused as no_actor");
@@ -97,7 +133,9 @@ try {
   const pid = await call("/gateway/counter/send", { message: { pid: { shard: 0, serial: "1" } } });
   expect(pid.status === 400 && pid.answer.error === "bad_term", "a message with a Pid is refused: a request holds none");
   const float = await call("/gateway/counter/start", { module: "durable_counter", function: "start", args: [1.5] });
-  expect(float.status === 400, "a float has no form yet and is refused");
+  expect(float.status === 400 && float.answer.error === "bad_term", "a number that is not a safe integer is refused: a float is {float: N}");
+  const twice = await call("/gateway/counter/send", { message: { map: [[1, 2], [1, 3]] } });
+  expect(twice.status === 400 && twice.answer.error === "bad_term", "a map with a key twice is refused");
   const extra = await call("/gateway/counter/send", { message: { atom: "inc" }, what: 1 });
   expect(extra.status === 400, "a field the request does not have is refused");
   const large = await call("/gateway/counter/send", { message: "x".repeat((1 << 20) + 1) });
@@ -112,6 +150,7 @@ try {
     not_json: notJson.status,
     pid: pid.status,
     float: float.status,
+    key_twice: twice.status,
     extra_field: extra.status,
     too_large: large.status,
   };

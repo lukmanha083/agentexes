@@ -821,17 +821,32 @@ The gateway is the Worker's way in from outside (specification §10.7): `POST /g
 
 ### 18.1 How to run it
 
-`npm run terms` checks the term codec against the vectors of contract 02 §3.2 in both directions, with no Worker. `npm run gateway -- --save` then starts a durable counter through the gateway, asks it and counts it up, ends the object, and finds it counting on; it also holds the refusals against what they are. It opens shard `"0"` with the counter loaded, and stops a counter an earlier run left.
+`npm run terms` checks the term codec against the vectors of contract 02 §3.2 in both directions, with no Worker. `npm run gateway -- --save` then starts a durable counter through the gateway, asks it and counts it up, ends the object, and finds it counting on; it also holds the refusals against what they are. It stops a counter an earlier run left. It opens nothing: `npm run bootstrap` gives the shards of `deployment.json` their modules, through R2 (§16), and opens them, and is run once for a deployment before it (a release does, `engineering_setup.md` §7; against `npx wrangler dev`, by hand). A shard that is open already is given the modules it does not have and is left open, with the number and the parameters it was first opened with. It also keeps the module it has of a name when the source in `deployment.json` has changed (contract 07 §3.1), which the bootstrap says and does not fail on: releases of actor code come with M9, and until then a changed module needs the shard's storage cleared (`POST /shard/NAME/clear`).
 
 ### 18.2 What was found
 
-Run on 2026-12-20 against the deployed Worker (version `6d8c86be-6026-4a04-ab31-4feb26b953d2`): the counter answered `[1, 2, 3, 4, 5]` after five `inc` messages in a row, each awaited before the next, and `5` after the object was ended. The refusals came as `absent 404, unknown_module 404, bad_name 400, not_json 400, pid 400, float 400, extra_field 400, too_large 413`. The result is `cloudflare/runtime/results/gateway.json`.
+Run on 2026-12-20 against the deployed Worker (version `6d8c86be-6026-4a04-ab31-4feb26b953d2`): the counter answered `[1, 2, 3, 4, 5]` after five `inc` messages in a row, each awaited before the next, and `5` after the object was ended. The refusals came as `absent 404, unknown_module 404, bad_name 400, not_json 400, pid 400, float 400, extra_field 400, too_large 413` (the float was a bare `1.5`; a run of 2026-12-21 had the same, and `key_twice 400`). `cloudflare/runtime/results/gateway.json` holds the latest run, that of §18.3.
 
-The request actors reuse the door's `request`, so an `ask` that the gateway sends is one spawn of the boundary and one answer after its commit. Nothing was measured of its cost yet; that is part of M6 when the deploy pipeline (#135) exists.
+The request actors reuse the door's `request`, so an `ask` that the gateway sends is one spawn of the boundary and one answer after its commit.
 
-### 18.3 What is not there yet
+### 18.3 What a request costs (issue #152)
 
-- A float or a map is refused in a request, and given in an answer (contract 02 §10). A reply from an actor goes to a request actor that asks in the shard, since a request from outside holds no Pid to answer to.
+Run on 2026-12-21 against a Worker that a release had just deployed and bootstrapped (version `9ef4f01f-e38f-47b9-96f6-ea5ac5fde9e7`). The same request, the actor that asks the counter, was made 50 times through the gateway and 50 times through the door, in turns, from one client, and timed there:
+
+| Way | Least | Median | Ninth decile |
+|---|---|---|---|
+| The gateway: JSON in, the spawn made of it, the reason given as JSON | 33.4 ms | 37.6 ms | 43.8 ms |
+| The door: the input of the spawn as bytes, the reason as bytes | 35.1 ms | 37.6 ms | 57.8 ms |
+
+- **The gateway costs nothing that this can see.** The medians are the same, and the difference of the least is within what two runs differ by. What the Worker spends on JSON and on the term codec for a request of this size is less than the network between the client and the object varies.
+- **The time is the way to the object and the commit**: a request is answered after the turn of its actor is committed (specification §8.3). Against `npx wrangler dev` on the same machine the medians were 10.5 ms and 10.2 ms.
+- Not measured: a request with large terms, where the codec's share grows with the size, and many requests at once. What a shard costs is #134.
+
+The same run sent a request whose argument is a map with keys of every type a request holds, in no order, and a float: the shard took the document, so the order the gateway gives the keys is the order of terms as the runtime has it. A map with a key twice came back as `400`.
+
+### 18.4 What is not there yet
+
+- A reply from an actor goes to a request actor that asks in the shard, since a request from outside holds no Pid to answer to.
 - The slot table has one shard, so every name is in it: a name in another shard would not be found (specification §10.3).
-- The gateway does not open a shard. A deployment loads its modules and opens the shard `"0"` first (the door's `call/load` and `call/open`), as this test does.
+- An atom in a request is one the shard knows (contract 02 §5): a name that no loaded module holds is refused as `bad_term`.
 

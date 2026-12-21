@@ -7,10 +7,12 @@
  *    atom             {"atom": "name"}, 1 to 255 bytes of UTF-8
  *    tuple            {"tuple": [terms]}, at most 65,535
  *    list             an array of terms; [] is nil
+ *    float            {"float": 1.5}: finite, and not −0.0
+ *    map              {"map": [[key, value], …]}: the pairs in any order, no key twice
  *
- *  Floats, maps, Pids, references, capabilities and closures are refused in
- *  input: a request from outside holds none of them (contract 02 §5). An
- *  answer is decoded whatever it holds, in the forms of contract 02 §10. */
+ *  Pids, references, capabilities and closures are refused in input: a
+ *  request from outside holds none of them (contract 02 §5). An answer is
+ *  decoded whatever it holds, in the forms of contract 02 §10. */
 
 const TAG = {
   integer: 0x01,
@@ -45,15 +47,15 @@ export class TermError extends Error {
 }
 
 /** Encodes a value of the JSON form as a document. The work is done with
- *  an explicit stack, so that nesting is bounded by the size of the
- *  document alone (contract 02 §1). */
+ *  explicit stacks, so that nesting is bounded by the size of the document
+ *  alone (contract 02 §1). */
 export function encode(value: unknown): Uint8Array {
   const out: number[] = [VERSION];
-  const work: unknown[] = [value];
+  const work: Node[] = [parse(value)];
   while (work.length > 0) {
-    const children = head(work.pop(), out);
+    const children = write(work.pop()!, out);
     // The children go on the stack in reverse, so the first is written first.
-    if (children !== null) for (let at = children.length - 1; at >= 0; at -= 1) work.push(children[at]);
+    for (let at = children.length - 1; at >= 0; at -= 1) work.push(children[at]!);
   }
   return Uint8Array.from(out);
 }
@@ -97,63 +99,261 @@ function utf8(text: string): Uint8Array {
   return new TextEncoder().encode(text);
 }
 
-/** Writes the head of `value` to `out`: a term that has no part, whole, and
- *  a list or a tuple with its count, whose elements are returned to be
- *  written next. Null for a term that is whole. */
-function head(value: unknown, out: number[]): unknown[] | null {
+/** A term of a request, read from its JSON form: what `encode` writes, and
+ *  what the keys of a map are ordered by. */
+type Node =
+  | { is: "integer"; n: bigint }
+  | { is: "float"; x: number }
+  | { is: "atom"; bytes: Uint8Array }
+  | { is: "tuple"; items: Node[] }
+  // The pairs in ascending order of their keys: the keys, then the values.
+  | { is: "map"; flat: Node[] }
+  | { is: "nil" }
+  | { is: "list"; items: Node[] }
+  | { is: "binary"; bytes: Uint8Array };
+
+/** A container whose parts are still to be read. */
+interface Parts {
+  source: unknown[];
+  items: Node[];
+  make: (items: Node[]) => Node;
+}
+
+const NONE: Node[] = [];
+
+/** Reads a value of the JSON form, whole. */
+function parse(value: unknown): Node {
+  const open: Parts[] = [];
+  let next = shape(value);
+  for (;;) {
+    if ("source" in next) {
+      open.push(next);
+    } else {
+      let node = next;
+      for (;;) {
+        const top = open.at(-1);
+        if (top === undefined) return node;
+        top.items.push(node);
+        if (top.items.length < top.source.length) break;
+        open.pop();
+        node = top.make(top.items);
+      }
+    }
+    const top = open.at(-1)!;
+    next = shape(top.source[top.items.length]);
+  }
+}
+
+/** What `value` is: a term that has no part, whole, or a container with at
+ *  least one part, whose parts are read next. */
+function shape(value: unknown): Node | Parts {
   if (typeof value === "number") {
     if (!Number.isSafeInteger(value)) throw new TermError("bad_term", "a number is a safe integer, or an integer in a string");
-    integer(BigInt(value), out);
-    return null;
+    return whole(BigInt(value));
   }
-  if (typeof value === "string") {
-    out.push(TAG.binary);
-    append(out, textOf(value));
-    return null;
-  }
+  if (typeof value === "string") return { is: "binary", bytes: utf8(value) };
   if (Array.isArray(value)) {
-    if (value.length === 0) {
-      out.push(TAG.nil);
-      return null;
-    }
-    out.push(TAG.list);
-    uleb(BigInt(value.length), out);
-    return value;
+    if (value.length === 0) return { is: "nil" };
+    return { source: value, items: [], make: (items) => ({ is: "list", items }) };
   }
   if (typeof value === "object" && value !== null) {
     const keys = Object.keys(value);
     const [key] = keys;
     const field = (value as Record<string, unknown>)[key!];
     if (keys.length === 1 && key === "integer" && typeof field === "string" && /^-?(0|[1-9][0-9]*)$/.test(field)) {
-      integer(BigInt(field), out);
-      return null;
+      return whole(BigInt(field));
+    }
+    if (keys.length === 1 && key === "float" && typeof field === "number") {
+      // Contract 02 §4: finite, and not −0.0. JSON has no other number.
+      if (!Number.isFinite(field) || Object.is(field, -0)) throw new TermError("bad_term", "a float is finite and is not −0.0");
+      return { is: "float", x: field };
     }
     if (keys.length === 1 && key === "atom" && typeof field === "string") {
       const bytes = utf8(field);
       if (bytes.length < 1 || bytes.length > ATOM_MOST) throw new TermError("bad_term", "an atom is 1 to 255 bytes");
-      out.push(TAG.atom, bytes.length, ...bytes);
-      return null;
+      return { is: "atom", bytes };
     }
     if (keys.length === 1 && key === "bytes" && typeof field === "string" && /^(?:[0-9a-f]{2})*$/.test(field)) {
-      const bytes = Uint8Array.from(field.match(/../g) ?? [], (pair) => parseInt(pair, 16));
-      out.push(TAG.binary);
-      append(out, bytesOf(bytes));
-      return null;
+      return { is: "binary", bytes: Uint8Array.from(field.match(/../g) ?? [], (pair) => parseInt(pair, 16)) };
     }
     if (keys.length === 1 && key === "tuple" && Array.isArray(field)) {
       if (field.length > TUPLE_MOST) throw new TermError("too_large", "a tuple has at most 65,535 elements");
-      out.push(TAG.tuple);
-      uleb(BigInt(field.length), out);
-      return field;
+      if (field.length === 0) return { is: "tuple", items: NONE };
+      return { source: field, items: [], make: (items) => ({ is: "tuple", items }) };
+    }
+    if (keys.length === 1 && key === "map" && Array.isArray(field)) {
+      if (field.length === 0) return { is: "map", flat: NONE };
+      const source: unknown[] = [];
+      for (const pair of field) {
+        if (!Array.isArray(pair) || pair.length !== 2) throw new TermError("bad_term", "a map is pairs of a key and a value");
+        source.push(pair[0], pair[1]);
+      }
+      return { source, items: [], make: mapOf };
     }
   }
   throw new TermError("bad_term", "not a term of the JSON form");
 }
 
-function integer(n: bigint, out: number[]): void {
+function whole(n: bigint): Node {
   if (n < INTEGER_LOW || n >= INTEGER_HIGH) throw new TermError("bad_term", "an integer is 64 bits");
-  out.push(TAG.integer);
-  uleb((n << 1n) ^ (n >> 63n), out);
+  return { is: "integer", n };
+}
+
+/** A map of pairs as they came, a key then its value: put in the order of
+ *  their keys (contract 01 §3), which a document needs. Two keys that are
+ *  equal are refused, not chosen between. */
+function mapOf(items: Node[]): Node {
+  const pairs = Array.from({ length: items.length / 2 }, (_, at) => [items[2 * at]!, items[2 * at + 1]!] as const);
+  pairs.sort((a, b) => compare(a[0], b[0]));
+  for (let at = 1; at < pairs.length; at += 1) {
+    if (compare(pairs[at - 1]![0], pairs[at]![0]) === 0) throw new TermError("bad_term", "a map has a key twice");
+  }
+  return { is: "map", flat: [...pairs.map((pair) => pair[0]), ...pairs.map((pair) => pair[1])] };
+}
+
+/** The rank of a type in the order of terms (contract 01 §3.1), for the
+ *  types a request may hold. Integers and floats share one. */
+const RANK = { integer: 0, float: 0, atom: 1, tuple: 6, map: 7, nil: 8, list: 9, binary: 10 } as const;
+
+/** Two rows of terms compared pairwise, and what decides if they are equal
+ *  as far as the shorter goes. */
+interface Pairwise {
+  as: Node[];
+  bs: Node[];
+  at: number;
+  tail: number;
+}
+
+/** The order of two terms (contract 01 §3): negative, zero or positive.
+ *  Without recursion, as the terms are as deep as a request may be. */
+function compare(a: Node, b: Node): number {
+  const rows: Pairwise[] = [];
+  let x = a;
+  let y = b;
+  for (;;) {
+    const order = ahead(x, y, rows);
+    if (order !== 0) return order;
+    for (;;) {
+      const top = rows.at(-1);
+      if (top === undefined) return 0;
+      if (top.at < top.as.length && top.at < top.bs.length) {
+        x = top.as[top.at]!;
+        y = top.bs[top.at]!;
+        top.at += 1;
+        break;
+      }
+      rows.pop();
+      if (top.tail !== 0) return top.tail;
+    }
+  }
+}
+
+/** What decides between `a` and `b` before their parts: nonzero if they
+ *  differ there. If they do not, their parts are put on `rows`. */
+function ahead(a: Node, b: Node, rows: Pairwise[]): number {
+  if (RANK[a.is] !== RANK[b.is]) return RANK[a.is] - RANK[b.is];
+  switch (a.is) {
+    case "integer": {
+      if (b.is === "float") return mixed(a.n, b.x);
+      const { n } = b as typeof a;
+      if (a.n === n) return 0;
+      return a.n < n ? -1 : 1;
+    }
+    case "float": {
+      if (b.is === "integer") return -mixed(b.n, a.x);
+      const { x } = b as typeof a;
+      if (a.x === x) return 0;
+      return a.x < x ? -1 : 1;
+    }
+    case "atom":
+    case "binary":
+      return lexical(a.bytes, (b as typeof a).bytes);
+    case "nil":
+      return 0;
+    case "tuple": {
+      const other = (b as typeof a).items;
+      if (a.items.length !== other.length) return a.items.length - other.length;
+      rows.push({ as: a.items, bs: other, at: 0, tail: 0 });
+      return 0;
+    }
+    case "list": {
+      const other = (b as typeof a).items;
+      // The list that ends first is the smaller, if nothing before decides.
+      rows.push({ as: a.items, bs: other, at: 0, tail: a.items.length - other.length });
+      return 0;
+    }
+    case "map": {
+      const other = (b as typeof a).flat;
+      if (a.flat.length !== other.length) return a.flat.length - other.length;
+      // The keys pairwise, then the values in the order of the keys.
+      rows.push({ as: a.flat, bs: other, at: 0, tail: 0 });
+      return 0;
+    }
+  }
+}
+
+/** An integer against a float, by their values exactly (contract 01
+ *  §3.3): of two that are the same number, the integer is the smaller. */
+function mixed(n: bigint, x: number): number {
+  if (x >= 2 ** 63) return -1;
+  if (x < -(2 ** 63)) return 1;
+  const whole = BigInt(Math.trunc(x));
+  if (n !== whole) return n < whole ? -1 : 1;
+  if (!Number.isInteger(x)) return x > 0 ? -1 : 1;
+  return -1;
+}
+
+/** Bytes against bytes, as unsigned: a proper prefix comes first. */
+function lexical(a: Uint8Array, b: Uint8Array): number {
+  const most = Math.min(a.length, b.length);
+  for (let at = 0; at < most; at += 1) {
+    if (a[at] !== b[at]) return a[at]! - b[at]!;
+  }
+  return a.length - b.length;
+}
+
+/** Writes the head of `node` to `out`: a term that has no part, whole, and
+ *  a container with its count, whose parts are returned to be written
+ *  next. */
+function write(node: Node, out: number[]): Node[] {
+  switch (node.is) {
+    case "integer":
+      out.push(TAG.integer);
+      uleb((node.n << 1n) ^ (node.n >> 63n), out);
+      return NONE;
+    case "float": {
+      const view = new DataView(new ArrayBuffer(8));
+      view.setFloat64(0, node.x, true);
+      out.push(TAG.float);
+      append(out, new Uint8Array(view.buffer));
+      return NONE;
+    }
+    case "atom":
+      out.push(TAG.atom, node.bytes.length);
+      append(out, node.bytes);
+      return NONE;
+    case "binary":
+      out.push(TAG.binary);
+      append(out, bytesOf(node.bytes));
+      return NONE;
+    case "nil":
+      out.push(TAG.nil);
+      return NONE;
+    case "tuple":
+    case "list":
+      out.push(TAG[node.is]);
+      uleb(BigInt(node.items.length), out);
+      return node.items;
+    case "map": {
+      const count = node.flat.length / 2;
+      out.push(TAG.map);
+      uleb(BigInt(count), out);
+      // A document has each key before its value.
+      const parts: Node[] = [];
+      for (let at = 0; at < count; at += 1) parts.push(node.flat[at]!, node.flat[count + at]!);
+      return parts;
+    }
+  }
 }
 
 /** A container being read: its items so far, how many it takes, and what

@@ -257,12 +257,16 @@ The gateway (`specification.md` §10.7) takes requests from outside as JSON, and
 | Tuple | `{"tuple": [terms]}`, at most 65,535 elements |
 | Nil | `[]` |
 | List | an array of terms, with at least one element |
-| Float | refused in a request. In an answer: `{"float": 1.5}`|
-| Map | refused in a request. In an answer: `{"map": [[key, value], …]}`, the pairs in the order of the document |
+| Float | `{"float": 1.5}`: a JSON number that is finite and is not −0.0 (§4) |
+| Map | `{"map": [[key, value], …]}`. In a request the pairs come in any order, and no key twice; in an answer they are in the order of the document |
 | Pid, reference, capability, closure | refused in a request (§5). In an answer, `{"pid": {"shard": 1, "serial": "2"}}`, and the same for the others, with a closure as `{"closure": {"module": "hex", "index": 3, "captured": [terms]}}` |
 
 A string is a binary, and a binary that is valid UTF-8 is written as a string. So `"hi"` and `{"bytes": "6869"}` are the same term, and the decoder gives the first. A JSON number that is not a safe integer is refused, not rounded.
 
-A request that is not in this form, or holds a term that is refused, is an error of the request (400, `bad_term`), and nothing is sent. A term of more than 1 MiB (§6.2) is refused as too large (413).
+A float is always in its object: a bare number is an integer, so `1` is the integer and `{"float": 1}` the float, and `1.5` alone is refused. JSON has no NaN and no infinity, and −0.0 is no term (§4): `{"float": -0}` is refused.
+
+The pairs of a map need no order in a request: who writes JSON has the keys and not the order of terms (contract 01 §3). The gateway puts the pairs in that order, which the document needs (§4), and refuses a map that has a key twice, since neither value is the one that was meant. Keys are equal as terms are (contract 01 §2): `1` and `{"float": 1}` are two keys, `"a"` and `{"bytes": "61"}` one. A map in an answer has its pairs in ascending order of the keys, so what was given comes back in that order.
+
+A request that is not in this form, or holds a term that is refused (also an atom the shard does not know, §5), is an error of the request (400, `bad_term`), and nothing is sent. A term of more than 1 MiB (§6.2) is refused as too large (413).
 
 The conformance vectors of §3.2 hold in both directions for the forms that have one: `scripts/terms.mjs` in `cloudflare/runtime` checks them.
