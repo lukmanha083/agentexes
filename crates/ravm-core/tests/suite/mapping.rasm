@@ -1,4 +1,4 @@
-module maps abi 1
+module mapping abi 1
 const #{a => 1}
 const #{a => 1, b => 2}
 const 1.0

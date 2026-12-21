@@ -1,0 +1,68 @@
+// Runs the conformance suites in Durable Objects: the semantic suite of
+// `ravm-core` and the suite of the standard library, each case an actor
+// in a shard of its own, as a host of the boundary runs them (`cargo
+// run -p ravm-wasmtime --example transcript -- conformance`). Every
+// call of a case must answer as the runtime without Wasm did, whose
+// answers the tape holds: there the case ended as its line says, or no
+// tape was printed. After them the examples of durable actors of
+// `ravm-host`, the counter and the actors that wait: the lives of one
+// shard each, with its object ended between them, and its rows. This
+// is the exit criterion of M6 (specification §15), with the same cases
+// through the module in Wasmtime (`ravm-wasmtime`'s `tests/wasm.rs`).
+//
+//   RUNTIME_URL=… RUNTIME_TOKEN=… npm run conformance -- [FILTER] [--save[=AS]]
+//
+// With FILTER, the cases whose `SUITE FILE:FUNCTION` holds that text.
+// The calls of one instance are one request: a case of a suite has one,
+// an example one for each life. The object of a case is cleared after,
+// and a case whose request failed is run again in another (`held`).
+import { about, held, keep, saving, transcript } from "./door.mjs";
+
+/** How many cases are run at once. */
+const AT_ONCE = 8;
+
+const given = process.argv.slice(2);
+const as = saving(given, "conformance");
+const filter = given.find((word) => !word.startsWith("--")) ?? "";
+
+const { modules, suites, examples } = transcript("conformance");
+// The examples of durable actors, each a tape of the lives of one shard
+// with its rows, are cases of a suite of their own.
+suites.push({ name: "examples", cases: examples });
+
+/** The bytes of a step: those of the module it names, or its own. */
+const input = (step) => (step.module === undefined ? step.input : modules[step.module]);
+
+if (!suites.some((suite) => suite.cases.some((one) => `${suite.name} ${one.name}`.includes(filter)))) {
+  console.error(`no case is named ${filter}`);
+  process.exit(2);
+}
+
+const result = { ...(await about()), suites: {}, differ: [] };
+const began = Date.now();
+for (const suite of suites) {
+  const cases = suite.cases.filter((one) => `${suite.name} ${one.name}`.includes(filter));
+  let next = 0;
+  let calls = 0;
+  const differ = [];
+  await Promise.all(
+    Array.from({ length: AT_ONCE }, async () => {
+      while (next < cases.length) {
+        const one = cases[next];
+        next += 1;
+        calls += one.steps.length;
+        const { differences } = await held("conformance", one.steps, input);
+        if (differences.length > 0) differ.push(`${suite.name} ${one.name}: ${differences[0]}`);
+      }
+    }),
+  );
+  differ.sort();
+  result.suites[suite.name] = { cases: cases.length, calls, same: cases.length - differ.length };
+  result.differ.push(...differ);
+  console.log(`${suite.name}: ${cases.length - differ.length} of ${cases.length} cases the same as the native run, ${calls} calls`);
+}
+for (const line of result.differ.slice(0, 20)) console.error(line);
+result.seconds = Math.round((Date.now() - began) / 1000);
+result.same_as_the_native_run = result.differ.length === 0;
+await keep(as, result);
+if (result.differ.length > 0) process.exit(1);

@@ -810,7 +810,7 @@ A second later use: running a whole shard's runtime natively in a Container when
 | Wasmtime | Confirms the Wasm build behaves identically |
 | Durable Object | Production |
 
-All three run the same conformance suite. The second and the third reach the runtime as one Wasm module: what it exports and imports, and what a host owes it, is `contracts/07-host-boundary.md`. The Wasmtime host is the crate `ravm-wasmtime` (M6): it backs the imports with the stores of the native host, and holds every run through the module against the same runtime built without Wasm, over the same imports (`docs/engineering_setup.md` §6.3).
+All three run the same conformance suite. The second and the third reach the runtime as one Wasm module: what it exports and imports, and what a host owes it, is `contracts/07-host-boundary.md`. The Wasmtime host is the crate `ravm-wasmtime` (M6): it backs the imports with the stores of the native host, and holds every run through the module against the same runtime built without Wasm, over the same imports (`docs/engineering_setup.md` §6.3). As run in M6: the semantic suite and the suite of the standard library, each case an actor that a host of the boundary spawns in a shard of its own, give every call the same bytes on the three, and so do the examples of durable actors and logs of the simulation (`platform.md` §19).
 
 ### 12.5 What the Durable Object adapter does
 

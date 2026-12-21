@@ -31,9 +31,16 @@ export async function ask(path, body) {
     method: path === "/" ? "GET" : "POST",
     headers: { Authorization: `Bearer ${RUNTIME_TOKEN}` },
     body,
+    // No request of a script waits longer: a timeout of a minute is the longest.
+    signal: AbortSignal.timeout(300_000),
   });
   const text = await response.text();
-  if (!response.ok) throw new Error(`${path}: ${response.status} ${text}`);
+  if (!response.ok) {
+    const error = new Error(`${path}: ${response.status} ${text}`);
+    // Without the body, which may name the deployment: for a result that is kept.
+    error.brief = `${path.replace(/^\/shard\/[^/]+/, "")}: ${response.status}`;
+    throw error;
+  }
   return JSON.parse(text);
 }
 
@@ -66,4 +73,77 @@ export async function keep(as, result) {
 export async function about() {
   const { compatibility_date, version } = await ask("/");
   return { ran_at: new Date().toISOString(), compatibility_date, version };
+}
+
+/** Replays a tape of the lives of one shard (`ravm-wasmtime`'s
+ *  `tests/common/mod.rs`) in the object at `shard`, and gives where its
+ *  answers differ from the tape's, and how many lives there were. The
+ *  steps of one instance are one request, and the object is ended at a
+ *  step `end`. The replay ends with the first life that differs. `input` gives the bytes of a step, in hexadecimal, if
+ *  they are not on it. */
+export async function replayed(shard, steps, input = (step) => step.input) {
+  const SAME = ["result", "output", "reads", "commits", "given", "count", "sha256"];
+  const differences = [];
+  let lives = 0;
+  for (let at = 0; at < steps.length; ) {
+    let to = at;
+    while (to < steps.length && steps[to].call !== "end") to += 1;
+    const life = steps.slice(at, to);
+    const answers = await ask(
+      `${shard}/script`,
+      JSON.stringify(life.map((step) => ({ call: step.call, input: input(step), now: step.now, writes: step.writes }))),
+    );
+    lives += 1;
+    for (const [nth, step] of life.entries()) {
+      if (step.call === "fuse") continue;
+      const answer = answers[nth];
+      if (answer === undefined || answer.error !== undefined) {
+        differences.push(`step ${at + nth}: ${step.call} ${answer?.error ?? "was not reached"}`);
+        break;
+      }
+      for (const field of SAME) {
+        // A call that gave bytes is held by them, and its result is
+        // their length.
+        if (field === "result" && step.output !== undefined) {
+          const length = step.output.length / 2;
+          if (answer.result !== length) {
+            differences.push(`step ${at + nth}: ${step.call} result ${answer.result}, and not ${length} bytes`);
+          }
+          continue;
+        }
+        if (step[field] !== undefined && step[field] !== answer[field]) {
+          differences.push(`step ${at + nth}: ${step.call} ${field} ${answer[field]}, and not ${step[field]}`);
+        }
+      }
+    }
+    // A life that differed is the last: what comes after a difference says
+    // nothing, and no request after it may fail and have it forgotten.
+    if (differences.length > 0) break;
+    if (to < steps.length) await ask(`${shard}/end`);
+    at = to + 1;
+  }
+  return { differences, lives };
+}
+
+/** How often a tape is replayed again, in a new object, after a request
+ *  of it failed. */
+const AGAIN = 2;
+
+/** Replays `steps` in an object of its own, named for `of`, which is
+ *  cleared afterwards: where the answers differ, and the lives. A request
+ *  that fails (the network, or an error of the platform) is no answer of
+ *  the runtime: the tape is replayed again from its beginning in another
+ *  object, and after [`AGAIN`] such failures the last is the difference,
+ *  without what the platform said, which may name the deployment. */
+export async function held(of, steps, input) {
+  for (let tries = 0; ; tries += 1) {
+    const at = shard(of);
+    try {
+      return await replayed(at, steps, input);
+    } catch (error) {
+      if (tries === AGAIN) return { differences: [error.brief ?? `a request failed: ${error.name}`], lives: 0 };
+    } finally {
+      await ask(`${at}/clear`).catch(() => {});
+    }
+  }
 }

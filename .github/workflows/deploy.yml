@@ -13,7 +13,9 @@ on:
       - "crates/ravm-cf/**"
       - "crates/ravm-core/**"
       - "crates/ravm-format/**"
-      # What the bootstrap and the check assemble and give the shards.
+      - "crates/ravm-std/**"
+      # What the bootstrap, the check and the remote suite assemble and
+      # give the shards.
       - "crates/ravm-wasmtime/**"
       - "crates/ravm-host/examples/**"
       - "Cargo.lock"
@@ -42,7 +44,7 @@ jobs:
       github.event_name == 'pull_request' && github.event.action != 'closed' &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     environment: preview
     concurrency:
       group: preview-${{ github.event.pull_request.number }}
@@ -71,7 +73,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           RUNTIME_TOKEN: ${{ secrets.RUNTIME_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: npm run release -- "ravm-runtime-pr-$PR_NUMBER"
+        run: npm run release -- "ravm-runtime-pr-$PR_NUMBER" --suite
 
   # Closed with the pull request: its Worker, and the objects it kept.
   preview-teardown:
@@ -113,13 +115,14 @@ jobs:
             "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$name?force=true")
           test "$code" = 200 -o "$code" = 404
 
-  # A merge to main: the staging Worker, checked by the gateway. Its check
+  # A merge to main: the staging Worker, checked by the gateway and by the
+  # remote suite. Its check
   # run is named "Staging", which production looks for.
   staging:
     name: Staging
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     environment: staging
     concurrency:
       group: deploy-staging
@@ -147,7 +150,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           RUNTIME_TOKEN: ${{ secrets.RUNTIME_TOKEN }}
-        run: npm run release -- ravm-runtime-staging
+        run: npm run release -- ravm-runtime-staging --suite
 
   # A version tag, after the staging check of the same commit passed. The
   # environment's reviewers approve it by hand.

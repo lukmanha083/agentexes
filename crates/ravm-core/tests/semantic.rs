@@ -28,7 +28,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("arith", include_str!("suite/arith.rasm")),
     ("compare", include_str!("suite/compare.rasm")),
     ("data", include_str!("suite/data.rasm")),
-    ("maps", include_str!("suite/maps.rasm")),
+    ("mapping", include_str!("suite/mapping.rasm")),
     ("binaries", include_str!("suite/binaries.rasm")),
     ("types", include_str!("suite/types.rasm")),
     ("control", include_str!("suite/control.rasm")),

@@ -84,7 +84,7 @@ export interface Step {
   now?: number;
   writes?: number;
 }
-export type Stepped = { result?: number; output?: string; error?: string; reads?: number; commits?: number; given?: string };
+export type Stepped = { result?: number; output?: string; error?: string; reads?: number; commits?: number; given?: string; count?: number; sha256?: string };
 
 interface Waiter<T> {
   resolve(value: T): void;
@@ -801,6 +801,11 @@ export class Shard extends DurableObject<Env> {
         }
         if (call === "asked") {
           all.push({ reads: store.reads, commits: store.commits, given: tested.given.toString(16).padStart(16, "0") });
+          continue;
+        }
+        if (call === "rows") {
+          const { count, sha256 } = await this.rows();
+          all.push({ count, sha256 });
           continue;
         }
         const called = exported(runtime, call, () => unhex(step.input ?? ""), step.now ?? 0);
