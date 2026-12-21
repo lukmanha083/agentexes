@@ -58,7 +58,7 @@ Before opening or updating a pull request:
 
 1. Run the `/simplify` skill on the changed code (not on documents or tests): it may only change how the code is written, never what it does or what it charges.
 2. Run the commands above.
-3. Run a local CodeRabbit review against `main`: `coderabbit review --agent --base main -c CLAUDE.md` (or `/coderabbit:code-review --base main`). Fix real findings; note rejected ones in the PR description. If the review allowance is used up, say in the PR description that the local review was skipped and continue: the local review is not a prerequisite for opening or updating a pull request.
+3. Run a local CodeRabbit review against `main`: `coderabbit review --agent --base main -c CLAUDE.md` (or `/coderabbit:code-review --base main`). Fix real findings; note rejected ones in the PR description. If the review allowance is used up, run `/pr-review` instead (the project skill in `.claude/skills/pr-review/`: the obligations of this file and of `docs/engineering_setup.md`, the repository's invariants, the checks the change calls for, then the `pr-double-check` agent for the general and security review), and say in the PR description which review ran. Neither is a prerequisite for opening or updating a pull request. `/pr-review` is also worth a run before asking for review on a change that touches several components.
 4. After pushing, CodeRabbit reviews the pull request on GitHub. Address its comments, or reply with the reason when declining.
 
 CodeRabbit limits: included reviews are counted per developer over a rolling hour (5 at setup time), and reviews in other repositories use the same allowance. Check what is left with `coderabbit usage`. Never pass `--use-credits` (it bills extra) unless the user asks.
