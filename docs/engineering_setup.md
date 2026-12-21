@@ -9,7 +9,7 @@
 
 | Item | File | State |
 |---|---|---|
-| Cargo workspace, six crates | `Cargo.toml`, `crates/*` | `ravm-format` holds terms, RTF, the module format, the instruction table, the code validator and the RASM assembler (M1, released as `ravm-v0.1.0`); `ravm-core` holds the arena, the interpreter and the collector (M2, released as `ravm-v0.2.0`) and the shard with its actors and scheduler (M3, released as `ravm-v0.3.0`); `ravm-std` holds the standard library, written in RASM (M4, released as `ravm-v0.4.0`); `ravm-core` also holds persistence, and `ravm-host` the store in a SQLite file and the native host (M5, released as `ravm-v0.5.0`); `ravm-cf` holds the runtime as a Wasm module, the boundary of contract 07, and `ravm-wasmtime` the host that runs it in Wasmtime (M6) |
+| Cargo workspace, eight crates | `Cargo.toml`, `crates/*` | `ravm-format` holds terms, RTF, the module format, the instruction table, the code validator and the RASM assembler (M1, released as `ravm-v0.1.0`); `ravm-core` holds the arena, the interpreter and the collector (M2, released as `ravm-v0.2.0`) and the shard with its actors and scheduler (M3, released as `ravm-v0.3.0`); `ravm-std` holds the standard library, written in RASM (M4, released as `ravm-v0.4.0`); `ravm-core` also holds persistence, and `ravm-host` the store in a SQLite file and the native host (M5, released as `ravm-v0.5.0`); `ravm-cf` holds the runtime as a Wasm module, the boundary of contract 07, and `ravm-wasmtime` the host that runs it in Wasmtime (M6) |
 | Pinned toolchain | `rust-toolchain.toml` | Rust 1.99.1, with `rustfmt`, `clippy` and both Wasm targets |
 | Lint policy | `[workspace.lints]` in `Cargo.toml` | `unsafe` forbidden everywhere |
 | Command aliases, Wasm test runner | `.cargo/config.toml` | |
@@ -22,8 +22,8 @@
 | Git repository | — | `github.com/lukmanha083/agentexes`, public for now |
 | GitHub settings and templates | `SECURITY.md`, `.github/` | See §6.4 |
 | Licence | `LICENSE` | MIT |
-| Edge runtime (second component) | `edge/`, `docs/edge/` | ESP32 firmware and its test container, each a workspace of its own (Xtensa toolchain, `build-std`, `unsafe` FFI), with their own `[lints]`, lock files and `deny.toml`; WAMR as a submodule (`.gitmodules`). Setup and status in `edge/README.md` |
-| Edge CI | `.github/workflows/edge.yml` | Runs when `edge/` changes; see §6.1 |
+| Edge runtime (second component) | `edge/`, `docs/edge/`, `crates/edge-*` | ESP32 firmware and its test containers, each a workspace of its own (Xtensa toolchain, `build-std`, `unsafe` FFI), with their own `[lints]`, lock files and `deny.toml`; WAMR as a submodule (`.gitmodules`). Setup and status in `edge/README.md`. What runs on a laptop is in the workspace, under its rules: `edge-proto` (the development channel's request signing and announcement, which the firmware also builds on) and `edge-cli` (the `edge` command) |
+| Edge CI | `.github/workflows/edge.yml` | Runs when `edge/` or `crates/edge-proto` changes; see §6.1 |
 
 Not created yet, on purpose: the Cloudflare project and deploy workflow (M6).
 
@@ -81,7 +81,7 @@ Everything CI runs can be run locally. What a development machine needs:
 | Dependency | Version | Used by | From | Reason |
 |---|---|---|---|---|
 | `thiserror` | 2.0 | all | M1 | Error type derivation; works without `std` |
-| `sha2` | 0.11 | `ravm-format` | M1 | Module identity hash (SHA-256); pure Rust, `no_std`, without its default features. A host may use the platform's own SHA-256 instead |
+| `sha2` | 0.11 | `ravm-format`, `edge-proto` | M1 | Module identity hash (SHA-256); pure Rust, `no_std`, without its default features. A host may use the platform's own SHA-256 instead. Since Edge M4 also under the HMAC that signs a request of the edge development channel (edge contract C5 §8.3): the HMAC itself is fifteen lines in `edge-proto`, checked against RFC 4231, and not a dependency |
 | `proptest` | 1.12 | dev, all | M1 | Property tests (encodings, collector, preemption). Used with only its `std` feature: the `fork` and `timeout` features need processes, which the Wasm test run does not have |
 | `libfuzzer-sys` | 0.4 | `fuzz/` only | M1 | Fuzzing the decoder, validator, RTF and assembler. Declared in `fuzz/Cargo.toml`, not in the catalogue: `fuzz/` is a workspace of its own, because it needs a nightly compiler |
 | `criterion` | 0.8 | dev, benches | M2 | Benchmarks kept as regressions |
@@ -134,7 +134,7 @@ The exception is for those two declarations and nothing else:
 | **lint** | `cargo fmt --check`; `cargo lint`; `cargo doc` | Style, Clippy findings, broken or missing docs |
 | **test** | `cargo test --workspace --locked` | Native behaviour |
 | **wasm** | `cargo wasm-check`, which also builds `ravm-cf`; Clippy over `ravm-cf` for `wasm32-unknown-unknown`; `cargo wasm-test` (under Wasmtime) | Platform dependencies in the core; native/Wasm differences |
-| **Edge firmware** (`edge.yml`, only when `edge/` changes; not required) | fmt, Clippy and build of `edge/guests/hello` and `edge/firmware`; the app image against a 1.5 MiB budget; the flashable image as an artifact. The esp toolchain is installed by `espup`, whose download is checked against a SHA-256 | A firmware that no longer builds, or outgrows its slot |
+| **Edge firmware** (`edge.yml`, only when `edge/` or `crates/edge-proto` changes; not required) | fmt, Clippy and build of every container in `edge/guests/` and of `edge/firmware`; the app image against a 1.5 MiB budget; the flashable image as an artifact. The esp toolchain is installed by `espup`, whose download is checked against a SHA-256 | A firmware that no longer builds, or outgrows its slot |
 | **Edge dependencies** (`edge.yml`) | `cargo deny check` over the firmware's lock file, with `edge/firmware/deny.toml` | The same as **deny**, for the firmware |
 | **deny** | `cargo deny check`, for the workspace and for `fuzz/` | Vulnerable, yanked, wrongly licensed or off-registry dependencies |
 
@@ -290,7 +290,7 @@ Every pull request carries a component label and a type label. They are applied 
 | Kind | Label | Applied when |
 |---|---|---|
 | Component | `ravm` | Changes under `crates/ravm-*`, `fuzz/`, `cloudflare/` or `docs/ravm/` |
-| Component | `edge` | Changes under `edge/` or `docs/edge/`, or to `.github/workflows/edge.yml` |
+| Component | `edge` | Changes under `edge/`, `crates/edge-*` or `docs/edge/`, or to `.github/workflows/edge.yml` |
 | Component | `repo` | Changes to `.github/`, CodeRabbit config, root files (including `Cargo.lock`), top-level docs |
 | Type | `design` | Changes under `docs/` |
 | Type | `ci` | Changes to workflows, labeler, release or Dependabot config |

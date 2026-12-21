@@ -13,7 +13,7 @@ agentexes is one repository holding several components. Each component has its o
 | Component | Folder | Documents | Status |
 |---|---|---|---|
 | RAVM — the actor virtual machine | [ravm/](ravm/) | [specification.md](ravm/specification.md), [contracts/](ravm/contracts/README.md), [rasm.md](ravm/rasm.md), [library-conventions.md](ravm/library-conventions.md), [calibration.md](ravm/calibration.md), [platform.md](ravm/platform.md), [rattle-research.md](ravm/rattle-research.md) (research for the source language) | M1 (bytecode toolchain) released as `ravm-v0.1.0`, M2 (sequential VM) as `ravm-v0.2.0`, M3 (actors and scheduler) as `ravm-v0.3.0`, M4 (standard library) as `ravm-v0.4.0`, M5 (persistence) as `ravm-v0.5.0`; M6a (platform validation) next |
-| edge — Wasm containers on microcontrollers, a fleet of devices for RAVM | [edge/](edge/), code in [`/edge`](../edge/README.md) | [contracts/](edge/contracts/README.md) (C1–C6), [research.md](edge/research.md) (Toit's architecture as the model) | Contracts drafted; firmware runs two WAMR containers on an ESP32 (step 3b); development agent next |
+| edge — Wasm containers on microcontrollers, a fleet of devices for RAVM | [edge/](edge/), code in [`/edge`](../edge/README.md) | [contracts/](edge/contracts/README.md) (C1–C6), [research.md](edge/research.md) (Toit's architecture as the model) | Contracts drafted; firmware runs a WAMR container on an ESP32, and `edge run` pushes another over Wi-Fi (Edge M4, first part) |
 | Durable workflow engine | — | — | Planned; starts after RAVM M8 |
 | Agent harness | — | — | Planned; follows the workflow engine |
 

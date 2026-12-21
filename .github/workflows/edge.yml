@@ -1,15 +1,16 @@
 # The edge runtime (edge/README.md): the ESP32 firmware and its test
-# container. Separate from ci.yml because the firmware is its own workspace
+# containers. Separate from ci.yml because the firmware is its own workspace
 # with its own toolchain (Espressif's Xtensa Rust and ESP-IDF), and runs only
-# when something under edge/ changes.
+# when something under edge/ changes, or the crate the firmware shares with
+# the workspace (crates/edge-proto, which ci.yml tests).
 name: Edge
 
 on:
   push:
     branches: [main]
-    paths: ["edge/**", ".gitmodules", ".github/workflows/edge.yml"]
+    paths: ["edge/**", "crates/edge-proto/**", ".gitmodules", ".github/workflows/edge.yml"]
   pull_request:
-    paths: ["edge/**", ".gitmodules", ".github/workflows/edge.yml"]
+    paths: ["edge/**", "crates/edge-proto/**", ".gitmodules", ".github/workflows/edge.yml"]
 
 permissions:
   contents: read
@@ -39,14 +40,15 @@ jobs:
         with:
           submodules: true # WAMR, edge/third_party/wasm-micro-runtime
 
-      - name: Toolchain for the test container (rust-toolchain.toml)
+      - name: Toolchain for the test containers (rust-toolchain.toml)
         run: rustup toolchain install
-      - name: Test container
-        working-directory: edge/guests/hello
+      - name: Test containers
         run: |
-          cargo fmt --check
-          cargo clippy --locked --release -- -D warnings
-          cargo build --locked --release
+          for guest in edge/guests/*/; do
+            (cd "$guest" && cargo fmt --check \
+              && cargo clippy --locked --release -- -D warnings \
+              && cargo build --locked --release)
+          done
 
       - name: Restore the esp toolchain and ESP-IDF
         id: esp-cache
@@ -58,8 +60,14 @@ jobs:
             ~/export-esp.sh
           key: esp-${{ env.ESP_TOOLCHAIN }}-${{ hashFiles('edge/firmware/Cargo.lock', 'edge/firmware/sdkconfig.defaults') }}
           restore-keys: esp-${{ env.ESP_TOOLCHAIN }}-
+      # Also skipped when an older cache was restored (restore-keys): what
+      # it holds is this toolchain version, and the build fetches the rest.
       - name: Install the esp toolchain
-        if: steps.esp-cache.outputs.cache-hit != 'true'
+        if: steps.esp-cache.outputs.cache-hit != 'true' && hashFiles('~/export-esp.sh') == ''
+        env:
+          # espup asks the GitHub API for the release; without a token the
+          # runner's shared address is over the rate limit at times.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           curl -fsSL -o espup "https://github.com/esp-rs/espup/releases/download/v${ESPUP_VERSION}/espup-x86_64-unknown-linux-gnu"
           echo "${ESPUP_SHA256}  espup" | sha256sum --check --strict

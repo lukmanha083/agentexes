@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
 publish = false
-description = "Edge runtime firmware for ESP32: Wi-Fi and WAMR containers"
+description = "Edge runtime firmware for ESP32: Wi-Fi, WAMR containers and the development agent"
 
 # Its own workspace: Xtensa target, the esp toolchain and `unsafe` FFI, none of
 # which the agentexes workspace allows (see edge/README.md).
@@ -36,13 +36,16 @@ esp-idf-svc = "0.54"
 # libc 0.2.192 (2026-12-20) removed `flock` for espidf, which esp-idf-sys 0.39 still checks.
 # Drop this pin when esp-idf-sys releases a fix.
 libc = "=0.2.191"
+# The development channel as the `edge` command line also sees it.
+edge-proto = { path = "../../crates/edge-proto" }
 
 [build-dependencies]
 embuild = "0.33"
 
 # WAMR (Apache-2.0 WITH LLVM-exception), a git submodule at WAMR-2.4.6, built as an
-# ESP-IDF component; its C API (wasm_export.h) is bound into esp_idf_sys::wamr.
+# ESP-IDF component with the options in components/wamr/CMakeLists.txt; its C
+# API (wasm_export.h) is bound into esp_idf_sys::wamr.
 [[package.metadata.esp-idf-sys.extra_components]]
-component_dirs = ["../third_party/wasm-micro-runtime/build-scripts/esp-idf/wamr"]
+component_dirs = ["components/wamr"]
 bindings_header = "src/wamr.h"
 bindings_module = "wamr"
