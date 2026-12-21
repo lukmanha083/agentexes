@@ -980,3 +980,125 @@ Run on 2026-12-21 against a Worker that a release had just deployed (`cloudflare
 - No native test assembles `tally.rasm`: a mistake in it shows at the bootstrap of a release.
 - How much a shard carries is #134.
 
+## 22. What a shard holds and costs (issue #134)
+
+The rest of M6's exit criterion (specification §15): bytes for an actor, actors for a shard, messages a second and what a million turns cost, measured in a Durable Object. The workloads are those of `calibration.md` §11 (`crates/ravm-core/benches/workloads/durable.rs`) and the actor examples; what a reduction costs here beside the other hosts is `calibration.md` §12.
+
+`POST /shard/NAME/measure` makes steps of the boundary once, in an instance of its own as a script's is, and then others as often as it is told, and says what those wrote and read, what the shard counts afterwards (contract 07 §3.5), the size of the Wasm memory and of the database. What leaves the shard is taken after every slice, as the pump takes it. The clock of an object stands still while it computes (§3), so the time is taken by the caller: a call with its rounds, less the same call with none, both to an object that a call before them has made, the least of five. A time under 50 ms is given as none: the network's part of two calls differs by more than a few milliseconds.
+
+### 22.1 How to run it
+
+`npm run measure -- [turns] [messages] [bytes] [actors] [mailbox] [--save]`, against a deployment; without a part, all, which takes some forty minutes. It is no part of the remote suite: it measures, and holds only that every step was taken. Its inputs are `cargo run -p ravm-wasmtime --example transcript -- measure`.
+
+### 22.2 What was found
+
+Run on 21 December 2026 against a Worker that a release had just deployed (`cloudflare/runtime/results/measure.json`).
+
+**Turns.** A message given from outside and its turn, committed before the next. The actor counts the message and does nothing with what it holds:
+
+| The actor holds | Volatile turn | Durable turn | Durable turns a second | Rows written, read |
+|---|---:|---:|---:|---|
+| nothing | 2.7 µs | 25.5 µs | 39,200 | 2, 0 |
+| a list of 1,000 integers | 2.6 µs | 194.9 µs | 5,100 | 2, 0 |
+| a map of 1,000 records | 2.3 µs | 628.4 µs | 1,600 | 2, 0 |
+| a binary of 64 KiB | 2.3 µs | 177.2 µs | 5,600 | 2, 0 |
+
+- **A durable turn is two rows written and none read, whatever the actor holds** (§5.3, §12): its continuation and the shard's clock.
+- **A commit costs some 20 µs of the object's time**: the turn of the actor that holds nothing is 3.7 µs over a store in memory in Wasmtime (`calibration.md` §12), and 25.5 µs here. That is the transaction of the object's SQLite, not the wait until it is durable, which the object does not wait for between turns: an answer waits for it at the output gate, 2 to 3 ms (§5.4), however many commits are before it.
+- **With a hundred turns in a commit a durable turn is 5.6 µs**, 179,000 a second, and two rows for the hundred: 200,000 turns wrote 4,000 rows in 2,000 commits.
+- **A durable actor pays for what it holds at every turn** (`calibration.md` §11.2): one that holds a map of 1,000 records takes a twenty-fifth of the turns a second of one that holds nothing.
+- **The times of an object differ from run to run by a factor of two and more.** Two runs of the same day before this one gave 21.5 and 24.5 µs for the durable turn of an actor that holds nothing, but 79 and 143 µs with the list, 218 and 349 µs with the map, 95 and 205 µs with the binary, and 0.6 to 1.3 µs for the volatile turn. Those runs held each call against one that also made its object, which this run does not, so they are too low by that time; that is tens of milliseconds at most in loops of 130 to 500 ms, and not the difference. An object is on whatever machine the platform chose, beside whatever else runs there. The rows and the bytes were the same in every run.
+
+**Messages between actors**, with no input from outside between them, volatile:
+
+| Workload | Messages | Time | A message | A second |
+|---|---:|---:|---:|---:|
+| A ping that calls a pong 100,000 times (`ping_pong.rasm`) | 200,001 | 446 ms | 2.23 µs | 449,000 |
+| Ten parents, each with 10,000 workers that send it one result (`fan_out.rasm`) | 100,000 | 670 ms | 6.7 µs (with the spawn and the end of a worker) | 149,000 |
+
+The two runs before gave 955,000 and 987,000 a second for the first.
+
+**Bytes for an actor**, of four hundred of each kind:
+
+| The actor holds | Counted by the shard (`held`) | Wasm memory, volatile | durable | Stored: rows | bytes of keys and values | of the database |
+|---|---:|---:|---:|---:|---:|---:|
+| nothing | 88 | 1,475 | 1,475 | 2 | 73 | 123 |
+| a list of 1,000 integers | 16,344 | 18,350 | 18,350 | 2 | 4,065 | 4,721 |
+| a map of 1,000 records | 48,848 | 68,813 | 69,304 | 2 | 21,947 | 25,231 |
+| a binary of 64 KiB | 66,664 | 68,485 | 69,140 | 2 | 65,612 | 66,232 |
+
+- **The stored bytes are those of the native run to the byte** (`calibration.md` §11.5). The database takes more by its pages and the index of the keys: 50 bytes for an actor that holds nothing here, 25 with 500,000 of them (below), and some 650 to 3,300 for the others, whose values pass a page. The memory and the database grow by pages, of 64 KiB and of 4 KiB, so these are exact to 160 and to 10 bytes an actor.
+- **An actor that holds nothing takes 1.46 KB of Wasm memory, and the shard counts 88 bytes of it**, a seventeenth (1,460 bytes each of 16,384 and of 60,000, below). The count is of its terms, frames and messages (specification §7.6). What it leaves out is what the runtime keeps for any actor: its record, and the least room of its vectors. For an actor that holds much the memory is 1.03 to 1.4 times the count.
+
+**Actors for a shard, in memory.** Volatile actors that hold nothing, spawned until one is refused:
+
+| | Actors | Counted (`held`) | Wasm memory | For each, over a shard with none |
+|---|---:|---:|---:|---:|
+| As a shard is opened (`max_actors` 16,384) | 16,384, then `system_limit` | 1.4 MiB | 24.0 MiB | 1,460 bytes |
+| With room for a million (`max_actors` 2²⁰), 60,000 spawned | 60,000 | 5.0 MiB | 84.7 MiB | 1,459 bytes |
+
+- **The budget does not bound small actors: `max_actors` does.** At 88 bytes counted, the budget of 48 MiB has room for 572,000 such actors, which are 816 MiB of memory: `wrangler dev` let a shard have them, and an isolate of Cloudflare would have been reset at a quarter of it (§8.2), which is why the run here stops at 60,000. With 16,384 actors that hold nothing, what they take beyond the count is some 23 MiB.
+- So `max_actors` stays 16,384, and is **confirmed** as what it now is: the bound on what the budget does not count. Counting it, a constant for each actor in memory, would let the budget bound both, and `max_actors` be raised; that is not built.
+
+**Actors for a shard, waiting.** Durable actors that hold nothing and wait, 20,000 spawned in each call, in a shard with room for a million; before each call the object is another instance, activated over those before:
+
+| Actors that wait | Database | In memory | Wasm memory | Activation, until the shard has recovered: rows read | A message to the first of them: rows read, written |
+|---:|---:|---:|---:|---:|---|
+| 20,001 | 1.9 MiB | 4,096 | 7.5 MiB | 181 | 6, 6 |
+| 260,001 | 24.2 MiB | 4,096 | 7.5 MiB | 184 | 8, 4 |
+| 500,001 | 46.6 MiB | 4,096 | 7.5 MiB | 184 | 8, 4 |
+
+- **An actor that waits costs storage and nothing else**: 98 bytes of the database. By that, a million of them are 98 MB, 0.02 USD a month at the documented price, and the 10 GB an object may store are a hundred million; 500,001 is what was held.
+- **The memory does not grow with them.** The shard keeps 4,096 in memory (`max_loaded`) and drops the rest as it goes.
+- **Neither does an activation**: 184 rows read whatever the number, as `tests/recovery.rs` holds natively, and a time that could not be told from the network's (0 to 9 ms).
+- **A call that spawned 20,000 of them took 1.2 to 3.3 s**, 60 to 170 µs for each, with a commit for every 256: far more than a durable turn. Where the time goes was not looked into: beside the spawn and its rows, the shard drops actors from memory as it goes, 64 in a call (`calibration.md` §11.3). It is what filling a shard costs, not a time an actor waits.
+- All of this is with `max_actors` raised. As a shard is opened it has 16,384 actors, waiting ones among them (contract 06 §8): the count of actors is what bounds a shard of actors that wait, not its memory nor its storage.
+
+**A mailbox at its limits** (contract 05 §3.5), filled with no turn between, and so in the open transaction:
+
+| | Messages taken | Counted (`held`) | Wasm memory, volatile | durable |
+|---|---:|---:|---:|---:|
+| Small messages, until `mailbox_full` | 10,000 | 20 KB | 3.1 MiB | 3.4 MiB |
+| Messages of 64 KiB, until `mailbox_full` | 127 | 7.9 MiB | 9.4 MiB | 17.3 MiB |
+
+- Both limits are met exactly. A full mailbox is at most a sixth of the budget by the count; in memory that of a durable actor is 2.2 times its count while its messages are also in the open transaction.
+- **A backlog is written.** 10,000 messages given to a durable actor before it runs were taken in ten commits, with 1.8 rows written and 0.9 read for a message (89,717 and 44,831 for 50,000 messages), at 17 µs a message: a shard slice of 150,000 reductions is some 1,000 such turns, a slice that leaves the shard settled commits (contract 06 §6.1), and the messages that still wait are then rows, which are read and deleted when they are taken. Messages that are taken in the transaction they came in are never written (§5.3): a hundred or a thousand turns in a commit are two rows. A volatile actor takes such a backlog at 3.3 µs a message and no row.
+
+### 22.3 What a million turns cost
+
+At the documented prices beyond what the paid plan includes: 1 USD for a million rows written, 0.001 USD for a million rows read, 12.50 USD for a million GB-s of an object that runs, which at the 128 MB an object is billed for is 1.60 USD for a million seconds, and 0.15 USD for a million requests to an object.
+
+| A million | Rows | Time of the object | Requests | In all |
+|---|---:|---:|---:|---:|
+| Volatile turns | none | 2.7 s: 0.000004 USD | | next to nothing |
+| Durable turns, each committed alone (the actor holds nothing) | 2 million: 2 USD | 25.5 s: 0.00004 USD | | 2.00 USD |
+| The same, the actor holds a map of 1,000 records | 2 USD | 628 s: 0.001 USD | | 2.00 USD |
+| Durable turns, a hundred in a commit | 20,000: 0.02 USD | 5.6 s: 0.00001 USD | | 0.02 USD |
+| Durable turns of a backlog (above) | 1.8 million written, 0.9 million read: 1.80 USD | 17 s | | 1.80 USD |
+| Each turn a request from outside through the gateway (§18) | 2 USD | the time the object is awake, not that of the turn | 0.15 USD, and 0.30 USD for the Worker | 2.45 USD and the time awake |
+
+- **A durable turn costs its commit, and a commit costs two rows.** What an actor holds, and how long its turn computes, hardly show: the object's time is three to five orders of magnitude cheaper than its rows.
+- **What makes turns cheap is turns that share a commit**: a shard that is busy commits once for all that happened in a slice.
+- An object is billed for the time it is in memory and cannot hibernate, not for the time it computes: a shard that is asked something every few seconds is billed for all of the time, 1.60 USD for a million seconds, some 4.15 USD a month. That, and not the turns, is the floor of what a shard costs; an idle one is dropped and costs nothing (§6.3).
+- The last row is by the rows of a turn and the documented prices: what a request through the gateway writes was not counted here.
+
+### 22.4 What was decided from it
+
+| Value | Was | Now |
+|---|---|---|
+| `max_mailbox_messages` 10,000, `max_mailbox_bytes` 8 MiB (contract 05 §3.5) | Proposed until M6 | **Confirmed**: a full mailbox is within a sixth of the budget and 17 MiB of memory |
+| `max_turn_messages` 100,000, `max_turn_message_bytes` 8 MiB, `max_monitors` 10,000 | Proposed until M6 | **Set, without a measurement of their own**: what a turn has sent is held against the budget as a mailbox is (specification §7.6), and nothing measured speaks against them. They were not driven to their limits here |
+| `max_outbox_messages` | Proposed until M6 | **Proposed until M7**: nothing leaves a shard for another before distribution |
+| `max_actors` 16,384 | A default | **Confirmed**, as the bound on the memory the budget does not count |
+| `shard_bytes` 48 MiB (specification §7.6) | Measured in §15 | **Kept**, with what it does not bound said: of small actors it counts a seventeenth of what they take, which `max_actors` bounds at some 23 MiB; and the memory of a full durable mailbox is 2.2 times its count, more than the 1.7 of §15. A shard with both at their worst, 16,384 actors and six such mailboxes, would be some 127 MiB by these figures: over the 128 MB that are documented for an isolate (122 MiB), and under the 192 MiB at which a reset came (§8.2). The guard against that is the count of what an actor takes beyond its terms, which is not built |
+| A shard's room (specification §10.6) | To have what M6 measures of storage | Storage is no bound: 500,001 waiting actors were 46.6 MiB of the 10 GB. Room is the count of actors and the budget |
+| The shard slice, 150,000 reductions | To be measured in an object | 3 to 6 ms in an object (`calibration.md` §12): kept |
+| Writing only what a turn built (issue #103) | Open | **Worth building, for the time and not for the cost**: a durable turn of an actor that holds a map of 1,000 records is 218 to 628 µs against 21 to 26 µs, so such an actor takes a tenth to a twenty-fifth of the turns a second; in rows and in USD it changes nothing. Not a part of M6 |
+
+### 22.5 What is not there yet
+
+- One object at one place on one day, three times. The times differ by a factor of two and more between the runs; the rows and bytes do not.
+- What an actor takes beyond the count is not counted by the shard (above): an issue of its own.
+- `max_actors` counts actors that wait, which cost no memory: whether it should is the same issue.
+- The limits of a turn's messages and of monitors were not driven to; the outbox waits for M7.
+- Throughput from outside, with many clients, is what §21 has (some 100 requests a second of eight clients in turn); how many requests a second one shard answers was not driven to its limit.

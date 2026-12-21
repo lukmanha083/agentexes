@@ -36,7 +36,10 @@
 //! bootstrap`). With `-- conformance` it prints the semantic suite and
 //! the suite of the standard library as a host of the boundary runs
 //! them, each case in a shard of its own, with every answer, and the
-//! examples of durable actors (`npm run conformance`).
+//! examples of durable actors (`npm run conformance`). With `-- measure`
+//! it prints the inputs of the workloads that are measured in a Durable
+//! Object (`npm run measure`): those of `ravm-core`'s
+//! `benches/workloads/durable.rs`, and the actor examples.
 //!
 //! A step is `{"call": NAME, ...}`. With `"input"` and `"output"` the
 //! bytes in hexadecimal; with `"result"` the number an export without
@@ -48,6 +51,8 @@
 
 #[path = "../tests/common/mod.rs"]
 mod common;
+#[path = "../../ravm-core/benches/workloads/durable.rs"]
+mod durable;
 
 use common::{
     News, Replay, Side, Tape, asking, hex, news, opening, sending, sim, spawning, spawning_as,
@@ -436,6 +441,69 @@ fn memory() {
     );
 }
 
+/// The inputs of the workloads that are measured in a Durable Object:
+/// the modules; an opening, and one with room for a million actors; for
+/// each state of `durable.rs` an actor that holds it and counts its
+/// messages, durable and volatile; a message for it, and one of 64 KiB;
+/// and the actor examples, which send among themselves.
+fn measure() {
+    let modules = [
+        durable::PERSIST,
+        include_str!("../../ravm-core/examples/actors/ping_pong.rasm"),
+        include_str!("../../ravm-core/examples/actors/fan_out.rasm"),
+        MEASURED,
+    ]
+    .map(|source| format!(r#""{}""#, hex(&assembled(source))));
+    let holders = durable::State::ALL.map(|state| {
+        let holder = |durable| {
+            spawning_as(
+                "persist",
+                "holder",
+                &[state.term(), Term::Integer(0)],
+                durable,
+            )
+        };
+        format!(
+            r#"{{"holds": "{}", "durable": "{}", "volatile": "{}"}}"#,
+            state.name(),
+            hex(&holder(true)),
+            hex(&holder(false))
+        )
+    });
+    let large = Term::binary(vec![7; 64 << 10]).expect("a binary");
+    println!(
+        r#"{{"load": [{}], "open": "{}", "open_wide": "{}", "holders": [{}], "message": "{}", "large": "{}", "ping": "{}", "fan_out": "{}"}}"#,
+        modules.join(", "),
+        hex(&opening(1, 0, &[])),
+        hex(&opening(1, 0, &[(3, 1 << 20)])),
+        holders.join(", "),
+        hex(&sending(0, &Term::Integer(1))[8..]),
+        hex(&sending(0, &large)[8..]),
+        hex(&spawning(
+            "ping_pong",
+            "ping",
+            &[Term::Integer(PING_ROUNDS)]
+        )),
+        hex(&spawning("fan_out", "fan_out", &[Term::Integer(FAN_OUT)])),
+    );
+}
+
+/// The atoms of the states an actor is given from outside: an input
+/// holds no atom that the shard does not know (contract 02 §5).
+const MEASURED: &str = "module measured abi 1
+const [user, active]
+
+func none/0 export locals 0 stack 1
+    NIL
+    RETURN
+end
+";
+
+/// The calls one ping makes and the workers one parent has, in the
+/// workloads of [`measure`].
+const PING_ROUNDS: i64 = 100_000;
+const FAN_OUT: i64 = 10_000;
+
 /// The module files of the RASM sources at `paths`, in their order: what
 /// a deployment gives its shards (`cloudflare/runtime/deployment.json`).
 fn assembling(paths: impl Iterator<Item = String>) {
@@ -631,9 +699,10 @@ fn main() {
         Some("timers") => return timers(),
         Some("memory") => return memory(),
         Some("assemble") => return assembling(arguments),
+        Some("measure") => return measure(),
         Some("conformance") => return conformance(),
         Some(other) => {
-            panic!("no {other}: spin, sim, pump, timers, memory, assemble or conformance")
+            panic!("no {other}: spin, sim, pump, timers, memory, assemble, measure or conformance")
         }
         None => {}
     }

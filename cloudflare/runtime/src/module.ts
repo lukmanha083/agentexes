@@ -99,9 +99,15 @@ export class Runtime {
   /** What the actors in memory hold, in bytes, as the shard counts it
    *  (`ravm_status`, contract 07 §3.5); null if it was refused. */
   held(): number | null {
+    return this.counted()?.held ?? null;
+  }
+
+  /** The counts of `ravm_status`: the actors that are alive, those in
+   *  memory, and what these hold; null if it was refused. */
+  counted(): { actors: number; in_memory: number; held: number } | null {
     const [result, status] = this.gives("status");
     if (result < 0) return null;
-    // Two counts and three flags come first.
+    // Two counts, three flags and a count.
     let at = 0;
     const uleb = (): number => {
       let value = 0;
@@ -112,9 +118,9 @@ export class Runtime {
         if (byte < 0x80) return value;
       }
     };
-    uleb();
-    uleb();
+    const actors = uleb();
+    const in_memory = uleb();
     at += 3;
-    return uleb();
+    return { actors, in_memory, held: uleb() };
   }
 }
