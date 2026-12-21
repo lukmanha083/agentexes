@@ -22,6 +22,8 @@ env:
   CARGO_TERM_COLOR: always
   # Pinned here: the toolchain file can only name the toolchain "esp".
   ESPUP_VERSION: 0.19.0
+  # SHA-256 of espup-x86_64-unknown-linux-gnu of that release (GitHub's asset digest).
+  ESPUP_SHA256: f31411c64dffff4da0f0e23c432b9a5fda48942ff8695b8b21009ceb7007bcc0
   ESP_TOOLCHAIN: 1.100.0.0
   # Largest app image accepted, in bytes. Contract C5 puts two app slots
   # (A/B) and the image store in 4 MB of flash, so an app gets about 1.5 MiB.
@@ -60,6 +62,7 @@ jobs:
         if: steps.esp-cache.outputs.cache-hit != 'true'
         run: |
           curl -fsSL -o espup "https://github.com/esp-rs/espup/releases/download/v${ESPUP_VERSION}/espup-x86_64-unknown-linux-gnu"
+          echo "${ESPUP_SHA256}  espup" | sha256sum --check --strict
           chmod +x espup
           ./espup install --targets esp32 --toolchain-version "$ESP_TOOLCHAIN" --export-file ~/export-esp.sh
       - uses: taiki-e/install-action@v2

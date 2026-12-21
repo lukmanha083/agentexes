@@ -18,8 +18,11 @@ const THREAD_STACK: usize = 16 * 1024;
 /// Work per instance: FNV-1a over 1 KiB, this many times.
 const ROUNDS: u32 = 200;
 
-/// The instance pointers are only touched by one thread at a time.
+/// A WAMR instance, moved to the thread that runs it and back.
 struct Instance(w::wasm_module_inst_t);
+// SAFETY: an instance is used by one thread at a time: created on the main
+// thread, moved to its container thread, and moved back (join) before
+// wasm_runtime_deinstantiate.
 unsafe impl Send for Instance {}
 
 pub fn demo() {
@@ -119,18 +122,22 @@ pub fn demo() {
 }
 
 /// One container's life on its own thread: call `run(id, ROUNDS)` and time it.
+/// Every path waits at `start` once, so a container that fails to start does
+/// not leave the others waiting for it.
 fn run(id: u32, inst: Instance, start: &Barrier) -> Instance {
     // SAFETY: WAMR calls from a thread other than the one that called
     // full_init need a thread env; destroyed before the thread ends.
     unsafe {
         if !w::wasm_runtime_init_thread_env() {
             log::error!("[wasm-{id}] thread env init failed");
+            start.wait();
             return inst;
         }
         let env = w::wasm_runtime_create_exec_env(inst.0, WASM_STACK);
         let func = w::wasm_runtime_lookup_function(inst.0, c"run".as_ptr());
         if env.is_null() || func.is_null() {
             log::error!("[wasm-{id}] exec env or `run` export missing");
+            start.wait();
         } else {
             start.wait();
             let t0 = sys::esp_timer_get_time();

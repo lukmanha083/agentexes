@@ -64,4 +64,6 @@ A board must never have its security eFuses (secure boot, flash encryption) burn
 
 ## Writing a container
 
+Until step 5 the host offers one function, `edge.log(ptr, len)`: a stand-in for `edge:log@1` `write(level, ptr, len)` of contract C2 §6.3, which replaces it.
+
 A container is a Wasm module that imports only from the module `edge` and exports its entry points. On a device without PSRAM it must let the host shrink its memory (C2 §7): no `memory.grow`, one page declared, a small stack, and `__heap_base` and `__data_end` exported. `guests/hello/.cargo/config.toml` has the flags for Rust.

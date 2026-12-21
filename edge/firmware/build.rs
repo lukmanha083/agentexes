@@ -7,6 +7,8 @@ fn main() {
     embuild::espidf::sysenv::output();
 
     println!("cargo:rerun-if-changed=wifi.local.toml");
+    // A line parser for `key = "value"` lines, not TOML: no comments after a
+    // value, no escaped quotes. Enough until provisioning (C5) replaces it.
     let text = fs::read_to_string("wifi.local.toml").unwrap_or_default();
     let field = |key: &str| {
         text.lines()
@@ -29,7 +31,7 @@ fn main() {
 
     // The test container, built separately (wasm32, the repository toolchain):
     //   cd ../guests/hello && cargo build --release
-    let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+    let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
     let hello =
         format!("{manifest}/../guests/hello/target/wasm32-unknown-unknown/release/hello.wasm");
     assert!(
