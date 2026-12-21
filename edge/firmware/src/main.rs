@@ -13,9 +13,9 @@ use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use esp_idf_svc::sys::{self, EspError};
 use esp_idf_svc::wifi::{AuthMethod, BlockingWifi, ClientConfiguration, Configuration, EspWifi};
 
-/// From the git-ignored wifi.local.toml, via build.rs. Empty means no Wi-Fi.
-const SSID: &str = env!("EDGE_WIFI_SSID");
-const PASSWORD: &str = env!("EDGE_WIFI_PASSWORD");
+// `SSID` and `PASSWORD`, from the git-ignored wifi.local.toml through build.rs.
+// An empty SSID means no Wi-Fi.
+include!(concat!(env!("OUT_DIR"), "/wifi.rs"));
 
 fn main() -> Result<(), EspError> {
     // Needed once: links ESP-IDF patches the Rust std runtime depends on.

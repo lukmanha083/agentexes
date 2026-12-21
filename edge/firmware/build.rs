@@ -26,8 +26,15 @@ fn main() {
         password.len() <= 64,
         "wifi.local.toml: password is longer than 64 bytes"
     );
-    println!("cargo:rustc-env=EDGE_WIFI_SSID={ssid}");
-    println!("cargo:rustc-env=EDGE_WIFI_PASSWORD={password}");
+    // Into a generated source file, not `cargo:rustc-env`: what a build
+    // script prints is kept in target/ and shown by `cargo build -vv` and in
+    // CI logs, and the password must not be in any of them.
+    let out = std::env::var("OUT_DIR").expect("cargo sets OUT_DIR");
+    fs::write(
+        format!("{out}/wifi.rs"),
+        format!("const SSID: &str = {ssid:?};\nconst PASSWORD: &str = {password:?};\n"),
+    )
+    .expect("write wifi.rs to OUT_DIR");
 
     // The test container, built separately (wasm32, the repository toolchain):
     //   cd ../guests/hello && cargo build --release
