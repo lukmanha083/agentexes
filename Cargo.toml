@@ -27,6 +27,7 @@ ravm-core = { path = "crates/ravm-core" }
 ravm-host = { path = "crates/ravm-host" }
 ravm-std = { path = "crates/ravm-std" }
 ravm-cf = { path = "crates/ravm-cf" }
+edge-proto = { path = "crates/edge-proto" }
 
 thiserror = { version = "2.0.21", default-features = false }
 sha2 = { version = "0.11.3", default-features = false }

@@ -1,9 +1,14 @@
-//! Edge runtime firmware, step 3b: join Wi-Fi, then run two Wasm containers
-//! side by side in WAMR (see wasm.rs) and log what each costs in RAM.
-//! Blinks the on-board LED (GPIO2 on most ESP32 DevKit boards) and prints a
-//! heartbeat with heap and link state every second.
+//! Edge runtime firmware: joins Wi-Fi, runs a Wasm container in WAMR
+//! (container.rs) and serves the development agent (dev.rs), through which
+//! the `edge` command line pushes another container over Wi-Fi.
+//! Blinks the on-board LED (GPIO2 on most ESP32 DevKit boards) and logs a
+//! heartbeat with heap and link state every 10 s.
 
-mod wasm;
+mod container;
+mod dev;
+mod logbuf;
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::delay::FreeRtos;
@@ -13,9 +18,20 @@ use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use esp_idf_svc::sys::{self, EspError};
 use esp_idf_svc::wifi::{AuthMethod, BlockingWifi, ClientConfiguration, Configuration, EspWifi};
 
-// `SSID` and `PASSWORD`, from the git-ignored wifi.local.toml through build.rs.
-// An empty SSID means no Wi-Fi.
-include!(concat!(env!("OUT_DIR"), "/wifi.rs"));
+// `SSID`, `PASSWORD` and `TOKEN`, from the git-ignored dev.local.toml through
+// build.rs. An empty SSID means no Wi-Fi, an empty token no development agent.
+include!(concat!(env!("OUT_DIR"), "/local.rs"));
+
+/// The container run at boot, built by `cargo build --release` in
+/// guests/hello (see build.rs).
+static HELLO_WASM: &[u8] = include_bytes!(env!("EDGE_HELLO_WASM"));
+
+/// Locks `mutex`, also after a thread panicked while holding it: what the
+/// firmware keeps under a lock stays usable, and a panic is logged where it
+/// happens.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 fn main() -> Result<(), EspError> {
     // Needed once: links ESP-IDF patches the Rust std runtime depends on.
@@ -31,7 +47,7 @@ fn main() -> Result<(), EspError> {
     let sys_loop = EspSystemEventLoop::take()?;
     let nvs = EspDefaultNvsPartition::take()?;
     let mut wifi = BlockingWifi::wrap(
-        EspWifi::new(peripherals.modem, sys_loop.clone(), Some(nvs))?,
+        EspWifi::new(peripherals.modem, sys_loop.clone(), Some(nvs.clone()))?,
         sys_loop,
     )?;
 
@@ -42,11 +58,23 @@ fn main() -> Result<(), EspError> {
         log::error!("Wi-Fi connect to {SSID:?} failed: {e}");
     }
 
-    wasm::demo();
+    // Kept to the end of `main`, which never ends: dropping it stops the agent.
+    let _agent = container::Runner::start().and_then(|mut runner| {
+        if let Err(why) = runner.run(HELLO_WASM.to_vec()) {
+            log::error!("the boot container did not start: {why}");
+        }
+        let Some(token) = edge_proto::parse_token(TOKEN) else {
+            log::warn!("no token in dev.local.toml: no development agent");
+            return None;
+        };
+        dev::start(Arc::new(Mutex::new(runner)), token, nvs, identity())
+            .map_err(|e| log::error!("the development agent did not start: {e}"))
+            .ok()
+    });
 
     for beat in 0u32.. {
         led.toggle()?;
-        if beat % 2 == 0 {
+        if beat % 20 == 0 {
             let up = wifi.is_connected().unwrap_or(false);
             // SAFETY: FFI queries without arguments.
             let (free, min_free) = unsafe {
@@ -57,11 +85,11 @@ fn main() -> Result<(), EspError> {
             };
             log::info!(
                 "heartbeat {} | wifi {} | free heap {free} B | min free {min_free} B",
-                beat / 2,
+                beat / 20,
                 if up { "up" } else { "down" },
             );
-            // Retry every 10 s while the link is down.
-            if !up && !SSID.is_empty() && beat % 20 == 0 {
+            // Retried at every heartbeat while the link is down.
+            if !up && !SSID.is_empty() {
                 if let Err(e) = connect(&mut wifi) {
                     log::warn!("Wi-Fi reconnect failed: {e}");
                 }
@@ -91,6 +119,18 @@ fn connect(wifi: &mut BlockingWifi<EspWifi<'static>>) -> Result<(), EspError> {
     log::info!("Wi-Fi up: ip {} gateway {}", ip.ip, ip.subnet.gateway);
     log_memory("wifi connected");
     Ok(())
+}
+
+/// The device's identity until provisioning gives it one (C5 §2): the
+/// factory MAC address.
+fn identity() -> dev::Identity {
+    let mut mac = [0u8; 6];
+    // SAFETY: the buffer is the 6 bytes the function writes.
+    unsafe { sys::esp_efuse_mac_get_default(mac.as_mut_ptr()) };
+    dev::Identity {
+        id: edge_proto::hex(&mac),
+        name: format!("edge-{}", edge_proto::hex(&mac[3..])),
+    }
 }
 
 fn log_memory(stage: &str) {

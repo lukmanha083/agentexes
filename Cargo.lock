@@ -498,6 +498,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "edge-cli"
+version = "0.5.0"
+dependencies = [
+ "edge-proto",
+]
+
+[[package]]
+name = "edge-proto"
+version = "0.5.0"
+dependencies = [
+ "sha2 0.11.3",
+]
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

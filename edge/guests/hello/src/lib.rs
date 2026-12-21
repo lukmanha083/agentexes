@@ -1,6 +1,6 @@
-//! Smallest edge container (step 3b). Imports one host function, `edge.log`,
-//! and exports `run(id, rounds)`, which hashes a buffer `rounds` times and logs
-//! the result, so two instances side by side can be told apart.
+//! Smallest edge container. Imports one host function, `edge.log`, and
+//! exports `_start`, the entry of contract C2 §2: it hashes a buffer, so that
+//! there is some work to time, and logs the result.
 
 #![no_std]
 
@@ -33,24 +33,25 @@ fn with_number<'a>(buf: &'a mut [u8; 64], prefix: &[u8], mut n: u32) -> &'a [u8]
     &buf[..total]
 }
 
-#[no_mangle]
-pub extern "C" fn run(id: u32, rounds: u32) -> u32 {
-    let mut buf = [0u8; 64];
-    say(with_number(&mut buf, b"hello from container ", id));
+/// Work to time: FNV-1a over 1 KiB, this many times.
+const ROUNDS: u32 = 200;
 
-    // FNV-1a over a 1 KiB buffer, `rounds` times: enough work to time.
+#[no_mangle]
+pub extern "C" fn _start() {
+    say(b"hello from a container");
+
     let mut data = [0u8; 1024];
     for (i, b) in data.iter_mut().enumerate() {
-        *b = (i as u32 ^ id) as u8;
+        *b = i as u8;
     }
     let mut hash: u32 = 0x811c_9dc5;
-    for _ in 0..rounds {
+    for _ in 0..ROUNDS {
         for &b in &data {
             hash = (hash ^ b as u32).wrapping_mul(0x0100_0193);
         }
     }
+    let mut buf = [0u8; 64];
     say(with_number(&mut buf, b"done, hash ", hash));
-    hash
 }
 
 #[panic_handler]
