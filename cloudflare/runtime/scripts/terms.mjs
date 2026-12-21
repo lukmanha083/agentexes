@@ -3,6 +3,8 @@
 //
 //   node scripts/terms.mjs
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 import { stringify } from "../src/http.ts";
 import { decode, encode } from "../src/terms.ts";
@@ -98,12 +100,29 @@ const ordered = [
   "ab",
   { bytes: "ff" },
 ];
-const sorted = { map: ordered.map((key, at) => [key, at]) };
-const shuffled = { map: [...sorted.map].reverse() };
-const interleaved = { map: sorted.map.filter((_, at) => at % 2 === 1).concat(sorted.map.filter((_, at) => at % 2 === 0)) };
-assert.equal(hex(encode(shuffled)), hex(encode(sorted)));
-assert.equal(hex(encode(interleaved)), hex(encode(sorted)));
-assert.deepEqual(decode(encode(shuffled)), sorted);
+// `encode` puts the maps of what it is given in order, in place: each
+// value here is made anew, and what is expected is never given to it.
+const pairs = () => structuredClone(ordered).map((key, at) => [key, at]);
+const expected = hex(encode({ map: pairs() }));
+const shuffled = { map: pairs().reverse() };
+const interleaved = { map: pairs().filter((_, at) => at % 2 === 1).concat(pairs().filter((_, at) => at % 2 === 0)) };
+assert.equal(hex(encode(shuffled)), expected);
+assert.equal(hex(encode(interleaved)), expected);
+assert.deepEqual(decode(encode({ map: pairs().reverse() })), { map: pairs() });
+// The order is that of the list above, and not only one the encoder agrees
+// with itself on: each key is before the next, as a map of the two.
+for (let at = 1; at < ordered.length; at += 1) {
+  const [low, high] = structuredClone([ordered[at - 1], ordered[at]]);
+  assert.deepEqual(decode(encode({ map: [[high, 1], [low, 0]] })), { map: [[ordered[at - 1], 0], [ordered[at], 1]] });
+}
+// Texts are in the order of their UTF-8 bytes, which is not that of their
+// UTF-16 units: U+FF5E is before U+1F600, whose first unit is the smaller.
+// A text and bytes that are not one are compared as bytes.
+const texts = ["a", "a\u0000", "é", "\uff5e", "\ud83d\ude00", { bytes: "f4" }, { bytes: "ff" }];
+assert.deepEqual(decode(encode({ map: [...texts].reverse().map((key, at) => [key, at]) })).map.map(([key]) => key), texts);
+// An atom is looked at when it is written, whatever came before it.
+assert.throws(() => encode({ map: [[{ atom: "" }, 1], [{ atom: "a" }, 2]] }), { code: "bad_term" });
+assert.throws(() => encode({ map: [["\ud800", 1], ["a", 2]] }), { code: "bad_term" });
 // A key that is itself a map is ordered before it is compared.
 assert.equal(
   hex(encode({ map: [[{ map: [[2, 0], [1, 0]] }, 1]] })),
@@ -145,5 +164,17 @@ assert.equal(stringify(sample), JSON.stringify(sample));
 let nested = [];
 for (let level = 0; level < 100_000; level += 1) nested = [nested];
 assert.equal(stringify(nested).length, 200_002);
+
+// A request nested as deep as 1 MiB allows is encoded in a small heap:
+// nothing is kept for a level once it is written. Run again in a process
+// that has 128 MB, a list and a key of a map 400,000 deep.
+if (process.argv[2] === "deep") {
+  let list = 1;
+  for (let level = 0; level < 400_000; level += 1) list = [list];
+  assert.equal(encode(list).length, 1 + 2 * 400_000 + 2);
+  assert.equal(encode({ map: [[list, 1]] }).length, 1 + 2 + 2 * 400_000 + 2 + 2);
+  process.exit(0);
+}
+execFileSync(process.execPath, ["--max-old-space-size=128", fileURLToPath(import.meta.url), "deep"], { stdio: "inherit" });
 
 console.log("terms: the vectors of contract 02 §3.2 hold in both directions");

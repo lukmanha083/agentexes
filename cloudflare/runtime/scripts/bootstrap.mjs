@@ -18,7 +18,10 @@ import { readFileSync } from "node:fs";
 
 import { ask, bytes, transcript } from "./door.mjs";
 
+const BAD_STATE = -2;
 const BAD_MODULE = -9;
+/** A name to ask a shard for, to see whether it is open. */
+const PROBE = new TextEncoder().encode("bootstrap");
 const LOADED = 32;
 
 const deployment = JSON.parse(readFileSync(new URL("../deployment.json", import.meta.url), "utf8"));
@@ -63,14 +66,20 @@ for (const module of modules) {
 const result = { modules: identities, shards: {} };
 for (const { name, number, config } of deployment.shards) {
   // A shard that was opened before is brought into memory first, so that
-  // nothing below is taken for the opening of a new one.
-  const settled = await ask(`/shard/${name}/settle`, "");
-  if (settled.ended !== undefined) {
-    wrong.push(`shard ${name} did not come back: ${settled.ended}`);
+  // nothing below is taken for the opening of a new one. Asking where a
+  // name is does that, and waits for one commit and not until the shard
+  // is idle: an object with no open shard answers `bad_state`, and an open
+  // one anything else. A shard that does not come back is said, and the
+  // others are gone on with.
+  let found;
+  try {
+    found = await ask(`/shard/${name}/give/whereis`, Uint8Array.from([PROBE.length, ...PROBE]));
+  } catch (error) {
+    wrong.push(`shard ${name} did not come back: ${error.message}`);
     result.shards[name] = "failed";
     continue;
   }
-  const open = settled.idle;
+  const open = found.result !== BAD_STATE;
   const kept = [];
   for (const identity of identities) {
     const given = await ask(`/shard/${name}/module`, bytes(identity));
