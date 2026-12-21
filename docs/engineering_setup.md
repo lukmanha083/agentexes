@@ -267,7 +267,7 @@ CodeRabbit (Essentials plan) reviews every change twice: locally before the pull
 |---|---|---|
 | Local, by Claude Code | `coderabbit review --agent --base main -c CLAUDE.md`, or the `/coderabbit:code-review` command from the `coderabbit` Claude Code plugin | `CLAUDE.md` |
 | Local, by hand | `coderabbit review --base main` | — |
-| GitHub pull request | Automatic on every non-draft PR to `main`, re-run on each push until 5 commits have been reviewed (`pause_after_reviewed_commits`, CodeRabbit's default); after that, comment `@coderabbitai review` to run it manually. Drafts are not reviewed; if no review starts when a draft is marked ready, push a commit or comment `@coderabbitai review` | `.coderabbit.yaml` |
+| GitHub pull request | Automatic once, when a non-draft PR to `main` is opened (`incremental_review: false`); a later push is not reviewed until `@coderabbitai review` is commented, so the fixes of a review round are pushed together, as one push, and the review asked for once. Drafts are not reviewed; if no review starts when a draft is marked ready, comment `@coderabbitai review` | `.coderabbit.yaml` |
 
 Repository configuration:
 

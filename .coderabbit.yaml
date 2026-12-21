@@ -26,10 +26,12 @@ reviews:
     drafts: false
     base_branches:
       - "main"
-    incremental_review: true
-    # CodeRabbit's default, stated so it is visible: automatic reviews pause
-    # after 5 reviewed commits; comment `@coderabbitai review` to continue.
-    pause_after_reviewed_commits: 5
+    # Only the push that opens a pull request (or marks a draft ready) is
+    # reviewed by itself; a later round is asked for with `@coderabbitai
+    # review`. Every reviewed push counts against the hourly allowance, which
+    # shrinks with the reviews of the last 7 days (5 an hour under 30 reviews,
+    # 1 an hour from 60: docs.coderabbit.ai/management/rate-limits).
+    incremental_review: false
 
   output:
     summary:
