@@ -1,0 +1,70 @@
+{
+  "ran_at": "2026-12-21T14:27:49.805Z",
+  "compatibility_date": "2026-12-01",
+  "version": "eb0504ec-a172-4a12-9b8a-cece7d7c7e63",
+  "seed": 269625,
+  "clients": 8,
+  "steps_each": 60,
+  "lose": false,
+  "seconds": 4.8,
+  "requests": 480,
+  "answered": 349,
+  "sent": 131,
+  "failed": 0,
+  "refused": 0,
+  "steps_through": 480,
+  "steps_not": 0,
+  "tallies": {
+    "c0": {
+      "added": 90,
+      "perhaps_more": 0,
+      "total": 90
+    },
+    "c1": {
+      "added": 114,
+      "perhaps_more": 0,
+      "total": 114
+    },
+    "c2": {
+      "added": 82,
+      "perhaps_more": 0,
+      "total": 82
+    },
+    "c3": {
+      "added": 152,
+      "perhaps_more": 0,
+      "total": 152
+    },
+    "c4": {
+      "added": 127,
+      "perhaps_more": 0,
+      "total": 127
+    },
+    "c5": {
+      "added": 121,
+      "perhaps_more": 0,
+      "total": 121
+    },
+    "c6": {
+      "added": 82,
+      "perhaps_more": 0,
+      "total": 82
+    },
+    "c7": {
+      "added": 117,
+      "perhaps_more": 0,
+      "total": 117
+    },
+    "s0": {
+      "added": 512,
+      "perhaps_more": 0,
+      "total": 512
+    },
+    "s1": {
+      "added": 456,
+      "perhaps_more": 0,
+      "total": 456
+    }
+  },
+  "wrong": []
+}

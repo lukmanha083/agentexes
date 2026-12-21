@@ -11,6 +11,11 @@
 //                 lost and a store that fails
 //   pump          the object ended at every write and commit of a request:
 //                 no answer for a transaction that was lost
+//   clients       eight clients at once through the gateway, each a
+//                 scenario from a seed, and what they saw held against
+//                 each other; then again with the shard lost meanwhile:
+//                 its object ended and, with RUNTIME_WORKER, the Worker
+//                 deployed anew in the middle
 //   losses        the shard loses its memory in each way that was found,
 //                 an abort, a move, a reset, being left idle and, with
 //                 RUNTIME_WORKER, a deploy, and counts on from its last
@@ -19,8 +24,10 @@
 //   RUNTIME_URL=… RUNTIME_TOKEN=… npm run remote -- [--save]
 //
 // Every part is run, also after one that failed. With --save the result
-// is kept as results/remote.json, and those of the conformance run and
-// of the losses as results/conformance.json and results/losses.json.
+// is kept as results/remote.json, and those of the conformance run, of
+// the clients and of the losses as results/conformance.json,
+// clients.json, clients-lose.json and losses.json. The clients need the
+// deployment's shard open with its modules (`npm run bootstrap`).
 import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -44,6 +51,8 @@ const PARTS = [
   ["replay", ["replay.mjs", "--check"]],
   ["sim", ["sim.mjs", ...SEEDS]],
   ["pump", ["pump.mjs", "lost"]],
+  ["clients", ["clients.mjs", ...(save ? ["--save"] : [])]],
+  ["clients-lose", ["clients.mjs", "--lose", ...(save ? ["--save"] : [])]],
   ["losses", ["losses.mjs", ...LOSSES, ...(save ? ["--save"] : [])]],
 ];
 

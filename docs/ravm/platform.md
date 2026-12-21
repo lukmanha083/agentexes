@@ -931,8 +931,52 @@ Run on 2026-12-21 against a Worker that a release had just deployed, as a part o
 
 ### 20.3 What is not there yet
 
-- Several clients at once, also with a loss in the middle: one client is what these runs have.
+- One client is what these runs have. Several at once, also with a loss in the middle, are §21.
 - `bloat` is a route of every deployment, behind the token as `end` and `clear` are: what an object took by it is given back when the object ends or is cleared.
 - A reset takes the isolate, with every object in it (§8.3), and a deploy replaces every object of the Worker: on staging the shards of the deployment lose their memory with the suite's. They recover as these do, and the gateway check runs before the suite.
 - What a loss costs in time, the first answer of the next life, is not measured here (§9.1 has it for an object that ends itself).
+
+## 21. Several clients at once (issue #133)
+
+Eight clients use one deployment at the same time, through the gateway (§18), as users from outside would. What is tested is that concurrent use is correct, not how much a shard carries.
+
+Each client plays a scenario of 60 steps that is made from a seed. It has a durable tally of its own, and two more that all clients share; about half of its steps are with its own. A step adds to a tally by a request, which is answered with the total that has it in it; adds by a message, which the gateway answers when the shard has taken it in; or reads a total. The tally is the module `cloudflare/runtime/modules/tally.rasm`, which the bootstrap gives the deployment's shard.
+
+The clients are not in step, so what is checked is not a fixed output but what must hold of any run:
+
+- **No committed update is lost**: a tally ends at the sum of what was added to it. A request that failed, with no answer or with an error of the platform, may have come through or not: the tally may be more by at most what such requests added.
+- **No answer is seen twice**: no two requests that add to one tally are answered with the same total.
+- **The answers to one client come in its order**: a total it sees is never less than the one it saw before of that tally plus what it has added since, by requests and by messages, and of its own tally never more than all it added.
+- An answer that is none of these, a tally that is not there among them, is wrong.
+
+With `--lose` the shard is lost while they play: its object is ended when a quarter of the steps are done, the Worker is deployed anew as it is, and the object is ended again, so that its next life is the new version (a busy object would stay the old one for five minutes, §9.2; that wait is the `deploy` of §20). The clients keep their last quarter back until then, and read their own tallies meanwhile, so the shard is asked during the deploy and has work left after it. The same must hold, the object must be the new version, and at most 16 steps and 48 of the reads meanwhile may fail or be refused. Without the losses 4 steps may, for what the platform fails by itself. An object that comes back as the old version after the deploy, which is not everywhere at once (§9.2), is ended again.
+
+### 21.1 How to run it
+
+`npm run clients -- [SEED] [--lose] [--save]`, against a deployment whose shard is open with its modules (`npm run bootstrap`, which a release runs); the deploy of `--lose` needs `RUNTIME_WORKER`, the name of the Worker at the address, and is not made without it. Without a seed one is taken from the clock. The run prints its seed, and a run that failed is run again with it: the scenarios are then the same, though not how the clients fall between each other. Both are parts of the remote suite (`npm run remote`), which a release with `--suite` runs.
+
+### 21.2 What was found
+
+Run on 2026-12-21 against a Worker that a release had just deployed (`cloudflare/runtime/results/clients.json`, `clients-lose.json`):
+
+| Run | Seed | Requests | Answered with a total | Messages taken in | Failed or refused | Time |
+|---|---|---|---|---|---|---|
+| Eight clients | 269625 | 480 | 349 | 131 | 0 | 4.8 s |
+| With the losses | 275925 | 1,029 (480 steps, 549 reads meanwhile) | 910 | 119 | 0 | 15.1 s |
+
+- **Everything held in both**, and in seven runs besides, two of them as parts of the whole remote suite (without the losses, seeds 7, 8 and 454955; with them, seed 7 twice, 11 and 460972): every tally at the sum of what was added, no total twice, every client's totals in its order.
+- **The losses cost the clients four requests in five runs**: the object was ended twice and the Worker deployed while they asked, and of some 4,600 requests four failed, two of them in one run. Each tally was then within what those requests may have added.
+- **An object that is ended after a deploy is the new version at once.** The whole of the losses, the deploy with them, took about ten seconds.
+- A tally that counts one more for each message, put in the place of the right one, was found at the fourth step of a client, in 162 places of one run.
+- In the remote suite the two parts take some 20 s of its ten minutes.
+
+### 21.3 What is not there yet
+
+- The clients do not hold sockets open: there are none yet (#123).
+- Every name of the gateway is on one shard (§18), so all the tallies are in one object. With more shards the clients use several without a change.
+- A scenario is the same for a seed, but the order in which the requests of different clients reach the shard is the platform's: a failure that needs one order may not come again with the seed.
+- The names of the tallies are atoms of the module `tally`, since a request holds no atom the shard does not know (contract 02 §5): ten clients at most as it is written.
+- A shard that is open keeps the `tally` it has: a change to `tally.rasm` reaches a new deployment, and one that runs only when its shard's storage is cleared (§18, the bootstrap).
+- No native test assembles `tally.rasm`: a mistake in it shows at the bootstrap of a release.
+- How much a shard carries is #134.
 
