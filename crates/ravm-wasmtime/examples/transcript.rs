@@ -55,6 +55,7 @@ use common::{
 use ravm_core::store::MemoryStore;
 use ravm_format::module::{DEFAULT_MAX_MODULE_BYTES, hash};
 use ravm_format::rasm::assemble;
+use ravm_format::rtf::{Context, encode_document};
 use ravm_format::term::Term;
 use ravm_format::wire::Reader;
 use ravm_wasmtime::native::Native;
@@ -534,13 +535,12 @@ fn idle_actors() -> Vec<String> {
         let number = ACTORS.cast_signed() - i64::try_from(index).expect("small");
         let reason =
             Term::tuple(vec![Term::Integer(number), Term::Integer(pokes)]).expect("a tuple");
-        let mut said = Vec::new();
-        common::term(&mut said, &reason);
+        let said = encode_document(&reason, Context::Storage, usize::MAX).expect("encodes");
         let ended = host.relieve();
         assert!(
             ended.iter().any(|record| matches!(record, News::Ended {
                 serial, how: 2, reason: Some(reason),
-            } if *serial == sleepers[index] && said.ends_with(reason))),
+            } if *serial == sleepers[index] && *reason == said)),
             "{ended:?}"
         );
     }

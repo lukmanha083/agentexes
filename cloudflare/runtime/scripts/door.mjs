@@ -79,7 +79,7 @@ export async function about() {
  *  `tests/common/mod.rs`) in the object at `shard`, and gives where its
  *  answers differ from the tape's, and how many lives there were. The
  *  steps of one instance are one request, and the object is ended at a
- *  step `end`. `input` gives the bytes of a step, in hexadecimal, if
+ *  step `end`. The replay ends with the first life that differs. `input` gives the bytes of a step, in hexadecimal, if
  *  they are not on it. */
 export async function replayed(shard, steps, input = (step) => step.input) {
   const SAME = ["result", "output", "reads", "commits", "given", "count", "sha256"];
@@ -116,6 +116,9 @@ export async function replayed(shard, steps, input = (step) => step.input) {
         }
       }
     }
+    // A life that differed is the last: what comes after a difference says
+    // nothing, and no request after it may fail and have it forgotten.
+    if (differences.length > 0) break;
     if (to < steps.length) await ask(`${shard}/end`);
     at = to + 1;
   }
