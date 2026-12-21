@@ -29,6 +29,7 @@ const CALLS: readonly string[] = [...TAKES, ...GIVES, ...COUNTS];
  *    POST /shard/NAME/watch          the alarms of its memory, for a test
  *    POST /shard/NAME/ring           `?in=`: arms the alarm by hand, for a test
  *    POST /shard/NAME/mark           `?floor=&ratio=`: when the object ends itself to give its memory back, for a test
+ *    POST /shard/NAME/bloat          `?mib=`: has the object take memory until the platform resets it, for a test
  *    POST /shard/NAME/rows           the rows of its store
  *    POST /shard/NAME/end            ends the object
  *    POST /shard/NAME/clear          deletes its storage
@@ -73,7 +74,7 @@ export default {
       }
     }
 
-    const asked = /^\/shard\/([a-z0-9_-]{1,64})\/((?:call|give)\/([a-z_]+)|request|settle|script|fuse|watch|ring|mark|module|rows|end|clear)$/.exec(url.pathname);
+    const asked = /^\/shard\/([a-z0-9_-]{1,64})\/((?:call|give)\/([a-z_]+)|request|settle|script|fuse|watch|ring|mark|bloat|module|rows|end|clear)$/.exec(url.pathname);
     if (asked === null) return answer(404, { error: "POST /shard/NAME/call/EXPORT" });
     const [, name, what, call] = asked;
     const shard = env.SHARD.get(env.SHARD.idFromName(name!));
@@ -106,6 +107,11 @@ export default {
         if (!text || !Number.isSafeInteger(ms) || ms < 0) return answer(400, { error: "in must be a whole number from 0 up" });
         await shard.ring(ms);
         return answer(200, { in: ms });
+      }
+      if (what === "bloat") {
+        const mib = Number(url.searchParams.get("mib"));
+        if (!Number.isSafeInteger(mib) || mib < 8 || mib > 512) return answer(400, { error: "mib must be a whole number from 8 to 512" });
+        return answer(200, await shard.bloat(mib));
       }
       if (what === "mark") {
         const floor = Number(url.searchParams.get("floor"));
