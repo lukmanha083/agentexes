@@ -60,8 +60,14 @@ jobs:
             ~/export-esp.sh
           key: esp-${{ env.ESP_TOOLCHAIN }}-${{ hashFiles('edge/firmware/Cargo.lock', 'edge/firmware/sdkconfig.defaults') }}
           restore-keys: esp-${{ env.ESP_TOOLCHAIN }}-
+      # Also skipped when an older cache was restored (restore-keys): what
+      # it holds is this toolchain version, and the build fetches the rest.
       - name: Install the esp toolchain
-        if: steps.esp-cache.outputs.cache-hit != 'true'
+        if: steps.esp-cache.outputs.cache-hit != 'true' && hashFiles('~/export-esp.sh') == ''
+        env:
+          # espup asks the GitHub API for the release; without a token the
+          # runner's shared address is over the rate limit at times.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           curl -fsSL -o espup "https://github.com/esp-rs/espup/releases/download/v${ESPUP_VERSION}/espup-x86_64-unknown-linux-gnu"
           echo "${ESPUP_SHA256}  espup" | sha256sum --check --strict

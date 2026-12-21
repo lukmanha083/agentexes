@@ -46,14 +46,16 @@ impl Client {
 
     /// The time in milliseconds, or one more than the last nonce if the
     /// clock has not moved on: a device refuses a nonce that is not higher
-    /// than every one before it, also across runs of this program.
-    fn nonce(&self) -> u64 {
+    /// than every one before it, also across runs of this program. A clock
+    /// set before 1970 gives no nonce a device would take, so it is an error.
+    fn nonce(&self) -> Result<u64, String> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_millis() as u64);
+            .map_err(|_| "this computer's clock is set before 1970".to_string())?
+            .as_millis() as u64;
         let nonce = now.max(self.last_nonce.get() + 1);
         self.last_nonce.set(nonce);
-        nonce
+        Ok(nonce)
     }
 
     /// Sends one request and gives the answer, whatever its status.
@@ -72,7 +74,7 @@ impl Client {
             .and_then(|()| stream.set_write_timeout(Some(ANSWER)))
             .map_err(|e| failed("cannot set a timeout for", e))?;
 
-        let auth = edge_proto::authorization(&self.token, method, target, self.nonce(), body);
+        let auth = edge_proto::authorization(&self.token, method, target, self.nonce()?, body);
         let head = format!(
             "{method} {target} HTTP/1.1\r\nHost: {}\r\n{ABI_HEADER}: {ABI}\r\n{AUTH_HEADER}: {auth}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             self.address,
@@ -224,9 +226,9 @@ mod tests {
     #[test]
     fn nonces_only_grow() {
         let client = Client::new("localhost:9000".into(), [0; 32]);
-        let first = client.nonce();
+        let first = client.nonce().expect("a clock after 1970");
         assert!(first > 1_700_000_000_000, "the time in milliseconds");
         client.last_nonce.set(u64::MAX - 5);
-        assert_eq!(client.nonce(), u64::MAX - 4);
+        assert_eq!(client.nonce(), Ok(u64::MAX - 4));
     }
 }

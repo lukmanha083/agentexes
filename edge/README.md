@@ -63,7 +63,8 @@ Development Wi-Fi credentials and the pairing token go in `firmware/dev.local.to
 ```toml
 ssid = "network-name"
 password = "…"
-token = "…"   # 64 hexadecimal digits: openssl rand -hex 32
+# 64 hexadecimal digits: openssl rand -hex 32
+token = "…"
 ```
 
 ## Building and flashing

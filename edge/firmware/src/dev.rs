@@ -41,27 +41,38 @@ struct Gate {
 }
 
 impl Gate {
-    /// Whether the request is signed with the token and its nonce is new.
-    /// The nonce of a request that changes something is also written to
-    /// flash, so that the request cannot be replayed after a restart; one
-    /// that only reads is not, to spare the flash.
-    fn admits(&self, method: &str, target: &str, body: &[u8], header: Option<&str>) -> bool {
-        let Some(nonce) =
-            header.and_then(|h| edge_proto::verify(&self.token, method, target, body, h))
-        else {
-            return false;
-        };
+    /// Lets a request in when it is signed with the token and its nonce is
+    /// new; otherwise gives the answer that refuses it. The nonce of a
+    /// request that changes something is written to flash first, so that
+    /// the request cannot be replayed after a restart, and the request is
+    /// refused when that fails; one that only reads is not written, to
+    /// spare the flash.
+    fn admits(
+        &self,
+        method: &str,
+        target: &str,
+        body: &[u8],
+        header: Option<&str>,
+    ) -> Result<(), (u16, &'static str)> {
+        const UNSIGNED: (u16, &str) = (
+            401,
+            "not signed with this device's token, or the nonce is not new",
+        );
+        let nonce = header
+            .and_then(|h| edge_proto::verify(&self.token, method, target, body, h))
+            .ok_or(UNSIGNED)?;
         let mut seen = lock(&self.seen);
         if nonce <= seen.0 {
-            return false;
+            return Err(UNSIGNED);
         }
-        seen.0 = nonce;
         if method != "GET" {
             if let Err(e) = seen.1.set_u64(NVS_NONCE, nonce) {
                 log::warn!("[dev] nonce not saved: {e}");
+                return Err((503, "the nonce could not be saved; nothing was changed"));
             }
         }
-        true
+        seen.0 = nonce;
+        Ok(())
     }
 }
 
@@ -233,12 +244,8 @@ fn admit(
         }
     }
     let target = request.uri().to_string();
-    if !gate.admits(method, &target, &body, request.header(AUTH_HEADER)) {
-        return refuse(
-            401,
-            "not signed with this device's token, or the nonce is not new",
-        );
-    }
+    gate.admits(method, &target, &body, request.header(AUTH_HEADER))
+        .map_err(|(status, text)| (status, format!("{text}\n")))?;
     Ok((target, body))
 }
 

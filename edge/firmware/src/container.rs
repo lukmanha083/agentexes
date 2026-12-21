@@ -116,6 +116,12 @@ impl Runner {
     /// place. Returns the number of the run once `_start` is about to be
     /// called, or why the module cannot run.
     pub fn run(&mut self, module: Vec<u8>) -> Result<u32, String> {
+        // Before the running container is stopped for it: a module that
+        // would run code while it is instantiated, where `stop` cannot
+        // reach it, is not taken.
+        if let Some(why) = edge_proto::module_refusal(&module) {
+            return Err(format!("the module is not taken: {why}"));
+        }
         self.stop();
         self.runs += 1;
         let run = self.runs;
@@ -254,6 +260,14 @@ fn container(run: u32, mut module: Vec<u8>, shared: &(Mutex<Slot>, Condvar)) {
         Some("no memory for the execution environment".to_string())
     } else if start.is_null() {
         Some("the module does not export `_start`".to_string())
+    // SAFETY: start is a function of the live instance.
+    } else if unsafe {
+        w::wasm_func_get_param_count(start, inst) != 0
+            || w::wasm_func_get_result_count(start, inst) != 0
+    } {
+        // Also for the host's sake: WAMR writes a function's results into
+        // the argument buffer of the call, which has no room for any.
+        Some("`_start` takes or returns a value; it must do neither".to_string())
     } else {
         None
     };
@@ -282,8 +296,9 @@ fn container(run: u32, mut module: Vec<u8>, shared: &(Mutex<Slot>, Condvar)) {
         // SAFETY: FFI query without arguments.
         let t0 = unsafe { sys::esp_timer_get_time() };
         let mut argv = [0u32; 1];
-        // SAFETY: env and start belong to the live instance; `_start` takes
-        // no arguments, so argv is not read.
+        // SAFETY: env and start belong to the live instance; `_start` was
+        // checked to take and return nothing, so argv is neither read nor
+        // written.
         let ok = go && unsafe { w::wasm_runtime_call_wasm(env, start, 0, argv.as_mut_ptr()) };
         // SAFETY: FFI query without arguments.
         let ms = (unsafe { sys::esp_timer_get_time() } - t0) / 1000;

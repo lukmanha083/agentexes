@@ -269,7 +269,9 @@ Every request carries `Edge-Auth: <nonce>.<hmac>`. The nonce is an unsigned 64-b
 
 The device accepts a nonce only when it is higher than every nonce it has accepted, so a client uses the time in milliseconds, or one more than its last nonce if the clock has not moved. The device keeps the highest nonce in RAM, and writes it to flash for every request that is not a `GET`: after a restart, a request that changed something cannot be replayed, while one that only read can be, and tells an attacker nothing they could not already read off the network. Reads are not written so that polling the logs does not wear the flash.
 
-A request that is not authenticated gets `401`; a module larger than the device takes gets `413`.
+A request that is not authenticated gets `401`; a module larger than the device takes gets `413`; a request that changes something gets `503`, and changes nothing, when its nonce cannot be written to flash.
+
+The development channel takes WebAssembly bytecode only, and refuses with `400` a module whose code the runtime would run while instantiating it, before the host could stop it: one with a start function, or one that exports `__post_instantiate`, `__wasm_call_ctors` or `_initialize`. It also refuses one whose `_start` takes or returns a value (C2 §2).
 
 | Method and path | Does |
 |---|---|
@@ -279,7 +281,7 @@ A request that is not authenticated gets `401`; a module larger than the device 
 | `PUT /v1/containers/<name>` | Installs it persistently (as an `install` trigger fires) |
 | `DELETE /v1/containers/<name>` | Uninstalls |
 | `POST /v1/containers/<name>/start` / `stop` | |
-| `GET /v1/logs` | Log lines and lifecycle events, each with a sequence number. With `?after=<seq>`, only those after it: a client polls. The numbers begin again at a restart; a `seq` the device has not reached gets every line it has, so that a client notices A server-sent stream is to replace polling |
+| `GET /v1/logs` | Log lines and lifecycle events, each with a sequence number. With `?after=<seq>`, only those after it: a client polls. The numbers begin again at a restart; a `seq` the device has not reached gets every line it has, so that a client notices the restart. A server-sent stream may replace polling later |
 | `PUT /v1/firmware` | Firmware descriptor + image; §7 without the control plane: validation needs only the critical containers' 30 s |
 | `GET /v1/state` | The state document of C6 §5.2 |
 

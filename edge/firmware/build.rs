@@ -8,15 +8,22 @@ fn main() {
     embuild::espidf::sysenv::output();
 
     println!("cargo:rerun-if-changed=dev.local.toml");
-    // A line parser for `key = "value"` lines, not TOML: no comments after a
-    // value, no escaped quotes. Enough until provisioning (C5) replaces it.
+    // A line parser for `key = "value"` lines, not TOML: a value has no
+    // escaped quotes, and may be followed by a comment. Enough until
+    // provisioning (C5) replaces it. The `edge` command reads the token from
+    // the same file with the same rule (`edge_proto::local_value`).
     let text = fs::read_to_string("dev.local.toml").unwrap_or_default();
     let field = |key: &str| {
-        text.lines()
+        let value = text
+            .lines()
             .filter_map(|l| l.split_once('='))
             .find(|(k, _)| k.trim() == key)
-            .map(|(_, v)| v.trim().trim_matches('"').to_string())
-            .unwrap_or_default()
+            .map_or("", |(_, v)| v.trim());
+        match value.strip_prefix('"') {
+            Some(quoted) => quoted.split_once('"').map_or("", |(inside, _)| inside),
+            None => value.split('#').next().unwrap_or_default().trim_end(),
+        }
+        .to_string()
     };
     let (ssid, password, token) = (field("ssid"), field("password"), field("token"));
     assert!(

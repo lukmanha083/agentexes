@@ -71,10 +71,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
 
 /// The token of a `dev.local.toml`: its line `token = "<hex>"`.
 fn token_in(text: &str) -> Option<Token> {
-    text.lines()
-        .filter_map(|line| line.split_once('='))
-        .find(|(key, _)| key.trim() == "token")
-        .and_then(|(_, value)| edge_proto::parse_token(value.trim().trim_matches('"')))
+    edge_proto::parse_token(edge_proto::local_value(text, "token")?)
 }
 
 fn token(options: &Options) -> Result<Token, String> {
@@ -183,19 +180,12 @@ fn field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
         .find_map(|(k, value)| (k == key).then_some(value))
 }
 
-/// One line of `GET /v1/logs`: `<seq> <kind> <text>`.
-fn log_line(line: &str) -> Option<(u32, &str, &str)> {
-    let (seq, rest) = line.split_once(' ')?;
-    let (kind, text) = rest.split_once(' ').unwrap_or((rest, ""));
-    Some((seq.parse().ok()?, kind, text))
-}
-
 /// Prints the logs after `seq` as they come. With `run`, returns once that
 /// run has ended, with its exit code; without, never returns but by an error.
 fn follow(client: &Client, mut seq: u32, run: Option<&str>) -> Result<u8, String> {
     loop {
         let lines = ok(client, "GET", &format!("/v1/logs?after={seq}"), b"")?;
-        for (n, kind, text) in lines.lines().filter_map(log_line) {
+        for (n, kind, text) in lines.lines().filter_map(edge_proto::parse_log_line) {
             // The device keeps few lines: a container that logs faster than
             // they are read loses some.
             if n > seq + 1 {
@@ -225,8 +215,8 @@ fn follow(client: &Client, mut seq: u32, run: Option<&str>) -> Result<u8, String
 
 fn run_module(client: &Client, path: &str, detach: bool) -> Result<u8, String> {
     let module = fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-    if !module.starts_with(b"\0asm") {
-        return Err(format!("{path} is not a WebAssembly module"));
+    if let Some(why) = edge_proto::module_refusal(&module) {
+        return Err(format!("{path} cannot run on a device: {why}"));
     }
     if module.len() > MAX_MODULE {
         return Err(format!(
@@ -285,7 +275,7 @@ fn command(options: &Options) -> Result<u8, String> {
         ["logs"] => {
             for (_, kind, text) in ok(&client, "GET", "/v1/logs", b"")?
                 .lines()
-                .filter_map(log_line)
+                .filter_map(edge_proto::parse_log_line)
             {
                 match kind {
                     "log" => println!("{text}"),
@@ -325,9 +315,9 @@ mod tests {
     #[test]
     fn options_may_stand_anywhere() {
         let options =
-            parsed(&["run", "--device", "10.0.0.2", "a.wasm", "--detach"]).expect("parses");
+            parsed(&["run", "--device", "192.0.2.2", "a.wasm", "--detach"]).expect("parses");
         assert_eq!(options.words, ["run", "a.wasm"]);
-        assert_eq!(options.device.as_deref(), Some("10.0.0.2"));
+        assert_eq!(options.device.as_deref(), Some("192.0.2.2"));
         assert!(options.detach && !options.follow);
         assert!(parsed(&["logs", "-f"]).expect("parses").follow);
     }
@@ -340,8 +330,8 @@ mod tests {
 
     #[test]
     fn a_port_is_added_only_when_missing() {
-        assert_eq!(with_port("192.168.1.16"), "192.168.1.16:9000");
-        assert_eq!(with_port("192.168.1.16:9001"), "192.168.1.16:9001");
+        assert_eq!(with_port("192.0.2.16"), "192.0.2.16:9000");
+        assert_eq!(with_port("192.0.2.16:9001"), "192.0.2.16:9001");
         assert_eq!(with_port("edge.local"), "edge.local:9000");
         assert_eq!(with_port("[fe80::1]"), "[fe80::1]:9000");
         assert_eq!(with_port("[fe80::1]:9001"), "[fe80::1]:9001");
@@ -354,16 +344,13 @@ mod tests {
         assert_eq!(token_in(&text), Some([0x0f; 32]));
         assert_eq!(token_in("ssid = \"x\"\n"), None);
         assert_eq!(token_in("token = \"abc\"\n"), None);
+        // As edge/README.md shows it, with a comment after the value.
+        let text = format!("token = \"{digits}\"   # 64 hexadecimal digits\n");
+        assert_eq!(token_in(&text), Some([0x0f; 32]));
     }
 
     #[test]
-    fn log_lines_and_their_fields() {
-        assert_eq!(
-            log_line("7 log done, hash 12"),
-            Some((7, "log", "done, hash 12"))
-        );
-        assert_eq!(log_line("8 log"), Some((8, "log", "")));
-        assert_eq!(log_line("x log y"), None);
+    fn the_fields_of_an_event() {
         let event = "exited run=3 code=243 ms=12 Exception: unreachable";
         assert_eq!(field(event, "run"), Some("3"));
         assert_eq!(field(event, "code"), Some("243"));

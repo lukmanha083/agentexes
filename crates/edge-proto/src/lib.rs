@@ -5,9 +5,13 @@
 
 mod announce;
 mod auth;
+mod logs;
+mod module;
 
 pub use announce::Announce;
 pub use auth::{AUTH_HEADER, TOKEN_LEN, Token, authorization, parse_token, sign, verify};
+pub use logs::{LOG_LINE_BYTES, LOG_LINES, LogRing, parse_log_line};
+pub use module::refusal as module_refusal;
 
 /// TCP port of the development agent's HTTP API.
 pub const DEV_PORT: u16 = 9000;
@@ -38,6 +42,20 @@ pub fn abi_runs(requested: &str) -> bool {
     match (version(requested), version(ABI)) {
         (Some((major, minor)), Some((ours, our_minor))) => major == ours && minor <= our_minor,
         _ => false,
+    }
+}
+
+/// The value of `key` in a `dev.local.toml`: lines of `key = "value"`, with
+/// an optional comment after the value. Not TOML: a value has no escapes.
+pub fn local_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let (_, value) = text
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .find(|(name, _)| name.trim() == key)?;
+    let value = value.trim();
+    match value.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"').map(|(inside, _)| inside),
+        None => value.split('#').next().map(str::trim_end),
     }
 }
 
@@ -78,6 +96,16 @@ mod tests {
         for other in ["1.1", "2.0", "0.9", "1", "1.", ".0", "1.0.0", "+1.0", ""] {
             assert!(!abi_runs(other), "{other}");
         }
+    }
+
+    #[test]
+    fn local_values_are_read_with_and_without_a_comment() {
+        let text = "# a comment\nssid = \"my net\"\npassword = \"a=b#c\"   # kept whole\ntoken = abc # bare\nopen = \"x\n";
+        assert_eq!(local_value(text, "ssid"), Some("my net"));
+        assert_eq!(local_value(text, "password"), Some("a=b#c"));
+        assert_eq!(local_value(text, "token"), Some("abc"));
+        assert_eq!(local_value(text, "open"), None);
+        assert_eq!(local_value(text, "missing"), None);
     }
 
     #[test]

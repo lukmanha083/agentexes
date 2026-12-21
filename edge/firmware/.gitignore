@@ -1,3 +1,5 @@
 /target
 /.embuild
 /dev.local.toml
+# Its name before the pairing token joined it: still ignored, for a checkout that has one.
+/wifi.local.toml
