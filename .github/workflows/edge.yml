@@ -1,0 +1,124 @@
+# The edge runtime (edge/README.md): the ESP32 firmware and its test
+# container. Separate from ci.yml because the firmware is its own workspace
+# with its own toolchain (Espressif's Xtensa Rust and ESP-IDF), and runs only
+# when something under edge/ changes.
+name: Edge
+
+on:
+  push:
+    branches: [main]
+    paths: ["edge/**", ".gitmodules", ".github/workflows/edge.yml"]
+  pull_request:
+    paths: ["edge/**", ".gitmodules", ".github/workflows/edge.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: edge-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Pinned here: the toolchain file can only name the toolchain "esp".
+  ESPUP_VERSION: 0.19.0
+  # SHA-256 of espup-x86_64-unknown-linux-gnu of that release (GitHub's asset digest).
+  ESPUP_SHA256: f31411c64dffff4da0f0e23c432b9a5fda48942ff8695b8b21009ceb7007bcc0
+  ESP_TOOLCHAIN: 1.100.0.0
+  # Largest app image accepted, in bytes. Contract C5 puts two app slots
+  # (A/B) and the image store in 4 MB of flash, so an app gets about 1.5 MiB.
+  APP_BUDGET: "1572864"
+
+jobs:
+  firmware:
+    name: Edge firmware
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true # WAMR, edge/third_party/wasm-micro-runtime
+
+      - name: Toolchain for the test container (rust-toolchain.toml)
+        run: rustup toolchain install
+      - name: Test container
+        working-directory: edge/guests/hello
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --release -- -D warnings
+          cargo build --locked --release
+
+      - name: Restore the esp toolchain and ESP-IDF
+        id: esp-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.rustup/toolchains/esp
+            ~/.espressif
+            ~/export-esp.sh
+          key: esp-${{ env.ESP_TOOLCHAIN }}-${{ hashFiles('edge/firmware/Cargo.lock', 'edge/firmware/sdkconfig.defaults') }}
+          restore-keys: esp-${{ env.ESP_TOOLCHAIN }}-
+      - name: Install the esp toolchain
+        if: steps.esp-cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL -o espup "https://github.com/esp-rs/espup/releases/download/v${ESPUP_VERSION}/espup-x86_64-unknown-linux-gnu"
+          echo "${ESPUP_SHA256}  espup" | sha256sum --check --strict
+          chmod +x espup
+          ./espup install --targets esp32 --toolchain-version "$ESP_TOOLCHAIN" --export-file ~/export-esp.sh
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: ldproxy@0.3.5,espflash@4.7.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: edge/firmware
+
+      - name: Check and build the firmware
+        working-directory: edge/firmware
+        run: |
+          . ~/export-esp.sh
+          cargo fmt --check
+          cargo clippy --locked --release -- -D warnings
+          cargo build --locked --release
+      - name: Save the esp toolchain and ESP-IDF
+        if: steps.esp-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.rustup/toolchains/esp
+            ~/.espressif
+            ~/export-esp.sh
+          key: ${{ steps.esp-cache.outputs.cache-primary-key }}
+
+      - name: Images and size budget
+        working-directory: edge/firmware
+        run: |
+          elf=target/xtensa-esp32-espidf/release/edge-firmware
+          espflash save-image --chip esp32 "$elf" app.bin
+          espflash save-image --chip esp32 --merge --skip-padding "$elf" edge-firmware-esp32.bin
+          size=$(stat -c %s app.bin)
+          echo "App image: $size of $APP_BUDGET bytes" >> "$GITHUB_STEP_SUMMARY"
+          test "$size" -le "$APP_BUDGET"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: edge-firmware-esp32
+          path: edge/firmware/edge-firmware-esp32.bin
+          retention-days: 14
+
+  deny:
+    name: Edge dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      # Not cargo-deny-action: its container cannot have the esp toolchain
+      # that edge/firmware/rust-toolchain.toml names, and reading the lock
+      # file needs no Xtensa compiler, so stable is enough.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - name: cargo deny
+        # Run beside Cargo.toml so that cargo-deny takes the deny.toml there.
+        working-directory: edge/firmware
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: cargo deny check

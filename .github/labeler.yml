@@ -9,6 +9,13 @@ ravm:
           - "cloudflare/**"
           - "docs/ravm/**"
 
+edge:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "edge/**"
+          - "docs/edge/**"
+          - ".github/workflows/edge.yml"
+
 repo:
   - changed-files:
       - any-glob-to-any-file:

@@ -1,0 +1,3 @@
+[submodule "edge/third_party/wasm-micro-runtime"]
+	path = edge/third_party/wasm-micro-runtime
+	url = https://github.com/bytecodealliance/wasm-micro-runtime
