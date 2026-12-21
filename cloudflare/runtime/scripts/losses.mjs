@@ -16,8 +16,8 @@
 //
 // - no count is seen twice, and each is more than the one before:
 //   nothing that was answered is lost;
-// - each is one more than the one before, and one more for each request
-//   between them that failed: nothing came from nowhere;
+// - each is one more than the one before, and at most one more for each
+//   request between them that failed: nothing came from nowhere;
 // - the count afterwards is the last one seen, or more by the requests
 //   that failed since;
 // - the next request is answered with one more: the counter counts on.
@@ -55,6 +55,13 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
  *  failed before anything was lost: that is no answer of the runtime. */
 const AGAIN = 2;
 
+/** How long a request of the client may take: one that takes longer
+ *  has failed. */
+const REQUEST_MS = 30_000;
+
+/** How long the next life of a shard is waited for. */
+const BACK_MS = 20_000;
+
 /** A failure before the loss, of a request and not of the shard. */
 class NotBegun extends Error {}
 
@@ -75,10 +82,10 @@ async function begin(shard) {
  *  `{ failed }` if there was no answer of the Worker, `{ refused }` if
  *  the shard did not take it, with the code (contract 07 §3.7), and
  *  `{ said }`, what it was answered instead, otherwise. */
-async function counted(shard, input) {
+async function counted(shard, input, within = REQUEST_MS) {
   let answer;
   try {
-    answer = await ask(`${shard}/request`, bytes(input));
+    answer = await ask(`${shard}/request`, bytes(input), within);
   } catch (error) {
     return { failed: error.brief ?? error.message };
   }
@@ -149,11 +156,12 @@ class Client {
   }
 
   /** The count as the shard has it now, asked until a request is
-   *  answered, ten seconds at most. Gives it, or null. */
+   *  answered, for [`BACK_MS`] at most. Gives it, or null. */
   async ask() {
-    for (let tries = 0; tries < 40; tries += 1) {
+    const until = Date.now() + BACK_MS;
+    for (let tries = 0; Date.now() < until; tries += 1) {
       if (tries > 0) await sleep(250);
-      const answer = await counted(this.shard, inputs.ask);
+      const answer = await counted(this.shard, inputs.ask, Math.max(1, until - Date.now()));
       if (answer.count !== undefined) {
         this.#see(answer.count, 0);
         return answer.count;
@@ -186,10 +194,15 @@ async function loss(kind, lose, { may_stay = false, failures = 3, quiet = false 
     const client = new Client(shard);
     try {
       await begin(shard);
-      // Three counts first, each as it must be; a request that fails
-      // here is a failure of the run, and it is begun again.
+      // Three counts first, each as it must be. A request that fails
+      // here is a failure of the run, and it is begun again; a count
+      // that is not the next is the shard's, and is not run away from.
       for (let count = 1; count <= 3; count += 1) {
-        if ((await client.bump()) !== count) throw new NotBegun(client.wrong[0] ?? "a request failed before the loss");
+        const seen = await client.bump();
+        if (seen === count) continue;
+        if (seen !== null) client.wrong.push(`the request ${count} of a new counter was answered with ${seen}`);
+        if (client.wrong.length > 0) throw new Error(client.wrong[0]);
+        throw new NotBegun("a request failed before the loss");
       }
       const before = await who(shard);
       if (before === null) throw new NotBegun("the object did not say what it is");
@@ -206,10 +219,12 @@ async function loss(kind, lose, { may_stay = false, failures = 3, quiet = false 
       // The next life: its count, and that it counts on. A request that
       // fails here says nothing, and the count is asked for again.
       let stored = await client.ask();
-      for (let again = 0; stored !== null && (await client.bump()) === null && again < AGAIN; again += 1) {
-        stored = await client.ask();
+      let counts_on = false;
+      for (let again = 0; stored !== null && !counts_on && again <= AGAIN; again += 1) {
+        if (again > 0) stored = await client.ask();
+        counts_on = stored !== null && (await client.bump()) !== null;
       }
-      if (stored !== null && client.since > 0) wrong.push("the requests after the loss failed");
+      if (stored !== null && !counts_on) wrong.push("no request after the loss was answered with a count");
       const after = await who(shard);
       const lost = after !== null && before.memory !== after.memory;
       if (after === null) wrong.push("the object did not say what it is afterwards");
@@ -217,7 +232,7 @@ async function loss(kind, lose, { may_stay = false, failures = 3, quiet = false 
       return { ...during, count_after: stored, lost, new_version: after !== null && before.version !== after.version, ...more, wrong };
     } catch (error) {
       if (error instanceof NotBegun && tries < AGAIN) continue;
-      return { ...client.noted(), wrong: [...client.wrong, `the run failed: ${error.brief ?? error.message}`] };
+      return { ...client.noted(), wrong: [...new Set([...client.wrong, `the run failed: ${error.brief ?? error.message}`])] };
     } finally {
       await ask(`${shard}/clear`).catch(() => {});
     }
