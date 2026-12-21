@@ -1,7 +1,7 @@
-//! The one transient container of the development channel (C5 §8.3): a
-//! module pushed with `PUT /v1/run` runs here, on a thread of its own, and
-//! replaces the one before it. The host API is one function, `edge.log`,
-//! a stand-in for `edge:log@1.write` of contract C2.
+//! The containers that run: each a module in a WAMR instance of its own, on
+//! a thread of its own, under a name. A module run under a name replaces
+//! the one that ran under it. The host API is one function, `edge.log`, a
+//! stand-in for `edge:log@1.write` of contract C2.
 
 use core::ffi::{c_char, c_void, CStr};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -14,16 +14,29 @@ use crate::{lock, logbuf};
 const WASM_STACK: u32 = 8 * 1024;
 /// Native stack of the container's thread: the interpreter runs on it.
 const THREAD_STACK: usize = 16 * 1024;
+/// Priority of a container's thread: the lowest above the idle task, so
+/// that a container which computes without a pause holds up no task of
+/// the firmware (C4 §5.4), and only shares its core with other containers.
+const PRIORITY: usize = 1;
+/// The core containers run on: the last one, which on a chip with two is
+/// the one the radio does not use.
+const CORE: i32 = sys::SOC_CPU_CORES_NUM as i32 - 1;
+/// What an instance of a small module takes besides its stacks (measured,
+/// edge/README.md).
+const INSTANCE: usize = 12 * 1024;
+/// Free heap that no container is started into (C4 §6.3): the radio stack
+/// and the development agent live on it.
+const NATIVE_FLOOR: usize = 48 * 1024;
 
 /// Exit codes of contract C4 §4.
 const EXIT_OK: u8 = 0;
 const EXIT_KILLED: u8 = 240;
 const EXIT_TRAP: u8 = 243;
 
-/// What the transient container is doing.
+/// What a container is doing.
 #[derive(Clone, Copy)]
 pub enum Status {
-    /// Nothing has run since boot.
+    /// It has not run since boot.
     Idle,
     Running {
         run: u32,
@@ -60,8 +73,17 @@ struct Slot {
 /// The slot, and what is signalled at every change to `started` or `alive`.
 type Shared = Arc<(Mutex<Slot>, Condvar)>;
 
+/// What a container's log lines and events carry. The instance's custom
+/// data points to it while `_start` runs.
+struct Tag {
+    run: u32,
+    name: String,
+}
+
 pub struct Runner {
-    shared: Shared,
+    /// Every container that has run since boot, by name.
+    containers: Vec<(String, Shared)>,
+    /// Runs since boot, of all containers: a run's number is its own.
     runs: u32,
 }
 
@@ -94,49 +116,85 @@ impl Runner {
             }
         }
         Some(Runner {
-            shared: Arc::new((
-                Mutex::new(Slot {
-                    inst: None,
-                    stopping: false,
-                    status: Status::Idle,
-                    started: None,
-                    alive: false,
-                }),
-                Condvar::new(),
-            )),
+            containers: Vec::new(),
             runs: 0,
         })
     }
 
-    pub fn status(&self) -> Status {
-        lock(&self.shared.0).status
+    /// The containers that have run since boot, and what each is doing.
+    pub fn list(&self) -> Vec<(&str, Status)> {
+        self.containers
+            .iter()
+            .map(|(name, shared)| (name.as_str(), lock(&shared.0).status))
+            .collect()
     }
 
-    /// Stops the container that runs, if one does, then runs `module` in its
-    /// place. Returns the number of the run once `_start` is about to be
-    /// called, or why the module cannot run.
-    pub fn run(&mut self, module: Vec<u8>) -> Result<u32, String> {
+    fn shared(&self, name: &str) -> Option<&Shared> {
+        self.containers
+            .iter()
+            .find_map(|(known, shared)| (known == name).then_some(shared))
+    }
+
+    /// Whether the container `name` runs now.
+    pub fn runs(&self, name: &str) -> bool {
+        self.shared(name)
+            .is_some_and(|shared| matches!(lock(&shared.0).status, Status::Running { .. }))
+    }
+
+    /// Stops the container that runs as `name`, if one does, then runs
+    /// `module` in its place. Returns the number of the run once `_start`
+    /// is about to be called, or why the module cannot run.
+    pub fn run(&mut self, name: &str, module: Vec<u8>) -> Result<u32, String> {
         // Before the running container is stopped for it: a module that
         // would run code while it is instantiated, where `stop` cannot
         // reach it, is not taken.
         if let Some(why) = edge_proto::module_refusal(&module) {
             return Err(format!("the module is not taken: {why}"));
         }
-        self.stop();
+        self.stop(name);
+        // The module is in memory already; what it takes to run is not.
+        let need = THREAD_STACK + 2 * WASM_STACK as usize + INSTANCE;
+        let free = free_heap();
+        if (free as usize) < need + NATIVE_FLOOR {
+            return Err(format!(
+                "no memory for another container: {free} bytes are free, it needs {need} and {NATIVE_FLOOR} stay free"
+            ));
+        }
+        let shared = match self.shared(name) {
+            Some(shared) => shared.clone(),
+            None => {
+                let shared: Shared = Arc::new((
+                    Mutex::new(Slot {
+                        inst: None,
+                        stopping: false,
+                        status: Status::Idle,
+                        started: None,
+                        alive: false,
+                    }),
+                    Condvar::new(),
+                ));
+                self.containers.push((name.to_string(), shared.clone()));
+                shared
+            }
+        };
         self.runs += 1;
-        let run = self.runs;
+        let tag = Tag {
+            run: self.runs,
+            name: name.to_string(),
+        };
+        let run = tag.run;
         {
-            let mut slot = lock(&self.shared.0);
+            let mut slot = lock(&shared.0);
             slot.stopping = false;
             slot.started = None;
             slot.alive = true;
         }
-        let shared = self.shared.clone();
-        if let Err(code) = spawn_detached(THREAD_STACK, move || container(run, module, &shared)) {
-            lock(&self.shared.0).alive = false;
+        let theirs = shared.clone();
+        if let Err(code) = spawn_detached(THREAD_STACK, move || container(tag, module, &theirs)) {
+            lock(&shared.0).alive = false;
             return Err(format!("no thread for the container (error {code})"));
         }
-        let (slot, changed) = &*self.shared;
+        let (slot, changed) = &*shared;
         let outcome = changed
             .wait_while(lock(slot), |slot| slot.started.is_none())
             .unwrap_or_else(PoisonError::into_inner)
@@ -144,16 +202,23 @@ impl Runner {
             .take()
             .unwrap_or(Ok(()));
         if outcome.is_err() {
-            // The thread has nothing left to do but free what it made.
-            self.stop();
+            // The thread has nothing left to do but free what it made. A
+            // name under which nothing ever ran is not kept.
+            self.stop(name);
+            if matches!(lock(&shared.0).status, Status::Idle) {
+                self.containers.retain(|(known, _)| known != name);
+            }
         }
         outcome.map(|()| run)
     }
 
-    /// Ends the container that runs, also one in a loop, and returns once
-    /// it has freed its instance and module.
-    pub fn stop(&mut self) {
-        let (slot, changed) = &*self.shared;
+    /// Ends the container that runs as `name`, also one in a loop, and
+    /// returns once it has freed its instance and module. Nothing to do
+    /// when none runs.
+    pub fn stop(&mut self, name: &str) {
+        let Some((slot, changed)) = self.shared(name).map(|shared| &**shared) else {
+            return;
+        };
         let mut slot = lock(slot);
         slot.stopping = true;
         if let Some(inst) = &slot.inst {
@@ -167,14 +232,20 @@ impl Runner {
                 .unwrap_or_else(PoisonError::into_inner),
         );
     }
+
+    /// Stops the container `name` and forgets that it ever ran.
+    pub fn forget(&mut self, name: &str) {
+        self.stop(name);
+        self.containers.retain(|(known, _)| known != name);
+    }
 }
 
 /// Runs `f` on a thread of its own with `stack` bytes of stack, which is
-/// freed when `f` returns. Not `std::thread`: with the esp toolchain 1.100
-/// every thread std starts leaves 176 bytes behind for good (measured, also
-/// for an empty thread that is joined), and a device starts a thread for
-/// every run of every container. A thread made by `pthread_create` leaves
-/// nothing.
+/// freed when `f` returns, at the priority and on the core of containers.
+/// Not `std::thread`: with the esp toolchain 1.100 every thread std starts
+/// leaves 176 bytes behind for good (measured, also for an empty thread
+/// that is joined), and a device starts a thread for every run of every
+/// container. A thread made by `pthread_create` leaves nothing.
 fn spawn_detached<F: FnOnce() + Send + 'static>(stack: usize, f: F) -> Result<(), i32> {
     extern "C" fn enter<F: FnOnce()>(f: *mut c_void) -> *mut c_void {
         // SAFETY: `f` is the box leaked below, given to this thread alone.
@@ -183,10 +254,23 @@ fn spawn_detached<F: FnOnce() + Send + 'static>(stack: usize, f: F) -> Result<()
         core::ptr::null_mut()
     }
     let f = Box::into_raw(Box::new(f));
-    // SAFETY: attr and thread are valid for the calls that fill and read
-    // them. The new thread owns `f`; it is taken back, and freed here, only
-    // when no thread was made.
+    // SAFETY: the configurations, attr and thread are valid for the calls
+    // that fill and read them; the thread name is 'static. The new thread
+    // owns `f`; it is taken back, and freed here, only when no thread was
+    // made.
     unsafe {
+        // ESP-IDF takes the priority and the core of the next thread from
+        // a configuration of the calling task, which is put back after.
+        let ours = sys::esp_pthread_cfg_t {
+            stack_size: stack,
+            prio: PRIORITY,
+            pin_to_core: CORE,
+            thread_name: c"container".as_ptr(),
+            ..sys::esp_pthread_get_default_config()
+        };
+        let mut before = sys::esp_pthread_get_default_config();
+        sys::esp_pthread_get_cfg(&mut before);
+        sys::esp_pthread_set_cfg(&ours);
         let mut attr: sys::pthread_attr_t = core::mem::zeroed();
         let mut thread: sys::pthread_t = core::mem::zeroed();
         sys::pthread_attr_init(&mut attr);
@@ -194,6 +278,7 @@ fn spawn_detached<F: FnOnce() + Send + 'static>(stack: usize, f: F) -> Result<()
         sys::pthread_attr_setdetachstate(&mut attr, sys::PTHREAD_CREATE_DETACHED as i32);
         let code = sys::pthread_create(&mut thread, &attr, Some(enter::<F>), f.cast());
         sys::pthread_attr_destroy(&mut attr);
+        sys::esp_pthread_set_cfg(&before);
         if code != 0 {
             drop(Box::from_raw(f));
             return Err(code);
@@ -205,8 +290,9 @@ fn spawn_detached<F: FnOnce() + Send + 'static>(stack: usize, f: F) -> Result<()
 /// One container's life, on its own thread: load, instantiate, `_start`,
 /// free. Says in the slot whether `_start` is about to be called, and at
 /// its end that the thread is gone.
-fn container(run: u32, mut module: Vec<u8>, shared: &(Mutex<Slot>, Condvar)) {
+fn container(tag: Tag, mut module: Vec<u8>, shared: &(Mutex<Slot>, Condvar)) {
     let (slot, changed) = shared;
+    let (run, name) = (tag.run, tag.name.as_str());
     let say = |started: Result<(), String>| {
         lock(slot).started = Some(started);
         changed.notify_all();
@@ -275,9 +361,11 @@ fn container(run: u32, mut module: Vec<u8>, shared: &(Mutex<Slot>, Condvar)) {
     if let Some(problem) = problem {
         say(Err(problem));
     } else {
-        // SAFETY: inst is live. The run number rides in the pointer, nothing
-        // is dereferenced.
-        unsafe { w::wasm_runtime_set_custom_data(inst, run as usize as *mut c_void) };
+        // SAFETY: inst is live. `tag` outlives it: the instance is freed
+        // before this function returns.
+        unsafe {
+            w::wasm_runtime_set_custom_data(inst, core::ptr::from_ref(&tag).cast_mut().cast());
+        }
         let go = {
             let mut slot = lock(slot);
             slot.inst = Some(Instance(inst));
@@ -286,9 +374,12 @@ fn container(run: u32, mut module: Vec<u8>, shared: &(Mutex<Slot>, Condvar)) {
             !slot.stopping
         };
         changed.notify_all();
-        logbuf::push("event", &format!("started run={run} size={}", module.len()));
+        logbuf::push(
+            "event",
+            &format!("started run={run} name={name} size={}", module.len()),
+        );
         log::info!(
-            "[run {run}] started, {} B, free heap {} B",
+            "[{name} {run}] started, {} B, free heap {} B",
             module.len(),
             free_heap()
         );
@@ -321,9 +412,9 @@ fn container(run: u32, mut module: Vec<u8>, shared: &(Mutex<Slot>, Condvar)) {
         lock(slot).status = Status::Exited { run, code };
         logbuf::push(
             "event",
-            &format!("exited run={run} code={code} ms={ms}{why}"),
+            &format!("exited run={run} name={name} code={code} ms={ms}{why}"),
         );
-        log::info!("[run {run}] exited {code} after {ms} ms{why}");
+        log::info!("[{name} {run}] exited {code} after {ms} ms{why}");
     }
 
     // SAFETY: each was made above and is freed once, in the reverse order;
@@ -341,7 +432,7 @@ fn container(run: u32, mut module: Vec<u8>, shared: &(Mutex<Slot>, Condvar)) {
         w::wasm_runtime_destroy_thread_env();
     }
     drop(module);
-    log::info!("[run {run}] freed, free heap {} B", free_heap());
+    log::info!("[{name} {run}] freed, free heap {} B", free_heap());
     lock(slot).alive = false;
     changed.notify_all();
 }
@@ -349,15 +440,18 @@ fn container(run: u32, mut module: Vec<u8>, shared: &(Mutex<Slot>, Condvar)) {
 /// Host function `edge.log(ptr, len)`. WAMR has already checked that
 /// `[msg, msg+len)` lies inside the caller's linear memory (signature `*~`).
 extern "C" fn edge_log(env: w::wasm_exec_env_t, msg: *const u8, len: u32) {
-    // SAFETY: env is the caller's live exec env; msg/len were validated by WAMR.
-    let (run, text) = unsafe {
+    // SAFETY: env is the caller's live exec env; msg/len were validated by
+    // WAMR. The custom data is the `Tag` of the container whose thread this
+    // is, set before `_start` was called and alive until it has returned.
+    let (tag, text) = unsafe {
         let inst = w::wasm_runtime_get_module_inst(env);
-        let run = w::wasm_runtime_get_custom_data(inst) as usize;
-        (run, core::slice::from_raw_parts(msg, len as usize))
+        let tag = &*w::wasm_runtime_get_custom_data(inst).cast::<Tag>();
+        (tag, core::slice::from_raw_parts(msg, len as usize))
     };
     let text = String::from_utf8_lossy(text);
-    logbuf::push("log", &text);
-    log::info!("[run {run}] {text}");
+    // The name first: a reader of the logs tells the containers apart.
+    logbuf::push("log", &format!("{} {text}", tag.name));
+    log::info!("[{} {}] {text}", tag.name, tag.run);
 }
 
 fn free_heap() -> u32 {

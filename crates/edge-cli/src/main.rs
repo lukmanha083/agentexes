@@ -1,16 +1,17 @@
 //! `edge`, the command line of the edge runtime's development channel
-//! (edge contract C5 §8): it finds a device on the local network, runs a
-//! Wasm module on it and prints what the module logs.
+//! (edge contract C5 §8): it finds a device on the local network, runs or
+//! installs Wasm modules on it and prints what they log.
 
 mod http;
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, UdpSocket};
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
-use edge_proto::{ANNOUNCE_PORT, Announce, DEV_PORT, MAX_MODULE, Token};
+use edge_proto::{ANNOUNCE_PORT, Announce, DEV_PORT, MAX_MODULE, TRANSIENT, Token};
 use http::Client;
 
 const USAGE: &str = "\
@@ -21,15 +22,24 @@ Usage: edge [options] <command>
 Commands:
   scan                 List the devices that announce themselves
   info                 Show the device's identity and memory
-  ps                   Show the container on the device and its state
-  run <module.wasm>    Run a module in place of the one running, and print
-                       its logs until it ends (--detach: do not wait)
-  stop                 Stop the running container
+  ps                   Show the containers on the device and their state
+  run <module.wasm>    Run a module once, in place of the last one run, and
+                       print its logs until it ends (--detach: do not wait)
+  install <module.wasm>
+                       Store a module on the device and start it; it starts
+                       again at every boot. Named after the file, or by
+                       --name; replaces the container of that name
+                       (--follow: print its logs until it ends)
+  uninstall <name>     Stop a container and delete it from the device
+  start <name>         Start an installed container that is not running
+  stop [name]          Stop a container; without a name, the one `run` started
   logs                 Print the device's recent logs (--follow: keep on)
 
 Options:
   --device <host[:port]>   The device. Otherwise $EDGE_DEVICE, otherwise the
                            one device that announces itself
+  --name <name>            The container's name: a lower-case letter, then
+                           letters, digits and hyphens
   --token-file <path>      File with the line `token = \"<64 hex digits>\"`.
                            Otherwise $EDGE_TOKEN (the digits), otherwise
                            dev.local.toml here or in edge/firmware/
@@ -47,6 +57,7 @@ const EXIT_UNKNOWN: u8 = 1;
 struct Options {
     device: Option<String>,
     token_file: Option<String>,
+    name: Option<String>,
     detach: bool,
     follow: bool,
     /// The command and its arguments.
@@ -60,6 +71,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
         match arg.as_str() {
             "--device" => options.device = Some(value()?),
             "--token-file" => options.token_file = Some(value()?),
+            "--name" => options.name = Some(value()?),
             "--detach" => options.detach = true,
             "--follow" | "-f" => options.follow = true,
             flag if flag.starts_with('-') => return Err(format!("unknown option {flag}")),
@@ -180,31 +192,49 @@ fn field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
         .find_map(|(k, value)| (k == key).then_some(value))
 }
 
-/// Prints the logs after `seq` as they come. With `run`, returns once that
-/// run has ended, with its exit code; without, never returns but by an error.
-fn follow(client: &Client, mut seq: u32, run: Option<&str>) -> Result<u8, String> {
+/// A container's log line taken apart: the container's name and what it
+/// logged.
+fn logged(text: &str) -> (&str, &str) {
+    text.split_once(' ').unwrap_or((text, ""))
+}
+
+/// Prints the logs after `seq` as they come. With `watched`, a container's
+/// name and the number of a run, prints that container's lines only and
+/// returns once the run has ended, with its exit code; without, prints
+/// every line and never returns but by an error.
+fn follow(client: &Client, mut seq: u32, watched: Option<(&str, &str)>) -> Result<u8, String> {
     loop {
         let lines = ok(client, "GET", &format!("/v1/logs?after={seq}"), b"")?;
         for (n, kind, text) in lines.lines().filter_map(edge_proto::parse_log_line) {
-            // The device keeps few lines: a container that logs faster than
-            // they are read loses some.
+            // The device keeps few lines: containers that log faster than
+            // they are read lose some.
             if n > seq + 1 {
                 eprintln!("edge: {} lines were lost", n - seq - 1);
             }
             seq = n;
             if kind == "log" {
-                println!("{text}");
+                let (name, line) = logged(text);
+                match watched {
+                    None => println!("{name}: {line}"),
+                    Some((ours, _)) if name == ours => println!("{line}"),
+                    Some(_) => {}
+                }
+                continue;
+            }
+            let Some((name, run)) = watched else {
+                eprintln!("[{text}]");
+                continue;
+            };
+            if field(text, "name") != Some(name) {
                 continue;
             }
             eprintln!("[{text}]");
-            let (Some(run), Some(of)) = (run, field(text, "run")) else {
-                continue;
-            };
-            if text.starts_with("exited ") && of == run {
+            let of = field(text, "run");
+            if text.starts_with("exited ") && of == Some(run) {
                 let code = field(text, "code").and_then(|code| code.parse().ok());
                 return Ok(code.unwrap_or(EXIT_UNKNOWN));
             }
-            if text.starts_with("started ") && of != run {
+            if text.starts_with("started ") && of != Some(run) {
                 eprintln!("edge: another module was run in its place");
                 return Ok(EXIT_UNKNOWN);
             }
@@ -213,7 +243,17 @@ fn follow(client: &Client, mut seq: u32, run: Option<&str>) -> Result<u8, String
     }
 }
 
-fn run_module(client: &Client, path: &str, detach: bool) -> Result<u8, String> {
+/// The name a module is installed under when none is given: the file's
+/// name without its ending, in lower case, with hyphens for underscores.
+fn name_of(path: &str) -> String {
+    let stem = Path::new(path).file_stem().and_then(|stem| stem.to_str());
+    stem.unwrap_or("").to_ascii_lowercase().replace('_', "-")
+}
+
+/// Sends the module at `path` to the device: to run once when `install` is
+/// `None`, else to be installed under that name. Then prints the logs of
+/// the run until it ends, if `wait`.
+fn push(client: &Client, path: &str, install: Option<&str>, wait: bool) -> Result<u8, String> {
     let module = fs::read(path).map_err(|e| format!("{path}: {e}"))?;
     if let Some(why) = edge_proto::module_refusal(&module) {
         return Err(format!("{path} cannot run on a device: {why}"));
@@ -224,24 +264,37 @@ fn run_module(client: &Client, path: &str, detach: bool) -> Result<u8, String> {
             module.len()
         ));
     }
-    let started = Instant::now();
-    let answer = ok(client, "PUT", "/v1/run", &module)?;
+    let (name, target) = match install {
+        Some(name) if edge_proto::valid_name(name) => (name, format!("/v1/containers/{name}")),
+        Some(name) => {
+            return Err(format!(
+                "`{name}` cannot name a container: give --name with a lower-case letter, then letters, digits and hyphens, 31 at most, and not `{TRANSIENT}`"
+            ));
+        }
+        None => (TRANSIENT, "/v1/run".to_string()),
+    };
+    let began = Instant::now();
+    let answer = ok(client, "PUT", &target, &module)?;
     let (Some(run), Some(seq)) = (field(&answer, "run"), field(&answer, "seq")) else {
-        return Err(format!("unexpected answer to run: {}", answer.trim()));
+        return Err(format!("unexpected answer: {}", answer.trim()));
     };
     eprintln!(
-        "edge: {path} ({} bytes) runs on {} as run {run}, {} ms after the push",
+        "edge: {path} ({} bytes) {} on {} as run {run}, {} ms after the push",
         module.len(),
+        match install {
+            Some(name) => format!("is installed as `{name}` and runs"),
+            None => "runs".to_string(),
+        },
         client.address(),
-        started.elapsed().as_millis()
+        began.elapsed().as_millis()
     );
-    if detach {
+    if !wait {
         return Ok(0);
     }
     let seq = seq
         .parse()
-        .map_err(|_| format!("unexpected answer to run: {}", answer.trim()))?;
-    follow(client, seq, Some(run))
+        .map_err(|_| format!("unexpected answer: {}", answer.trim()))?;
+    follow(client, seq, Some((name, run)))
 }
 
 fn command(options: &Options) -> Result<u8, String> {
@@ -262,7 +315,10 @@ fn command(options: &Options) -> Result<u8, String> {
         }
         return Ok(0);
     }
-    if !matches!(words[..], ["info" | "ps" | "stop" | "logs"] | ["run", _]) {
+    if !matches!(
+        words[..],
+        ["info" | "ps" | "stop" | "logs"] | ["run" | "install" | "uninstall" | "start" | "stop", _]
+    ) {
         return Err(format!("unknown command\n\n{USAGE}"));
     }
 
@@ -271,19 +327,44 @@ fn command(options: &Options) -> Result<u8, String> {
         ["info"] => print!("{}", ok(&client, "GET", "/v1/info", b"")?),
         ["ps"] => print!("{}", ok(&client, "GET", "/v1/containers", b"")?),
         ["stop"] => drop(ok(&client, "POST", "/v1/containers/run/stop", b"")?),
+        ["stop", name] => drop(ok(
+            &client,
+            "POST",
+            &format!("/v1/containers/{name}/stop"),
+            b"",
+        )?),
+        ["start", name] => print!(
+            "{}",
+            ok(
+                &client,
+                "POST",
+                &format!("/v1/containers/{name}/start"),
+                b""
+            )?
+        ),
+        ["uninstall", name] => drop(ok(
+            &client,
+            "DELETE",
+            &format!("/v1/containers/{name}"),
+            b"",
+        )?),
         ["logs"] if options.follow => return follow(&client, 0, None),
         ["logs"] => {
             for (_, kind, text) in ok(&client, "GET", "/v1/logs", b"")?
                 .lines()
                 .filter_map(edge_proto::parse_log_line)
             {
-                match kind {
-                    "log" => println!("{text}"),
+                match (kind, logged(text)) {
+                    ("log", (name, line)) => println!("{name}: {line}"),
                     _ => println!("[{text}]"),
                 }
             }
         }
-        ["run", path] => return run_module(&client, path, options.detach),
+        ["run", path] => return push(&client, path, None, !options.detach),
+        ["install", path] => {
+            let name = options.name.clone().unwrap_or_else(|| name_of(path));
+            return push(&client, path, Some(&name), options.follow);
+        }
         _ => unreachable!("checked above"),
     }
     Ok(0)
@@ -350,8 +431,23 @@ mod tests {
     }
 
     #[test]
+    fn a_module_is_named_after_its_file() {
+        assert_eq!(name_of("target/release/gas_sensor.wasm"), "gas-sensor");
+        assert_eq!(name_of("Blink.wasm"), "blink");
+        assert!(!edge_proto::valid_name(&name_of("2fast.wasm")));
+        assert!(!edge_proto::valid_name(&name_of("")));
+    }
+
+    #[test]
+    fn a_log_line_names_its_container() {
+        assert_eq!(logged("blink on for 3 s"), ("blink", "on for 3 s"));
+        assert_eq!(logged("blink"), ("blink", ""));
+    }
+
+    #[test]
     fn the_fields_of_an_event() {
-        let event = "exited run=3 code=243 ms=12 Exception: unreachable";
+        let event = "exited run=3 name=run code=243 ms=12 Exception: unreachable";
+        assert_eq!(field(event, "name"), Some("run"));
         assert_eq!(field(event, "run"), Some("3"));
         assert_eq!(field(event, "code"), Some("243"));
         assert_eq!(field(event, "size"), None);

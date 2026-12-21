@@ -17,9 +17,9 @@ pub struct Announce {
 
 /// CBOR major type 3 (text) and 5 (map), in the top three bits.
 const TEXT: u8 = 0x60;
-const MAP: u8 = 0xa0;
+pub(crate) const MAP: u8 = 0xa0;
 
-fn put_text(out: &mut Vec<u8>, text: &str) {
+pub(crate) fn put_text(out: &mut Vec<u8>, text: &str) {
     // A field longer than 255 bytes is cut: none is meant to be.
     let mut len = text.len().min(255);
     while !text.is_char_boundary(len) {
@@ -34,7 +34,7 @@ fn put_text(out: &mut Vec<u8>, text: &str) {
 }
 
 /// Reads one text string of at most 255 bytes from the front of `input`.
-fn take_text<'a>(input: &mut &'a [u8]) -> Option<&'a str> {
+pub(crate) fn take_text<'a>(input: &mut &'a [u8]) -> Option<&'a str> {
     let (&head, rest) = input.split_first()?;
     let (len, rest) = match head {
         short if short & 0xe0 == TEXT && short & 0x1f < 24 => (usize::from(short & 0x1f), rest),

@@ -1,0 +1,14 @@
+[package]
+name = "edge-core"
+description = "The parts of the edge runtime that run anywhere: the image store of contract C4 §2, over a flash the platform supplies"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+sha2.workspace = true

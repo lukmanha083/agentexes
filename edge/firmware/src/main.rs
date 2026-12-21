@@ -1,12 +1,15 @@
-//! Edge runtime firmware: joins Wi-Fi, runs a Wasm container in WAMR
-//! (container.rs) and serves the development agent (dev.rs), through which
-//! the `edge` command line pushes another container over Wi-Fi.
+//! Edge runtime firmware: joins Wi-Fi, runs the Wasm containers installed
+//! in the image store (system.rs) in WAMR (container.rs), and serves the
+//! development agent (dev.rs), through which the `edge` command line runs
+//! and installs containers over Wi-Fi.
 //! Blinks the on-board LED (GPIO2 on most ESP32 DevKit boards) and logs a
 //! heartbeat with heap and link state every 10 s.
 
 mod container;
 mod dev;
+mod flash;
 mod logbuf;
+mod system;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -52,22 +55,23 @@ fn main() -> Result<(), EspError> {
     )?;
 
     if SSID.is_empty() {
-        log::warn!("no ssid in wifi.local.toml: running without Wi-Fi");
+        log::warn!("no ssid in dev.local.toml: running without Wi-Fi");
     } else if let Err(e) = connect(&mut wifi) {
         // Keep running: the heartbeat loop retries, so a bad router day is not a boot loop.
         log::error!("Wi-Fi connect to {SSID:?} failed: {e}");
     }
 
     // Kept to the end of `main`, which never ends: dropping it stops the agent.
-    let _agent = container::Runner::start().and_then(|mut runner| {
-        if let Err(why) = runner.run(HELLO_WASM.to_vec()) {
+    let _agent = container::Runner::start().and_then(|runner| {
+        let mut system = system::System::boot(runner);
+        if let Err((_, why)) = system.run(HELLO_WASM.to_vec()) {
             log::error!("the boot container did not start: {why}");
         }
         let Some(token) = edge_proto::parse_token(TOKEN) else {
             log::warn!("no token in dev.local.toml: no development agent");
             return None;
         };
-        dev::start(Arc::new(Mutex::new(runner)), token, nvs, identity())
+        dev::start(Arc::new(Mutex::new(system)), token, nvs, identity())
             .map_err(|e| log::error!("the development agent did not start: {e}"))
             .ok()
     });

@@ -276,14 +276,16 @@ The development channel takes WebAssembly bytecode only, and refuses with `400` 
 | Method and path | Does |
 |---|---|
 | `GET /v1/info` | Device info (`edge:core@1.info`), runtime ABI |
-| `GET /v1/containers` | Installed images and container states |
+| `GET /v1/containers` | Installed images and container states, a line each |
 | `PUT /v1/run` | Body: manifest COSE + module. Installs it as the one transient container (replacing the previous transient one), starts it. Signed by the dev key or a release key |
-| `PUT /v1/containers/<name>` | Installs it persistently (as an `install` trigger fires) |
-| `DELETE /v1/containers/<name>` | Uninstalls |
-| `POST /v1/containers/<name>/start` / `stop` | |
-| `GET /v1/logs` | Log lines and lifecycle events, each with a sequence number. With `?after=<seq>`, only those after it: a client polls. The numbers begin again at a restart; a `seq` the device has not reached gets every line it has, so that a client notices the restart. A server-sent stream may replace polling later |
+| `PUT /v1/containers/<name>` | Installs it persistently and starts it (as an `install` trigger fires). A container of that name is replaced as in §6.2, without the health window: the new version is staged while the old one runs; if it does not start it is deleted and the old one runs again. The same module as the installed one is not written again, only started |
+| `DELETE /v1/containers/<name>` | Stops and uninstalls. `404` if none is installed |
+| `POST /v1/containers/<name>/start` / `stop` | `start` of one that runs gets `409` (C4 §3.2) |
+| `GET /v1/logs` | Log lines and lifecycle events, each with a sequence number. A log line begins with the name of its container; an event carries it as `name=`. With `?after=<seq>`, only those after it: a client polls. The numbers begin again at a restart; a `seq` the device has not reached gets every line it has, so that a client notices the restart. A server-sent stream may replace polling later |
 | `PUT /v1/firmware` | Firmware descriptor + image; §7 without the control plane: validation needs only the critical containers' 30 s |
 | `GET /v1/state` | The state document of C6 §5.2 |
+
+Until manifests are parsed on the device (C1, Edge M2), a module is pushed bare: the name in the path is the container's name, its id is derived from the name, and the stored manifest holds the name alone.
 
 A request whose runtime ABI header (`Edge-ABI: 1.0`) the device cannot run gets `406`, as Jaguar does with its SDK version.
 

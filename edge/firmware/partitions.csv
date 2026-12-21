@@ -1,0 +1,10 @@
+# Flash layout of a development board with 4 MB. The second app slot and the
+# OTA data of contract C5 §7 come with firmware updates (Edge M5); the gap
+# before `images` is kept for them.
+# Name,   Type, SubType, Offset,   Size
+nvs,      data, nvs,     0x9000,   0x6000
+phy_init, data, phy,     0xf000,   0x1000
+factory,  app,  factory, 0x10000,  0x180000
+# The image store of contract C4 §2: 240 pages of 4 KiB, in a partition of
+# the first type that ESP-IDF leaves to applications.
+images,   0x40, 0x00,    0x310000, 0xf0000

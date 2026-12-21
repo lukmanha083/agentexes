@@ -1,16 +1,17 @@
 # The edge runtime (edge/README.md): the ESP32 firmware and its test
 # containers. Separate from ci.yml because the firmware is its own workspace
 # with its own toolchain (Espressif's Xtensa Rust and ESP-IDF), and runs only
-# when something under edge/ changes, or the crate the firmware shares with
-# the workspace (crates/edge-proto, which ci.yml tests).
+# when something under edge/ changes, or one of the crates the firmware
+# shares with the workspace (crates/edge-core and crates/edge-proto, which
+# ci.yml tests).
 name: Edge
 
 on:
   push:
     branches: [main]
-    paths: ["edge/**", "crates/edge-proto/**", ".gitmodules", ".github/workflows/edge.yml"]
+    paths: ["edge/**", "crates/edge-core/**", "crates/edge-proto/**", ".gitmodules", ".github/workflows/edge.yml"]
   pull_request:
-    paths: ["edge/**", "crates/edge-proto/**", ".gitmodules", ".github/workflows/edge.yml"]
+    paths: ["edge/**", "crates/edge-core/**", "crates/edge-proto/**", ".gitmodules", ".github/workflows/edge.yml"]
 
 permissions:
   contents: read
@@ -26,8 +27,9 @@ env:
   # SHA-256 of espup-x86_64-unknown-linux-gnu of that release (GitHub's asset digest).
   ESPUP_SHA256: f31411c64dffff4da0f0e23c432b9a5fda48942ff8695b8b21009ceb7007bcc0
   ESP_TOOLCHAIN: 1.100.0.0
-  # Largest app image accepted, in bytes. Contract C5 puts two app slots
-  # (A/B) and the image store in 4 MB of flash, so an app gets about 1.5 MiB.
+  # Largest app image accepted, in bytes: the size of an app slot in
+  # edge/firmware/partitions.csv. Contract C5 puts two of them (A/B) and the
+  # image store in 4 MB of flash.
   APP_BUDGET: "1572864"
 
 jobs:
@@ -102,7 +104,8 @@ jobs:
         run: |
           elf=target/xtensa-esp32-espidf/release/edge-firmware
           espflash save-image --chip esp32 "$elf" app.bin
-          espflash save-image --chip esp32 --merge --skip-padding "$elf" edge-firmware-esp32.bin
+          espflash save-image --chip esp32 --merge --skip-padding \
+            --partition-table partitions.csv "$elf" edge-firmware-esp32.bin
           size=$(stat -c %s app.bin)
           echo "App image: $size of $APP_BUDGET bytes" >> "$GITHUB_STEP_SUMMARY"
           test "$size" -le "$APP_BUDGET"
