@@ -321,6 +321,11 @@ fn bundle(
             ),
             None => why,
         })?;
+    if install && manifest.name == TRANSIENT {
+        return Err(format!(
+            "`{TRANSIENT}` is the name of what `edge run` runs: give another with --name"
+        ));
+    }
     Ok((bytes, manifest, module))
 }
 
@@ -337,11 +342,6 @@ fn push(
     let (mut body, manifest, module) = bundle(options, path, install)?;
     body.extend(&module);
     let (name, target) = match install {
-        true if manifest.name == TRANSIENT => {
-            return Err(format!(
-                "`{TRANSIENT}` is the name of what `edge run` runs: give another with --name"
-            ));
-        }
         true => (
             manifest.name.as_str(),
             format!("/v1/containers/{}", manifest.name),
