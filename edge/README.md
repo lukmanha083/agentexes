@@ -14,7 +14,8 @@ The device side of agentexes: firmware for small devices (ESP32 first, Zephyr la
 | 4, rest | `edge pair` over USB, mDNS, `edge watch`, a log stream, signed modules (C5 §3) | |
 | 5, rest | The rest of Edge M1: the first host calls of C2 (`edge:core@1` `abi`, `poll`, `exit`, `close`; `edge:time@1` `monotonic_us`, `timer`, `delay_us`; `edge:log@1` `write`), the handle table, the limits on memory, handles and compute time, a stop with a grace time, `edge_on_stop`, the exit codes of C4 §4 and the call stack of a trap | Done |
 | 6 | Manifests, first part of Edge M2 (C1): a container is pushed with a manifest, which the device checks against every rule of C1 §11 it can check without signatures, stores with the image, and enforces: its name and identity, its limits, and whether a boot or its install starts it | Done |
-| 7 | The rest of the host API (C2: `kv`, `gpio`, `i2c`, …, each behind its capability), messages and services (C3), a guest SDK | |
+| 7 | Capabilities and more of the host API, second part of Edge M2 (C2 §5, §6): a module may import only what its manifest grants, and each call is checked against the grant; `self`, `args`, `config` and `info` of `edge:core@1`, `edge:random@1`, the key-value store of `edge:kv@1` in flash, and the pins of `edge:gpio@1` with `PIN` events | Done |
+| 7, rest | The buses of C2 (`i2c`, `spi`, `uart`, `adc`, `pwm`), the network, messages and services (C3), a guest SDK | |
 | 8 | The supervisor (C4 §3: states, triggers, restarts, backoff) | |
 
 Measured on an ESP32 rev 3.1 without PSRAM (ESP-IDF 5.5.5, WAMR 2.4.6, fast interpreter):
@@ -55,6 +56,7 @@ edge/
   guests/hello/    the container run at boot, no_std Rust for wasm32-unknown-unknown
   guests/spin/     a container that never returns, to show that the host ends it
   guests/tick/     a container that keeps running: a timer, the event loop, an orderly end when stopped
+  guests/blink/    a container that uses what its manifest grants: a pin it drives, a store that outlives it
   third_party/     WAMR, a git submodule pinned at the tag WAMR-2.4.6
 crates/
   edge-core/       what runs anywhere: the image store, over a flash the platform supplies;
@@ -149,7 +151,7 @@ The same reader checks a manifest in `edge` and on the device (`crates/edge-core
 V9: `limits.memory` is 1048576, over the 65536 a container of trust `untrusted` may ask for
 ```
 
-What the device enforces of a manifest today: the name and identity (a second container of a name, or a second name for an identity, is refused, as is a `seq` lower than the installed one's); the limits on memory, stack, handles and compute time; and the `boot` and `install` triggers, so a container with neither is stored and started by `edge start` only. What it reads and checks and does not act on yet: the other triggers and the restart policy, which are the supervisor's; capabilities, since the host has no call yet that needs one; services, arguments, configuration and assets. YAML is not read yet, only JSON. A container installed by firmware from before manifests is listed with `manifest=unread` and does not start: install it again.
+What the device enforces of a manifest today: the name and identity (a second container of a name, or a second name for an identity, is refused, as is a `seq` lower than the installed one's); the limits on memory, stack, handles and compute time; and the `boot` and `install` triggers, so a container with neither is stored and started by `edge start` only. What it reads and checks and does not act on yet: the other triggers and the restart policy, which are the supervisor's; the capabilities the host has no import module for yet; services and assets. YAML is not read yet, only JSON. A container installed by firmware from before manifests is listed with `manifest=unread` and does not start: install it again.
 
 **Which device.** A device broadcasts who it is to UDP port 1990 every 2 s, and `edge` uses the one device it hears. A firewall on the developer's computer usually drops these: either allow them (with ufw, `sudo ufw allow 1990/udp`), or name the device with `--device <address>` or `EDGE_DEVICE`. The firmware logs its address at boot.
 
@@ -159,7 +161,40 @@ What this first part does not do yet, against C5 §8: the token comes from `dev.
 
 ## Writing a container
 
-The host offers the first eight functions of contract C2: `abi`, `poll`, `exit` and `close` of `edge:core@1`, `monotonic_us`, `timer` and `delay_us` of `edge:time@1`, and `write` of `edge:log@1`. `guests/tick` uses them as a container that keeps running does: it sets a timer, waits in `poll`, and returns when it gets a `STOP` event. A module that imports anything else is refused when it is pushed. That includes a container built for the stand-in `edge.log` of earlier firmware: one that is still installed stays in the store and no longer starts, until it is rebuilt for `edge:log@1` and installed again.
+The host offers these functions of contract C2:
+
+| Import module | Functions | Needs in the manifest |
+|---|---|---|
+| `edge:core@1` | `abi`, `poll`, `exit`, `close`, `self`, `args`, `config`, `info` | nothing |
+| `edge:time@1` | `monotonic_us`, `timer`, `delay_us`; `wall_ms` answers `NOT_SUPPORTED` until the device learns the time | nothing |
+| `edge:log@1` | `write` | nothing |
+| `edge:random@1` | `fill` | nothing |
+| `edge:kv@1` | `open`, `get`, `set`, `delete`, `keys` | the capability `kv` with `scope: flash` |
+| `edge:gpio@1` | `open`, `set`, `get`, `watch` | the capability `gpio` with the pin and the mode |
+
+`guests/tick` uses the first as a container that keeps running does: it sets a timer, waits in `poll`, and returns when it gets a `STOP` event. `guests/blink` uses a pin and the store, which its `manifest.json` grants:
+
+```json
+"trust": "trusted",
+"capabilities": [
+  { "cap": "gpio", "pins": [2], "modes": ["output"] },
+  { "cap": "kv", "scope": "flash", "quota": "64B" }
+]
+```
+
+```sh
+cd edge/guests/blink && cargo build --release
+edge install target/wasm32-unknown-unknown/release/blink.wasm --manifest manifest.json
+edge logs     # blink: start 1; and start 2 after `edge stop blink` and `edge start blink`
+```
+
+**What is checked, and when.** A module that imports a function of `edge:kv@1` without the capability `kv` in its manifest is refused when it is pushed, and by `edge check` before that (`V6: its module imports \`edge:kv\`, and the manifest does not grant the capability \`kv\``). A call that the grant does not cover, a pin that is not listed or a mode that is not, fails with `PERMISSION_DENIED` (-1); the 101st such call in a minute ends the container with exit 244. Which pins an untrusted container may have, the goal of the device will say (C6 §4.2): until there is one it may have none, and a container that uses pins is `trusted`.
+
+**The key-value store** is the container's own: it is found by the container's identity, so no container names another's keys, and it stays over restarts, a reboot and a new version, and goes when the container is uninstalled. That of a container that was only run goes with the next `edge run` of another or the next boot. A key has 1 to 31 bytes of UTF-8, a value up to 1,024 bytes, and all of a container's keys and values together at most its `quota` (or `limits.kv_bytes`); a `set` is whole or not there after a power cut. The stores are in the NVS partition of the firmware, of 24 KiB, which they share with the Wi-Fi settings: all containers together have some 10 KiB until the flash layout gives them a partition of their own, and a `set` that finds it full fails with `NO_SPACE`. The store in RTC memory (`scope: rtc`) comes with deep sleep.
+
+**Pins.** A pin is one container's at a time (`ALREADY_IN_USE` for the next), and is no longer driven, and free, when its handle is closed or the container ends for any reason. No container gets the pins of the console (1, 3) or of the flash chip (6 to 11), and pins 34 to 39 only read. A pin that drives is read as well, so `get` says what is on it. `watch` makes the edges of a pin `PIN` events of `poll`; on the board an edge woke a container that waited in `poll` in 0.4 to 1.3 ms. The firmware itself drives no pin: the LED that earlier firmware blinked is a container's now, as `guests/blink` shows. Edges between two `poll`s are one event, with the level after the last; a pulse shorter than the interrupt takes to read the pin is not seen.
+
+A module that imports anything else is refused when it is pushed. That includes a container built for the stand-in `edge.log` of earlier firmware: one that is still installed stays in the store and no longer starts, until it is rebuilt for `edge:log@1` and installed again.
 
 A container without a manifest of its own has the limits of the `untrusted` trust level: 16 KiB of linear memory, 8 KiB of stack, 16 handles, and 2 s of computing between two calls that wait (`poll`, `delay_us`). The memory limit is on what a module may grow to, so one that contains `memory.grow` is refused unless its declared maximum is within the limit: the host does not hold back a single `memory.grow` yet, which C2 §7 asks for and a larger limit will need. A container without an event loop hears a stop through `edge_on_stop`, if it exports that function: the host calls it as the next host call of the container returns, 100 ms after the stop or later. One that neither calls `poll` nor exports it cannot be asked and is killed instead (C2 §4.4).
 

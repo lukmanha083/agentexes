@@ -33,8 +33,14 @@ impl Limits {
 pub const EVENT_BYTES: usize = 16;
 /// Event kind `TIMER`: a timer fired.
 pub const TIMER: u16 = 5;
+/// Event kind `PIN`: a watched pin changed.
+pub const PIN: u16 = 6;
 /// Event kind `STOP`: the instance is asked to end.
 pub const STOP: u16 = 7;
+
+/// Calls outside its grants that an instance may make in a minute; one
+/// more is a violation (C2 §5.2).
+pub const DENIED_A_MINUTE: u32 = 100;
 
 /// Milliseconds a stop waits for a `poll` to report it before
 /// `edge_on_stop` is called in its place (C2 §4.4).
@@ -60,7 +66,7 @@ pub enum StopReason {
 /// One event of `poll` (C2 §4.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Event {
-    /// What happened: [`TIMER`] or [`STOP`].
+    /// What happened: [`TIMER`], [`PIN`] or [`STOP`].
     pub kind: u16,
     /// The handle it happened to, or 0.
     pub handle: Handle,
@@ -93,11 +99,59 @@ struct Timer {
     fired: u32,
 }
 
+/// A pin of `edge:gpio@1.open`.
+#[derive(Debug)]
+struct Pin {
+    pin: u8,
+    /// The edges that are watched: bit 0 rising, bit 1 falling.
+    edges: u8,
+    /// The level after a watched edge that was not reported yet.
+    changed: Option<bool>,
+    /// The level it was last known to have: an edge is a change of it.
+    /// A chip may tell of one edge twice, or of one as its interrupt is
+    /// enabled, and neither is an edge.
+    level: bool,
+}
+
+/// What a handle names.
+#[derive(Debug)]
+enum Resource {
+    Timer(Timer),
+    /// The container's key-value store of `edge:kv@1.open`.
+    Kv,
+    Pin(Pin),
+}
+
+/// What a closed handle named, as far as the firmware holds something for
+/// it that it now gives back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Closed {
+    /// A timer.
+    Timer,
+    /// A key-value store.
+    Kv,
+    /// This pin.
+    Pin(u8),
+}
+
+impl Resource {
+    fn closed(&self) -> Closed {
+        match self {
+            Resource::Timer(_) => Closed::Timer,
+            Resource::Kv => Closed::Kv,
+            Resource::Pin(pin) => Closed::Pin(pin.pin),
+        }
+    }
+}
+
 /// The record of one running instance.
 #[derive(Debug)]
 pub struct Instance {
     limits: Limits,
-    timers: HandleTable<Timer>,
+    handles: HandleTable<Resource>,
+    /// The minute in which it was last refused a call outside its grants,
+    /// and how many such calls it made in it.
+    denied: (u64, u32),
     /// A stop that was asked for and not yet reported: grace, reason, and
     /// when it was asked.
     stop: Option<(u32, StopReason, u64)>,
@@ -120,7 +174,8 @@ impl Instance {
     pub fn new(limits: Limits, now: u64) -> Instance {
         Instance {
             limits,
-            timers: HandleTable::new(limits.handles as usize),
+            handles: HandleTable::new(limits.handles as usize),
+            denied: (0, 0),
             stop: None,
             polls: false,
             on_stop: false,
@@ -141,7 +196,7 @@ impl Instance {
 
     /// Open handles.
     pub fn handles(&self) -> usize {
-        self.timers.len()
+        self.handles.len()
     }
 
     /// `edge:time@1.timer`: a timer that fires after `delay_ms`, then every
@@ -152,16 +207,101 @@ impl Instance {
             period: micros(period_ms)?,
             fired: 0,
         };
-        self.timers.open(timer)
+        self.handles.open(Resource::Timer(timer))
     }
 
-    /// `edge:core@1.close`.
-    pub fn close(&mut self, handle: Handle) -> Result<(), Errno> {
-        self.timers.close(handle).map(drop)
+    /// `edge:kv@1.open`: a handle to the container's key-value store.
+    pub fn open_kv(&mut self) -> Result<Handle, Errno> {
+        self.handles.open(Resource::Kv)
+    }
+
+    /// Whether `handle` is one of [`Instance::open_kv`].
+    pub fn kv(&mut self, handle: Handle) -> Result<(), Errno> {
+        match self.handles.get_mut(handle)? {
+            Resource::Kv => Ok(()),
+            _ => Err(Errno::InvalidArgument),
+        }
+    }
+
+    /// `edge:gpio@1.open`: a handle to `pin`, which the firmware holds for
+    /// this instance.
+    pub fn open_pin(&mut self, pin: u8) -> Result<Handle, Errno> {
+        self.handles.open(Resource::Pin(Pin {
+            pin,
+            edges: 0,
+            changed: None,
+            level: false,
+        }))
+    }
+
+    fn pin_mut(&mut self, handle: Handle) -> Result<&mut Pin, Errno> {
+        match self.handles.get_mut(handle)? {
+            Resource::Pin(pin) => Ok(pin),
+            _ => Err(Errno::InvalidArgument),
+        }
+    }
+
+    /// The pin `handle` names.
+    pub fn pin(&mut self, handle: Handle) -> Result<u8, Errno> {
+        self.pin_mut(handle).map(|pin| pin.pin)
+    }
+
+    /// `edge:gpio@1.watch`: from now on the edges of the bits of `edges`
+    /// (1 rising, 2 falling) are `PIN` events; 0 ends the watch. `level`
+    /// is the pin's now. Gives the pin.
+    pub fn watch(&mut self, handle: Handle, edges: u32, level: bool) -> Result<u8, Errno> {
+        let pin = self.pin_mut(handle)?;
+        if edges > 3 {
+            return Err(Errno::InvalidArgument);
+        }
+        pin.edges = edges as u8;
+        pin.level = level;
+        if edges == 0 {
+            pin.changed = None;
+        }
+        Ok(pin.pin)
+    }
+
+    /// `pin` went to `level`. Says whether that is an event for this
+    /// instance: it watches that edge of the pin.
+    pub fn pin_changed(&mut self, pin: u8, level: bool) -> bool {
+        let edge = if level { 1 } else { 2 };
+        let held = self
+            .handles
+            .iter_mut()
+            .find_map(|(_, resource)| match resource {
+                Resource::Pin(held) if held.pin == pin => Some(held),
+                _ => None,
+            });
+        let Some(held) = held else {
+            return false;
+        };
+        let told = held.level != level && held.edges & edge != 0;
+        held.level = level;
+        if told {
+            held.changed = Some(level);
+        }
+        told
+    }
+
+    /// A call outside the instance's grants was refused at `now`. Says
+    /// whether that was one too many (C2 §5.2): more than
+    /// [`DENIED_A_MINUTE`] in a minute.
+    pub fn denied(&mut self, now: u64) -> bool {
+        let minute = now / 60_000_000;
+        let (last, count) = self.denied;
+        self.denied = (minute, if minute == last { count + 1 } else { 1 });
+        self.denied.1 > DENIED_A_MINUTE
+    }
+
+    /// `edge:core@1.close`: what the handle named.
+    pub fn close(&mut self, handle: Handle) -> Result<Closed, Errno> {
+        self.handles.close(handle).map(|resource| resource.closed())
     }
 
     /// The events pending at `now`, at most `max` of them: a stop first,
-    /// then the timers that fired. What is given here is not given again.
+    /// then the timers that fired and the pins that changed. What is given
+    /// here is not given again.
     pub fn poll(&mut self, now: u64, max: usize) -> Vec<Event> {
         self.polls = true;
         let mut events = Vec::new();
@@ -175,23 +315,40 @@ impl Instance {
                 b: reason as u32,
             });
         }
-        for (handle, timer) in self.timers.iter_mut() {
-            if let Some(due) = timer.due.filter(|&due| due <= now) {
-                // Every firing that was missed counts, and the next one
-                // keeps the timer's beat.
-                let missed = (now - due).checked_div(timer.period).unwrap_or(0);
-                timer.fired = timer
-                    .fired
-                    .saturating_add(u32::try_from(missed + 1).unwrap_or(u32::MAX));
-                timer.due = (timer.period > 0).then(|| due + (missed + 1) * timer.period);
-            }
-            if timer.fired > 0 && events.len() < max {
-                events.push(Event {
-                    kind: TIMER,
-                    handle,
-                    a: core::mem::take(&mut timer.fired),
-                    b: 0,
-                });
+        for (handle, resource) in self.handles.iter_mut() {
+            match resource {
+                Resource::Timer(timer) => {
+                    if let Some(due) = timer.due.filter(|&due| due <= now) {
+                        // Every firing that was missed counts, and the next
+                        // one keeps the timer's beat.
+                        let missed = (now - due).checked_div(timer.period).unwrap_or(0);
+                        timer.fired = timer
+                            .fired
+                            .saturating_add(u32::try_from(missed + 1).unwrap_or(u32::MAX));
+                        timer.due = (timer.period > 0).then(|| due + (missed + 1) * timer.period);
+                    }
+                    if timer.fired > 0 && events.len() < max {
+                        events.push(Event {
+                            kind: TIMER,
+                            handle,
+                            a: core::mem::take(&mut timer.fired),
+                            b: 0,
+                        });
+                    }
+                }
+                Resource::Pin(pin) => {
+                    if events.len() < max
+                        && let Some(level) = pin.changed.take()
+                    {
+                        events.push(Event {
+                            kind: PIN,
+                            handle,
+                            a: u32::from(level),
+                            b: 0,
+                        });
+                    }
+                }
+                Resource::Kv => {}
             }
         }
         events
@@ -200,15 +357,23 @@ impl Instance {
     /// Whether an event is pending that a `poll` with room for it would
     /// give: one it had no room for stays pending.
     pub fn pending(&self) -> bool {
-        self.stop.is_some() || self.timers.resources().any(|timer| timer.fired > 0)
+        self.stop.is_some()
+            || self.handles.resources().any(|resource| match resource {
+                Resource::Timer(timer) => timer.fired > 0,
+                Resource::Pin(pin) => pin.changed.is_some(),
+                Resource::Kv => false,
+            })
     }
 
     /// When the next timer fires, if one is set: until then a `poll` that
     /// found nothing has nothing to find.
     pub fn next_due(&mut self) -> Option<u64> {
-        self.timers
+        self.handles
             .iter_mut()
-            .filter_map(|(_, timer)| timer.due)
+            .filter_map(|(_, resource)| match resource {
+                Resource::Timer(timer) => timer.due,
+                _ => None,
+            })
             .min()
     }
 
@@ -257,10 +422,11 @@ impl Instance {
     }
 
     /// The instance has ended: closes every handle it held (C2 §3), and
-    /// says how many those were.
-    pub fn end(&mut self) -> usize {
+    /// says what they named, the one opened last first.
+    pub fn end(&mut self) -> Vec<Closed> {
         self.computing = None;
-        self.timers.close_all().len()
+        let closed = self.handles.close_all();
+        closed.iter().map(Resource::closed).collect()
     }
 }
 
@@ -311,7 +477,7 @@ mod tests {
         assert_eq!(instance.next_due(), None);
         // It stays a handle until it is closed.
         assert_eq!(instance.handles(), 1);
-        assert_eq!(instance.close(h), Ok(()));
+        assert_eq!(instance.close(h), Ok(Closed::Timer));
         assert_eq!(instance.close(h), Err(Errno::NoSuchResource));
     }
 
@@ -430,10 +596,87 @@ mod tests {
         let mut instance = instance();
         let h = instance.timer(0, 1, 1).expect("a timer");
         instance.timer(0, 1, 0).expect("a timer");
-        assert_eq!(instance.end(), 2);
+        assert_eq!(instance.end(), [Closed::Timer, Closed::Timer]);
         assert_eq!(instance.handles(), 0);
         assert_eq!(instance.close(h), Err(Errno::NoSuchResource));
         assert_eq!(instance.next_due(), None);
         assert!(!instance.over_slice(u64::MAX));
+    }
+
+    #[test]
+    fn a_watched_pin_gives_one_event_for_the_edges_between_two_polls() {
+        let mut instance = instance();
+        let h = instance.open_pin(4).expect("a pin");
+        assert_eq!(instance.pin(h), Ok(4));
+        // Not watched: no event.
+        assert!(!instance.pin_changed(4, true));
+        assert_eq!(instance.watch(h, 4, false), Err(Errno::InvalidArgument));
+        assert_eq!(instance.watch(h, 3, false), Ok(4));
+        assert!(instance.pin_changed(4, true));
+        assert!(!instance.pin_changed(4, true), "told twice");
+        assert!(instance.pin_changed(4, false));
+        assert!(!instance.pin_changed(5, true), "another pin");
+        assert!(instance.pending());
+        let event = Event {
+            kind: PIN,
+            handle: h,
+            a: 0,
+            b: 0,
+        };
+        assert_eq!(instance.poll(0, 8), [event]);
+        assert_eq!(instance.poll(0, 8), []);
+        // Rising edges only.
+        assert_eq!(instance.watch(h, 1, false), Ok(4));
+        assert!(!instance.pin_changed(4, false));
+        assert!(instance.pin_changed(4, true));
+        assert_eq!(instance.poll(0, 8), [Event { a: 1, ..event }]);
+        // What is told to the level the pin had when the watch began is
+        // no edge.
+        assert_eq!(instance.watch(h, 3, true), Ok(4));
+        assert!(!instance.pin_changed(4, true));
+        assert!(instance.pin_changed(4, false));
+        assert_eq!(instance.poll(0, 8), [event]);
+        // A fall that is not watched is still the level a rise is from.
+        assert_eq!(instance.watch(h, 1, true), Ok(4));
+        assert!(!instance.pin_changed(4, false));
+        assert!(instance.pin_changed(4, true));
+        assert_eq!(instance.poll(0, 8), [Event { a: 1, ..event }]);
+        assert_eq!(instance.watch(h, 1, false), Ok(4));
+        // An edge that no poll had room for stays; the end of the watch
+        // takes it away.
+        assert!(instance.pin_changed(4, true));
+        assert_eq!(instance.poll(0, 0), []);
+        assert_eq!(instance.watch(h, 0, true), Ok(4));
+        assert!(!instance.pending());
+    }
+
+    #[test]
+    fn a_handle_is_of_one_kind() {
+        let mut instance = instance();
+        let timer = instance.timer(0, 10, 0).expect("a timer");
+        let kv = instance.open_kv().expect("a store");
+        let pin = instance.open_pin(2).expect("a pin");
+        assert_eq!(instance.kv(kv), Ok(()));
+        assert_eq!(instance.kv(pin), Err(Errno::InvalidArgument));
+        assert_eq!(instance.pin(timer), Err(Errno::InvalidArgument));
+        assert_eq!(instance.pin(0x7fff_ffff), Err(Errno::NoSuchResource));
+        assert_eq!(instance.close(pin), Ok(Closed::Pin(2)));
+        assert_eq!(instance.pin(pin), Err(Errno::NoSuchResource));
+        let again = instance.open_pin(3).expect("a pin");
+        // The end closes what was opened last first.
+        assert_eq!(instance.end(), [Closed::Pin(3), Closed::Kv, Closed::Timer]);
+        assert_eq!(instance.pin(again), Err(Errno::NoSuchResource));
+    }
+
+    #[test]
+    fn more_than_a_hundred_refused_calls_in_a_minute_are_a_violation() {
+        const MINUTE: u64 = 60_000_000;
+        let mut instance = instance();
+        for _ in 0..DENIED_A_MINUTE {
+            assert!(!instance.denied(MINUTE + 5));
+        }
+        assert!(instance.denied(2 * MINUTE - 1));
+        // A new minute counts from one.
+        assert!(!instance.denied(2 * MINUTE));
     }
 }

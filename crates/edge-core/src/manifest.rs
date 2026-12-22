@@ -10,6 +10,7 @@
 use core::fmt;
 
 use crate::cbor::{self, Value};
+use crate::grants::{ALWAYS, Mode};
 use crate::instance;
 use crate::store::digest;
 
@@ -666,9 +667,6 @@ const CAPABILITIES: [(&str, Trust, &[&str]); 22] = [
     ("firmware", Trust::System, &[]),
 ];
 
-/// The capabilities every container has, which a manifest does not list.
-const ALWAYS: [&str; 5] = ["core", "time", "log", "random", "ipc"];
-
 /// What the device a manifest is checked for can run.
 #[derive(Debug, Clone, Copy)]
 pub struct Host<'a> {
@@ -677,6 +675,8 @@ pub struct Host<'a> {
     /// The target and file version of the ahead-of-time files it runs, if
     /// it runs any.
     pub aot: Option<(&'a str, u64)>,
+    /// The pins it lets untrusted code have (C2 §5.3), if that is known.
+    pub untrusted_pins: Option<&'a [u8]>,
 }
 
 impl Manifest {
@@ -789,6 +789,26 @@ impl Manifest {
 
     /// V3 and V4: whether `host` runs what the manifest was built for.
     pub fn check_host(&self, host: Host<'_>) -> Result<(), Refusal> {
+        if let (Trust::Untrusted, Some(free)) = (self.trust, host.untrusted_pins) {
+            for capability in &self.capabilities {
+                let Some(Value::Array(pins)) = capability.param("pins") else {
+                    continue;
+                };
+                let taken = pins.iter().find_map(|pin| match pin {
+                    Value::Int(pin) if !free.iter().any(|&f| i64::from(f) == *pin) => Some(pin),
+                    _ => None,
+                });
+                if let Some(pin) = taken {
+                    return refuse(
+                        6,
+                        format!(
+                            "pin {pin} of the capability `{}` is not one this device lets an untrusted container have",
+                            capability.cap
+                        ),
+                    );
+                }
+            }
+        }
         let (major, minor) = self.runtime_abi;
         if major != host.abi.0 || minor > host.abi.1 {
             return refuse(
@@ -814,6 +834,26 @@ impl Manifest {
                 ),
             ),
             (Format::Aot { .. }, Some(_)) => Ok(()),
+        }
+    }
+
+    /// V6, for the module: whether the manifest grants every capability
+    /// the module imports a function of (C2 §5.1). `imported` are the
+    /// names between `edge:` and `@` of its import modules.
+    pub fn check_imports<'a>(
+        &self,
+        imported: impl IntoIterator<Item = &'a str>,
+    ) -> Result<(), Refusal> {
+        let granted =
+            |cap: &str| ALWAYS.contains(&cap) || self.capabilities.iter().any(|c| c.cap == cap);
+        match imported.into_iter().find(|cap| !granted(cap)) {
+            Some(cap) => refuse(
+                6,
+                format!(
+                    "its module imports `edge:{cap}`, and the manifest does not grant the capability `{cap}`"
+                ),
+            ),
+            None => Ok(()),
         }
     }
 
@@ -1003,6 +1043,8 @@ fn capabilities(list: &[Value], trust: Trust, limits: &Limits) -> Result<Vec<Cap
                 "scope" => {
                     matches!(value, Value::Text(scope) if scope == "rtc" || scope == "flash")
                 }
+                "modes" => matches!(value, Value::Array(list) if list.len() <= 4
+                    && list.iter().all(|v| matches!(v, Value::Text(name) if Mode::named(name).is_some()))),
                 _ => matches!(value, Value::Array(list)
                     if list.len() <= 64 && list.iter().all(|v| matches!(v, Value::Text(_)))),
             };

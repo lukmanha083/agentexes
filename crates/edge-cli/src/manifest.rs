@@ -147,11 +147,14 @@ pub fn author(
     let host = Host {
         abi: (1, 0),
         aot: None,
+        // Which pins a device leaves to untrusted code, it says itself.
+        untrusted_pins: None,
     };
     let manifest = Manifest::decode(&bytes)
         .and_then(|manifest| {
             manifest.check_host(host)?;
             manifest.check_module(module)?;
+            manifest.check_imports(edge_proto::module_capabilities(module))?;
             manifest.check_unsigned()?;
             Ok(manifest)
         })

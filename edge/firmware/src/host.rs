@@ -1,6 +1,9 @@
-//! What a container may call: the first functions of the host API of
-//! contract C2 (`edge:core@1`, `edge:time@1`, `edge:log@1`). Each returns a
-//! status: zero or more for success, the negated error code otherwise.
+//! What a container may call: the host API of contract C2, as far as the
+//! firmware has it (`edge:core@1`, `edge:time@1`, `edge:log@1`,
+//! `edge:random@1`, `edge:kv@1`, `edge:gpio@1`). Each returns a status:
+//! zero or more for success, the negated error code otherwise. A call
+//! outside what the container's manifest grants is refused and counted
+//! (C2 §5.2).
 //! `edge_proto::HOST_API` is the same list, as the development channel
 //! checks a module's imports against it.
 
@@ -8,12 +11,15 @@ use core::ffi::{c_void, CStr};
 use std::sync::PoisonError;
 use std::time::Duration;
 
-use edge_core::instance::EVENT_BYTES;
+use edge_core::cbor::Value;
+use edge_core::grants::Mode;
+use edge_core::instance::{Closed, EVENT_BYTES};
 use edge_core::{exit, Errno};
 use esp_idf_svc::sys::{self, wamr as w};
 
 use crate::container::Context;
-use crate::{lock, logbuf};
+use crate::pins::{self, Drive};
+use crate::{kv, lock, logbuf};
 
 /// `(major << 16) | minor` of the runtime ABI.
 const ABI: i32 = 1 << 16;
@@ -23,6 +29,8 @@ const MAX_EVENTS: u32 = 16;
 const MAX_DELAY_US: u32 = 100_000;
 /// Lines a container may log in one second (C2 §6.3); the rest are dropped.
 const LOG_RATE: u32 = 20;
+/// Most bytes of one `edge:random@1.fill` (C2 §6.4).
+const MAX_RANDOM: u32 = 256;
 
 /// The export a host calls for a stop that no `poll` took (C2 §4.4).
 pub const ON_STOP: &CStr = c"edge_on_stop";
@@ -45,7 +53,7 @@ pub fn register() -> bool {
     // In a signature `i` is an i32 and `I` an i64. A pointer is passed as
     // the number it is and checked here (`guest_bytes`): WAMR's own check,
     // `*~`, would trap the guest, where C2 §2.3 has the call fail.
-    let modules: [(&CStr, Vec<w::NativeSymbol>); 3] = [
+    let modules: [(&CStr, Vec<w::NativeSymbol>); 6] = [
         (
             c"edge:core@1",
             vec![
@@ -53,12 +61,17 @@ pub fn register() -> bool {
                 native(c"poll", poll as *mut c_void, c"(iii)i"),
                 native(c"exit", guest_exit as *mut c_void, c"(i)"),
                 native(c"close", close as *mut c_void, c"(i)i"),
+                native(c"self", self_ as *mut c_void, c"(i)i"),
+                native(c"args", args as *mut c_void, c"(iii)i"),
+                native(c"config", config as *mut c_void, c"(iii)i"),
+                native(c"info", info as *mut c_void, c"(iii)i"),
             ],
         ),
         (
             c"edge:time@1",
             vec![
                 native(c"monotonic_us", monotonic_us as *mut c_void, c"()I"),
+                native(c"wall_ms", wall_ms as *mut c_void, c"(i)i"),
                 native(c"timer", timer as *mut c_void, c"(ii)i"),
                 native(c"delay_us", delay_us as *mut c_void, c"(i)i"),
             ],
@@ -66,6 +79,29 @@ pub fn register() -> bool {
         (
             c"edge:log@1",
             vec![native(c"write", log_write as *mut c_void, c"(iii)i")],
+        ),
+        (
+            c"edge:random@1",
+            vec![native(c"fill", random_fill as *mut c_void, c"(ii)i")],
+        ),
+        (
+            c"edge:kv@1",
+            vec![
+                native(c"open", kv_open as *mut c_void, c"(i)i"),
+                native(c"get", kv_get as *mut c_void, c"(iiiiii)i"),
+                native(c"set", kv_set as *mut c_void, c"(iiiii)i"),
+                native(c"delete", kv_delete as *mut c_void, c"(iii)i"),
+                native(c"keys", kv_keys as *mut c_void, c"(iiii)i"),
+            ],
+        ),
+        (
+            c"edge:gpio@1",
+            vec![
+                native(c"open", gpio_open as *mut c_void, c"(iii)i"),
+                native(c"set", gpio_set as *mut c_void, c"(ii)i"),
+                native(c"get", gpio_get as *mut c_void, c"(i)i"),
+                native(c"watch", gpio_watch as *mut c_void, c"(ii)i"),
+            ],
         ),
     ];
     let count: usize = modules.iter().map(|(_, natives)| natives.len()).sum();
@@ -253,12 +289,305 @@ extern "C" fn close(env: w::wasm_exec_env_t, handle: u32) -> i32 {
     let _returning = Returning(env);
     // SAFETY: env is the caller's.
     let context = unsafe { context(env) };
+    let closed = on_record(context, |record| record.close(handle));
+    // Not under the slot's lock: the pins have one of their own.
+    if let Ok(Closed::Pin(pin)) = closed {
+        pins::release(pin);
+    }
+    status(closed.map(|_| 0))
+}
+
+/// What `f` makes of the record of the calling instance.
+fn on_record<T>(
+    context: &Context,
+    f: impl FnOnce(&mut edge_core::instance::Instance) -> Result<T, Errno>,
+) -> Result<T, Errno> {
     let mut slot = lock(&context.shared.0);
-    let closed = slot
-        .record
-        .as_mut()
-        .map_or(Err(Errno::NoSuchResource), |record| record.close(handle));
-    status(closed.map(|()| 0))
+    slot.record.as_mut().map_or(Err(Errno::NoSuchResource), f)
+}
+
+/// A call outside the container's grants: refused, and counted. One too
+/// many in a minute ends the container as `exit` would, with the code of
+/// a violation (C2 §5.2).
+fn denied(env: w::wasm_exec_env_t) -> i32 {
+    // SAFETY: env is the caller's; the text is 'static.
+    unsafe {
+        let context = context(env);
+        let mut slot = lock(&context.shared.0);
+        let over = slot
+            .record
+            .as_mut()
+            .is_some_and(|record| record.denied(now()));
+        if over {
+            slot.exit = Some(exit::VIOLATION);
+            w::wasm_runtime_set_exception(w::wasm_runtime_get_module_inst(env), c"exit".as_ptr());
+        }
+    }
+    Errno::PermissionDenied.status()
+}
+
+/// A copy of the `len` bytes at `ptr` in the caller's memory, at most
+/// `most` of them (C2 §2.3).
+fn taken(env: w::wasm_exec_env_t, ptr: u32, len: u32, most: usize) -> Result<Vec<u8>, Errno> {
+    if len as usize > most {
+        return Err(Errno::InvalidArgument);
+    }
+    // SAFETY: env is the caller's, and the bytes lie in its memory, which
+    // only its own thread changes: this one.
+    unsafe {
+        let inst = w::wasm_runtime_get_module_inst(env);
+        let bytes = guest_bytes(inst, ptr, u64::from(len)).ok_or(Errno::InvalidArgument)?;
+        Ok(core::slice::from_raw_parts(bytes, len as usize).to_vec())
+    }
+}
+
+/// Writes `data` to the `len` bytes at `ptr` in the caller's memory.
+fn put(env: w::wasm_exec_env_t, ptr: u32, data: &[u8]) -> Result<(), Errno> {
+    // SAFETY: env is the caller's; the bytes lie in its memory and are as
+    // many as `data` has.
+    unsafe {
+        let inst = w::wasm_runtime_get_module_inst(env);
+        let out = guest_bytes(inst, ptr, data.len() as u64).ok_or(Errno::InvalidArgument)?;
+        core::ptr::copy_nonoverlapping(data.as_ptr(), out, data.len());
+    }
+    Ok(())
+}
+
+/// Gives `data` to a buffer of the caller (C2 §2.2): its length, or
+/// `BUFFER_TOO_SMALL` with the length it needs at `need`.
+fn give(env: w::wasm_exec_env_t, data: &[u8], buf: u32, cap: u32, need: u32) -> i32 {
+    let result = if data.len() > cap as usize {
+        put(env, need, &(data.len() as u32).to_le_bytes()).and(Err(Errno::BufferTooSmall))
+    } else {
+        put(env, buf, data).map(|()| data.len() as u32)
+    };
+    status(result)
+}
+
+/// `self(out)`: 24 bytes, the pid, the gid and the container's id. An
+/// instance is its container's only one, and its run number is both.
+extern "C" fn self_(env: w::wasm_exec_env_t, out: u32) -> i32 {
+    let _returning = Returning(env);
+    // SAFETY: env is the caller's.
+    let context = unsafe { context(env) };
+    let mut record = [0u8; 24];
+    record[..4].copy_from_slice(&context.run.to_le_bytes());
+    record[4..8].copy_from_slice(&context.run.to_le_bytes());
+    record[8..].copy_from_slice(&context.start.id);
+    status(put(env, out, &record).map(|()| 0))
+}
+
+extern "C" fn args(env: w::wasm_exec_env_t, buf: u32, cap: u32, need: u32) -> i32 {
+    let _returning = Returning(env);
+    // SAFETY: env is the caller's.
+    give(env, &unsafe { context(env) }.start.args, buf, cap, need)
+}
+
+extern "C" fn config(env: w::wasm_exec_env_t, buf: u32, cap: u32, need: u32) -> i32 {
+    let _returning = Returning(env);
+    // SAFETY: env is the caller's.
+    give(env, &unsafe { context(env) }.start.config, buf, cap, need)
+}
+
+/// `info(buf, cap, need)`: a CBOR map about the device.
+extern "C" fn info(env: w::wasm_exec_env_t, buf: u32, cap: u32, need: u32) -> i32 {
+    let _returning = Returning(env);
+    let mut mac = [0u8; 6];
+    // SAFETY: the buffer is the 6 bytes the function writes.
+    unsafe { sys::esp_efuse_mac_get_default(mac.as_mut_ptr()) };
+    let about = Value::map([
+        (
+            "abi",
+            Value::Array(vec![Value::Int(i64::from(ABI >> 16)), Value::Int(0)]),
+        ),
+        ("chip", Value::text("esp32")),
+        ("device", Value::Bytes(mac.to_vec())),
+        ("firmware", Value::text(env!("CARGO_PKG_VERSION"))),
+        ("free", Value::Int(i64::from(crate::container::budget()))),
+    ]);
+    give(env, &about.encode(), buf, cap, need)
+}
+
+/// `wall_ms(out)`: the time of day, which this firmware does not learn yet.
+extern "C" fn wall_ms(env: w::wasm_exec_env_t, _out: u32) -> i32 {
+    let _returning = Returning(env);
+    Errno::NotSupported.status()
+}
+
+/// `fill(ptr, len)`: bytes of the hardware's random number generator.
+extern "C" fn random_fill(env: w::wasm_exec_env_t, ptr: u32, len: u32) -> i32 {
+    let _returning = Returning(env);
+    if len > MAX_RANDOM {
+        return Errno::InvalidArgument.status();
+    }
+    let mut bytes = [0u8; MAX_RANDOM as usize];
+    let bytes = &mut bytes[..len as usize];
+    // SAFETY: the buffer is as long as the call is told.
+    unsafe { sys::esp_fill_random(bytes.as_mut_ptr().cast(), bytes.len()) };
+    status(put(env, ptr, bytes).map(|()| 0))
+}
+
+/// `open(scope)`: a handle to the container's store, 0 in RTC memory and
+/// 1 in flash. Each must be granted.
+extern "C" fn kv_open(env: w::wasm_exec_env_t, scope: u32) -> i32 {
+    let _returning = Returning(env);
+    // SAFETY: env is the caller's.
+    let context = unsafe { context(env) };
+    let grants = &context.start.grants;
+    match scope {
+        1 if grants.kv_flash() => {}
+        // The store that outlives a deep sleep comes with the sleep.
+        0 if grants.kv_rtc() => return Errno::NotSupported.status(),
+        0 | 1 => return denied(env),
+        _ => return Errno::InvalidArgument.status(),
+    }
+    let store = match context.kv.get() {
+        Some(store) => Ok(store),
+        None => kv::Store::open(&context.start.id),
+    };
+    status(store.and_then(|store| {
+        context.kv.set(Some(store));
+        on_record(context, |record| record.open_kv())
+    }))
+}
+
+/// The store `handle` names, and the key at (`ptr`, `len`): 1 to 31 bytes
+/// of UTF-8.
+fn kv_key(
+    env: w::wasm_exec_env_t,
+    handle: u32,
+    ptr: u32,
+    len: u32,
+) -> Result<(kv::Store, Vec<u8>), Errno> {
+    // SAFETY: env is the caller's.
+    let context = unsafe { context(env) };
+    on_record(context, |record| record.kv(handle))?;
+    let store = context.kv.get().ok_or(Errno::NoSuchResource)?;
+    let key = taken(env, ptr, len, kv::MAX_KEY)?;
+    if key.is_empty() || core::str::from_utf8(&key).is_err() {
+        return Err(Errno::InvalidArgument);
+    }
+    Ok((store, key))
+}
+
+extern "C" fn kv_get(
+    env: w::wasm_exec_env_t,
+    handle: u32,
+    key: u32,
+    key_len: u32,
+    buf: u32,
+    cap: u32,
+    need: u32,
+) -> i32 {
+    let _returning = Returning(env);
+    match kv_key(env, handle, key, key_len).and_then(|(store, key)| store.get(&key)) {
+        Ok(value) => give(env, &value, buf, cap, need),
+        Err(errno) => errno.status(),
+    }
+}
+
+extern "C" fn kv_set(
+    env: w::wasm_exec_env_t,
+    handle: u32,
+    key: u32,
+    key_len: u32,
+    value: u32,
+    value_len: u32,
+) -> i32 {
+    let _returning = Returning(env);
+    // SAFETY: env is the caller's.
+    let quota = unsafe { context(env) }.start.grants.kv_bytes();
+    let set = kv_key(env, handle, key, key_len).and_then(|(store, key)| {
+        let value = taken(env, value, value_len, kv::MAX_VALUE)?;
+        store.set(&key, &value, quota)
+    });
+    status(set.map(|()| 0))
+}
+
+extern "C" fn kv_delete(env: w::wasm_exec_env_t, handle: u32, key: u32, key_len: u32) -> i32 {
+    let _returning = Returning(env);
+    let deleted = kv_key(env, handle, key, key_len).and_then(|(store, key)| store.remove(&key));
+    status(deleted.map(|()| 0))
+}
+
+/// `keys(h, buf, cap, need)`: the keys of the store, as a CBOR array.
+extern "C" fn kv_keys(env: w::wasm_exec_env_t, handle: u32, buf: u32, cap: u32, need: u32) -> i32 {
+    let _returning = Returning(env);
+    // SAFETY: env is the caller's.
+    let context = unsafe { context(env) };
+    let keys = on_record(context, |record| record.kv(handle))
+        .and_then(|()| context.kv.get().ok_or(Errno::NoSuchResource))
+        .and_then(|store| store.keys());
+    match keys {
+        Ok(mut keys) => {
+            keys.sort();
+            let keys = keys
+                .iter()
+                .map(|key| Value::Text(String::from_utf8_lossy(key).into()));
+            give(env, &Value::Array(keys.collect()).encode(), buf, cap, need)
+        }
+        Err(errno) => errno.status(),
+    }
+}
+
+/// `open(pin, mode, pull)`: a handle to a pin, which is the caller's
+/// alone until it closes it. `mode` 0 input, 1 output, 2 open drain.
+extern "C" fn gpio_open(env: w::wasm_exec_env_t, pin: u32, mode: u32, pull: u32) -> i32 {
+    let _returning = Returning(env);
+    // SAFETY: env is the caller's.
+    let context = unsafe { context(env) };
+    let (drive, mode) = match mode {
+        0 => (Drive::Input, Mode::Input),
+        1 => (Drive::Output, Mode::Output),
+        2 => (Drive::OpenDrain, Mode::OpenDrain),
+        _ => return Errno::InvalidArgument.status(),
+    };
+    if !context.start.grants.pin(pin, mode) {
+        return denied(env);
+    }
+    let opened = pins::open(pin, drive, pull, &context.shared).and_then(|pin| {
+        let handle = on_record(context, |record| record.open_pin(pin));
+        if handle.is_err() {
+            pins::release(pin);
+        }
+        handle
+    });
+    status(opened)
+}
+
+extern "C" fn gpio_set(env: w::wasm_exec_env_t, handle: u32, level: u32) -> i32 {
+    let _returning = Returning(env);
+    // SAFETY: env is the caller's.
+    let context = unsafe { context(env) };
+    let set =
+        on_record(context, |record| record.pin(handle)).and_then(|pin| pins::set(pin, level != 0));
+    status(set.map(|()| 0))
+}
+
+extern "C" fn gpio_get(env: w::wasm_exec_env_t, handle: u32) -> i32 {
+    let _returning = Returning(env);
+    // SAFETY: env is the caller's.
+    let context = unsafe { context(env) };
+    status(on_record(context, |record| record.pin(handle)).map(|pin| u32::from(pins::get(pin))))
+}
+
+/// `watch(h, edges)`: `PIN` events for the edges of the pin, 1 rising,
+/// 2 falling, 3 both; 0 ends the watch. Needs the mode `watch` granted.
+extern "C" fn gpio_watch(env: w::wasm_exec_env_t, handle: u32, edges: u32) -> i32 {
+    let _returning = Returning(env);
+    // SAFETY: env is the caller's.
+    let context = unsafe { context(env) };
+    let pin = match on_record(context, |record| record.pin(handle)) {
+        Ok(pin) => pin,
+        Err(errno) => return errno.status(),
+    };
+    if !context.start.grants.pin(u32::from(pin), Mode::Watch) {
+        return denied(env);
+    }
+    let level = pins::get(pin);
+    let watched = on_record(context, |record| record.watch(handle, edges, level))
+        .and_then(|pin| pins::watch(pin, edges != 0));
+    status(watched.map(|()| 0))
 }
 
 extern "C" fn monotonic_us(env: w::wasm_exec_env_t) -> i64 {

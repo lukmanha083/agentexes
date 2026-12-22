@@ -147,7 +147,8 @@ capabilities:
 ```
 
 - `log`, `time`, `random`, `core` and `ipc` are granted to every container and are not listed; a manifest that lists one is refused (V2), as is one with a parameter its capability does not have.
-- A capability listed twice with different parameters is the union of both.
+- A capability listed twice with different parameters is the union of both: of two `kv` grants the larger quota, and both scopes; of two `gpio` grants each pin with the modes of the grant that lists it (C2 §5.3).
+- V6 is also about the module: one that imports a function of `edge:<cap>@<n>` without `<cap>` in `capabilities` is refused (C2 §5.1).
 - A module that imports a capability module not granted here is **refused at load** (C2 §5.1), before it runs.
 
 ## 8. Limits

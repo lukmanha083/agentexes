@@ -1,0 +1,12 @@
+{
+  "name": "blink",
+  "id": "8a3f2c1e-6b7d-4e90-a5c4-0d1f2e3b4c5a",
+  "version": "0.1.0",
+  "seq": 1,
+  "trust": "trusted",
+  "limits": { "memory": "12KiB", "stack": "8KiB", "handles": 4 },
+  "capabilities": [
+    { "cap": "gpio", "pins": [2], "modes": ["output"] },
+    { "cap": "kv", "scope": "flash", "quota": "64B" }
+  ]
+}

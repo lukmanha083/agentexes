@@ -1,0 +1,28 @@
+[package]
+name = "blink"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "An edge container that uses what its manifest grants it: a pin it drives, and a key-value store that outlives it"
+
+# Not a member of the agentexes workspace: built on its own for wasm32 and
+# installed on a device with `edge install`.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+# Outside the workspace, so its lints are not inherited: the workspace's, but
+# with `unsafe` allowed (FFI) and every unsafe block documented.
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+undocumented_unsafe_blocks = "warn"
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+strip = true

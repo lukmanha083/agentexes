@@ -372,7 +372,11 @@ fn v2_the_module_of_a_manifest() {
 
 #[test]
 fn v3_and_v4_what_the_device_does_not_run() {
-    let host = |abi| Host { abi, aot: None };
+    let host = |abi| Host {
+        abi,
+        aot: None,
+        untrusted_pins: None,
+    };
     let manifest = read([("runtime_abi", ints(&[1, 2]))]);
     assert_eq!(manifest.check_host(host((1, 2))), Ok(()));
     assert_eq!(manifest.check_host(host((1, 5))), Ok(()));
@@ -394,6 +398,7 @@ fn v3_and_v4_what_the_device_does_not_run() {
         aot.check_host(Host {
             abi: (1, 0),
             aot: aot_host,
+            untrusted_pins: None,
         })
         .map_err(|refusal| refusal.rule)
     };
@@ -724,4 +729,123 @@ fn no_bytes_make_the_reader_panic() {
             let _ = Manifest::decode(&changed);
         }
     }
+}
+
+fn gpio(pins: &[i64], modes: Option<&[&str]>) -> Value {
+    let mut entry = vec![
+        ("cap", Value::text("gpio")),
+        (
+            "pins",
+            Value::Array(pins.iter().map(|p| Value::Int(*p)).collect()),
+        ),
+    ];
+    if let Some(modes) = modes {
+        entry.push(("modes", texts(modes)));
+    }
+    Value::Map(
+        entry
+            .into_iter()
+            .map(|(key, value)| (Value::text(key), value))
+            .collect(),
+    )
+}
+
+#[test]
+fn v6_a_module_imports_what_the_manifest_grants() {
+    let plain = read([]);
+    assert_eq!(
+        plain.check_imports(["core", "time", "log", "random"]),
+        Ok(())
+    );
+    assert_eq!(
+        plain
+            .check_imports(["core", "kv"])
+            .expect_err("refused")
+            .rule,
+        6
+    );
+    let kv = Value::map([("cap", Value::text("kv")), ("scope", Value::text("flash"))]);
+    let granted = read([("capabilities", Value::Array(vec![kv]))]);
+    assert_eq!(granted.check_imports(["kv", "core"]), Ok(()));
+    assert_eq!(
+        granted.check_imports(["gpio"]).expect_err("refused").rule,
+        6
+    );
+}
+
+#[test]
+fn v6_an_untrusted_container_has_the_pins_the_device_leaves_it() {
+    let host = |untrusted_pins| Host {
+        abi: (1, 0),
+        aot: None,
+        untrusted_pins,
+    };
+    let untrusted = read([("capabilities", Value::Array(vec![gpio(&[4, 5], None)]))]);
+    assert_eq!(untrusted.check_host(host(None)), Ok(()), "not known here");
+    assert_eq!(untrusted.check_host(host(Some(&[4, 5, 6]))), Ok(()));
+    assert_eq!(
+        untrusted
+            .check_host(host(Some(&[4])))
+            .expect_err("refused")
+            .rule,
+        6
+    );
+    let trusted = read([
+        ("trust", Value::text("trusted")),
+        ("capabilities", Value::Array(vec![gpio(&[4, 5], None)])),
+    ]);
+    assert_eq!(trusted.check_host(host(Some(&[]))), Ok(()));
+}
+
+#[test]
+fn grants_are_what_the_capabilities_say() {
+    use crate::grants::{Grants, Mode};
+    let none = Grants::of(&read([]));
+    assert!(none.has("log") && !none.has("kv") && !none.kv_flash());
+    assert!(!none.pin(4, Mode::Input));
+
+    let kv = |quota: Option<i64>| {
+        let mut entry = vec![("cap", Value::text("kv")), ("scope", Value::text("flash"))];
+        if let Some(quota) = quota {
+            entry.push(("quota", Value::Int(quota)));
+        }
+        Value::Map(
+            entry
+                .into_iter()
+                .map(|(key, value)| (Value::text(key), value))
+                .collect(),
+        )
+    };
+    let grants = Grants::of(&read([(
+        "capabilities",
+        Value::Array(vec![kv(Some(1000))]),
+    )]));
+    assert!(grants.has("kv") && grants.kv_flash() && !grants.kv_rtc());
+    assert_eq!(grants.kv_bytes(), 1000);
+    // Without a quota, the limit's.
+    let grants = Grants::of(&read([("capabilities", Value::Array(vec![kv(None)]))]));
+    assert_eq!(grants.kv_bytes(), 4096);
+
+    let caps = vec![
+        gpio(&[4, 5], Some(&["input", "watch"])),
+        gpio(&[5, 18], Some(&["output"])),
+    ];
+    let grants = Grants::of(&read([("capabilities", Value::Array(caps))]));
+    assert!(grants.pin(4, Mode::Input) && grants.pin(4, Mode::Watch));
+    assert!(!grants.pin(4, Mode::Output), "a mode of another grant");
+    assert!(grants.pin(5, Mode::Output) && grants.pin(5, Mode::Input));
+    assert!(grants.pin(18, Mode::Output) && !grants.pin(18, Mode::OpenDrain));
+    assert!(!grants.pin(6, Mode::Input) && !grants.pin(260, Mode::Input));
+    // Without `modes`, every mode.
+    let grants = Grants::of(&read([(
+        "capabilities",
+        Value::Array(vec![gpio(&[2], None)]),
+    )]));
+    assert!(grants.pin(2, Mode::Watch) && grants.pin(2, Mode::OpenDrain));
+    // A mode that is none is refused.
+    let bad = [(
+        "capabilities",
+        Value::Array(vec![gpio(&[2], Some(&["blink"]))]),
+    )];
+    assert_eq!(rule(bad), 2);
 }

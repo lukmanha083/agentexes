@@ -13,7 +13,7 @@ pub use announce::Announce;
 pub use auth::{AUTH_HEADER, TOKEN_LEN, Token, authorization, parse_token, sign, verify};
 pub use container::{TRANSIENT, dev_id, dev_manifest, dev_manifest_name, valid_name};
 pub use logs::{LOG_LINE_BYTES, LOG_LINES, LogRing, parse_log_line};
-pub use module::{HOST_API, refusal as module_refusal};
+pub use module::{HOST_API, capabilities as module_capabilities, refusal as module_refusal};
 
 /// TCP port of the development agent's HTTP API.
 pub const DEV_PORT: u16 = 9000;

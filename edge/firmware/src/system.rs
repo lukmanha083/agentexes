@@ -11,8 +11,9 @@ use edge_core::manifest::{self, Host, Manifest};
 use edge_core::store::{self, Image, Kind, Spec, Store};
 use edge_proto::{MAX_MODULE, TRANSIENT};
 
-use crate::container::{Runner, Status};
+use crate::container::{Runner, Start, Status};
 use crate::flash::PartitionFlash;
+use crate::kv;
 
 /// An HTTP status and a line for the one who asked.
 pub type Refusal = (u16, String);
@@ -21,12 +22,20 @@ pub type Refusal = (u16, String);
 const HOST: Host<'static> = Host {
     abi: (1, 0),
     aot: None,
+    // The goal will say which (C6 §4.2); until it does, none.
+    untrusted_pins: Some(&[]),
 };
 
 pub struct System {
     runner: Runner,
     /// `None` on a device whose flash has no partition for it.
     store: Option<Store<PartitionFlash>>,
+    /// The identity of the container that was last run and not installed.
+    transient: Option<[u8; 16]>,
+    /// Whether it is known which containers are installed: not when the
+    /// image store is there and did not open, and then no key-value
+    /// store is deleted for being nobody's.
+    known: bool,
 }
 
 fn refuse<T>(status: u16, why: impl Into<String>) -> Result<T, Refusal> {
@@ -101,6 +110,7 @@ fn unpack(mut body: Vec<u8>) -> Result<(Manifest, Vec<u8>, Vec<u8>), Refusal> {
         .and_then(|manifest| {
             manifest.check_host(HOST)?;
             manifest.check_module(&module)?;
+            manifest.check_imports(edge_proto::module_capabilities(&module))?;
             manifest.check_unsigned()?;
             Ok(manifest)
         })
@@ -126,17 +136,24 @@ impl System {
     /// Opens the image store, puts right what a power cut left in it, and
     /// starts the installed containers.
     pub fn boot(runner: Runner) -> System {
-        let store = PartitionFlash::find().and_then(|flash| {
+        let flash = PartitionFlash::find();
+        // Without a partition for it, no container is installed.
+        let known = flash.is_none();
+        let store = flash.and_then(|flash| {
             Store::open(flash)
                 .map_err(|e| log::error!("[store] not opened: {e}"))
                 .ok()
         });
         let Some((mut store, repairs)) = store else {
             log::warn!("[store] no image store: containers cannot be installed");
-            return System {
+            let mut system = System {
                 runner,
                 store: None,
+                transient: None,
+                known,
             };
+            system.sweep(None);
+            return system;
         };
         // No swap is ever in progress across a restart yet (C5 §6.3): a
         // staged image beside an installed one is a swap that did not happen.
@@ -164,7 +181,10 @@ impl System {
         let mut system = System {
             runner,
             store: Some(store),
+            transient: None,
+            known: true,
         };
+        system.sweep(None);
         for container in found {
             let name = &container.name;
             match container.manifest {
@@ -204,10 +224,17 @@ impl System {
     /// the last, under the limits of its manifest.
     pub fn run(&mut self, body: Vec<u8>) -> Result<u32, Refusal> {
         let (manifest, _, module) = unpack(body)?;
-        let limits = manifest.limits.instance();
-        self.runner
-            .run(TRANSIENT, module, limits, StopReason::Update)
-            .map_err(|why| (400, why))
+        let start = Start::of(&manifest);
+        let run = self
+            .runner
+            .run(TRANSIENT, module, start, StopReason::Update);
+        // The store of what ran before, unless it is installed too, is
+        // nobody's now.
+        if run.is_ok() {
+            self.transient = Some(manifest.id);
+            self.sweep(Some(manifest.id));
+        }
+        run.map_err(|why| (400, why))
     }
 
     /// Installs the container of `body`, which must be `name`, and starts
@@ -228,7 +255,7 @@ impl System {
                 format!("`{TRANSIENT}` names what is run and not installed"),
             );
         }
-        let (id, limits) = (manifest.id, manifest.limits.instance());
+        let (id, start) = (manifest.id, Start::of(&manifest));
         let found = installed(self.store()?);
         // V11 and V12. An image whose manifest is not read has no `seq`,
         // and the identity the store knows it by.
@@ -269,7 +296,7 @@ impl System {
             }
             return Ok(0);
         }
-        match self.runner.run(name, module, limits, StopReason::Update) {
+        match self.runner.run(name, module, start, StopReason::Update) {
             Ok(run) => {
                 if staged {
                     self.store()?.promote(&id).map_err(store_failed)?;
@@ -304,9 +331,34 @@ impl System {
     pub fn uninstall(&mut self, name: &str) -> Result<(), Refusal> {
         let container = self.installed(name)?;
         self.runner.forget(name, StopReason::Uninstall);
+        // Also what was run with its identity, and has its store.
+        if self.transient == Some(container.image.id) {
+            self.runner.stop(TRANSIENT, StopReason::Uninstall);
+        }
         self.store()?
             .delete(&container.image.id, false)
-            .map_err(store_failed)
+            .map_err(store_failed)?;
+        // Its key-value store goes with it (C2 §6.6).
+        kv::Store::delete(&container.image.id);
+        Ok(())
+    }
+
+    /// Deletes the key-value stores that are no installed container's,
+    /// nor that of the container `running`.
+    fn sweep(&mut self, running: Option<[u8; 16]>) {
+        if !self.known {
+            return;
+        }
+        // By the images, not by their manifests: one that does not read
+        // now is installed all the same.
+        let images = self.store.as_ref().map_or(&[][..], |store| store.images());
+        let mut kept: Vec<[u8; 16]> = images
+            .iter()
+            .filter(|image| image.kind == Kind::Module)
+            .map(|image| image.id)
+            .collect();
+        kept.extend(running);
+        kv::Store::sweep(&kept);
     }
 
     /// Starts the installed container `name`, which must not be running.
@@ -325,12 +377,7 @@ impl System {
         };
         let module = module_of(self.store()?, &container.image)?;
         self.runner
-            .run(
-                name,
-                module,
-                manifest.limits.instance(),
-                StopReason::Operator,
-            )
+            .run(name, module, Start::of(&manifest), StopReason::Operator)
             .map_err(|why| (500, why))
     }
 
