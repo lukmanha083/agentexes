@@ -30,6 +30,8 @@ pub struct System {
     runner: Runner,
     /// `None` on a device whose flash has no partition for it.
     store: Option<Store<PartitionFlash>>,
+    /// The identity of the container that was last run and not installed.
+    transient: Option<[u8; 16]>,
 }
 
 fn refuse<T>(status: u16, why: impl Into<String>) -> Result<T, Refusal> {
@@ -140,6 +142,7 @@ impl System {
             return System {
                 runner,
                 store: None,
+                transient: None,
             };
         };
         // No swap is ever in progress across a restart yet (C5 §6.3): a
@@ -168,6 +171,7 @@ impl System {
         let mut system = System {
             runner,
             store: Some(store),
+            transient: None,
         };
         system.sweep(None);
         for container in found {
@@ -216,6 +220,7 @@ impl System {
         // The store of what ran before, unless it is installed too, is
         // nobody's now.
         if run.is_ok() {
+            self.transient = Some(manifest.id);
             self.sweep(Some(manifest.id));
         }
         run.map_err(|why| (400, why))
@@ -315,6 +320,10 @@ impl System {
     pub fn uninstall(&mut self, name: &str) -> Result<(), Refusal> {
         let container = self.installed(name)?;
         self.runner.forget(name, StopReason::Uninstall);
+        // Also what was run with its identity, and has its store.
+        if self.transient == Some(container.image.id) {
+            self.runner.stop(TRANSIENT, StopReason::Uninstall);
+        }
         self.store()?
             .delete(&container.image.id, false)
             .map_err(store_failed)?;
@@ -329,7 +338,14 @@ impl System {
         let Some(store) = self.store.as_ref() else {
             return;
         };
-        let mut kept: Vec<[u8; 16]> = installed(store).iter().map(|c| c.image.id).collect();
+        // By the images, not by their manifests: one that does not read
+        // now is installed all the same.
+        let mut kept: Vec<[u8; 16]> = store
+            .images()
+            .iter()
+            .filter(|image| image.kind == Kind::Module)
+            .map(|image| image.id)
+            .collect();
         kept.extend(running);
         kv::Store::sweep(&kept);
     }

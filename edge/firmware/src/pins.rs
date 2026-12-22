@@ -3,7 +3,7 @@
 //! event for the instance that holds it.
 
 use core::ffi::c_void;
-use core::sync::atomic::{AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -34,27 +34,51 @@ struct Held {
 }
 
 static HELD: Mutex<Vec<Held>> = Mutex::new(Vec::new());
-/// The edges of watched pins, from the interrupt to the watcher: a byte
-/// each, the pin and in bit 7 its level.
+/// The edges of watched pins, from the interrupt to the watcher: two
+/// bytes each, the pin with its level in bit 7, and the watch it is of.
 static EDGES: AtomicPtr<sys::QueueDefinition> = AtomicPtr::new(core::ptr::null_mut());
+/// The number of the newest watch of each pin: an edge of a watch before
+/// it, still on its way, is nobody's.
+static WATCHES: [AtomicU8; 40] = [const { AtomicU8::new(0) }; 40];
+
+fn watch_of(pin: u8) -> u8 {
+    WATCHES
+        .get(usize::from(pin))
+        .map_or(0, |watch| watch.load(Ordering::Acquire))
+}
+
+/// Ends the watch of `pin`, if it has one: what it still sends is dropped.
+fn next_watch(pin: u8) {
+    if let Some(watch) = WATCHES.get(usize::from(pin)) {
+        watch.fetch_add(1, Ordering::AcqRel);
+    }
+}
 
 /// Once, before a container runs.
 pub fn start() -> bool {
     // SAFETY: a queue of bytes; the service is installed once.
     unsafe {
-        let queue = sys::xQueueGenericCreate(QUEUE, 1, 0);
+        let queue = sys::xQueueGenericCreate(QUEUE, 2, 0);
         EDGES.store(queue, Ordering::Release);
         !queue.is_null() && sys::gpio_install_isr_service(0) == sys::ESP_OK
     }
 }
 
-/// In the interrupt of a watched pin, whose number is `arg`.
+/// In the interrupt of a watched pin.
+///
+/// # Safety
+/// Called by the interrupt service of ESP-IDF only, with the number of
+/// the pin as `arg`, as `watch` registers it.
+// SAFETY: the caller's obligation is the one above.
 unsafe extern "C" fn edge(arg: *mut c_void) {
     let pin = arg as usize as u8;
     // SAFETY: both calls are made for interrupts; the queue was made
-    // before any pin was watched, and copies the byte.
+    // before any pin was watched, and copies the two bytes.
     unsafe {
-        let item = pin | (sys::gpio_get_level(i32::from(pin)) as u8) << 7;
+        let item = [
+            pin | (sys::gpio_get_level(i32::from(pin)) as u8) << 7,
+            watch_of(pin),
+        ];
         let mut woken = 0;
         sys::xQueueGenericSendFromISR(
             EDGES.load(Ordering::Acquire),
@@ -70,9 +94,9 @@ unsafe extern "C" fn edge(arg: *mut c_void) {
 
 /// Waits up to `wait` for an edge of a watched pin: the pin and its level.
 pub fn next(wait: Duration) -> Option<(u8, bool)> {
-    let mut item = 0u8;
+    let mut item = [0u8; 2];
     let ticks = (wait.as_millis() as u32 * sys::configTICK_RATE_HZ).div_ceil(1000);
-    // SAFETY: the queue holds bytes, and one is written to `item`.
+    // SAFETY: the queue holds pairs of bytes, and one is written to `item`.
     let got = unsafe {
         sys::xQueueReceive(
             EDGES.load(Ordering::Acquire),
@@ -80,7 +104,9 @@ pub fn next(wait: Duration) -> Option<(u8, bool)> {
             ticks,
         )
     };
-    (got != 0).then_some((item & 0x7f, item & 0x80 != 0))
+    let (pin, level) = (item[0] & 0x7f, item[0] & 0x80 != 0);
+    // Of the watch the pin has now: one that ended may have left edges.
+    (got != 0 && item[1] == watch_of(pin)).then_some((pin, level))
 }
 
 /// An edge of `pin` to `level`: an event for the instance that holds it.
@@ -138,7 +164,14 @@ pub fn open(pin: u32, drive: Drive, pull: u32, owner: &Shared) -> Result<u8, Err
     // SAFETY: the pin is one of the chip's that the firmware does not use.
     let set = unsafe {
         check(sys::gpio_reset_pin(n))
-            .and_then(|()| check(sys::gpio_set_level(n, 0)))
+            // A pin that only reads has no level to set.
+            .and_then(|()| {
+                if drives {
+                    check(sys::gpio_set_level(n, 0))
+                } else {
+                    Ok(())
+                }
+            })
             .and_then(|()| check(sys::gpio_set_direction(n, mode)))
             .and_then(|()| check(sys::gpio_set_pull_mode(n, pull)))
     };
@@ -158,6 +191,7 @@ pub fn open(pin: u32, drive: Drive, pull: u32, owner: &Shared) -> Result<u8, Err
 /// Gives `pin` back: it is no longer driven nor watched, and nobody's.
 pub fn release(pin: u8) {
     let mut held = lock(&HELD);
+    next_watch(pin);
     // SAFETY: the pin was opened; its handler is removed before the pin
     // is another's.
     unsafe {
@@ -191,6 +225,7 @@ pub fn get(pin: u8) -> bool {
 /// Whether the edges of `pin` are told to the watcher from now on.
 pub fn watch(pin: u8, on: bool) -> Result<(), Errno> {
     let n = i32::from(pin);
+    next_watch(pin);
     // SAFETY: the pin is held; the handler is 'static, and its argument
     // is the pin's number.
     unsafe {

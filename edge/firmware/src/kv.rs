@@ -110,12 +110,15 @@ impl Space {
         checked(code)
     }
 
-    fn erase_all(&self) {
+    fn erase_all(&self) -> Result<(), Errno> {
         // SAFETY: the handle is open.
-        unsafe {
-            sys::nvs_erase_all(self.0);
-            sys::nvs_commit(self.0);
-        }
+        let code = unsafe {
+            match sys::nvs_erase_all(self.0) {
+                sys::ESP_OK => sys::nvs_commit(self.0),
+                code => code,
+            }
+        };
+        checked(code)
     }
 }
 
@@ -126,8 +129,9 @@ impl Drop for Space {
     }
 }
 
-/// The NVS keys of the blobs in `namespace`.
-fn entries(namespace: &CStr) -> Vec<CString> {
+/// The NVS keys of the blobs in `namespace`: all of them, or an error.
+/// What is done with a part of them would be done to the wrong store.
+fn entries(namespace: &CStr) -> Result<Vec<CString>, Errno> {
     let mut found = Vec::new();
     let mut at: sys::nvs_iterator_t = core::ptr::null_mut();
     // SAFETY: the names are NUL-terminated; the iterator is the one the
@@ -141,14 +145,19 @@ fn entries(namespace: &CStr) -> Vec<CString> {
         );
         while code == sys::ESP_OK {
             let mut info = sys::nvs_entry_info_t::default();
-            if sys::nvs_entry_info(at, &mut info) == sys::ESP_OK {
+            code = sys::nvs_entry_info(at, &mut info);
+            if code == sys::ESP_OK {
                 found.push(CStr::from_ptr(info.key.as_ptr()).to_owned());
+                code = sys::nvs_entry_next(&mut at);
             }
-            code = sys::nvs_entry_next(&mut at);
         }
         sys::nvs_release_iterator(at);
+        // Not found: there are none, or no more.
+        match code {
+            sys::ESP_ERR_NVS_NOT_FOUND => Ok(found),
+            _ => Err(Errno::IoError),
+        }
     }
-    found
 }
 
 fn name(prefix: char, number: u8) -> CString {
@@ -161,18 +170,19 @@ fn number(key: &CStr) -> Option<u8> {
 }
 
 /// The number of the namespace of container `id` in the index, if it has
-/// one, and the numbers that are taken.
-fn numbered(index: &Space, id: &[u8; 16]) -> (Option<u8>, Vec<u8>) {
+/// one, and the numbers that are taken. An owner that cannot be read is
+/// an error: it may be `id`.
+fn numbered(index: &Space, id: &[u8; 16]) -> Result<(Option<u8>, Vec<u8>), Errno> {
     let mut taken = Vec::new();
     let mut ours = None;
-    for key in entries(INDEX) {
+    for key in entries(INDEX)? {
         let Some(number) = number(&key) else { continue };
         taken.push(number);
-        if index.get(&key).is_ok_and(|owner| owner == id) {
+        if index.get(&key)? == id {
             ours = Some(number);
         }
     }
-    (ours, taken)
+    Ok((ours, taken))
 }
 
 /// The NVS key of a container's key.
@@ -187,20 +197,33 @@ fn split(blob: &[u8]) -> Option<(&[u8], &[u8])> {
     rest.split_at_checked(len as usize)
 }
 
+/// Erases the namespace `number` and then its entry `key` of the index:
+/// the number is not another container's before what was stored under it
+/// is gone.
+fn give_back(index: &Space, key: &CStr, number: u8) {
+    let erased = Space::open(&name('k', number))
+        .and_then(|space| space.erase_all())
+        .and_then(|()| index.erase(key));
+    if let Err(e) = erased {
+        log::error!("[kv] store {number} not given back: {e:?}");
+    }
+}
+
 impl Store {
     /// The store of container `id`, made if it has none yet.
     pub fn open(id: &[u8; 16]) -> Result<Store, Errno> {
         let _changes = lock(&CHANGES);
         let index = Space::open(INDEX)?;
-        let (ours, taken) = numbered(&index, id);
+        let (ours, taken) = numbered(&index, id)?;
         if let Some(number) = ours {
             return Ok(Store(number));
         }
         let number = (0..MOST)
             .find(|n| !taken.contains(n))
             .ok_or(Errno::NoSpace)?;
-        // What an owner before it left there, if its erasing was cut short.
-        Space::open(&name('k', number))?.erase_all();
+        // What an owner before it left there, if its erasing was cut
+        // short: not another's before it is gone.
+        Space::open(&name('k', number))?.erase_all()?;
         index.set(&name('n', number), id)?;
         Ok(Store(number))
     }
@@ -211,12 +234,11 @@ impl Store {
         let Ok(index) = Space::open(INDEX) else {
             return;
         };
-        if let (Some(number), _) = numbered(&index, id) {
-            if let Ok(space) = Space::open(&name('k', number)) {
-                space.erase_all();
-            }
-            if let Err(e) = index.erase(&name('n', number)) {
-                log::error!("[kv] store {number} not given back: {e:?}");
+        match numbered(&index, id) {
+            Ok((Some(number), _)) => give_back(&index, &name('n', number), number),
+            Ok((None, _)) => {}
+            Err(e) => {
+                log::error!("[kv] the store of an uninstalled container not looked for: {e:?}")
             }
         }
     }
@@ -228,16 +250,16 @@ impl Store {
         let Ok(index) = Space::open(INDEX) else {
             return;
         };
-        for key in entries(INDEX) {
-            let owner = index.get(&key).unwrap_or_default();
-            if kept.iter().any(|id| id[..] == owner[..]) {
+        let Ok(keys) = entries(INDEX) else {
+            return;
+        };
+        for key in keys {
+            // An owner that cannot be read may be one that is kept.
+            let (Ok(owner), Some(number)) = (index.get(&key), number(&key)) else {
                 continue;
-            }
-            if let Some(space) = number(&key).and_then(|n| Space::open(&name('k', n)).ok()) {
-                space.erase_all();
-            }
-            if let Err(e) = index.erase(&key) {
-                log::error!("[kv] a store not given back: {e:?}");
+            };
+            if !kept.iter().any(|id| id[..] == owner[..]) {
+                give_back(&index, &key, number);
             }
         }
     }
@@ -255,14 +277,15 @@ impl Store {
         }
     }
 
-    /// The keys of the store, and the bytes each takes with its value.
-    fn all(&self, space: &Space) -> Vec<(Vec<u8>, usize)> {
-        entries(&name('k', self.0))
+    /// The keys of the store, and the bytes each takes with its value:
+    /// all of them, or an error.
+    fn all(&self, space: &Space) -> Result<Vec<(Vec<u8>, usize)>, Errno> {
+        entries(&name('k', self.0))?
             .iter()
-            .filter_map(|entry| {
-                let blob = space.get(entry).ok()?;
-                let (key, value) = split(&blob)?;
-                Some((key.to_vec(), key.len() + value.len()))
+            .map(|entry| {
+                let blob = space.get(entry)?;
+                let (key, value) = split(&blob).ok_or(Errno::IoError)?;
+                Ok((key.to_vec(), key.len() + value.len()))
             })
             .collect()
     }
@@ -273,7 +296,7 @@ impl Store {
         let _changes = lock(&CHANGES);
         let space = self.space()?;
         let entry = hashed(key);
-        let all = self.all(&space);
+        let all = self.all(&space)?;
         // Two keys of one hash: 60 bits of SHA-256, so not by chance.
         if space.get(&entry).is_ok() && !all.iter().any(|(stored, _)| stored == key) {
             return Err(Errno::IoError);
@@ -302,6 +325,6 @@ impl Store {
     /// The keys of the store.
     pub fn keys(&self) -> Result<Vec<Vec<u8>>, Errno> {
         let space = self.space()?;
-        Ok(self.all(&space).into_iter().map(|(key, _)| key).collect())
+        Ok(self.all(&space)?.into_iter().map(|(key, _)| key).collect())
     }
 }

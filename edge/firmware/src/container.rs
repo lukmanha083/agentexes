@@ -191,12 +191,13 @@ impl Runner {
                     // Until it is time to look again, the edges of the
                     // watched pins.
                     let since = Duration::from_micros(host::now() - looked);
-                    match pins::next(WATCH.saturating_sub(since)) {
-                        Some((pin, level)) => pins::deliver(pin, level),
-                        None => {
-                            looked = host::now();
-                            watch(&lock(&theirs));
-                        }
+                    if let Some((pin, level)) = pins::next(WATCH.saturating_sub(since)) {
+                        pins::deliver(pin, level);
+                    }
+                    // Also when the edges never pause.
+                    if host::now() - looked >= WATCH.as_micros() as u64 {
+                        looked = host::now();
+                        watch(&lock(&theirs));
                     }
                 }
             });

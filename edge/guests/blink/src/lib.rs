@@ -75,6 +75,8 @@ const STOP: u16 = 7;
 const LED: u32 = 2;
 /// Milliseconds the LED is on, and off.
 const HALF: i32 = 500;
+/// The status of a host call for a key that is not there.
+const NO_SUCH_RESOURCE: i32 = -3;
 /// The key of the count.
 const STARTS: &[u8] = b"starts";
 
@@ -114,11 +116,12 @@ fn count_start() -> Option<u32> {
     // SAFETY: the host reads the key, and writes at most 4 bytes to
     // `value` and 4 to `need`.
     let had = unsafe { kv::get(store, key.0, key.1, value.as_mut_ptr(), 4, &mut need) };
-    // Not there on the first start.
-    let starts = if had == 4 {
-        u32::from_le_bytes(value) + 1
-    } else {
-        1
+    let starts = match had {
+        4 => u32::from_le_bytes(value) + 1,
+        // Not there on the first start.
+        NO_SUCH_RESOURCE => 1,
+        // Not read: the count that is there stays.
+        _ => return None,
     };
     let value = starts.to_le_bytes();
     // SAFETY: the host reads the key and 4 bytes of `value`.
