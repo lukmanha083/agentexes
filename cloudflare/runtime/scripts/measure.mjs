@@ -261,6 +261,9 @@ if (doing("actors")) {
       }
       const { database_bytes, stored_rows, stored_bytes } = await once(shard, [], [], 0, true);
       const wake = await once(shard, opening(true), [{ call: "send", input: first + inputs.message }, { call: "settle" }], 1);
+      if (wake.error !== undefined || wake.rounds !== 1 || wake.setup.some(({ result }) => result < 0)) {
+        wrong.push(`durable actors that wait: the message to the first of ${filled.actors} ${wake.error ?? `was refused${wake.refused ? ` with ${wake.refused.result}` : ""}`}`);
+      }
       result.actors.waiting.push({
         actors: filled.actors,
         fill_ms: round1(filled.ms),
@@ -270,13 +273,14 @@ if (doing("actors")) {
         database_bytes,
         stored_rows,
         stored_bytes,
-        activation_ms: round1(activated),
+        // A time too short to be told from the network's is none.
+        activation_ms: activated >= LEAST_MS ? round1(activated) : null,
         activation_rows_read: recovery.rows_read,
         wake_refused: wake.refused?.result ?? null,
         wake_rows_read: wake.rows_read,
         wake_rows_written: wake.rows_written,
       });
-      console.error(`actors: ${filled.actors} wait: filled in ${round1(filled.ms)} ms, activated in ${round1(activated)} ms, ${mib(database_bytes)} MiB stored`);
+      console.error(`actors: ${filled.actors} wait: filled in ${round1(filled.ms)} ms, activation ${activated >= LEAST_MS ? `${round1(activated)} ms` : `under ${LEAST_MS} ms`}, ${mib(database_bytes)} MiB stored`);
     }
   } catch (error) {
     wrong.push(`durable actors that wait: ${error.brief ?? error.message}`);

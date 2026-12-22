@@ -1038,7 +1038,7 @@ The two runs before gave 955,000 and 987,000 a second for the first.
 | With room for a million (`max_actors` 2²⁰), 60,000 spawned | 60,000 | 5.0 MiB | 84.7 MiB | 1,459 bytes |
 
 - **The budget does not bound small actors: `max_actors` does.** At 88 bytes counted, the budget of 48 MiB has room for 572,000 such actors, which are 816 MiB of memory: `wrangler dev` let a shard have them, and an isolate of Cloudflare would have been reset at a quarter of it (§8.2), which is why the run here stops at 60,000. With 16,384 actors that hold nothing, what they take beyond the count is some 23 MiB.
-- So `max_actors` stays 16,384, and is **confirmed** as what it now is: the bound on what the budget does not count. Counting it, a constant for each actor in memory, would let the budget bound both, and `max_actors` be raised; that is not built.
+- So `max_actors` stays 16,384, and is **confirmed** as what it now is: the bound on what the budget does not count. Counting it, a constant for each actor in memory, would let the budget bound both, and `max_actors` be raised; that is not built (issue #166).
 
 **Actors for a shard, waiting.** Durable actors that hold nothing and wait, 20,000 spawned in each call, in a shard with room for a million; before each call the object is another instance, activated over those before:
 
@@ -1048,9 +1048,9 @@ The two runs before gave 955,000 and 987,000 a second for the first.
 | 260,001 | 24.2 MiB | 4,096 | 7.5 MiB | 184 | 8, 4 |
 | 500,001 | 46.6 MiB | 4,096 | 7.5 MiB | 184 | 8, 4 |
 
-- **An actor that waits costs storage and nothing else**: 98 bytes of the database. By that, a million of them are 98 MB, 0.02 USD a month at the documented price, and the 10 GB an object may store are a hundred million; 500,001 is what was held.
+- **An actor that waits and is not in memory costs storage and nothing else**: 98 bytes of the database, for one that holds nothing. By that, a million of them are 98 MB, 0.02 USD a month at the documented price, and the 10 GB an object may store are a hundred million; 500,001 is what was held.
 - **The memory does not grow with them.** The shard keeps 4,096 in memory (`max_loaded`) and drops the rest as it goes.
-- **Neither does an activation**: 184 rows read whatever the number, as `tests/recovery.rs` holds natively, and a time that could not be told from the network's (0 to 9 ms).
+- **Neither does an activation**: 184 rows read whatever the number, as `tests/recovery.rs` holds natively, and a time that could not be told from the network's: every difference was under 10 ms, which the result gives as none.
 - **A call that spawned 20,000 of them took 1.2 to 3.3 s**, 60 to 170 µs for each, with a commit for every 256: far more than a durable turn. Where the time goes was not looked into: beside the spawn and its rows, the shard drops actors from memory as it goes, 64 in a call (`calibration.md` §11.3). It is what filling a shard costs, not a time an actor waits.
 - All of this is with `max_actors` raised. As a shard is opened it has 16,384 actors, waiting ones among them (contract 06 §8): the count of actors is what bounds a shard of actors that wait, not its memory nor its storage.
 
@@ -1091,14 +1091,15 @@ At the documented prices beyond what the paid plan includes: 1 USD for a million
 | `max_outbox_messages` | Proposed until M6 | **Proposed until M7**: nothing leaves a shard for another before distribution |
 | `max_actors` 16,384 | A default | **Confirmed**, as the bound on the memory the budget does not count |
 | `shard_bytes` 48 MiB (specification §7.6) | Measured in §15 | **Kept**, with what it does not bound said: of small actors it counts a seventeenth of what they take, which `max_actors` bounds at some 23 MiB; and the memory of a full durable mailbox is 2.2 times its count, more than the 1.7 of §15. A shard with both at their worst, 16,384 actors and six such mailboxes, would be some 127 MiB by these figures: over the 128 MB that are documented for an isolate (122 MiB), and under the 192 MiB at which a reset came (§8.2). The guard against that is the count of what an actor takes beyond its terms, which is not built |
-| A shard's room (specification §10.6) | To have what M6 measures of storage | Storage is no bound: 500,001 waiting actors were 46.6 MiB of the 10 GB. Room is the count of actors and the budget |
+| A shard's room (specification §10.6) | To have what M6 measures of storage | For actors that hold little, storage is far off: 500,001 waiting actors were 46.6 MiB of the 10 GB. For actors that store much it is the nearest bound: 16,384 actors of 600 KB each are the 10 GB, and an actor may store 8 MiB (`max_state_bytes`). So room is the count of actors, the budget and the bytes stored, which the object can read (`databaseSize`); how placement holds the last is decided with it, in M7 |
 | The shard slice, 150,000 reductions | To be measured in an object | 3 to 6 ms in an object (`calibration.md` §12): kept |
 | Writing only what a turn built (issue #103) | Open | **Worth building, for the time and not for the cost**: a durable turn of an actor that holds a map of 1,000 records is 218 to 628 µs against 21 to 26 µs, so such an actor takes a tenth to a twenty-fifth of the turns a second; in rows and in USD it changes nothing. Not a part of M6 |
 
 ### 22.5 What is not there yet
 
 - One object at one place on one day, three times. The times differ by a factor of two and more between the runs; the rows and bytes do not.
-- What an actor takes beyond the count is not counted by the shard (above): an issue of its own.
-- `max_actors` counts actors that wait, which cost no memory: whether it should is the same issue.
+- What an actor takes beyond the count is not counted by the shard (above): issue #166.
+- `max_actors` counts actors that wait, which cost no memory when they are not loaded: whether it should is the same issue.
+- Nothing bounds what a shard stores: a store that is full fails, and the shard stops (contract 06 §9.1). Placement is to count it (specification §10.6, M7).
 - The limits of a turn's messages and of monitors were not driven to; the outbox waits for M7.
 - Throughput from outside, with many clients, is what §21 has (some 100 requests a second of eight clients in turn); how many requests a second one shard answers was not driven to its limit.
