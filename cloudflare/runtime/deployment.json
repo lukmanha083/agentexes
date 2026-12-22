@@ -1,4 +1,13 @@
 {
-  "shards": [{ "name": "0", "number": 1, "config": {} }],
-  "modules": ["crates/ravm-host/examples/durable_counter.rasm"]
+  "shards": [
+    {
+      "name": "0",
+      "number": 1,
+      "config": {}
+    }
+  ],
+  "modules": [
+    "crates/ravm-host/examples/durable_counter.rasm",
+    "cloudflare/runtime/modules/tally.rasm"
+  ]
 }

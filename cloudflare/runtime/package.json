@@ -14,6 +14,8 @@
     "conformance": "node scripts/conformance.mjs",
     "remote": "node scripts/remote.mjs",
     "losses": "node scripts/losses.mjs",
+    "clients": "node scripts/clients.mjs",
+    "measure": "node scripts/measure.mjs",
     "replay": "node scripts/replay.mjs",
     "moved": "node scripts/moved.mjs",
     "sim": "node scripts/sim.mjs",
