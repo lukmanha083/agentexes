@@ -1,6 +1,6 @@
 //! What a container may call: the host API of contract C2, as far as the
 //! firmware has it (`edge:core@1`, `edge:time@1`, `edge:log@1`,
-//! `edge:random@1`, `edge:kv@1`, `edge:gpio@1`). Each returns a status:
+//! `edge:random@1`, `edge:kv@1`, `edge:gpio@1`, `edge:ipc@1`). Each returns a status:
 //! zero or more for success, the negated error code otherwise. A call
 //! outside what the container's manifest grants is refused and counted
 //! (C2 §5.2).
@@ -13,13 +13,14 @@ use std::time::Duration;
 
 use edge_core::cbor::Value;
 use edge_core::grants::Mode;
-use edge_core::instance::{Closed, EVENT_BYTES};
+use edge_core::instance::{Closed, Event, EVENT_BYTES, MESSAGE, STOP};
+use edge_core::ipc::{SYSTEM, TRACE};
 use edge_core::{exit, Errno};
 use esp_idf_svc::sys::{self, wamr as w};
 
 use crate::container::Context;
 use crate::pins::{self, Drive};
-use crate::{kv, lock, logbuf};
+use crate::{ipc, kv, lock, logbuf};
 
 /// `(major << 16) | minor` of the runtime ABI.
 const ABI: i32 = 1 << 16;
@@ -53,7 +54,7 @@ pub fn register() -> bool {
     // In a signature `i` is an i32 and `I` an i64. A pointer is passed as
     // the number it is and checked here (`guest_bytes`): WAMR's own check,
     // `*~`, would trap the guest, where C2 §2.3 has the call fail.
-    let modules: [(&CStr, Vec<w::NativeSymbol>); 6] = [
+    let modules: [(&CStr, Vec<w::NativeSymbol>); 7] = [
         (
             c"edge:core@1",
             vec![
@@ -83,6 +84,17 @@ pub fn register() -> bool {
         (
             c"edge:random@1",
             vec![native(c"fill", random_fill as *mut c_void, c"(ii)i")],
+        ),
+        (
+            c"edge:ipc@1",
+            vec![
+                native(c"send", ipc_send as *mut c_void, c"(iiii)i"),
+                native(c"recv", ipc_recv as *mut c_void, c"(iii)i"),
+                native(c"listen", ipc_listen as *mut c_void, c"(iiiiii)i"),
+                native(c"unlisten", ipc_unlisten as *mut c_void, c"(i)i"),
+                native(c"discover", ipc_discover as *mut c_void, c"(iiiiii)i"),
+                native(c"watch", ipc_watch as *mut c_void, c"(i)i"),
+            ],
         ),
         (
             c"edge:kv@1",
@@ -231,11 +243,27 @@ extern "C" fn poll(env: w::wasm_exec_env_t, events: u32, max: u32, timeout_ms: i
         let Some(record) = slot.record.as_mut() else {
             break Vec::new();
         };
-        let found = record.poll(at, max as usize);
+        let mut found = record.poll(at, max as usize);
+        // The message at the head of its mailbox, once, after a stop.
+        let head = match found.len() < max as usize {
+            true => ipc::with(|exchange| exchange.announce(context.run)),
+            false => None,
+        };
+        if let Some((len, from)) = head {
+            let after_stop = usize::from(found.first().is_some_and(|event| event.kind == STOP));
+            let event = Event {
+                kind: MESSAGE,
+                handle: 0,
+                a: len as u32,
+                b: from,
+            };
+            found.insert(after_stop, event);
+        }
         let until = [deadline, record.next_due()].into_iter().flatten().min();
         // Also when an event is pending that this call has no room for.
         if !found.is_empty()
             || record.pending()
+            || ipc::with(|exchange| exchange.unannounced(context.run))
             || slot.ending()
             || until.is_some_and(|until| until <= at)
         {
@@ -680,4 +708,175 @@ extern "C" fn log_write(env: w::wasm_exec_env_t, level: u32, msg: u32, len: u32)
         _ => log::trace!("[{} {}] {text}", context.name, context.run),
     }
     0
+}
+
+/// Whether the `len` bytes at `ptr` lie in the caller's memory.
+fn inside(env: w::wasm_exec_env_t, ptr: u32, len: u32) -> bool {
+    // SAFETY: env is the caller's, and its instance is live.
+    unsafe { guest_bytes(w::wasm_runtime_get_module_inst(env), ptr, u64::from(len)).is_some() }
+}
+
+/// The status of a call that the exchange decided: one outside the
+/// caller's grants is counted like any other (C2 §5.2).
+fn exchanged(env: w::wasm_exec_env_t, result: Result<u32, Errno>) -> i32 {
+    match result {
+        Err(Errno::PermissionDenied) => denied(env),
+        result => status(result),
+    }
+}
+
+/// `send(pid, type, ptr, len)`: a copy of the bytes into the mailbox of
+/// `pid`, which is woken for it (C3 §3.2).
+extern "C" fn ipc_send(env: w::wasm_exec_env_t, to: u32, kind: u32, ptr: u32, len: u32) -> i32 {
+    let _returning = Returning(env);
+    // SAFETY: env is the caller's.
+    let context = unsafe { context(env) };
+    let payload = match taken(env, ptr, len, context.start.member.message_bytes) {
+        Ok(payload) => payload,
+        Err(errno) => return errno.status(),
+    };
+    if to == SYSTEM {
+        // The system manager takes a line for the log, and nothing else
+        // yet.
+        return match kind {
+            TRACE => trace(context, &payload),
+            _ => Errno::NotSupported.status(),
+        };
+    }
+    // A message is kept in the heap of the firmware, which keeps its floor.
+    if crate::container::budget() < len {
+        return Errno::Busy.status();
+    }
+    let sent = ipc::with(|exchange| exchange.send(now(), context.run, to, kind, &payload));
+    if sent.is_ok() {
+        ipc::wake(to);
+    }
+    exchanged(env, sent.map(|()| 0))
+}
+
+/// A `TRACE` message, `[level, text]`: a line of the log (C3 §3.5).
+fn trace(context: &Context, payload: &[u8]) -> i32 {
+    let line = match edge_core::cbor::decode(payload, false) {
+        Ok((Value::Array(fields), _)) => match fields.as_slice() {
+            [Value::Int(level @ 0..=4), Value::Text(text)] => Some((*level, text.clone())),
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some((level, text)) = line else {
+        return Errno::InvalidArgument.status();
+    };
+    logbuf::push("log", &format!("{} {text}", context.name));
+    match level {
+        4 => log::error!("[{} {}] {text}", context.name, context.run),
+        3 => log::warn!("[{} {}] {text}", context.name, context.run),
+        _ => log::info!("[{} {}] {text}", context.name, context.run),
+    }
+    0
+}
+
+/// `recv(buf, cap, info)`: takes the message at the head of the mailbox.
+/// Its bytes go to `buf`, and to `info` 12 bytes: the pid and the gid of
+/// its sender, and its type. Gives its length (C2 §6.5).
+extern "C" fn ipc_recv(env: w::wasm_exec_env_t, buf: u32, cap: u32, info: u32) -> i32 {
+    let _returning = Returning(env);
+    // Before a message is taken: one that cannot be written is not lost.
+    if !inside(env, buf, cap) || !inside(env, info, 12) {
+        return Errno::InvalidArgument.status();
+    }
+    // SAFETY: env is the caller's.
+    let context = unsafe { context(env) };
+    let message = match ipc::with(|exchange| exchange.recv(context.run, cap as usize)) {
+        Ok(message) => message,
+        Err(errno) => return errno.status(),
+    };
+    let mut stamp = [0u8; 12];
+    stamp[..4].copy_from_slice(&message.from.to_le_bytes());
+    stamp[4..8].copy_from_slice(&message.gid.to_le_bytes());
+    stamp[8..].copy_from_slice(&message.kind.to_le_bytes());
+    let written = put(env, buf, &message.payload).and_then(|()| put(env, info, &stamp));
+    status(written.map(|()| message.payload.len() as u32))
+}
+
+/// The 16 bytes of a UUID at `ptr`.
+fn uuid_at(env: w::wasm_exec_env_t, ptr: u32) -> Result<[u8; 16], Errno> {
+    let bytes = taken(env, ptr, 16, 16)?;
+    bytes.try_into().map_err(|_| Errno::InvalidArgument)
+}
+
+/// `listen(uuid, major, minor, priority, tags, tags_len)`: the caller
+/// provides the service from now on. The tags are a CBOR array of texts,
+/// or with a length of 0 those of the manifest. Gives the service id.
+extern "C" fn ipc_listen(
+    env: w::wasm_exec_env_t,
+    uuid: u32,
+    major: u32,
+    minor: u32,
+    priority: u32,
+    tags: u32,
+    tags_len: u32,
+) -> i32 {
+    let _returning = Returning(env);
+    // SAFETY: env is the caller's.
+    let context = unsafe { context(env) };
+    let listened = uuid_at(env, uuid).and_then(|uuid| {
+        let tags = match tags_len {
+            0 => None,
+            _ => Some(texts(&taken(env, tags, tags_len, 256)?)?),
+        };
+        let (major, minor, priority) = (u64::from(major), u64::from(minor), u64::from(priority));
+        ipc::with(|exchange| exchange.listen(context.run, uuid, major, minor, priority, tags))
+    });
+    exchanged(env, listened)
+}
+
+/// A CBOR array of texts.
+fn texts(bytes: &[u8]) -> Result<Vec<String>, Errno> {
+    let Ok((Value::Array(values), _)) = edge_core::cbor::decode(bytes, false) else {
+        return Err(Errno::InvalidArgument);
+    };
+    let text = |value: Value| match value {
+        Value::Text(text) => Ok(text),
+        _ => Err(Errno::InvalidArgument),
+    };
+    values.into_iter().map(text).collect()
+}
+
+extern "C" fn ipc_unlisten(env: w::wasm_exec_env_t, service: u32) -> i32 {
+    let _returning = Returning(env);
+    // SAFETY: env is the caller's.
+    let context = unsafe { context(env) };
+    status(ipc::with(|exchange| exchange.unlisten(context.run, service)).map(|()| 0))
+}
+
+/// `discover(uuid, major, min_minor, buf, cap, need)`: the providers of
+/// the service the caller may use, as CBOR (C3 §6.2).
+extern "C" fn ipc_discover(
+    env: w::wasm_exec_env_t,
+    uuid: u32,
+    major: u32,
+    min_minor: u32,
+    buf: u32,
+    cap: u32,
+    need: u32,
+) -> i32 {
+    let _returning = Returning(env);
+    // SAFETY: env is the caller's.
+    let context = unsafe { context(env) };
+    let listed = uuid_at(env, uuid).and_then(|uuid| {
+        let (major, min_minor) = (u64::from(major), u64::from(min_minor));
+        ipc::with(|exchange| exchange.discover(context.run, uuid, major, min_minor))
+    });
+    match listed {
+        Ok(listed) => give(env, &listed, buf, cap, need),
+        Err(errno) => exchanged(env, Err(errno)),
+    }
+}
+
+/// `watch(pid)`: the caller is sent `TERMINATED` when `pid` ends.
+extern "C" fn ipc_watch(env: w::wasm_exec_env_t, pid: u32) -> i32 {
+    let _returning = Returning(env);
+    // SAFETY: env is the caller's.
+    let context = unsafe { context(env) };
+    status(ipc::with(|exchange| exchange.watch(context.run, pid)).map(|()| 0))
 }

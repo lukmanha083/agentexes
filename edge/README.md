@@ -15,7 +15,8 @@ The device side of agentexes: firmware for small devices (ESP32 first, Zephyr la
 | 5, rest | The rest of Edge M1: the first host calls of C2 (`edge:core@1` `abi`, `poll`, `exit`, `close`; `edge:time@1` `monotonic_us`, `timer`, `delay_us`; `edge:log@1` `write`), the handle table, the limits on memory, handles and compute time, a stop with a grace time, `edge_on_stop`, the exit codes of C4 §4 and the call stack of a trap | Done |
 | 6 | Manifests, first part of Edge M2 (C1): a container is pushed with a manifest, which the device checks against every rule of C1 §11 it can check without signatures, stores with the image, and enforces: its name and identity, its limits, and whether a boot or its install starts it | Done |
 | 7 | Capabilities and more of the host API, second part of Edge M2 (C2 §5, §6): a module may import only what its manifest grants, and each call is checked against the grant; `self`, `args`, `config` and `info` of `edge:core@1`, `edge:random@1`, the key-value store of `edge:kv@1` in flash, and the pins of `edge:gpio@1` with `PIN` events | Done |
-| 7, rest | The buses of C2 (`i2c`, `spi`, `uart`, `adc`, `pwm`), the network, messages and services (C3), a guest SDK | |
+| 7, messages | Messages and services, third part of Edge M2 (C3 §3, §6, §8; `edge:ipc@1`): a container sends bytes to another, which the host copies into a bounded mailbox and stamps with the sender; a container listens for a service its manifest `provides`, and one that `consumes` it finds it by discovery; an `OPEN` is checked against both manifests; when a container ends, those that watched it are told and its unanswered calls are answered for it | Done |
+| 7, rest | The buses of C2 (`i2c`, `spi`, `uart`, `adc`, `pwm`), the network, the system's own services (C3 §7), a guest SDK with the RPC frames of C3 §4 and §5 | |
 | 8 | The supervisor (C4 §3: states, triggers, restarts, backoff) | |
 
 Measured on an ESP32 rev 3.1 without PSRAM (ESP-IDF 5.5.5, WAMR 2.4.6, fast interpreter):
@@ -171,6 +172,7 @@ The host offers these functions of contract C2:
 | `edge:random@1` | `fill` | nothing |
 | `edge:kv@1` | `open`, `get`, `set`, `delete`, `keys` | the capability `kv` with `scope: flash` |
 | `edge:gpio@1` | `open`, `set`, `get`, `watch` | the capability `gpio` with the pin and the mode |
+| `edge:ipc@1` | `send`, `recv`, `listen`, `unlisten`, `discover`, `watch` | `services.provides` to listen, `services.consumes` to discover and to open |
 
 `guests/tick` uses the first as a container that keeps running does: it sets a timer, waits in `poll`, and returns when it gets a `STOP` event. `guests/blink` uses a pin and the store, which its `manifest.json` grants:
 
@@ -199,3 +201,25 @@ A module that imports anything else is refused when it is pushed. That includes 
 A container without a manifest of its own has the limits of the `untrusted` trust level: 16 KiB of linear memory, 8 KiB of stack, 16 handles, and 2 s of computing between two calls that wait (`poll`, `delay_us`). The memory limit is on what a module may grow to, so one that contains `memory.grow` is refused unless its declared maximum is within the limit: the host does not hold back a single `memory.grow` yet, which C2 §7 asks for and a larger limit will need. A container without an event loop hears a stop through `edge_on_stop`, if it exports that function: the host calls it as the next host call of the container returns, 100 ms after the stop or later. One that neither calls `poll` nor exports it cannot be asked and is killed instead (C2 §4.4).
 
 A container is a Wasm module that imports only these and exports `_start`, its entry (C2 §2). On a device without PSRAM it must let the host shrink its memory (C2 §7): no `memory.grow`, one page declared, a small stack, and `__heap_base` and `__data_end` exported. `guests/hello/.cargo/config.toml` has the flags for Rust.
+
+### Messages and services
+
+Containers share no memory; they send each other messages (contract C3). The address is a pid, which is the number of the run (`edge ps`); pid 1 is the system manager.
+
+- `send(pid, type, ptr, len)` copies the bytes into the mailbox of `pid`. Types 64 and up are an application's own; 3, 4, 5 and 7 are the RPC frames of C3 §4. The receiver gets a `MESSAGE` event from `poll` (kind 1, with the length and the sender's pid) and reads the message with `recv(buf, cap, info)`, which also writes 12 bytes: the pid and the gid of the sender, and the type. The host writes these, so a receiver can trust them.
+- A mailbox holds what the manifest's `limits` say (`mailbox_count`, `mailbox_bytes`, and `message_bytes` for one message). A send to a full one answers `BUSY` (-17), and nothing is queued. So does a send when the device's free memory is near its floor.
+- A container that provides a service says so in its manifest and calls `listen`; one that uses it names it under `consumes` and calls `discover`, which lists the providers it may use, the one of the highest priority first:
+
+```json
+"services": {
+  "provides": [ { "uuid": "0b6e…", "major": 1, "minor": 2, "name": "env", "priority": 10 } ],
+  "consumes": [ { "uuid": "0b6e…", "major": 1 } ]
+}
+```
+
+- An `OPEN` request (procedure 300) is refused with `PERMISSION_DENIED` unless the sender `consumes` the service and the receiver listens for it, whoever gave the sender the pid.
+- An `untrusted` container may send only to pid 1, to a pid that discovery gave it, and to a pid that wrote to it.
+- `watch(pid)` asks for a `TERMINATED` message (type 0, `[pid, gid, exit_code]`, from pid 1) when `pid` ends. A request that the container which ended had not answered is answered by the host, from its pid: `[id, true, 8, "provider ended"]`.
+- A `TRACE` message (type 2, `[level, text]`) to pid 1 is a line of the log. Pid 1 takes nothing else yet.
+
+Not built yet: starting a stopped provider when someone discovers its service (C3 §6.4, with the supervisor), the `concurrency` and `queue` of a `provides` entry, the system's own services (C3 §7), `spawn`, and the guest library that hides the frames. Three containers of `trusted` limits do not fit into this board's memory beside each other with the defaults: give them smaller `limits` (`stack`, `memory`) or run two.

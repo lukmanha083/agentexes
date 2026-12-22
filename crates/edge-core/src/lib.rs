@@ -7,6 +7,7 @@ pub mod exit;
 pub mod grants;
 pub mod handles;
 pub mod instance;
+pub mod ipc;
 pub mod manifest;
 pub mod store;
 
@@ -24,6 +25,10 @@ pub enum Errno {
     AlreadyInUse = 4,
     /// A limit of the caller would be passed.
     QuotaExceeded = 5,
+    /// Nothing is ready now; wait for an event.
+    WouldBlock = 6,
+    /// The pid does not exist or has ended.
+    NoSuchProcess = 8,
     /// This device or firmware does not have it.
     NotSupported = 9,
     /// The hardware failed.
@@ -32,6 +37,8 @@ pub enum Errno {
     BufferTooSmall = 11,
     /// Flash or storage is full.
     NoSpace = 15,
+    /// The receiver cannot take more now.
+    Busy = 17,
 }
 
 impl Errno {
