@@ -35,6 +35,9 @@ struct MemFlash {
     /// Whether the operation the power goes in is left half done, or not
     /// begun: the cut falls between two operations.
     torn: bool,
+    /// Whether the flash only refuses the one operation the budget ends
+    /// in, and then works again, where it would otherwise lose power.
+    glitch: bool,
     spent: u64,
     on: bool,
     rng: Rng,
@@ -46,6 +49,7 @@ impl MemFlash {
             bytes: vec![0xff; (pages * PAGE) as usize],
             budget: None,
             torn: true,
+            glitch: false,
             spent: 0,
             on: true,
             rng: Rng(0x9e37_79b9_7f4a_7c15),
@@ -55,7 +59,8 @@ impl MemFlash {
     /// Whether one more unit of work is done before the power goes.
     fn work(&mut self) -> bool {
         if !self.on || self.budget == Some(self.spent) {
-            self.on = false;
+            self.on = self.on && self.glitch;
+            self.budget = None;
             return false;
         }
         self.spent += 1;
@@ -68,6 +73,7 @@ impl MemFlash {
             bytes: self.bytes.clone(),
             budget: None,
             torn: true,
+            glitch: false,
             spent: 0,
             on: true,
             rng: Rng(self.rng.0),
@@ -394,6 +400,47 @@ fn a_header_inside_a_deleted_image_is_never_taken_for_an_image() {
             assert_sound(&store);
         }
     }
+}
+
+/// A flash that refuses one write and then works again.
+fn glitching(store: &mut Store<MemFlash>) {
+    store.flash.budget = Some(store.flash.spent);
+    store.flash.glitch = true;
+    store.flash.torn = false;
+}
+
+#[test]
+fn an_image_the_flash_refused_to_delete_is_still_there() {
+    let mut store = opened(MemFlash::new(4));
+    install(&mut store, 1, false, b"", b"kept").expect("installs");
+    glitching(&mut store);
+    assert_eq!(store.delete(&[1; 16], false), Err(Error::Flash));
+    // Still listed, so that no other image of the container is installed
+    // beside the one that is still valid on flash.
+    assert_eq!(
+        install(&mut store, 1, false, b"", b"other"),
+        Err(Error::Exists)
+    );
+    let store = opened(store.flash.rebooted());
+    let [image] = store.images() else {
+        panic!("one image is left");
+    };
+    assert_eq!(module_of(&store, image), b"kept");
+}
+
+#[test]
+fn a_writer_the_flash_refused_writes_and_commits_nothing_more() {
+    let mut store = opened(MemFlash::new(4));
+    let mut writer = store.install(&spec(1, false, b"", b"abcd")).expect("opens");
+    writer.write(b"ab").expect("writes");
+    writer.store.flash.budget = Some(writer.store.flash.spent);
+    writer.store.flash.glitch = true;
+    assert_eq!(writer.write(b"cd"), Err(Error::Flash));
+    // The flash works again, but what it holds of `cd` is not known.
+    assert_eq!(writer.write(b"cd"), Err(Error::Flash));
+    assert_eq!(writer.commit().map(|_| ()), Err(Error::Flash));
+    assert!(store.images().is_empty());
+    assert_sound(&store);
 }
 
 #[test]

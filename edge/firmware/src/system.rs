@@ -159,11 +159,15 @@ impl System {
             }
             Err(why) => {
                 // Not kept: a module that does not start. The version
-                // before it, if there was one, runs again.
-                self.store()?
-                    .delete(&id, old.is_some())
-                    .map_err(store_failed)?;
-                if old.is_some() {
+                // before it, if there was one, runs again, also when the
+                // flash refuses the deletion: the next boot deletes a
+                // staged image.
+                if let Err(e) = self.store()?.delete(&id, old.is_some()) {
+                    log::error!("[{name}] the image that did not start not deleted: {e}");
+                }
+                // Unless it still runs: a module refused for memory never
+                // stopped it.
+                if old.is_some() && !self.runner.runs(name) {
                     if let Err((_, old_why)) = self.start(name) {
                         log::error!("[{name}] the version before not started: {old_why}");
                     }

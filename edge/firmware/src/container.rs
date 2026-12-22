@@ -151,11 +151,22 @@ impl Runner {
         if let Some(why) = edge_proto::module_refusal(&module) {
             return Err(format!("the module is not taken: {why}"));
         }
-        self.stop(name);
         // The module is in memory already; what it takes to run is not.
         let need = THREAD_STACK + 2 * WASM_STACK as usize + INSTANCE;
+        let short = |free: u32| (free as usize) < need + NATIVE_FLOOR;
+        // Also before the running container is stopped: one that would be
+        // refused for memory must not cost the one it replaces. That one
+        // gives back what it holds when it stops.
+        let held = if self.runs(name) { need as u32 } else { 0 };
         let free = free_heap();
-        if (free as usize) < need + NATIVE_FLOOR {
+        if short(free + held) {
+            return Err(format!(
+                "no memory for another container: {free} bytes are free, it needs {need} and {NATIVE_FLOOR} stay free"
+            ));
+        }
+        self.stop(name);
+        let free = free_heap();
+        if short(free) {
             return Err(format!(
                 "no memory for another container: {free} bytes are free, it needs {need} and {NATIVE_FLOOR} stay free"
             ));
@@ -191,7 +202,12 @@ impl Runner {
         }
         let theirs = shared.clone();
         if let Err(code) = spawn_detached(THREAD_STACK, move || container(tag, module, &theirs)) {
-            lock(&shared.0).alive = false;
+            let mut slot = lock(&shared.0);
+            slot.alive = false;
+            // A name under which nothing ever ran is not kept.
+            if matches!(slot.status, Status::Idle) {
+                self.containers.retain(|(known, _)| known != name);
+            }
             return Err(format!("no thread for the container (error {code})"));
         }
         let (slot, changed) = &*shared;

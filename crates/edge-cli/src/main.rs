@@ -205,11 +205,13 @@ fn logged(text: &str) -> (&str, &str) {
 fn follow(client: &Client, mut seq: u32, watched: Option<(&str, &str)>) -> Result<u8, String> {
     loop {
         let lines = ok(client, "GET", &format!("/v1/logs?after={seq}"), b"")?;
+        let mut lost = false;
         for (n, kind, text) in lines.lines().filter_map(edge_proto::parse_log_line) {
             // The device keeps few lines: containers that log faster than
             // they are read lose some.
             if n > seq + 1 {
                 eprintln!("edge: {} lines were lost", n - seq - 1);
+                lost = true;
             }
             seq = n;
             if kind == "log" {
@@ -239,7 +241,29 @@ fn follow(client: &Client, mut seq: u32, watched: Option<(&str, &str)>) -> Resul
                 return Ok(EXIT_UNKNOWN);
             }
         }
+        // The end of the run may be among the lines that were lost: the
+        // device is asked what became of it.
+        if let (true, Some((name, run))) = (lost, watched) {
+            let containers = ok(client, "GET", "/v1/containers", b"")?;
+            if let Some(code) = ended(&containers, name, run) {
+                return Ok(code);
+            }
+        }
         thread::sleep(POLL);
+    }
+}
+
+/// What became of run `run` of the container `name`, by the device's list
+/// of containers: `None` while it runs, its exit code once it has ended,
+/// and [`EXIT_UNKNOWN`] when the device no longer knows that run.
+fn ended(containers: &str, name: &str, run: &str) -> Option<u8> {
+    let line = containers
+        .lines()
+        .find(|line| field(line, "name") == Some(name) && field(line, "run") == Some(run));
+    match line.map(|line| (field(line, "state"), field(line, "code"))) {
+        Some((Some("running"), _)) => None,
+        Some((_, Some(code))) => Some(code.parse().unwrap_or(EXIT_UNKNOWN)),
+        _ => Some(EXIT_UNKNOWN),
     }
 }
 
@@ -436,6 +460,17 @@ mod tests {
         assert_eq!(name_of("Blink.wasm"), "blink");
         assert!(!edge_proto::valid_name(&name_of("2fast.wasm")));
         assert!(!edge_proto::valid_name(&name_of("")));
+    }
+
+    #[test]
+    fn a_lost_end_is_read_from_the_list_of_containers() {
+        let list = "name=hello state=exited run=2 code=243 installed=yes size=529\n\
+                    name=spin state=running run=3 installed=yes\n";
+        assert_eq!(ended(list, "hello", "2"), Some(243));
+        assert_eq!(ended(list, "spin", "3"), None);
+        // Run again since, or gone: this run's end is not known.
+        assert_eq!(ended(list, "hello", "1"), Some(EXIT_UNKNOWN));
+        assert_eq!(ended(list, "gone", "4"), Some(EXIT_UNKNOWN));
     }
 
     #[test]

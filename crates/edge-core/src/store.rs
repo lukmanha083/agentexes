@@ -450,6 +450,7 @@ impl<F: Flash> Store<F> {
             }),
             written: 0,
             hash: Sha256::new(),
+            failed: false,
         };
         // The header before anything the sender chose: until the pages are
         // erased again, the scan steps over them by the length it gives,
@@ -468,9 +469,11 @@ impl<F: Flash> Store<F> {
             .iter()
             .position(|image| image.id == *id && image.staged == staged)
             .ok_or(Error::NotFound)?;
+        // Dead on flash before it is forgotten here: if the flash refuses,
+        // the image is still listed, and no other takes its place.
+        self.kill(self.images[at].page)?;
         let image = self.images.remove(at);
         self.dead.push((image.page, image.pages));
-        self.kill(image.page)?;
         self.reclaim()
     }
 
@@ -518,6 +521,9 @@ pub struct Writer<'a, F: Flash> {
     image: Option<Image>,
     written: u32,
     hash: Sha256,
+    /// Set when the flash refused a write: what is on flash is then not
+    /// known, and nothing more is written or committed.
+    failed: bool,
 }
 
 impl<F: Flash> Writer<'_, F> {
@@ -526,12 +532,18 @@ impl<F: Flash> Writer<'_, F> {
         let Some(image) = &self.image else {
             return Err(Error::Mismatch);
         };
+        if self.failed {
+            return Err(Error::Flash);
+        }
         let len = u32::try_from(chunk.len()).map_err(|_| Error::Mismatch)?;
         if len > image.len - self.written {
             return Err(Error::Mismatch);
         }
         let offset = image.page * PAGE + body_offset(image.manifest_len) + self.written;
-        self.store.flash.write(offset, chunk)?;
+        if self.store.flash.write(offset, chunk).is_err() {
+            self.failed = true;
+            return Err(Error::Flash);
+        }
         self.hash.update(chunk);
         self.written += len;
         Ok(())
@@ -543,6 +555,9 @@ impl<F: Flash> Writer<'_, F> {
         let Some(image) = self.image.clone() else {
             return Err(Error::Mismatch);
         };
+        if self.failed {
+            return Err(Error::Flash);
+        }
         let digest = <[u8; 32]>::from(core::mem::take(&mut self.hash).finalize());
         if self.written != image.len || digest != image.digest {
             return Err(Error::Mismatch);

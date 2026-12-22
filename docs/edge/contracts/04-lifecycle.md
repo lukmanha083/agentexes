@@ -103,6 +103,8 @@ Three rules make this safe at any byte:
 
 Rules 2 and 3 are there for more than tidiness. A module is bytes its author chose, and may hold, at the start of a page, a valid header with a valid magic: an image nobody verified. The scan never looks inside a region that a header covers, and a region loses its header only after every other page of it is erased, so such bytes are never read as a header. A header whose bytes rot in flash would expose the pages after it; verifying the manifest's signature again at boot (C5 §3) closes that too, and is done when signatures are (Edge M5).
 
+One case is left to chance. A deleted image has its magic at zero, and an erase that is cut sets bits: it could set exactly the bits of the magic and leave the rest of the header and, for an image of one page, the module as they were, and the image would be back. Nothing a module's author does makes that more likely, and it takes thirty-two bits to fall one way while thousands of others do not move; the store does not guard against it.
+
 The store does not move images, so free pages may be in several runs and an image needs one run: an install may be refused `NO_SPACE` while as many pages are free in pieces. The supervisor reports the longest run with the free pages (C6 §5.2).
 
 These rules are tested with a flash in memory that loses power after any number of bytes written or pages erased, in the middle of the operation or before it: after every cut the store holds what it held before the interrupted operation or what it holds after it (`crates/edge-core`).
