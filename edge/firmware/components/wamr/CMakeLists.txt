@@ -33,12 +33,22 @@ if (NOT CMAKE_BUILD_EARLY_EXPANSION)
   set (WAMR_BUILD_LIBC_WASI 0)
   set (WAMR_BUILD_LIB_PTHREAD 0)
   set (WAMR_BUILD_THREAD_MGR 1)
+  # The call stack of a trap, for the exit event (C4 §4).
+  set (WAMR_BUILD_DUMP_CALL_STACK 1)
+  # Without this the thread manager cuts a guest's stack into five, one
+  # part for the instance and four for threads that no contract lets a
+  # guest start: a container with 8 KiB of stack would have 1.6.
+  add_definitions (-DWASM_ENABLE_HEAP_AUX_STACK_ALLOCATION=1)
 
   set (WAMR_ROOT_DIR ${CMAKE_CURRENT_LIST_DIR}/../../../third_party/wasm-micro-runtime)
   include (${WAMR_ROOT_DIR}/build-scripts/runtime_lib.cmake)
 
   list (APPEND srcs "${WAMR_RUNTIME_LIB_SOURCE}"
                     "${PLATFORM_SHARED_SOURCE}")
+  # WAMR's own allocator for ESP-IDF loses a block's content when the block
+  # moves; edge_malloc.c says how.
+  list (FILTER srcs EXCLUDE REGEX "espidf_malloc\\.c$")
+  list (APPEND srcs "${CMAKE_CURRENT_LIST_DIR}/edge_malloc.c")
 
   set (include_dirs "${IWASM_DIR}/include"
                     "${UTILS_SHARED_DIR}"

@@ -1,19 +1,33 @@
 //! What the development channel checks of a module before a device
 //! instantiates it.
 
+/// The functions a container may import (contract C2 §6), as far as the
+/// firmware has them: import module and name.
+pub const HOST_API: [(&str, &str); 8] = [
+    ("edge:core@1", "abi"),
+    ("edge:core@1", "poll"),
+    ("edge:core@1", "exit"),
+    ("edge:core@1", "close"),
+    ("edge:time@1", "monotonic_us"),
+    ("edge:time@1", "timer"),
+    ("edge:time@1", "delay_us"),
+    ("edge:log@1", "write"),
+];
+
 /// Why a device does not take `module` on the development channel, if it
-/// does not: it is not WebAssembly bytecode, or the runtime would run its
-/// code while instantiating it. WAMR calls a start function and the exports
+/// does not: it is not WebAssembly bytecode, it imports what the host does
+/// not have (C2 §1), or the runtime would run its code while instantiating
+/// it. WAMR calls a start function and the exports
 /// `__post_instantiate`, `__wasm_call_ctors` and `_initialize` before the
 /// instance exists for the host, and so before the host could stop a loop
 /// in them. A container's code starts at `_start` (contract C2 §2).
 ///
 /// A module that is malformed is not refused here: the runtime's loader
 /// does that, with a better reason.
-pub fn refusal(module: &[u8]) -> Option<&'static str> {
+pub fn refusal(module: &[u8]) -> Option<String> {
     const EAGER: [&str; 3] = ["__post_instantiate", "__wasm_call_ctors", "_initialize"];
     let Some(mut rest) = module.strip_prefix(b"\0asm") else {
-        return Some("not a WebAssembly module (a compiled AOT file is not taken yet)");
+        return Some("not a WebAssembly module (a compiled AOT file is not taken yet)".into());
     };
     rest = rest.get(4..)?;
     while let Some((&id, after)) = rest.split_first() {
@@ -22,7 +36,27 @@ pub fn refusal(module: &[u8]) -> Option<&'static str> {
         let (mut section, after) = rest.split_at_checked(size)?;
         rest = after;
         match id {
-            8 => return Some("it has a start function, which would run before `_start`"),
+            8 => return Some("it has a start function, which would run before `_start`".into()),
+            2 => {
+                for _ in 0..leb(&mut section)? {
+                    let from = name(&mut section)?;
+                    let what = name(&mut section)?;
+                    let (&kind, after) = section.split_first()?;
+                    section = after;
+                    if kind != 0 {
+                        return Some(format!(
+                            "it imports `{from}`.`{what}`, which is not a function: a container imports functions only"
+                        ));
+                    }
+                    // The function's type; the host checks it when it links.
+                    leb(&mut section)?;
+                    if !HOST_API.contains(&(from, what)) {
+                        return Some(format!(
+                            "it imports `{from}`.`{what}`, which this host does not have"
+                        ));
+                    }
+                }
+            }
             7 => {
                 for _ in 0..leb(&mut section)? {
                     let len = leb(&mut section)? as usize;
@@ -33,7 +67,8 @@ pub fn refusal(module: &[u8]) -> Option<&'static str> {
                     if EAGER.iter().any(|eager| eager.as_bytes() == name) {
                         return Some(
                             "it exports a function the runtime would run before `_start` \
-                             (`__post_instantiate`, `__wasm_call_ctors` or `_initialize`)",
+                             (`__post_instantiate`, `__wasm_call_ctors` or `_initialize`)"
+                                .into(),
                         );
                     }
                 }
@@ -42,6 +77,15 @@ pub fn refusal(module: &[u8]) -> Option<&'static str> {
         }
     }
     None
+}
+
+/// Reads a name, a length and that many bytes of UTF-8, from the front of
+/// `input`. One that is not UTF-8 reads as a name no host has.
+fn name<'a>(input: &mut &'a [u8]) -> Option<&'a str> {
+    let len = leb(input)? as usize;
+    let (name, rest) = input.split_at_checked(len)?;
+    *input = rest;
+    Some(core::str::from_utf8(name).unwrap_or("\u{fffd}"))
 }
 
 /// Reads an unsigned LEB128 number of at most 32 bits from the front of
@@ -114,6 +158,41 @@ mod tests {
         two.push(11);
         two.extend_from_slice(b"_initialize\0\x01");
         assert!(refusal(&module(&[(1, &[0]), (7, &two)])).is_some());
+    }
+
+    /// An import section with one import of this kind.
+    fn imports(from: &str, what: &str, kind: &[u8]) -> Vec<u8> {
+        let mut out = vec![1];
+        for name in [from, what] {
+            out.push(u8::try_from(name.len()).expect("a short name"));
+            out.extend_from_slice(name.as_bytes());
+        }
+        out.extend_from_slice(kind);
+        out
+    }
+
+    #[test]
+    fn only_the_host_s_functions_may_be_imported() {
+        for (from, what) in HOST_API {
+            let section = imports(from, what, &[0, 0]);
+            assert_eq!(refusal(&module(&[(2, &section)])), None, "{from}.{what}");
+        }
+        let refused = |from: &str, what: &str, kind: &[u8]| {
+            refusal(&module(&[(2, &imports(from, what, kind))])).expect("refused")
+        };
+        // The stand-in of the first firmware, a function the host lacks,
+        // WASI, and a name that is not text.
+        assert!(refused("edge", "log", &[0, 0]).contains("`edge`.`log`"));
+        assert!(refused("edge:core@1", "spawn", &[0, 0]).contains("does not have"));
+        assert!(refused("wasi_snapshot_preview1", "fd_write", &[0, 0]).contains("fd_write"));
+        let mut odd = vec![1, 1, 0xff, 1, b'x', 0, 0];
+        assert!(refusal(&module(&[(2, &odd)])).is_some());
+        odd[2] = b'e';
+        assert!(refusal(&module(&[(2, &odd)])).is_some());
+        // A memory, a table and a global, also under a name the host has.
+        assert!(refused("edge:core@1", "poll", &[2, 0, 1]).contains("not a function"));
+        assert!(refused("env", "table", &[1, 0x70, 0, 1]).contains("not a function"));
+        assert!(refused("env", "g", &[3, 0x7f, 0]).contains("not a function"));
     }
 
     #[test]

@@ -1,18 +1,19 @@
-//! Smallest edge container. Imports one host function, `edge.log`, and
-//! exports `_start`, the entry of contract C2 §2: it hashes a buffer, so that
+//! Smallest edge container. Imports one host function, `write` of
+//! `edge:log@1`, and exports `_start`, the entry of contract C2 §2: it hashes a buffer, so that
 //! there is some work to time, and logs the result.
 
 #![no_std]
 
-#[link(wasm_import_module = "edge")]
+#[link(wasm_import_module = "edge:log@1")]
 extern "C" {
-    /// Host: log `len` bytes at `ptr` (UTF-8) under this instance's name.
-    fn log(ptr: *const u8, len: usize);
+    /// Host: log `len` bytes at `ptr` (UTF-8) under this container's name,
+    /// at `level` (2 is info).
+    fn write(level: u32, ptr: *const u8, len: usize) -> i32;
 }
 
 fn say(msg: &[u8]) {
     // SAFETY: the host only reads `len` bytes from our own linear memory.
-    unsafe { log(msg.as_ptr(), msg.len()) }
+    unsafe { write(2, msg.as_ptr(), msg.len()) };
 }
 
 /// Formats `prefix` + decimal `n` into `buf`, returns the used part.

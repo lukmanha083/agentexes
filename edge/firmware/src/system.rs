@@ -3,6 +3,7 @@
 //! may do with them (C5 §8.3). Until the supervisor of C4 decides, every
 //! installed container is started at boot and after its install.
 
+use edge_core::instance::StopReason;
 use edge_core::store::{self, Image, Kind, Spec, Store};
 use edge_proto::TRANSIENT;
 
@@ -117,7 +118,9 @@ impl System {
 
     /// Runs `module` as the transient container, in place of the last.
     pub fn run(&mut self, module: Vec<u8>) -> Result<u32, Refusal> {
-        self.runner.run(TRANSIENT, module).map_err(|why| (400, why))
+        self.runner
+            .run(TRANSIENT, module, StopReason::Update)
+            .map_err(|why| (400, why))
     }
 
     /// Installs `module` as the container `name` and starts it. A container
@@ -136,7 +139,10 @@ impl System {
         let old = store.find(&id, false).cloned();
         if old.as_ref().is_some_and(|old| old.digest == digest) {
             // The module that is installed: the flash is spared the write.
-            return self.runner.run(name, module).map_err(|why| (400, why));
+            return self
+                .runner
+                .run(name, module, StopReason::Operator)
+                .map_err(|why| (400, why));
         }
         let spec = Spec {
             kind: Kind::Module,
@@ -150,7 +156,7 @@ impl System {
         writer.write(&module).map_err(store_failed)?;
         writer.commit().map_err(store_failed)?;
 
-        match self.runner.run(name, module) {
+        match self.runner.run(name, module, StopReason::Update) {
             Ok(run) => {
                 if old.is_some() {
                     self.store()?.promote(&id).map_err(store_failed)?;
@@ -164,6 +170,9 @@ impl System {
                 // staged image.
                 if let Err(e) = self.store()?.delete(&id, old.is_some()) {
                     log::error!("[{name}] the image that did not start not deleted: {e}");
+                }
+                if old.is_none() {
+                    self.runner.forget(name, StopReason::Operator);
                 }
                 // Unless it still runs: a module refused for memory never
                 // stopped it.
@@ -183,7 +192,7 @@ impl System {
         if self.store()?.find(&id, false).is_none() {
             return refuse(404, format!("no container `{name}` is installed"));
         }
-        self.runner.forget(name);
+        self.runner.forget(name, StopReason::Uninstall);
         self.store()?.delete(&id, false).map_err(store_failed)
     }
 
@@ -198,12 +207,14 @@ impl System {
             return refuse(404, format!("no container `{name}` is installed"));
         };
         let module = module_of(store, &image)?;
-        self.runner.run(name, module).map_err(|why| (500, why))
+        self.runner
+            .run(name, module, StopReason::Operator)
+            .map_err(|why| (500, why))
     }
 
     /// Stops the container `name` if it runs.
     pub fn stop(&mut self, name: &str) {
-        self.runner.stop(name);
+        self.runner.stop(name, StopReason::Operator);
     }
 
     /// One line for each container that is installed or has run.

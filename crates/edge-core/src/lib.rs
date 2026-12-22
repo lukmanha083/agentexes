@@ -1,5 +1,27 @@
 //! The parts of the edge runtime that do not depend on a chip, so that they
-//! run, and are tested, on a laptop: the firmware supplies the flash and the
-//! WebAssembly runtime, and is otherwise glue (edge/README.md).
+//! run, and are tested, on a laptop: the firmware supplies the flash, the
+//! clock and the WebAssembly runtime, and is otherwise glue (edge/README.md).
 
+pub mod exit;
+pub mod handles;
+pub mod instance;
 pub mod store;
+
+/// An error of the host API, by its code in the shared table of the
+/// contracts' README. A host function returns the negated code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Errno {
+    /// An argument is malformed or out of range.
+    InvalidArgument = 2,
+    /// A handle does not exist, or is stale.
+    NoSuchResource = 3,
+    /// A limit of the caller would be passed.
+    QuotaExceeded = 5,
+}
+
+impl Errno {
+    /// What a host function returns for this error.
+    pub fn status(self) -> i32 {
+        -(self as i32)
+    }
+}

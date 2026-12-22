@@ -174,9 +174,9 @@ Every start, exit (with code and reason), escalation and state change is an even
 | 2–239 | application | container | yes |
 | 240 | stopped | supervisor stop, or killed as a sibling of a failed instance | no |
 | 241 | CPU quota | host: `run_slice`, `cpu_share` or `instructions` passed (C1 §8) | yes |
-| 242 | memory quota | host: instantiation without memory, host-side memory of the instance exhausted | yes |
-| 243 | trap | host: a Wasm trap (unreachable, out-of-bounds, stack overflow, division by zero). The trap kind and the call stack (`wasm_runtime_get_exception`, `wasm_copy_callstack`) go with the event | yes |
-| 244 | violation | host: import refused at link, too many refused calls, an instance record missing (C2 §5.2, §8) | yes |
+| 242 | memory quota | host: instantiation without memory, a linear memory above `limits.memory` (C2 §7), host-side memory of the instance exhausted | yes |
+| 243 | trap | host: a Wasm trap (unreachable, out-of-bounds, stack overflow, division by zero). The trap kind and the call stack go with the event: the innermost function first with its offset in the code, at most five functions, each by its export name or as `f<index>` (`unreachable at f2+0x0054 < f3 < _start`) | yes |
+| 244 | violation | host: a module that does not load or has no `_start` that takes and returns nothing, import refused at link, too many refused calls, an instance record missing (C2 §5.2, §8) | yes |
 | 245 | watchdog | supervisor: a software watchdog of the container was late (§10) | yes |
 | 246 | lost | supervisor, at boot: the container was running when the device restarted for a reason other than a clean sleep or reset | yes, unless the reset was asked for |
 | 247–255 | reserved | | |
@@ -189,7 +189,7 @@ The supervisor calls `sys.start(id, reason)` with reason `trigger`, `restart`, `
 
 ### 5.2 Stop
 
-`sys.stop(gid, grace_ms, reason)` with reason `operator`, `runlevel`, `update`, `uninstall`, `goal` or `sleep`. Each instance gets a `STOP` event (C2 §4.4) with the grace time and the reason; default grace 2,000 ms, at most 10,000. After the grace the rest are killed.
+`sys.stop(gid, grace_ms, reason)` with reason `operator` (1), `runlevel` (2), `update` (3), `uninstall` (4), `goal` (5) or `sleep` (6); the number is what the event carries. Each instance gets a `STOP` event (C2 §4.4) with the grace time and the reason; default grace 2,000 ms, at most 10,000. After the grace the rest are killed, and so is at once an instance that cannot hear the event (C2 §4.4).
 
 ### 5.3 Ending an instance
 
