@@ -3,6 +3,8 @@
 //! installs Wasm modules on it and prints what they log.
 
 mod http;
+mod json;
+mod manifest;
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, UdpSocket};
@@ -11,6 +13,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
+use edge_core::manifest::Manifest;
 use edge_proto::{ANNOUNCE_PORT, Announce, DEV_PORT, MAX_MODULE, TRANSIENT, Token};
 use http::Client;
 
@@ -27,9 +30,12 @@ Commands:
                        print its logs until it ends (--detach: do not wait)
   install <module.wasm>
                        Store a module on the device and start it; it starts
-                       again at every boot. Named after the file, or by
-                       --name; replaces the container of that name
+                       again at every boot, unless its manifest says
+                       otherwise. Named by its manifest, by --name, or after
+                       the file; replaces the container of that name
                        (--follow: print its logs until it ends)
+  check <module.wasm>  Show the manifest the module would be pushed with, or
+                       why it would be refused; asks no device
   uninstall <name>     Stop a container and delete it from the device
   start <name>         Start an installed container that is not running
   stop [name]          Stop a container; without a name, the one `run` started
@@ -40,6 +46,9 @@ Options:
                            one device that announces itself
   --name <name>            The container's name: a lower-case letter, then
                            letters, digits and hyphens
+  --manifest <file.json>   The container's manifest (trust, limits, when it
+                           starts, what it may use). Without one: untrusted,
+                           started at boot and at install, every default
   --token-file <path>      File with the line `token = \"<64 hex digits>\"`.
                            Otherwise $EDGE_TOKEN (the digits), otherwise
                            dev.local.toml here or in edge/firmware/
@@ -58,6 +67,7 @@ struct Options {
     device: Option<String>,
     token_file: Option<String>,
     name: Option<String>,
+    manifest: Option<String>,
     detach: bool,
     follow: bool,
     /// The command and its arguments.
@@ -72,6 +82,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
             "--device" => options.device = Some(value()?),
             "--token-file" => options.token_file = Some(value()?),
             "--name" => options.name = Some(value()?),
+            "--manifest" => options.manifest = Some(value()?),
             "--detach" => options.detach = true,
             "--follow" | "-f" => options.follow = true,
             flag if flag.starts_with('-') => return Err(format!("unknown option {flag}")),
@@ -274,10 +285,10 @@ fn name_of(path: &str) -> String {
     stem.unwrap_or("").to_ascii_lowercase().replace('_', "-")
 }
 
-/// Sends the module at `path` to the device: to run once when `install` is
-/// `None`, else to be installed under that name. Then prints the logs of
-/// the run until it ends, if `wait`.
-fn push(client: &Client, path: &str, install: Option<&str>, wait: bool) -> Result<u8, String> {
+/// The module at `path` and the manifest it is pushed with: the one of
+/// `--manifest`, or the least one. Its name is `--name`, else the
+/// manifest's, else the file's.
+fn bundle(options: &Options, path: &str) -> Result<(Vec<u8>, Manifest, Vec<u8>), String> {
     let module = fs::read(path).map_err(|e| format!("{path}: {e}"))?;
     if let Some(why) = edge_proto::module_refusal(&module) {
         return Err(format!("{path} cannot run on a device: {why}"));
@@ -288,31 +299,66 @@ fn push(client: &Client, path: &str, install: Option<&str>, wait: bool) -> Resul
             module.len()
         ));
     }
+    let written = match &options.manifest {
+        Some(file) => Some(fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?),
+        None => None,
+    };
+    let (name, forced) = match &options.name {
+        Some(name) => (name.clone(), true),
+        None => (name_of(path), false),
+    };
+    let (bytes, manifest) = manifest::author(written.as_deref(), &name, forced, &module)
+        .map_err(|why| match &options.manifest {
+            Some(file) => format!("{file}: {why}"),
+            None if why.contains("`name`") => format!(
+                "`{name}` cannot name a container: give --name with a lower-case letter, then letters, digits and hyphens, 31 at most"
+            ),
+            None => why,
+        })?;
+    Ok((bytes, manifest, module))
+}
+
+/// Sends the module at `path` to the device with its manifest: to run
+/// once, or with `install` to be installed under the manifest's name. Then
+/// prints the logs of the run until it ends, if `wait`.
+fn push(
+    client: &Client,
+    options: &Options,
+    path: &str,
+    install: bool,
+    wait: bool,
+) -> Result<u8, String> {
+    let (mut body, manifest, module) = bundle(options, path)?;
+    body.extend(&module);
     let (name, target) = match install {
-        Some(name) if edge_proto::valid_name(name) => (name, format!("/v1/containers/{name}")),
-        Some(name) => {
+        true if manifest.name == TRANSIENT => {
             return Err(format!(
-                "`{name}` cannot name a container: give --name with a lower-case letter, then letters, digits and hyphens, 31 at most, and not `{TRANSIENT}`"
+                "`{TRANSIENT}` is the name of what `edge run` runs: give another with --name"
             ));
         }
-        None => (TRANSIENT, "/v1/run".to_string()),
+        true => (
+            manifest.name.as_str(),
+            format!("/v1/containers/{}", manifest.name),
+        ),
+        false => (TRANSIENT, "/v1/run".to_string()),
     };
     let began = Instant::now();
-    let answer = ok(client, "PUT", &target, &module)?;
+    let answer = ok(client, "PUT", &target, &body)?;
     let (Some(run), Some(seq)) = (field(&answer, "run"), field(&answer, "seq")) else {
         return Err(format!("unexpected answer: {}", answer.trim()));
     };
     eprintln!(
         "edge: {path} ({} bytes) {} on {} as run {run}, {} ms after the push",
         module.len(),
-        match install {
-            Some(name) => format!("is installed as `{name}` and runs"),
-            None => "runs".to_string(),
+        match (install, run) {
+            (true, "0") => format!("is installed as `{name}`; nothing starts it now"),
+            (true, _) => format!("is installed as `{name}` and runs"),
+            (false, _) => "runs".to_string(),
         },
         client.address(),
         began.elapsed().as_millis()
     );
-    if !wait {
+    if !wait || run == "0" {
         return Ok(0);
     }
     let seq = seq
@@ -337,6 +383,16 @@ fn command(options: &Options) -> Result<u8, String> {
                 SCAN.as_millis()
             );
         }
+        return Ok(0);
+    }
+    if let ["check", path] = words[..] {
+        let (bytes, manifest, module) = bundle(options, path)?;
+        println!("{}", manifest::describe(&manifest));
+        println!(
+            "manifest of {} bytes, module of {} bytes",
+            bytes.len(),
+            module.len()
+        );
         return Ok(0);
     }
     if !matches!(
@@ -384,11 +440,8 @@ fn command(options: &Options) -> Result<u8, String> {
                 }
             }
         }
-        ["run", path] => return push(&client, path, None, !options.detach),
-        ["install", path] => {
-            let name = options.name.clone().unwrap_or_else(|| name_of(path));
-            return push(&client, path, Some(&name), options.follow);
-        }
+        ["run", path] => return push(&client, options, path, false, !options.detach),
+        ["install", path] => return push(&client, options, path, true, options.follow),
         _ => unreachable!("checked above"),
     }
     Ok(0)

@@ -22,7 +22,7 @@ A manifest is what a container says about itself: what it is, what code it runs,
 ## 1. Form
 
 - On the device and in a bundle (C5 §4) the manifest is one CBOR map under the Edge Data Model (C3 §2), with text keys, encoded deterministically (C3 §2.3).
-- The authoring form is YAML or JSON with the same keys and values. Durations may be written `"30s"`, `"5m"`, `"2h"` or `"500ms"`; sizes `"32KiB"`. Tools convert to integers (milliseconds, bytes) before signing. The device never parses YAML or JSON.
+- The authoring form is YAML or JSON with the same keys and values. Durations may be written `"30s"`, `"5m"`, `"2h"` or `"500ms"`; sizes `"32KiB"`. Tools convert to integers (milliseconds, bytes) before signing. A UUID is written as its 32 hexadecimal digits, with or without hyphens, and a digest as `sha256:` and 64 digits; tools convert both to bytes. `module` is not written by hand: the tool fills it in from the module file. Under `config` and `x` nothing is converted: they are the author's data. The device never parses YAML or JSON.
 - The encoded manifest is at most **4 KiB**.
 
 ## 2. Identity
@@ -90,7 +90,7 @@ A trigger is a map with a `kind`:
 | `cloud` | `topic` (text) | When a message arrives for the device on that cloud topic (C6 §6). Needs the `cloud` capability with `subscribe` for it |
 | `service` | `uuid` (bytes(16)) | When another container asks to discover that service and no provider runs (C3 §6.4). The container must `provide` it |
 
-- A non-critical container without `triggers` has `[{kind: boot}, {kind: install}]`, as in Artemis.
+- A non-critical container without `triggers` has `[{kind: boot}, {kind: install}]`, as in Artemis. One with an empty list has none: only an operator starts it.
 - A trigger that fires while the container runs does nothing.
 - Pins named in `gpio` and `touch` triggers must also be granted by a `gpio` or `touch` capability (§7); otherwise the manifest is refused.
 
@@ -146,7 +146,7 @@ capabilities:
     directions: [tx]
 ```
 
-- `log`, `time`, `random`, `core` and `ipc` are granted to every container and are not listed.
+- `log`, `time`, `random`, `core` and `ipc` are granted to every container and are not listed; a manifest that lists one is refused (V2), as is one with a parameter its capability does not have.
 - A capability listed twice with different parameters is the union of both.
 - A module that imports a capability module not granted here is **refused at load** (C2 §5.1), before it runs.
 
@@ -157,7 +157,7 @@ capabilities:
 | Key | Unit | untrusted | trusted | system | Enforced by |
 |---|---|---|---|---|---|
 | `memory` | bytes | 16,384 | 65,536 | 262,144 | Linear memory of one instance, as the host allocates it (C2 §7): the shrunk size for a module that cannot grow, else initial pages × 64 KiB. More at load: refused. `memory.grow` past it fails |
-| `stack` | bytes | 8,192 | 16,384 | 32,768 | WAMR stack size; overflow traps (exit 243) |
+| `stack` | bytes | 8,192 | 16,384 | 32,768 | WAMR stack size; overflow traps (exit 243). At least 1,024: less runs no function |
 | `host_heap` | bytes | 8,192 | 16,384 | 32,768 | WAMR app heap (`malloc` of the module, when the module uses the host allocator) |
 | `instances` | count | 1 | 4 | 8 | Instances one container may run at once (`edge:core@1.spawn`, trusted and system only) |
 | `mailbox_bytes` | bytes | 16,384 | 32,768 | 65,536 | Bytes queued for one instance; a send past it is refused `BUSY` (C3 §3.3) |
@@ -171,7 +171,7 @@ capabilities:
 | `cpu_share` | permille | 200 | 500 | 1,000 | Share of CPU over 10 s windows. Passed for two windows in a row: killed with exit 241 |
 | `instructions` | count per `poll` | 2,000,000 | none | none | Interpreted modules only (WAMR instruction metering). Passed: exit 241 |
 
-- A manifest may lower any limit. It may raise one up to the default of the next trust level at most; `system` may set any value.
+- A manifest may lower any limit, to 1 at the least. It may raise one up to the default of the next trust level at most; `system` may set any value. `instructions` has no default above `untrusted`, so an untrusted container may set any.
 - `memory` is in bytes, not 64 KiB pages: a page is far more than a small container uses, and a host that shrinks memory (C2 §7) allocates only what the module needs. A module that may grow its memory pays in whole pages, so under the untrusted default it cannot grow at all.
 - The sum of `memory` of all containers set to run at once must fit the device's container memory budget, which the firmware reports (C2 §6.9). The supervisor refuses to start a container that would pass it (C4 §6.3) rather than let the radio stacks starve.
 

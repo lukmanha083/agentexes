@@ -132,6 +132,8 @@ pub fn start(
 
     // The sequence number is read before a container starts: its first
     // lines come after it, and so does the end of the one it replaces.
+    // Run 0 is no run: a container that is installed and that nothing
+    // starts now.
     let started = |seq: u32, outcome: Result<u32, Refusal>| match outcome {
         Ok(run) => (200, format!("run={run}\nseq={seq}\n")),
         Err((status, why)) => (status, format!("{why}\n")),
@@ -244,7 +246,8 @@ fn admit(
     else {
         return refuse(400, "the Content-Length is not a number");
     };
-    if len > MAX_MODULE {
+    // A module, and before it its manifest (C1 §1).
+    if len > MAX_MODULE + edge_core::manifest::MAX_BYTES {
         return refuse(413, &format!("a module is at most {MAX_MODULE} bytes"));
     }
     let mut body = Vec::new();

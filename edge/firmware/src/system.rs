@@ -1,9 +1,13 @@
 //! The containers of the device: the ones installed in the image store
 //! (contract C4 §2) and the ones that run, and what the development channel
-//! may do with them (C5 §8.3). Until the supervisor of C4 decides, every
-//! installed container is started at boot and after its install.
+//! may do with them (C5 §8.3). A container is what its manifest says (C1):
+//! its name and identity, its limits, and whether a boot or its install
+//! starts it. Until the supervisor of C4 there is nothing else that starts
+//! one, and nothing that starts one again.
 
+use edge_core::cbor;
 use edge_core::instance::StopReason;
+use edge_core::manifest::{Host, Manifest, Trust};
 use edge_core::store::{self, Image, Kind, Spec, Store};
 use edge_proto::TRANSIENT;
 
@@ -12,6 +16,12 @@ use crate::flash::PartitionFlash;
 
 /// An HTTP status and a line for the one who asked.
 pub type Refusal = (u16, String);
+
+/// What this firmware runs (C1 §3): runtime ABI 1.0, bytecode only.
+const HOST: Host<'static> = Host {
+    abi: (1, 0),
+    aot: None,
+};
 
 pub struct System {
     runner: Runner,
@@ -32,10 +42,73 @@ fn store_failed(e: store::Error) -> Refusal {
     (status, format!("the image store: {e}"))
 }
 
-/// The name of the container an image belongs to.
-fn name_of(store: &Store<PartitionFlash>, image: &Image) -> Option<String> {
-    let manifest = store.manifest(image).ok()?;
-    edge_proto::dev_manifest_name(&manifest).map(str::to_string)
+/// An installed container: its image, and what the image's manifest says.
+struct Installed {
+    image: Image,
+    /// The name it is known by: its manifest's, or the one an earlier
+    /// firmware stored for it.
+    name: String,
+    /// `None` for an image whose manifest this firmware does not read: it
+    /// is listed and can be uninstalled, and does not run.
+    manifest: Option<Manifest>,
+}
+
+/// The installed containers, as the store has them now.
+fn installed(store: &Store<PartitionFlash>) -> Vec<Installed> {
+    store
+        .images()
+        .iter()
+        .filter(|image| image.kind == Kind::Module && !image.staged)
+        .filter_map(|image| {
+            let bytes = store.manifest(image).ok()?;
+            let manifest = Manifest::decode(&bytes).ok();
+            let name = match &manifest {
+                Some(manifest) => manifest.name.clone(),
+                None => edge_proto::dev_manifest_name(&bytes)?.to_string(),
+            };
+            Some(Installed {
+                image: image.clone(),
+                name,
+                manifest,
+            })
+        })
+        .collect()
+}
+
+/// What a `PUT` of the development channel carries: a manifest, then the
+/// module it names (C5 §8.3). Checks what can be checked without the
+/// store: V1 to V9, and V10 as far as it goes without signatures.
+fn unpack(mut body: Vec<u8>) -> Result<(Manifest, Vec<u8>, Vec<u8>), Refusal> {
+    // Where the manifest ends is where its one CBOR value ends.
+    let len = match cbor::decode(&body, true) {
+        Ok((_, len)) => len,
+        Err(e) => {
+            return refuse(
+                400,
+                format!("V1: the request does not begin with a manifest: {e}"),
+            );
+        }
+    };
+    let bytes = body[..len].to_vec();
+    body.drain(..len);
+    let module = body;
+    let manifest = Manifest::decode(&bytes)
+        .and_then(|manifest| {
+            manifest.check_host(HOST)?;
+            manifest.check_module(&module)?;
+            Ok(manifest)
+        })
+        .map_err(|refusal| (400, refusal.to_string()))?;
+    if manifest.trust == Trust::System {
+        return refuse(
+            400,
+            "V10: a `system` container is signed with the firmware key, which the development channel does not carry",
+        );
+    }
+    if let Some(why) = edge_proto::module_refusal(&module) {
+        return refuse(400, format!("the module is not taken: {why}"));
+    }
+    Ok((manifest, bytes, module))
 }
 
 /// The module of an image, read into memory.
@@ -87,26 +160,37 @@ impl System {
             repairs.corrupt + staged.len() as u32,
             repairs.promoted,
         );
-        let modules: Vec<(u32, Option<String>)> = store
-            .images()
-            .iter()
-            .filter(|i| i.kind == Kind::Module)
-            .map(|image| (image.page, name_of(&store, image)))
-            .collect();
+        let found = installed(&store);
         let mut system = System {
             runner,
             store: Some(store),
         };
-        for (page, name) in modules {
-            let Some(name) = name else {
-                log::warn!("[store] the image at page {page} has no name");
-                continue;
-            };
-            if let Err((_, why)) = system.start(&name) {
-                log::error!("[{name}] not started: {why}");
+        for container in found {
+            let name = &container.name;
+            match container.manifest {
+                None => log::warn!(
+                    "[{name}] not started: its manifest is not one this firmware reads; install it again"
+                ),
+                Some(manifest) if !manifest.start.at_boot() => {
+                    log::info!("[{name}] not started: no trigger of it is a boot");
+                }
+                Some(_) => {
+                    if let Err((_, why)) = system.start(name) {
+                        log::error!("[{name}] not started: {why}");
+                    }
+                }
             }
         }
         system
+    }
+
+    /// The installed container `name`.
+    fn installed(&mut self, name: &str) -> Result<Installed, Refusal> {
+        let found = installed(self.store()?);
+        match found.into_iter().find(|container| container.name == name) {
+            Some(container) => Ok(container),
+            None => refuse(404, format!("no container `{name}` is installed")),
+        }
     }
 
     fn store(&mut self) -> Result<&mut Store<PartitionFlash>, Refusal> {
@@ -116,53 +200,83 @@ impl System {
         }
     }
 
-    /// Runs `module` as the transient container, in place of the last.
-    pub fn run(&mut self, module: Vec<u8>) -> Result<u32, Refusal> {
+    /// Runs the module of `body` as the transient container, in place of
+    /// the last, under the limits of its manifest.
+    pub fn run(&mut self, body: Vec<u8>) -> Result<u32, Refusal> {
+        let (manifest, _, module) = unpack(body)?;
+        let limits = manifest.limits.instance();
         self.runner
-            .run(TRANSIENT, module, StopReason::Update)
+            .run(TRANSIENT, module, limits, StopReason::Update)
             .map_err(|why| (400, why))
     }
 
-    /// Installs `module` as the container `name` and starts it. A container
-    /// of that name keeps running its version until the new one is stored,
-    /// and gets it back if the new one does not start.
-    pub fn install(&mut self, name: &str, module: Vec<u8>) -> Result<u32, Refusal> {
-        if !edge_proto::valid_name(name) {
-            return refuse(400, "not a container name: a lower-case letter, then letters, digits and hyphens, 31 at most, and not `run`");
+    /// Installs the container of `body`, which must be `name`, and starts
+    /// it if its manifest has the `install` trigger; run 0 says that it
+    /// has not. The version before it keeps running until the new one is
+    /// stored, and runs again if the new one does not start.
+    pub fn install(&mut self, name: &str, body: Vec<u8>) -> Result<u32, Refusal> {
+        let (manifest, bytes, module) = unpack(body)?;
+        if manifest.name != name {
+            return refuse(
+                400,
+                format!("the manifest is of `{}`, not of `{name}`", manifest.name),
+            );
         }
-        if let Some(why) = edge_proto::module_refusal(&module) {
-            return refuse(400, format!("the module is not taken: {why}"));
+        if name == TRANSIENT {
+            return refuse(
+                400,
+                format!("`{TRANSIENT}` names what is run and not installed"),
+            );
         }
-        let id = edge_proto::dev_id(name);
+        let (id, limits) = (manifest.id, manifest.limits.instance());
+        let found = installed(self.store()?);
+        // V11 and V12. An image whose manifest is not read has no `seq`,
+        // and the identity the store knows it by.
+        let beside = found.iter().map(|other| {
+            let seq = other.manifest.as_ref().map_or(0, |manifest| manifest.seq);
+            (other.name.as_str(), other.image.id, seq)
+        });
+        manifest
+            .check_installed(beside, false)
+            .map_err(|refusal| (409, refusal.to_string()))?;
+        let old = found.into_iter().find(|other| other.image.id == id);
+
         let digest = store::digest(&module);
         let store = self.store()?;
-        let old = store.find(&id, false).cloned();
-        if old.as_ref().is_some_and(|old| old.digest == digest) {
-            // The module that is installed: the flash is spared the write.
-            return self
-                .runner
-                .run(name, module, StopReason::Operator)
-                .map_err(|why| (400, why));
+        // What is installed already spares the flash the write.
+        let same = old.as_ref().is_some_and(|old| {
+            old.image.digest == digest && store.manifest(&old.image).is_ok_and(|had| had == bytes)
+        });
+        let staged = !same && old.is_some();
+        if !same {
+            let spec = Spec {
+                kind: Kind::Module,
+                staged,
+                id,
+                digest,
+                manifest: &bytes,
+                len: module.len() as u32,
+            };
+            let mut writer = store.install(&spec).map_err(store_failed)?;
+            writer.write(&module).map_err(store_failed)?;
+            writer.commit().map_err(store_failed)?;
         }
-        let spec = Spec {
-            kind: Kind::Module,
-            staged: old.is_some(),
-            id,
-            digest,
-            manifest: &edge_proto::dev_manifest(name),
-            len: module.len() as u32,
-        };
-        let mut writer = store.install(&spec).map_err(store_failed)?;
-        writer.write(&module).map_err(store_failed)?;
-        writer.commit().map_err(store_failed)?;
-
-        match self.runner.run(name, module, StopReason::Update) {
+        // A container that nothing starts now is only stored.
+        if !manifest.start.at_install() {
+            self.runner.stop(name, StopReason::Update);
+            if staged {
+                self.store()?.promote(&id).map_err(store_failed)?;
+            }
+            return Ok(0);
+        }
+        match self.runner.run(name, module, limits, StopReason::Update) {
             Ok(run) => {
-                if old.is_some() {
+                if staged {
                     self.store()?.promote(&id).map_err(store_failed)?;
                 }
                 Ok(run)
             }
+            Err(why) if same => refuse(400, why),
             Err(why) => {
                 // Not kept: a module that does not start. The version
                 // before it, if there was one, runs again, also when the
@@ -188,12 +302,11 @@ impl System {
 
     /// Stops the container `name` and deletes its image.
     pub fn uninstall(&mut self, name: &str) -> Result<(), Refusal> {
-        let id = edge_proto::dev_id(name);
-        if self.store()?.find(&id, false).is_none() {
-            return refuse(404, format!("no container `{name}` is installed"));
-        }
+        let container = self.installed(name)?;
         self.runner.forget(name, StopReason::Uninstall);
-        self.store()?.delete(&id, false).map_err(store_failed)
+        self.store()?
+            .delete(&container.image.id, false)
+            .map_err(store_failed)
     }
 
     /// Starts the installed container `name`, which must not be running.
@@ -201,14 +314,23 @@ impl System {
         if self.runner.runs(name) {
             return refuse(409, format!("`{name}` is running"));
         }
-        let id = edge_proto::dev_id(name);
-        let store = self.store()?;
-        let Some(image) = store.find(&id, false).cloned() else {
-            return refuse(404, format!("no container `{name}` is installed"));
+        let container = self.installed(name)?;
+        let Some(manifest) = container.manifest else {
+            return refuse(
+                409,
+                format!(
+                    "the manifest of `{name}` is not one this firmware reads; install it again"
+                ),
+            );
         };
-        let module = module_of(store, &image)?;
+        let module = module_of(self.store()?, &container.image)?;
         self.runner
-            .run(name, module, StopReason::Operator)
+            .run(
+                name,
+                module,
+                manifest.limits.instance(),
+                StopReason::Operator,
+            )
             .map_err(|why| (500, why))
     }
 
@@ -229,25 +351,29 @@ impl System {
             }
         };
         let mut text = String::new();
-        let mut installed = Vec::new();
-        if let Some(store) = &self.store {
-            for image in store.images() {
-                let Some(name) = name_of(store, image) else {
-                    continue;
-                };
-                text += &format!(
-                    "name={name} {} installed=yes size={} pages={} digest={}\n",
-                    state(&name),
-                    image.len,
-                    image.pages,
-                    edge_proto::hex(&image.digest[..6]),
-                );
-                installed.push(name);
-            }
+        let found = self.store.as_ref().map_or(Vec::new(), installed);
+        for container in &found {
+            let (name, image) = (&container.name, &container.image);
+            let says = match &container.manifest {
+                Some(manifest) => format!(
+                    "version={} seq={} trust={}",
+                    manifest.version,
+                    manifest.seq,
+                    manifest.trust.name()
+                ),
+                None => "manifest=unread".to_string(),
+            };
+            text += &format!(
+                "name={name} {} installed=yes {says} size={} pages={} digest={}\n",
+                state(name),
+                image.len,
+                image.pages,
+                edge_proto::hex(&image.digest[..6]),
+            );
         }
         for (name, _) in ran
             .iter()
-            .filter(|(name, _)| !installed.iter().any(|i| i == name))
+            .filter(|(name, _)| !found.iter().any(|container| container.name == *name))
         {
             text += &format!("name={name} {} installed=no\n", state(name));
         }

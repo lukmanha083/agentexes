@@ -22,15 +22,12 @@ const PRIORITY: usize = 1;
 /// The core containers run on: the last one, which on a chip with two is
 /// the one the radio does not use.
 const CORE: i32 = sys::SOC_CPU_CORES_NUM as i32 - 1;
-/// What an instance of a small module takes besides its stacks (measured,
-/// edge/README.md).
-const INSTANCE: usize = 12 * 1024;
+/// What an instance takes besides its stacks and its linear memory
+/// (measured, edge/README.md).
+const INSTANCE: usize = 4 * 1024;
 /// Free heap that no container is started into (C4 §6.3): the radio stack
 /// and the development agent live on it.
 const NATIVE_FLOOR: usize = 48 * 1024;
-/// The limits of every container, until a manifest gives a container its
-/// own (C1 §8).
-const LIMITS: Limits = Limits::UNTRUSTED;
 /// How long a container that is asked to stop has to end (C4 §5.2).
 pub const GRACE: Duration = Duration::from_millis(2000);
 /// How often the containers' compute time is looked at.
@@ -106,6 +103,8 @@ pub type Shared = Arc<(Mutex<Slot>, Condvar)>;
 pub struct Context {
     pub run: u32,
     pub name: String,
+    /// What its manifest lets it use (C1 §8).
+    pub limits: Limits,
     pub shared: Shared,
     /// The second in which the container last logged, and how many lines
     /// it has logged in it. Only the container's thread logs.
@@ -195,7 +194,13 @@ impl Runner {
     /// Stops the container that runs as `name`, if one does, then runs
     /// `module` in its place. Returns the number of the run once `_start`
     /// is about to be called, or why the module cannot run.
-    pub fn run(&mut self, name: &str, module: Vec<u8>, why: StopReason) -> Result<u32, String> {
+    pub fn run(
+        &mut self,
+        name: &str,
+        module: Vec<u8>,
+        limits: Limits,
+        why: StopReason,
+    ) -> Result<u32, String> {
         // Before the running container is stopped for it: a module that
         // imports what the host does not have, or that would run code
         // while it is instantiated, where `stop` cannot reach it, is not
@@ -204,7 +209,9 @@ impl Runner {
             return Err(format!("the module is not taken: {why}"));
         }
         // The module is in memory already; what it takes to run is not.
-        let need = THREAD_STACK + 2 * LIMITS.stack as usize + INSTANCE;
+        // Its thread, its stack and its instance. Its linear memory is not
+        // known before it is instantiated, and is counted then.
+        let need = THREAD_STACK + limits.stack as usize + INSTANCE;
         let short = |free: u32| (free as usize) < need + NATIVE_FLOOR;
         // Also before the running container is stopped: one that would be
         // refused for memory must not cost the one it replaces. That one
@@ -249,6 +256,7 @@ impl Runner {
         let context = Context {
             run,
             name: name.to_string(),
+            limits,
             shared: shared.clone(),
             logged: core::cell::Cell::new((0, 0)),
         };
@@ -398,7 +406,7 @@ type Refused = (u8, String);
 /// its end that the thread is gone.
 fn container(context: Context, mut module: Vec<u8>) {
     let (slot, changed) = &*context.shared;
-    let (run, name) = (context.run, context.name.as_str());
+    let (run, name, limits) = (context.run, context.name.as_str(), context.limits);
     let mut err = [0 as c_char; 128];
     let (mut loaded, mut inst, mut env, mut start, mut on_stop) = (
         core::ptr::null_mut(),
@@ -425,14 +433,14 @@ fn container(context: Context, mut module: Vec<u8>) {
                 // Heap 0: the host allocates nothing inside the guest.
                 inst = w::wasm_runtime_instantiate(
                     loaded,
-                    LIMITS.stack,
+                    limits.stack,
                     0,
                     err.as_mut_ptr(),
                     err.len() as u32,
                 );
             }
             if !inst.is_null() {
-                env = w::wasm_runtime_create_exec_env(inst, LIMITS.stack);
+                env = w::wasm_runtime_create_exec_env(inst, limits.stack);
                 start = w::wasm_runtime_lookup_function(inst, c"_start".as_ptr());
                 on_stop = w::wasm_runtime_lookup_function(inst, host::ON_STOP.as_ptr());
             }
@@ -481,13 +489,22 @@ fn container(context: Context, mut module: Vec<u8>) {
         let (_, memory) = unsafe { memory_of(inst) };
         // What it may grow to, not what it starts with: nothing holds a
         // `memory.grow` back later.
-        (memory > u64::from(LIMITS.memory)).then(|| {
+        if memory > u64::from(limits.memory) {
             let why = format!(
-                "its memory is or may grow to {memory} bytes and a container's is at most {} (C2 §7 says how a module is built small)",
-                LIMITS.memory
+                "its memory is or may grow to {memory} bytes and its limit is {} (C2 §7 says how a module is built small)",
+                limits.memory
             );
-            (exit::MEMORY_QUOTA, why)
-        })
+            Some((exit::MEMORY_QUOTA, why))
+        } else if (free_heap() as usize) < NATIVE_FLOOR {
+            // With its memory allocated (C4 §6.3).
+            let why = format!(
+                "no memory for it: with its {memory} bytes of memory {} would be free, and {NATIVE_FLOOR} stay free",
+                free_heap()
+            );
+            Some((exit::MEMORY_QUOTA, why))
+        } else {
+            None
+        }
     };
 
     if let Some((code, why)) = refused {
@@ -508,7 +525,7 @@ fn container(context: Context, mut module: Vec<u8>) {
         let go = {
             let mut slot = lock(slot);
             slot.inst = Some(Instance(inst));
-            let record = Record::new(LIMITS, host::now());
+            let record = Record::new(limits, host::now());
             slot.record = Some(if on_stop.is_null() {
                 record
             } else {
@@ -550,7 +567,7 @@ fn container(context: Context, mut module: Vec<u8>) {
         } else if over_slice {
             let why = format!(
                 " computed for more than {} ms without waiting",
-                LIMITS.run_slice_ms
+                limits.run_slice_ms
             );
             (exit::CPU_QUOTA, why)
         } else if let Some(code) = gave {

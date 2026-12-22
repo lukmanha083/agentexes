@@ -15,4 +15,5 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
+edge-core.workspace = true
 edge-proto.workspace = true

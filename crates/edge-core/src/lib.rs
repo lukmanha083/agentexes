@@ -2,9 +2,11 @@
 //! run, and are tested, on a laptop: the firmware supplies the flash, the
 //! clock and the WebAssembly runtime, and is otherwise glue (edge/README.md).
 
+pub mod cbor;
 pub mod exit;
 pub mod handles;
 pub mod instance;
+pub mod manifest;
 pub mod store;
 
 /// An error of the host API, by its code in the shared table of the
