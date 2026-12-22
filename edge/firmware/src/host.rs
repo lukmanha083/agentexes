@@ -91,6 +91,7 @@ pub fn register() -> bool {
 ///
 /// # Safety
 /// `env` is the execution environment of a running container.
+// SAFETY: the caller's obligation is the one above.
 unsafe fn context<'a>(env: w::wasm_exec_env_t) -> &'a Context {
     // SAFETY: the custom data of a running instance is its `Context`, set
     // before `_start` was called and alive until it has returned.
@@ -103,16 +104,24 @@ unsafe fn context<'a>(env: w::wasm_exec_env_t) -> &'a Context {
 /// # Safety
 /// `inst` is a live instance. The bytes are the guest's: they are valid
 /// until its memory changes, which only its own thread does.
+// SAFETY: the caller's obligation is the one above.
 unsafe fn guest_bytes(inst: w::wasm_module_inst_t, ptr: u32, len: u64) -> Option<*mut u8> {
+    // Checked here and not by `wasm_runtime_validate_app_addr`, which marks
+    // the instance as trapped where the call is only to fail; and to take
+    // the mark off again would also take off a termination that is under
+    // way.
     // SAFETY: by the caller.
-    unsafe {
-        if !w::wasm_runtime_validate_app_addr(inst, u64::from(ptr), len) {
-            // WAMR marks the instance as trapped; the call only fails.
-            w::wasm_runtime_clear_exception(inst);
-            return None;
-        }
-        Some(w::wasm_runtime_addr_app_to_native(inst, u64::from(ptr)).cast())
+    let (size, _) = unsafe { crate::container::memory_of(inst) };
+    if u64::from(ptr) + len > size {
+        return None;
     }
+    if len == 0 {
+        // Nothing is read or written through it; WAMR has no address for
+        // the end of the memory.
+        return Some(core::ptr::NonNull::dangling().as_ptr());
+    }
+    // SAFETY: by the caller; the address lies in the memory.
+    Some(unsafe { w::wasm_runtime_addr_app_to_native(inst, u64::from(ptr)) }.cast())
 }
 
 /// Held by a host call for as long as it runs: [`before_return`] when it
@@ -168,6 +177,8 @@ extern "C" fn abi(env: w::wasm_exec_env_t) -> i32 {
 /// `poll(events_ptr, max_events, timeout_ms)`: waits for an event or the
 /// timeout, writes the events, returns how many (C2 §4.1).
 extern "C" fn poll(env: w::wasm_exec_env_t, events: u32, max: u32, timeout_ms: i32) -> i32 {
+    // For a stop this call had no room to report.
+    let _returning = Returning(env);
     let max = max.min(MAX_EVENTS);
     // SAFETY: env is the caller's.
     let (context, inst) = unsafe { (context(env), w::wasm_runtime_get_module_inst(env)) };
@@ -184,11 +195,20 @@ extern "C" fn poll(env: w::wasm_exec_env_t, events: u32, max: u32, timeout_ms: i
         let Some(record) = slot.record.as_mut() else {
             break Vec::new();
         };
-        record.wait_begins();
         let found = record.poll(at, max as usize);
         let until = [deadline, record.next_due()].into_iter().flatten().min();
-        if !found.is_empty() || slot.ending() || until.is_some_and(|until| until <= at) {
+        // Also when an event is pending that this call has no room for.
+        if !found.is_empty()
+            || record.pending()
+            || slot.ending()
+            || until.is_some_and(|until| until <= at)
+        {
             break found;
+        }
+        // Only now does it wait and not compute: a call that returns at
+        // once is no pause in its `run_slice`.
+        if let Some(record) = slot.record.as_mut() {
+            record.wait_begins();
         }
         // Woken by a stop, by the end of the instance, or by the time.
         slot = match until {
@@ -203,10 +223,10 @@ extern "C" fn poll(env: w::wasm_exec_env_t, events: u32, max: u32, timeout_ms: i
             }
             None => changed.wait(slot).unwrap_or_else(PoisonError::into_inner),
         };
+        if let Some(record) = slot.record.as_mut() {
+            record.wait_ends(now());
+        }
     };
-    if let Some(record) = slot.record.as_mut() {
-        record.wait_ends(now());
-    }
     drop(slot);
     // SAFETY: `out` has room for `max` records, and at most `max` were
     // found; the guest's memory is changed by its thread only, this one.
@@ -326,7 +346,9 @@ extern "C" fn log_write(env: w::wasm_exec_env_t, level: u32, msg: u32, len: u32)
     match level {
         4 => log::error!("[{} {}] {text}", context.name, context.run),
         3 => log::warn!("[{} {}] {text}", context.name, context.run),
-        _ => log::info!("[{} {}] {text}", context.name, context.run),
+        2 => log::info!("[{} {}] {text}", context.name, context.run),
+        1 => log::debug!("[{} {}] {text}", context.name, context.run),
+        _ => log::trace!("[{} {}] {text}", context.name, context.run),
     }
     0
 }

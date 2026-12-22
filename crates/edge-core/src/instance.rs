@@ -197,6 +197,12 @@ impl Instance {
         events
     }
 
+    /// Whether an event is pending that a `poll` with room for it would
+    /// give: one it had no room for stays pending.
+    pub fn pending(&self) -> bool {
+        self.stop.is_some() || self.timers.resources().any(|timer| timer.fired > 0)
+    }
+
     /// When the next timer fires, if one is set: until then a `poll` that
     /// found nothing has nothing to find.
     pub fn next_due(&mut self) -> Option<u64> {
@@ -345,6 +351,26 @@ mod tests {
             instance.timer(0, 1, 0).expect("within the limit");
         }
         assert_eq!(instance.timer(0, 1, 0), Err(Errno::QuotaExceeded));
+    }
+
+    #[test]
+    fn an_event_without_room_stays_pending() {
+        let mut instance = instance();
+        let timer = instance.timer(0, 10, 0).expect("a timer");
+        assert!(!instance.pending());
+        assert!(instance.poll(20 * MS, 0).is_empty());
+        assert!(instance.pending(), "fired, and not given");
+        assert_eq!(instance.next_due(), None, "nothing more to wait for");
+        assert_eq!(
+            instance.poll(30 * MS, 4),
+            [Event {
+                kind: TIMER,
+                handle: timer,
+                a: 1,
+                b: 0
+            }]
+        );
+        assert!(!instance.pending());
     }
 
     #[test]

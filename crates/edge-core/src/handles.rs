@@ -108,6 +108,11 @@ impl<T> HandleTable<T> {
         Ok(resource)
     }
 
+    /// The resources of the open handles, in no order.
+    pub fn resources(&self) -> impl Iterator<Item = &T> {
+        self.slots.iter().filter_map(|slot| slot.resource.as_ref())
+    }
+
     /// The open handles with their resources, in no order.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (Handle, &mut T)> {
         self.slots

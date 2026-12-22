@@ -478,10 +478,12 @@ fn container(context: Context, mut module: Vec<u8>) {
         Some((exit::VIOLATION, why.into()))
     } else {
         // SAFETY: inst is live.
-        let memory = unsafe { memory_of(inst) };
+        let (_, memory) = unsafe { memory_of(inst) };
+        // What it may grow to, not what it starts with: nothing holds a
+        // `memory.grow` back later.
         (memory > u64::from(LIMITS.memory)).then(|| {
             let why = format!(
-                "its memory is {memory} bytes and a container's is at most {} (C2 §7 says how a module is built small)",
+                "its memory is or may grow to {memory} bytes and a container's is at most {} (C2 §7 says how a module is built small)",
                 LIMITS.memory
             );
             (exit::MEMORY_QUOTA, why)
@@ -601,18 +603,23 @@ fn container(context: Context, mut module: Vec<u8>) {
     changed.notify_all();
 }
 
-/// Bytes of the linear memory of `inst`, as the host allocated it.
+/// Bytes of the linear memory of `inst`: as it is now, and as it may grow.
 ///
 /// # Safety
 /// `inst` is a live instance.
-unsafe fn memory_of(inst: w::wasm_module_inst_t) -> u64 {
+// SAFETY: the caller's obligation is the one above.
+pub unsafe fn memory_of(inst: w::wasm_module_inst_t) -> (u64, u64) {
     // SAFETY: by the caller; a module without a memory gives null.
     unsafe {
         let memory = w::wasm_runtime_get_default_memory(inst);
         if memory.is_null() {
-            return 0;
+            return (0, 0);
         }
-        w::wasm_memory_get_cur_page_count(memory) * w::wasm_memory_get_bytes_per_page(memory)
+        let page = w::wasm_memory_get_bytes_per_page(memory);
+        (
+            w::wasm_memory_get_cur_page_count(memory) * page,
+            w::wasm_memory_get_max_page_count(memory) * page,
+        )
     }
 }
 
@@ -621,6 +628,7 @@ unsafe fn memory_of(inst: w::wasm_module_inst_t) -> u64 {
 ///
 /// # Safety
 /// `env` is a live execution environment in which nothing runs.
+// SAFETY: the caller's obligation is the one above.
 unsafe fn stack_of(env: w::wasm_exec_env_t) -> String {
     // SAFETY: by the caller; WAMR writes at most the length it is given,
     // and ends what it writes with a NUL.
