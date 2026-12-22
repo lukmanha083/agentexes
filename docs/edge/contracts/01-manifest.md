@@ -23,7 +23,7 @@ A manifest is what a container says about itself: what it is, what code it runs,
 
 - On the device and in a bundle (C5 §4) the manifest is one CBOR map under the Edge Data Model (C3 §2), with text keys, encoded deterministically (C3 §2.3).
 - The authoring form is YAML or JSON with the same keys and values. Durations may be written `"30s"`, `"5m"`, `"2h"` or `"500ms"`; sizes `"32KiB"`. Tools convert to integers (milliseconds, bytes) before signing. A UUID is written as its 32 hexadecimal digits, with or without hyphens, and a digest as `sha256:` and 64 digits; tools convert both to bytes. `module` is not written by hand: the tool fills it in from the module file. Under `config` and `x` nothing is converted: they are the author's data. The device never parses YAML or JSON.
-- The encoded manifest is at most **4 KiB**.
+- The encoded manifest is at most **4 KiB** and holds at most **512 values**, the nested ones counted: a manifest of many small values would take a device far more memory to read than its bytes.
 
 ## 2. Identity
 
@@ -171,7 +171,7 @@ capabilities:
 | `cpu_share` | permille | 200 | 500 | 1,000 | Share of CPU over 10 s windows. Passed for two windows in a row: killed with exit 241 |
 | `instructions` | count per `poll` | 2,000,000 | none | none | Interpreted modules only (WAMR instruction metering). Passed: exit 241 |
 
-- A manifest may lower any limit, to 1 at the least. It may raise one up to the default of the next trust level at most; `system` may set any value. `instructions` has no default above `untrusted`, so an untrusted container may set any.
+- A manifest may lower any limit, to 1 at the least, `stack` to 1,024. It may raise one up to the default of the next trust level at most; `system` may set any value. `instructions` has no default above `untrusted`, so an untrusted container may set any.
 - `memory` is in bytes, not 64 KiB pages: a page is far more than a small container uses, and a host that shrinks memory (C2 §7) allocates only what the module needs. A module that may grow its memory pays in whole pages, so under the untrusted default it cannot grow at all.
 - The sum of `memory` of all containers set to run at once must fit the device's container memory budget, which the firmware reports (C2 §6.9). The supervisor refuses to start a container that would pass it (C4 §6.3) rather than let the radio stacks starve.
 
@@ -217,7 +217,7 @@ A device refuses a manifest, with the rule's number in the error it reports (C6 
 
 | Rule | The manifest… |
 |---|---|
-| V1 | is not valid CBOR of the Edge Data Model, is not deterministic, or is over 4 KiB |
+| V1 | is not valid CBOR of the Edge Data Model, is not deterministic, or is over 4 KiB or 512 values |
 | V2 | has a key not defined here outside `x`, misses a required key, or has a value of the wrong type or range |
 | V3 | names a `runtime_abi` this firmware does not run |
 | V4 | names a `format`, `target` or `aot_version` this firmware does not run, or `xip: true` for a file that `wasm_runtime_is_xip_file` says is not |

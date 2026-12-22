@@ -7,9 +7,9 @@
 
 use edge_core::cbor;
 use edge_core::instance::StopReason;
-use edge_core::manifest::{Host, Manifest, Trust};
+use edge_core::manifest::{self, Host, Manifest};
 use edge_core::store::{self, Image, Kind, Spec, Store};
-use edge_proto::TRANSIENT;
+use edge_proto::{MAX_MODULE, TRANSIENT};
 
 use crate::container::{Runner, Status};
 use crate::flash::PartitionFlash;
@@ -79,8 +79,10 @@ fn installed(store: &Store<PartitionFlash>) -> Vec<Installed> {
 /// module it names (C5 §8.3). Checks what can be checked without the
 /// store: V1 to V9, and V10 as far as it goes without signatures.
 fn unpack(mut body: Vec<u8>) -> Result<(Manifest, Vec<u8>, Vec<u8>), Refusal> {
-    // Where the manifest ends is where its one CBOR value ends.
-    let len = match cbor::decode(&body, true) {
+    // Where the manifest ends is where its one CBOR value ends. No more
+    // is read for it than a manifest may be: what follows is the module's.
+    let most = &body[..body.len().min(manifest::MAX_BYTES)];
+    let len = match cbor::decode_within(most, true, manifest::MAX_VALUES) {
         Ok((_, len)) => len,
         Err(e) => {
             return refuse(
@@ -92,19 +94,17 @@ fn unpack(mut body: Vec<u8>) -> Result<(Manifest, Vec<u8>, Vec<u8>), Refusal> {
     let bytes = body[..len].to_vec();
     body.drain(..len);
     let module = body;
+    if module.len() > MAX_MODULE {
+        return refuse(413, format!("a module is at most {MAX_MODULE} bytes"));
+    }
     let manifest = Manifest::decode(&bytes)
         .and_then(|manifest| {
             manifest.check_host(HOST)?;
             manifest.check_module(&module)?;
+            manifest.check_unsigned()?;
             Ok(manifest)
         })
         .map_err(|refusal| (400, refusal.to_string()))?;
-    if manifest.trust == Trust::System {
-        return refuse(
-            400,
-            "V10: a `system` container is signed with the firmware key, which the development channel does not carry",
-        );
-    }
     if let Some(why) = edge_proto::module_refusal(&module) {
         return refuse(400, format!("the module is not taken: {why}"));
     }

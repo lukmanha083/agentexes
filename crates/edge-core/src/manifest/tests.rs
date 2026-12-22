@@ -186,6 +186,18 @@ fn v1_what_is_not_a_deterministic_map_of_at_most_4_kib() {
     );
     let big = manifest([("args", texts(&[&"a".repeat(4096)]))]);
     assert_eq!(rule(&big), 1, "over 4 KiB");
+    // Small in bytes and large once read: more values than a manifest has.
+    let many = manifest([(
+        "x",
+        Value::map([("pad", Value::Array(vec![Value::Null; 600]))]),
+    )]);
+    assert!(many.len() < MAX_BYTES);
+    assert_eq!(rule(&many), 1, "over 512 values");
+    let some = manifest([(
+        "x",
+        Value::map([("pad", Value::Array(vec![Value::Null; 400]))]),
+    )]);
+    assert!(Manifest::decode(&some).is_ok());
 }
 
 #[test]
@@ -290,6 +302,9 @@ fn v2_keys_and_values_the_contract_does_not_define() {
     ] {
         assert_eq!(rule(more), 2, "{why}");
     }
+    // An argument or a tag may be empty; what names something may not.
+    assert_eq!(read([("args", texts(&["", "b"]))]).args, ["", "b"]);
+    assert_eq!(rule([("version", Value::text(""))]), 2);
     for version in ["1.0.0-alpha.1", "1.0.0+build.5", "10.20.30-rc-1+x.y"] {
         assert_eq!(read([("version", Value::text(version))]).version, version);
     }
@@ -640,6 +655,17 @@ fn v9_a_limit_above_what_the_trust_level_may_ask_for() {
         (limits.handles, limits.stack, limits.run_slice_ms),
         (100, 16_384, 5_000)
     );
+}
+
+#[test]
+fn v10_what_no_token_installs() {
+    assert_eq!(read([]).check_unsigned(), Ok(()));
+    assert_eq!(
+        read([("trust", Value::text("trusted"))]).check_unsigned(),
+        Ok(())
+    );
+    let system = read([("trust", Value::text("system"))]);
+    assert_eq!(system.check_unsigned().expect_err("refused").rule, 10);
 }
 
 #[test]

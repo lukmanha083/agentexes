@@ -4,7 +4,7 @@
 //! the author, the module, is filled in.
 
 use edge_core::cbor::Value;
-use edge_core::manifest::{self, Manifest};
+use edge_core::manifest::{self, Host, Manifest};
 
 use crate::json::{self, Json};
 
@@ -142,7 +142,20 @@ pub fn author(
         }
     }
     let bytes = Value::Map(entries).encode();
-    let manifest = Manifest::decode(&bytes).map_err(|refusal| refusal.to_string())?;
+    // As a device of the development channel checks it (C5 §8.3): one
+    // that runs bytecode of this runtime ABI, on a token's word.
+    let host = Host {
+        abi: (1, 0),
+        aot: None,
+    };
+    let manifest = Manifest::decode(&bytes)
+        .and_then(|manifest| {
+            manifest.check_host(host)?;
+            manifest.check_module(module)?;
+            manifest.check_unsigned()?;
+            Ok(manifest)
+        })
+        .map_err(|refusal| refusal.to_string())?;
     Ok((bytes, manifest))
 }
 
@@ -286,6 +299,8 @@ mod tests {
         );
         assert!(refused(r#"{"limits": {"memory": "1MiB"}}"#).starts_with("V9: "));
         assert!(refused(r#"{"capabilities": [{"cap": "net"}]}"#).starts_with("V6: "));
+        assert!(refused(r#"{"trust": "system"}"#).starts_with("V10: "));
+        assert!(refused(r#"{"runtime_abi": [2, 0]}"#).starts_with("V3: "));
         assert!(
             author(None, "Not A Name", false, MODULE)
                 .expect_err("a name")

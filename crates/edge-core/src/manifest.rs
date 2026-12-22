@@ -15,6 +15,9 @@ use crate::store::digest;
 
 /// Most bytes of an encoded manifest (C1 §1).
 pub const MAX_BYTES: usize = 4096;
+/// Most values of a manifest, the nested ones counted (C1 §1): what
+/// bounds the memory a device takes to read one.
+pub const MAX_VALUES: usize = 512;
 /// Most bytes of an encoded `config` (C1 §10).
 pub const MAX_CONFIG: usize = 2048;
 /// The manifest schema read here.
@@ -497,21 +500,21 @@ impl<'a> Fields<'a> {
         }
     }
 
-    /// A text of 1 to `most` bytes, if the key is there.
-    fn text(&mut self, key: &str, most: usize) -> Result<Option<&'a str>, Refusal> {
+    /// A text of `least` to `most` bytes, if the key is there.
+    fn text(&mut self, key: &str, least: usize, most: usize) -> Result<Option<&'a str>, Refusal> {
         match self.take(key) {
             None => Ok(None),
-            Some(Value::Text(text)) if (1..=most).contains(&text.len()) => Ok(Some(text)),
+            Some(Value::Text(text)) if (least..=most).contains(&text.len()) => Ok(Some(text)),
             Some(Value::Text(_)) => refuse(
                 2,
-                format!("`{}` is not of 1 to {most} bytes", self.path(key)),
+                format!("`{}` is not of {least} to {most} bytes", self.path(key)),
             ),
             Some(_) => refuse(2, format!("`{}` is not text", self.path(key))),
         }
     }
 
     fn need_text(&mut self, key: &str, most: usize) -> Result<&'a str, Refusal> {
-        match self.text(key, most)? {
+        match self.text(key, 1, most)? {
             Some(text) => Ok(text),
             None => refuse(2, format!("`{}` is missing", self.path(key))),
         }
@@ -519,7 +522,7 @@ impl<'a> Fields<'a> {
 
     /// One of `names`, by its place among them, if the key is there.
     fn one_of(&mut self, key: &str, names: &[&str]) -> Result<Option<usize>, Refusal> {
-        let Some(text) = self.text(key, 31)? else {
+        let Some(text) = self.text(key, 1, 31)? else {
             return Ok(None);
         };
         match names.iter().position(|name| *name == text) {
@@ -562,16 +565,16 @@ impl<'a> Fields<'a> {
         }
     }
 
-    /// A list of texts, each of 1 to `bytes` bytes.
+    /// A list of texts, each of at most `bytes` bytes.
     fn texts(&mut self, key: &str, most: usize, bytes: usize) -> Result<Vec<String>, Refusal> {
         let path = self.path(key);
         self.list(key, most)?
             .iter()
             .map(|value| match value {
-                Value::Text(text) if (1..=bytes).contains(&text.len()) => Ok(text.clone()),
+                Value::Text(text) if text.len() <= bytes => Ok(text.clone()),
                 _ => refuse(
                     2,
-                    format!("`{path}` has an entry that is not a text of 1 to {bytes} bytes"),
+                    format!("`{path}` has an entry that is not a text of at most {bytes} bytes"),
                 ),
             })
             .collect()
@@ -683,7 +686,7 @@ impl Manifest {
         if bytes.len() > MAX_BYTES {
             return refuse(1, format!("it is {} bytes, over {MAX_BYTES}", bytes.len()));
         }
-        let value = match cbor::decode(bytes, true) {
+        let value = match cbor::decode_within(bytes, true, MAX_VALUES) {
             Ok((value, taken)) if taken == bytes.len() => value,
             Ok(_) => return refuse(1, "bytes follow it"),
             Err(e) => return refuse(1, e.to_string()),
@@ -811,6 +814,19 @@ impl Manifest {
                 ),
             ),
             (Format::Aot { .. }, Some(_)) => Ok(()),
+        }
+    }
+
+    /// V10, where nothing is signed: whether the container may be
+    /// installed on the word of whoever holds a device's token. A
+    /// `system` container is signed with the firmware key (C1 §4).
+    pub fn check_unsigned(&self) -> Result<(), Refusal> {
+        match self.trust {
+            Trust::System => refuse(
+                10,
+                "a `system` container is signed with the firmware key, which the development channel does not carry",
+            ),
+            _ => Ok(()),
         }
     }
 
@@ -1064,7 +1080,7 @@ fn services(value: Option<&Value>, trust: Trust) -> Result<(Vec<Provide>, Vec<Co
             uuid: fields.need_bytes("uuid")?,
             major: fields.need_int("major", 0, u16::MAX.into())?,
             minor: fields.int("minor", 0, u16::MAX.into())?.unwrap_or(0),
-            name: fields.text("name", 31)?.unwrap_or_default().to_string(),
+            name: fields.text("name", 0, 31)?.unwrap_or_default().to_string(),
             priority: priority as u8,
             tags: fields.texts("tags", 8, 15)?,
             concurrency: fields.int("concurrency", 1, 4096)?.unwrap_or(16),

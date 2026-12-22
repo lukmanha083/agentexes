@@ -288,7 +288,11 @@ fn name_of(path: &str) -> String {
 /// The module at `path` and the manifest it is pushed with: the one of
 /// `--manifest`, or the least one. Its name is `--name`, else the
 /// manifest's, else the file's.
-fn bundle(options: &Options, path: &str) -> Result<(Vec<u8>, Manifest, Vec<u8>), String> {
+fn bundle(
+    options: &Options,
+    path: &str,
+    install: bool,
+) -> Result<(Vec<u8>, Manifest, Vec<u8>), String> {
     let module = fs::read(path).map_err(|e| format!("{path}: {e}"))?;
     if let Some(why) = edge_proto::module_refusal(&module) {
         return Err(format!("{path} cannot run on a device: {why}"));
@@ -305,7 +309,9 @@ fn bundle(options: &Options, path: &str) -> Result<(Vec<u8>, Manifest, Vec<u8>),
     };
     let (name, forced) = match &options.name {
         Some(name) => (name.clone(), true),
-        None => (name_of(path), false),
+        None if install => (name_of(path), false),
+        // What is only run needs no name of its own.
+        None => (TRANSIENT.to_string(), false),
     };
     let (bytes, manifest) = manifest::author(written.as_deref(), &name, forced, &module)
         .map_err(|why| match &options.manifest {
@@ -328,7 +334,7 @@ fn push(
     install: bool,
     wait: bool,
 ) -> Result<u8, String> {
-    let (mut body, manifest, module) = bundle(options, path)?;
+    let (mut body, manifest, module) = bundle(options, path, install)?;
     body.extend(&module);
     let (name, target) = match install {
         true if manifest.name == TRANSIENT => {
@@ -386,7 +392,7 @@ fn command(options: &Options) -> Result<u8, String> {
         return Ok(0);
     }
     if let ["check", path] = words[..] {
-        let (bytes, manifest, module) = bundle(options, path)?;
+        let (bytes, manifest, module) = bundle(options, path, true)?;
         println!("{}", manifest::describe(&manifest));
         println!(
             "manifest of {} bytes, module of {} bytes",

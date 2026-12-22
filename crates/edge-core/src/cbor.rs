@@ -9,6 +9,10 @@ pub const MAX_DEPTH: usize = 16;
 /// Most entries of one array or map (C3 §2.2).
 pub const MAX_ENTRIES: u64 = 4096;
 
+/// Most values of one document, the nested ones counted, that
+/// [`decode`] reads: what a message of the largest size could hold.
+pub const MAX_VALUES: usize = 65_536;
+
 /// A value of the Edge Data Model.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
@@ -56,6 +60,8 @@ pub enum Error {
     Entries,
     /// A tag, an indefinite length, `undefined` or another simple value.
     Unsupported,
+    /// More values than the reader was allowed to read.
+    Values,
 }
 
 impl fmt::Display for Error {
@@ -71,6 +77,7 @@ impl fmt::Display for Error {
             Error::Depth => "it is nested too deep",
             Error::Entries => "an array or a map has too many entries",
             Error::Unsupported => "it uses a part of CBOR that is not allowed",
+            Error::Values => "it has too many values",
         })
     }
 }
@@ -79,10 +86,22 @@ impl fmt::Display for Error {
 /// it took. With `deterministic`, refuses what a deterministic encoder
 /// would not have written (C3 §2.3).
 pub fn decode(bytes: &[u8], deterministic: bool) -> Result<(Value, usize), Error> {
+    decode_within(bytes, deterministic, MAX_VALUES)
+}
+
+/// As [`decode`], and refuses a document of more than `values` values,
+/// the nested ones counted: what bounds the memory the decoded document
+/// takes, whatever its bytes claim.
+pub fn decode_within(
+    bytes: &[u8],
+    deterministic: bool,
+    values: usize,
+) -> Result<(Value, usize), Error> {
     let mut reader = Reader {
         bytes,
         at: 0,
         deterministic,
+        values,
     };
     let value = reader.value(0)?;
     Ok((value, reader.at))
@@ -92,6 +111,8 @@ struct Reader<'a> {
     bytes: &'a [u8],
     at: usize,
     deterministic: bool,
+    /// Values that may still be read.
+    values: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -141,6 +162,7 @@ impl<'a> Reader<'a> {
     }
 
     fn value(&mut self, depth: usize) -> Result<Value, Error> {
+        self.values = self.values.checked_sub(1).ok_or(Error::Values)?;
         let head = self.take(1)?[0];
         let (major, info) = (head >> 5, head & 0x1f);
         Ok(match major {
@@ -215,7 +237,9 @@ impl<'a> Reader<'a> {
                 }
                 _ => {}
             }
-            if !self.deterministic && keys.contains(&encoded) {
+            // Sorted keys in their shortest form differ when their bytes
+            // do; elsewhere one key may be written in two ways.
+            if !self.deterministic && map.iter().any(|(other, _)| *other == key) {
                 return Err(Error::DuplicateKey);
             }
             keys.push(encoded);
@@ -441,6 +465,11 @@ mod tests {
             decode(b"\xa3\x61a\x01\x61b\x02\x61a\x03", false).map(|_| ()),
             Err(Error::DuplicateKey)
         );
+        // The same key, once in its shortest form and once not.
+        assert_eq!(
+            decode(&[0xa2, 0x01, 0x00, 0x18, 0x01, 0x01], false).map(|_| ()),
+            Err(Error::DuplicateKey)
+        );
         // i64::MIN is the lowest integer there is.
         assert_eq!(
             strict(&[0x3b, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]),
@@ -465,6 +494,20 @@ mod tests {
             strict(&[0x5b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]),
             Err(Error::Truncated)
         );
+    }
+
+    #[test]
+    fn a_reader_reads_no_more_values_than_it_is_allowed() {
+        // An array of 3,500 nulls in 3,503 bytes.
+        let mut bytes = vec![0x99, 0x0d, 0xac];
+        bytes.extend([0xf6; 3500]);
+        assert!(decode(&bytes, true).is_ok());
+        assert_eq!(decode_within(&bytes, true, 3500), Err(Error::Values));
+        assert!(decode_within(&bytes, true, 3501).is_ok());
+        // Nested values count as well.
+        let nested = Value::map([("a", Value::Array(vec![Value::Int(1)]))]).encode();
+        assert_eq!(decode_within(&nested, true, 3), Err(Error::Values));
+        assert!(decode_within(&nested, true, 4).is_ok());
     }
 
     #[test]

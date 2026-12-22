@@ -75,6 +75,8 @@ pub struct Slot {
     /// Whether a container thread exists. Cleared by the thread as the last
     /// thing it does, after it has freed its instance and module.
     alive: bool,
+    /// Bytes the newest run was admitted with, which its end gives back.
+    holds: usize,
 }
 
 impl Slot {
@@ -216,7 +218,10 @@ impl Runner {
         // Also before the running container is stopped: one that would be
         // refused for memory must not cost the one it replaces. That one
         // gives back what it holds when it stops.
-        let held = if self.runs(name) { need as u32 } else { 0 };
+        let held = match self.shared(name) {
+            Some(shared) if self.runs(name) => lock(&shared.0).holds as u32,
+            _ => 0,
+        };
         let free = free_heap();
         if short(free + held) {
             return Err(format!(
@@ -243,6 +248,7 @@ impl Runner {
                         status: Status::Idle,
                         started: None,
                         alive: false,
+                        holds: 0,
                     }),
                     Condvar::new(),
                 ));
@@ -267,6 +273,7 @@ impl Runner {
             slot.exit = None;
             slot.started = None;
             slot.alive = true;
+            slot.holds = need;
         }
         if let Err(code) = spawn_detached(THREAD_STACK, move || container(context, module)) {
             let never_ran = {
@@ -486,7 +493,7 @@ fn container(context: Context, mut module: Vec<u8>) {
         Some((exit::VIOLATION, why.into()))
     } else {
         // SAFETY: inst is live.
-        let (_, memory) = unsafe { memory_of(inst) };
+        let (now, memory) = unsafe { memory_of(inst) };
         // What it may grow to, not what it starts with: nothing holds a
         // `memory.grow` back later.
         if memory > u64::from(limits.memory) {
@@ -495,10 +502,11 @@ fn container(context: Context, mut module: Vec<u8>) {
                 limits.memory
             );
             Some((exit::MEMORY_QUOTA, why))
-        } else if (free_heap() as usize) < NATIVE_FLOOR {
-            // With its memory allocated (C4 §6.3).
+        } else if u64::from(free_heap()) < NATIVE_FLOOR as u64 + memory.saturating_sub(now) {
+            // With its memory allocated and what it may still grow by
+            // set aside (C4 §6.3).
             let why = format!(
-                "no memory for it: with its {memory} bytes of memory {} would be free, and {NATIVE_FLOOR} stay free",
+                "no memory for it: {} bytes are free with {now} of its {memory} bytes of memory allocated, and {NATIVE_FLOOR} stay free",
                 free_heap()
             );
             Some((exit::MEMORY_QUOTA, why))

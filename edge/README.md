@@ -137,8 +137,9 @@ A board flashed before the image store existed needs one flash over USB, for the
 ```
 
 ```sh
-edge check tick.wasm --manifest manifest.json     # what would be pushed, or why not; asks no device
-edge install tick.wasm --manifest manifest.json
+cd edge/guests/tick && cargo build --release
+edge check target/wasm32-unknown-unknown/release/tick.wasm --manifest manifest.json     # what would be pushed, or why not; asks no device
+edge install target/wasm32-unknown-unknown/release/tick.wasm --manifest manifest.json
 edge ps     # name=tick state=running run=2 installed=yes version=0.1.0 seq=1 trust=untrusted …
 ```
 
