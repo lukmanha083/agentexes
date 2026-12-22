@@ -28,10 +28,11 @@ A Worker with a Durable Object over SQLite that runs one shard: the runtime as a
 | `scripts/losses.mjs` | Has a shard lose its memory by an abort, a move, a reset, being left idle and a deploy, while a client counts a counter up, and holds what was answered against what the next life has |
 | `scripts/clients.mjs` | Has eight clients use durable tallies at once through the gateway, each by a scenario from a seed, also with the shard lost and a deploy in the middle, and holds what they saw against each other and the tallies at the end |
 | `modules/` | Modules of the deployment that are no example of a crate: `tally.rasm`, which the clients count on |
+| `scripts/measure.mjs` | Measures what a shard holds and costs in an object: turns of actors that hold little and much, messages between actors, the bytes of an actor in memory and in the store, how many actors a shard takes, and a mailbox at its limits |
 | `scripts/remote.mjs` | The remote suite of the pipeline: the conformance run, the replay with the checks of a store, logs of the simulation, the object ended at every step of a request, the clients and the losses, with one result |
 | `scripts/door.mjs` | What the scripts share: the door, the transcript, the replay of a tape, a result kept |
 | `results/` | Results that `docs/ravm/platform.md` relies on |
 
-How to deploy and run it, and what was found, are in [`docs/ravm/platform.md`](../../docs/ravm/platform.md) §12 to §21.
+How to deploy and run it, and what was found, are in [`docs/ravm/platform.md`](../../docs/ravm/platform.md) §12 to §22.
 
 It is not part of the Cargo workspace or of CI, and the deploy workflow releases it (`docs/engineering_setup.md` §7). No account id, token or address of a deployment belongs in this folder: `.runtime.env` and `.dev.vars` are ignored by git.

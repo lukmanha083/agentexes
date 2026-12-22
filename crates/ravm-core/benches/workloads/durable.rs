@@ -5,7 +5,9 @@
 //! The programs are the examples of durable actors
 //! (`crates/ravm-host/examples/`) and one that only a measurement needs.
 //! Nothing here depends on which store it is: `ravm-host` includes this
-//! file for its benchmarks and its measurements over the SQLite file.
+//! file for its benchmarks and its measurements over the SQLite file,
+//! and `ravm-wasmtime`'s example `transcript` for the inputs of the
+//! same workloads in a Durable Object (`-- measure`).
 #![allow(dead_code)] // Each user takes a part of this.
 
 use std::cell::RefCell;
@@ -123,7 +125,8 @@ impl State {
         }
     }
 
-    fn term(self) -> Term {
+    /// What the actor is given to hold.
+    pub fn term(self) -> Term {
         let record = |n: i64| {
             Term::tuple(vec![
                 Term::atom("user").expect("atom"),

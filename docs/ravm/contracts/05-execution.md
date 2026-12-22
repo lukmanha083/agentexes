@@ -273,7 +273,7 @@ A timeout is measured on that clock, so it is as exact as the clock is fresh: a 
 
 ### 3.5 Mailbox limits
 
-Per-namespace parameters, defaults **Proposed** until M6:
+Per-namespace parameters. The defaults were **Proposed** until M6, which measured a mailbox at its limits in a Durable Object (`platform.md` §22) and **confirmed** those of the mailbox; those of a turn and of monitors are set with them. `max_outbox_messages` stays **Proposed** until M7: nothing leaves a shard for another before distribution.
 
 | Parameter | Default |
 |---|---|

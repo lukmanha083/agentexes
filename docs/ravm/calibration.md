@@ -1,6 +1,6 @@
 # RAVM — Reduction Calibration (M2 to M5)
 
-**Date:** 15 December 2026 · **Code:** `ravm-core` at the end of milestone M2; §8 and the charges it sets, at the end of M3 (16 December 2026); §11 and the charge it sets, at the end of M5 (18 December 2026) · **Status:** measured on one machine; to be repeated on the deployment platform in M6
+**Date:** 15 December 2026 · **Code:** `ravm-core` at the end of milestone M2; §8 and the charges it sets, at the end of M3 (16 December 2026); §11 and the charge it sets, at the end of M5 (18 December 2026) · §12, in a Durable Object, at the end of M6 (21 December 2026) · **Status:** measured on one machine, and in a Durable Object (§12)
 
 A reduction is the unit in which the VM counts work (specification §9). This report records what one reduction costs in CPU time for each kind of work, the charges that were changed because of it, and the decision on the word layout of contract 01 §6.
 
@@ -347,3 +347,22 @@ The bytes of the keys and values of an actor's rows, over the store in memory:
 | a binary of 64 KiB | 65,612 |
 
 An actor that holds next to nothing is some 74 bytes in two rows: its `actor` row and one `state` row with its continuation. In the SQLite file 1,000 such actors take 135 bytes each (the file grows from 12,288 to 147,456 bytes), the rest being the engine's pages and its index of the keys.
+
+## 12. In a Durable Object (M6)
+
+What a reduction costs where production runs: the module of `ravm-cf` in a Durable Object of Cloudflare, measured on 21 December 2026 by `npm run measure` (`cloudflare/runtime/`, `docs/ravm/platform.md` §22, which has the method and everything else that was found). The clock of an object stands still while it computes, so a time is what a caller took for a call with the work, less the same call without it, the least of five. Beside it, the same workloads of the same day on the machine of §1: natively and in Wasmtime, over the store in memory (`calibrate -- durable`).
+
+| Workload | Reductions | Native | Wasmtime | Durable Object | ns per reduction there |
+|---|---:|---:|---:|---:|---:|
+| A volatile turn, its message from outside | 23 | 0.43 µs | 0.94 µs | 2.3 to 2.7 µs | 100 to 117 |
+| A durable turn, the actor holds nothing | 146 | 2.08 µs | 3.70 µs | 25.5 µs | 175 |
+| … a list of 1,000 integers | 5,209 | 62.1 µs | 96.0 µs | 194.9 µs | 37.4 |
+| … a map of 1,000 records | 22,302 | 381.0 µs | 540.3 µs | 628.4 µs | 28.2 |
+| … a binary of 64 KiB | 4,373 | 61.9 µs | 111.1 µs | 177.2 µs | 40.5 |
+| A call and its answer, 100,000 times (`send` of §8.2, five times as long) | some 10.9 million | | | 446 ms | 41 |
+
+- **In this run a reduction cost 28 to 41 ns in a Durable Object where the work is the VM's**, against 18 to 25 ns in Wasmtime on the machine of §1: one and a half times as much.
+- **The times of an object differ from run to run by a factor of two and more.** Two runs of the same day before this one gave 79 and 143 µs with the list (15 and 27 ns per reduction), 218 and 349 µs with the map (10 and 16 ns), 95 and 205 µs with the binary (22 and 47 ns), and 209 and 203 ms for the calls (19 ns). They are too low by the time an object takes to be made, which this run no longer counts, tens of milliseconds at most. An object runs on a machine the platform chose, beside whatever else is there. So a reduction in an object is some 10 to 50 ns: the range of §2 in Wasm (14.7 to 31.6 ns) and beyond it at both ends. The charges were set by what kinds of work cost against each other, which a machine does not change, and none was changed.
+- **The store's time is not in a reduction, and here it shows**: the durable turn of an actor that holds nothing is 25.5 µs, of which some 20 µs are the commit of the object's SQLite. That is the transaction of §11.4, 50 µs over the file natively. The volatile turn is far above the range for the reason of §11.2: each message is a call of the boundary, which is charged to no actor, and here a call from JavaScript into the module.
+- **A shard slice of 150,000 reductions is 3 to 6 ms in an object** (at the 19 and 41 ns of the calls), and an actor slice of 2,000 some 40 to 80 µs.
+- The turn ceiling of 20,000,000 reductions (§8.5) is 0.2 to 1 s there.

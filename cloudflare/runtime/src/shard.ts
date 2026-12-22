@@ -83,6 +83,36 @@ export interface Step {
   input?: string;
   now?: number;
   writes?: number;
+  /** Of a measurement: the step of the setup whose output comes before
+   *  the input, and that the step is made at every so many rounds only,
+   *  and at the last. */
+  from?: number;
+  every?: number;
+}
+
+/** What a measurement found (`Shard.measure`). */
+export interface Measured {
+  /** What each step of the setup came to. */
+  setup: Stepped[];
+  /** The rounds that were made whole, and the step and the result of a
+   *  refusal that ended them, or what the module said when it trapped. */
+  rounds: number;
+  refused?: { step: number; result: number };
+  error?: string;
+  /** What the rounds asked of the store. */
+  rows_written: number;
+  rows_read: number;
+  commits: number;
+  /** The shard afterwards (contract 07 §3.5), or null without one. */
+  actors: number | null;
+  in_memory: number | null;
+  held: number | null;
+  /** The memory of the instance and the size of the database, in bytes;
+   *  and the rows of the shard with the bytes of their keys and values. */
+  memory_bytes: number;
+  database_bytes: number;
+  stored_rows: number;
+  stored_bytes: number;
 }
 export type Stepped = { result?: number; output?: string; error?: string; reads?: number; commits?: number; given?: string; count?: number; sha256?: string };
 
@@ -835,6 +865,99 @@ export class Shard extends DurableObject<Env> {
       all.push(output === undefined || result < 0 ? { result } : { result, output: hex(output) });
     }
     return all;
+  }
+
+  /** For a measurement: the steps of `setup` made once, of an instance
+   *  of their own as a script's are, and then those of `round` as often
+   *  as `rounds` says, or until one is refused. A step `settle` runs the
+   *  shard until nothing is runnable, and takes what left it. What the rounds wrote is waited
+   *  for before the answer. The object's clock stands still while it
+   *  computes (`platform.md` §3), so the time is the caller's to take:
+   *  the same call with no rounds is what the rest took. The rows are
+   *  counted only if `stored` says so: that reads them all. */
+  async measure(setup: Step[], round: Step[], rounds: number, stored: boolean): Promise<Measured> {
+    this.#drop("a measurement takes the place of the instance");
+    const runtime = new Runtime(module, this.ctx.storage);
+    const store = runtime.store;
+    const outputs: Uint8Array[] = [];
+    const step = ({ call, now = 0 }: Step, bytes: Uint8Array): [number, Uint8Array?] => {
+      if (call === "settle") {
+        // What left the shard is taken after every slice, as the pump
+        // takes it: it would stay in the memory that is measured.
+        let result: number;
+        do {
+          result = runtime.run();
+          runtime.gives("take");
+        } while (result === 1);
+        return [result];
+      }
+      const called = exported(runtime, call, () => bytes, now);
+      if (called === null) throw new TypeError(`no step ${call}`);
+      return called;
+    };
+    const input = ({ input = "", from }: Step): Uint8Array => {
+      const bytes = unhex(input);
+      if (from === undefined) return bytes;
+      const before = outputs[from];
+      if (before === undefined) throw new TypeError(`no step ${from} before this one`);
+      const all = new Uint8Array(before.length + bytes.length);
+      all.set(before);
+      all.set(bytes, before.length);
+      return all;
+    };
+    const measured: Measured = {
+      setup: [],
+      rounds: 0,
+      rows_written: 0,
+      rows_read: 0,
+      commits: 0,
+      actors: null,
+      in_memory: null,
+      held: null,
+      memory_bytes: 0,
+      database_bytes: 0,
+      stored_rows: 0,
+      stored_bytes: 0,
+    };
+    try {
+      for (const one of setup) {
+        const [result, output] = step(one, input(one));
+        outputs.push(output ?? new Uint8Array());
+        measured.setup.push(output === undefined || result < 0 ? { result } : { result, output: hex(output) });
+      }
+      const inputs = round.map(input);
+      const [written, read, commits] = [store.rows_written, store.rows_read, store.commits];
+      rounds: for (let at = 0; at < rounds; at += 1) {
+        for (const [nth, one] of round.entries()) {
+          if (one.every !== undefined && (at + 1) % one.every !== 0 && at + 1 !== rounds) continue;
+          const [result] = step(one, inputs[nth]!);
+          if (result < 0) {
+            measured.refused = { step: nth, result };
+            break rounds;
+          }
+        }
+        measured.rounds += 1;
+      }
+      measured.rows_written = store.rows_written - written;
+      measured.rows_read = store.rows_read - read;
+      measured.commits = store.commits - commits;
+      Object.assign(measured, runtime.counted() ?? {});
+    } catch (error) {
+      if (error instanceof TypeError) throw error;
+      measured.error = trapped(error);
+    }
+    if (store.failed !== null) measured.error ??= store.failed;
+    await this.ctx.storage.sync();
+    measured.memory_bytes = runtime.memory_bytes();
+    const sql = this.ctx.storage.sql;
+    measured.database_bytes = sql.databaseSize;
+    if (!stored) return measured;
+    for (const { name } of sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 't\\_%' ESCAPE '\\'").toArray()) {
+      const { rows, bytes } = sql.exec<{ rows: number; bytes: number | null }>(`SELECT COUNT(*) AS rows, SUM(LENGTH(k) + LENGTH(v)) AS bytes FROM "${name}"`).one();
+      measured.stored_rows += rows;
+      measured.stored_bytes += bytes ?? 0;
+    }
+    return measured;
   }
 
   /** Runs the checks every store must pass (`ravm_core::conformance`)

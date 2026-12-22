@@ -25,6 +25,7 @@ const CALLS: readonly string[] = [...TAKES, ...GIVES, ...COUNTS];
  *    POST /shard/NAME/request        a spawn, answered with how the actor ended
  *    POST /shard/NAME/settle         waits until no actor is runnable
  *    POST /shard/NAME/script         a tape of calls, and of `rows` between them, for a test
+ *    POST /shard/NAME/measure        steps made once and steps made many times, and what they wrote and left, for a measurement
  *    POST /shard/NAME/fuse           `?writes=`, `&cut`: a store that fails, for a test
  *    POST /shard/NAME/watch          the alarms of its memory, for a test
  *    POST /shard/NAME/ring           `?in=`: arms the alarm by hand, for a test
@@ -74,7 +75,7 @@ export default {
       }
     }
 
-    const asked = /^\/shard\/([a-z0-9_-]{1,64})\/((?:call|give)\/([a-z_]+)|request|settle|script|fuse|watch|ring|mark|bloat|module|rows|end|clear)$/.exec(url.pathname);
+    const asked = /^\/shard\/([a-z0-9_-]{1,64})\/((?:call|give)\/([a-z_]+)|request|settle|script|measure|fuse|watch|ring|mark|bloat|module|rows|end|clear)$/.exec(url.pathname);
     if (asked === null) return answer(404, { error: "POST /shard/NAME/call/EXPORT" });
     const [, name, what, call] = asked;
     const shard = env.SHARD.get(env.SHARD.idFromName(name!));
@@ -128,6 +129,14 @@ export default {
         const steps = await request.json().catch(() => null);
         if (!tape(steps)) return answer(400, { error: "a tape is a list of steps: call, and input, now, writes" });
         return answer(200, await shard.script(steps));
+      }
+      if (what === "measure") {
+        const asked: unknown = await request.json().catch(() => null);
+        const { setup, round, rounds, stored } = (asked ?? {}) as { setup?: unknown; round?: unknown; rounds?: unknown; stored?: unknown };
+        if (!tape(setup) || !tape(round) || !Number.isSafeInteger(rounds) || (rounds as number) < 0 || (rounds as number) > 10_000_000) {
+          return answer(400, { error: "a measurement is setup and round, two lists of steps, and rounds, a count" });
+        }
+        return answer(200, await shard.measure(setup, round, rounds as number, stored === true));
       }
       if (what === "fuse") {
         const text = url.searchParams.get("writes");
@@ -210,7 +219,10 @@ function tape(steps: unknown): steps is Step[] {
         typeof (step as Step).call === "string" &&
         hexed((step as Step).input) &&
         count((step as Step).now) &&
-        count((step as Step).writes),
+        count((step as Step).writes) &&
+        count((step as Step).from) &&
+        count((step as Step).every) &&
+        (step as Step).every !== 0,
     )
   );
 }
