@@ -2,21 +2,22 @@
 //! in the image store (system.rs) in WAMR (container.rs), and serves the
 //! development agent (dev.rs), through which the `edge` command line runs
 //! and installs containers over Wi-Fi.
-//! Blinks the on-board LED (GPIO2 on most ESP32 DevKit boards) and logs a
-//! heartbeat with heap and link state every 10 s.
+//! Logs a heartbeat with heap and link state every 10 s. It drives no pin:
+//! the pins are the containers' (pins.rs), the on-board LED among them.
 
 mod container;
 mod dev;
 mod flash;
 mod host;
+mod kv;
 mod logbuf;
+mod pins;
 mod system;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::delay::FreeRtos;
-use esp_idf_svc::hal::gpio::PinDriver;
 use esp_idf_svc::hal::peripherals::Peripherals;
 use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use esp_idf_svc::sys::{self, EspError};
@@ -46,7 +47,6 @@ fn main() -> Result<(), EspError> {
     log_memory("boot");
 
     let peripherals = Peripherals::take()?;
-    let mut led = PinDriver::output(peripherals.pins.gpio2)?;
 
     let sys_loop = EspSystemEventLoop::take()?;
     let nvs = EspDefaultNvsPartition::take()?;
@@ -81,8 +81,8 @@ fn main() -> Result<(), EspError> {
             .ok()
     });
 
-    for beat in 0u32.. {
-        led.toggle()?;
+    let mut beat = 0u32;
+    loop {
         if beat % 20 == 0 {
             let up = wifi.is_connected().unwrap_or(false);
             // SAFETY: FFI queries without arguments.
@@ -104,9 +104,9 @@ fn main() -> Result<(), EspError> {
                 }
             }
         }
+        beat = beat.wrapping_add(1);
         FreeRtos::delay_ms(500);
     }
-    Ok(())
 }
 
 fn connect(wifi: &mut BlockingWifi<EspWifi<'static>>) -> Result<(), EspError> {

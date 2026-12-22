@@ -11,8 +11,9 @@ use edge_core::manifest::{self, Host, Manifest};
 use edge_core::store::{self, Image, Kind, Spec, Store};
 use edge_proto::{MAX_MODULE, TRANSIENT};
 
-use crate::container::{Runner, Status};
+use crate::container::{Runner, Start, Status};
 use crate::flash::PartitionFlash;
+use crate::kv;
 
 /// An HTTP status and a line for the one who asked.
 pub type Refusal = (u16, String);
@@ -21,6 +22,8 @@ pub type Refusal = (u16, String);
 const HOST: Host<'static> = Host {
     abi: (1, 0),
     aot: None,
+    // The goal will say which (C6 §4.2); until it does, none.
+    untrusted_pins: Some(&[]),
 };
 
 pub struct System {
@@ -101,6 +104,7 @@ fn unpack(mut body: Vec<u8>) -> Result<(Manifest, Vec<u8>, Vec<u8>), Refusal> {
         .and_then(|manifest| {
             manifest.check_host(HOST)?;
             manifest.check_module(&module)?;
+            manifest.check_imports(edge_proto::module_capabilities(&module))?;
             manifest.check_unsigned()?;
             Ok(manifest)
         })
@@ -165,6 +169,7 @@ impl System {
             runner,
             store: Some(store),
         };
+        system.sweep(None);
         for container in found {
             let name = &container.name;
             match container.manifest {
@@ -204,10 +209,16 @@ impl System {
     /// the last, under the limits of its manifest.
     pub fn run(&mut self, body: Vec<u8>) -> Result<u32, Refusal> {
         let (manifest, _, module) = unpack(body)?;
-        let limits = manifest.limits.instance();
-        self.runner
-            .run(TRANSIENT, module, limits, StopReason::Update)
-            .map_err(|why| (400, why))
+        let start = Start::of(&manifest);
+        let run = self
+            .runner
+            .run(TRANSIENT, module, start, StopReason::Update);
+        // The store of what ran before, unless it is installed too, is
+        // nobody's now.
+        if run.is_ok() {
+            self.sweep(Some(manifest.id));
+        }
+        run.map_err(|why| (400, why))
     }
 
     /// Installs the container of `body`, which must be `name`, and starts
@@ -228,7 +239,7 @@ impl System {
                 format!("`{TRANSIENT}` names what is run and not installed"),
             );
         }
-        let (id, limits) = (manifest.id, manifest.limits.instance());
+        let (id, start) = (manifest.id, Start::of(&manifest));
         let found = installed(self.store()?);
         // V11 and V12. An image whose manifest is not read has no `seq`,
         // and the identity the store knows it by.
@@ -269,7 +280,7 @@ impl System {
             }
             return Ok(0);
         }
-        match self.runner.run(name, module, limits, StopReason::Update) {
+        match self.runner.run(name, module, start, StopReason::Update) {
             Ok(run) => {
                 if staged {
                     self.store()?.promote(&id).map_err(store_failed)?;
@@ -306,7 +317,21 @@ impl System {
         self.runner.forget(name, StopReason::Uninstall);
         self.store()?
             .delete(&container.image.id, false)
-            .map_err(store_failed)
+            .map_err(store_failed)?;
+        // Its key-value store goes with it (C2 §6.6).
+        kv::Store::delete(&container.image.id);
+        Ok(())
+    }
+
+    /// Deletes the key-value stores that are no installed container's,
+    /// nor that of the container `running`.
+    fn sweep(&mut self, running: Option<[u8; 16]>) {
+        let Some(store) = self.store.as_ref() else {
+            return;
+        };
+        let mut kept: Vec<[u8; 16]> = installed(store).iter().map(|c| c.image.id).collect();
+        kept.extend(running);
+        kv::Store::sweep(&kept);
     }
 
     /// Starts the installed container `name`, which must not be running.
@@ -325,12 +350,7 @@ impl System {
         };
         let module = module_of(self.store()?, &container.image)?;
         self.runner
-            .run(
-                name,
-                module,
-                manifest.limits.instance(),
-                StopReason::Operator,
-            )
+            .run(name, module, Start::of(&manifest), StopReason::Operator)
             .map_err(|why| (500, why))
     }
 

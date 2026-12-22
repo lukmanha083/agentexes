@@ -136,7 +136,7 @@ Otherwise the container is refused before it runs (V4/V6 of C1), with the import
 
 ### 5.2 At each call
 
-WAMR registers native functions per import module, for all instances. Each native therefore finds its caller's grants first: the system manager attaches an instance record (pid, gid, trust, grants, limits, handle table, mailbox) to every instance with a WAMR context key, and every native begins by reading it. It then checks the call's parameters against the grant: the pin against `pins`, the host and port against `tcp_out`, the topic against `publish`. A call outside the grant fails with `PERMISSION_DENIED` and is counted; more than 100 in a minute is a violation (exit 244, C4 §4).
+WAMR registers native functions per import module, for all instances. Each native therefore finds its caller's grants first: the system manager attaches an instance record (pid, gid, trust, grants, limits, handle table, mailbox) to every instance with a WAMR context key, and every native begins by reading it. It then checks the call's parameters against the grant: the pin against `pins`, the host and port against `tcp_out`, the topic against `publish`. A call outside the grant fails with `PERMISSION_DENIED` and is counted; more than 100 in a minute, counted by the minutes of the device's clock, is a violation: the call that passes the count does not return, and the instance ends with exit 244 (C4 §4).
 
 ### 5.3 The matrix
 
@@ -144,7 +144,7 @@ WAMR registers native functions per import module, for all instances. Each nativ
 |---|---|---|---|---|
 | `core`, `time`, `log`, `random`, `ipc` | — | yes | yes | yes |
 | `kv` | `scope` (`rtc` / `flash`), `quota` | flash ≤ limit | yes | yes |
-| `gpio` | `pins`, `modes` (`input`, `output`, `open_drain`, `watch`) | only pins the goal lists for untrusted code (C6 §4.2, `untrusted_pins`) | yes | yes |
+| `gpio` | `pins`, `modes` (`input`, `output`, `open_drain`, `watch`; without `modes`, all four). Two grants are not merged: a pin has the modes of a grant that lists it | only pins the goal lists for untrusted code (C6 §4.2, `untrusted_pins`); a device without a goal lets it have none | yes | yes |
 | `touch` | `pins` | as `gpio` | yes | yes |
 | `i2c` | `bus`, `addresses` | as `gpio` | yes | yes |
 | `spi` | `bus`, `cs` (pins) | no | yes | yes |
@@ -176,7 +176,7 @@ Signatures in WIT form are in Appendix A. Every function returns `status` unless
 | `abi() -> u32` | `(major << 16) \| minor` of the runtime ABI |
 | `poll(events_ptr, max, timeout_ms)` | §4 |
 | `exit(code: i32) -> ()` | Ends the calling instance. `code` 0–239; others become 1. Does not return |
-| `self(out_ptr)` | Writes 24 bytes: pid u32, gid u32, container id (16) |
+| `self(out_ptr)` | Writes 24 bytes: pid u32, gid u32, container id (16). Until a container has more than one instance (`spawn`), both numbers are the number of its run |
 | `args(buf, cap, need_ptr)` | The manifest's `args` as a CBOR array |
 | `config(buf, cap, need_ptr)` | The effective `config` (manifest merged with goal) as CBOR |
 | `asset_open(name_ptr, name_len)` | Handle to a read-only asset; read with `read` |
@@ -185,7 +185,7 @@ Signatures in WIT form are in Appendix A. Every function returns `status` unless
 | `close(h)` | §3 |
 | `set_background(on: u32)` | C1 §5 |
 | `spawn(entry_ptr, entry_len, arg_ptr, arg_len)` | `trusted`/`system` only: starts another instance of the same module in the same container, running the exported function named, with `arg` (CBOR) readable by `args`. Returns its pid. Counted against `limits.instances` |
-| `info(buf, cap, need_ptr)` | CBOR map: firmware version, runtime ABI, chip, features, device id, free container memory budget |
+| `info(buf, cap, need_ptr)` | CBOR map: `firmware` (version, text), `abi` ([major, minor]), `chip` (text), `device` (id, bytes), `free` (bytes of container memory budget left). A later minor version may add keys, `features` among them |
 
 ### 6.2 `edge:time@1`
 
@@ -229,19 +229,21 @@ A key–value store private to the container: the host prefixes every key with t
 |---|---|
 | `open(scope: u32)` | 0 = `rtc` (survives deep sleep, lost on power loss and on firmware change, ≤ 256 bytes a container), 1 = `flash` (survives everything but uninstall). Must be granted |
 | `get(h, key_ptr, key_len, buf, cap, need_ptr)` | Value length, or `NO_SUCH_RESOURCE` |
-| `set(h, key_ptr, key_len, val_ptr, val_len)` | Keys ≤ 31 bytes, values ≤ 1,024 bytes. `QUOTA_EXCEEDED` past `quota`/`kv_bytes`. A set is atomic: after a power cut the old or the new value is there |
+| `set(h, key_ptr, key_len, val_ptr, val_len)` | Keys 1 to 31 bytes of UTF-8, values ≤ 1,024 bytes; otherwise `INVALID_ARGUMENT`. `QUOTA_EXCEEDED` when the keys and values of the store together would pass `quota`/`kv_bytes`; `NO_SPACE` when the device has no room. A set is atomic: after a power cut the old or the new value is there |
 | `delete(h, key_ptr, key_len)` | |
 | `keys(h, buf, cap, need_ptr)` | CBOR array of the keys |
 
-A container's flash KV is deleted when it is uninstalled, not when it is updated.
+A container's flash KV is deleted when it is uninstalled, not when it is updated. The store is the container's and not a handle's: every handle of one scope names the same store, and what is set through one is read through another. A container that is only run over the development channel (C5 §8.3) is never uninstalled: its store is deleted when another container is run in its place, and at boot. A scope the manifest does not grant is `PERMISSION_DENIED`; `rtc` on a device without deep sleep is `NOT_SUPPORTED`.
 
 ### 6.7 `edge:gpio@1` and `edge:touch@1`
 
 | Function | Meaning |
 |---|---|
-| `gpio.open(pin, mode, pull)` | `mode` 0 input, 1 output, 2 open drain; `pull` 0 none, 1 up, 2 down. Exclusive per pin: `ALREADY_IN_USE` if held |
-| `gpio.set(h, level)` / `gpio.get(h)` | |
-| `gpio.watch(h, edges)` | 1 rising, 2 falling, 3 both: `PIN` events. Needs mode `watch` granted |
+| `gpio.open(pin, mode, pull)` | `mode` 0 input, 1 output, 2 open drain; `pull` 0 none, 1 up, 2 down. Exclusive per pin: `ALREADY_IN_USE` if held. An output starts low. The grant is checked first: a pin or mode outside it is `PERMISSION_DENIED`, whatever the pin. A granted pin the device does not have, keeps for itself (its console, its flash chip) or cannot drive or pull as asked is `INVALID_ARGUMENT` |
+| `gpio.set(h, level)` / `gpio.get(h)` | `set` on a pin opened as an input is `INVALID_ARGUMENT`. `get` gives 0 or 1: the level on the pin, also of one that drives |
+| `gpio.watch(h, edges)` | 1 rising, 2 falling, 3 both: `PIN` events; 0 ends the watch. Needs mode `watch` granted. Edges between two `poll`s are one event, with the level after the last of them. An edge is a change of the level the host last read, and the level is read after the interrupt: a pulse shorter than that takes is not seen (count pulses with `pcnt`, §6.13) |
+
+A pin whose handle is closed, also by the end of its instance, is no longer driven nor watched, and anyone's; the device puts it in the state its chip has for an unused pin (on an ESP32, pulled up).
 | `touch.open(pin)`, `touch.read(h)` | Raw reading |
 
 ### 6.8 Buses: `edge:i2c@1`, `edge:spi@1`, `edge:uart@1`, `edge:adc@1`, `edge:pwm@1`

@@ -3,16 +3,72 @@
 
 /// The functions a container may import (contract C2 §6), as far as the
 /// firmware has them: import module and name.
-pub const HOST_API: [(&str, &str); 8] = [
+pub const HOST_API: [(&str, &str); 23] = [
     ("edge:core@1", "abi"),
     ("edge:core@1", "poll"),
     ("edge:core@1", "exit"),
     ("edge:core@1", "close"),
+    ("edge:core@1", "self"),
+    ("edge:core@1", "args"),
+    ("edge:core@1", "config"),
+    ("edge:core@1", "info"),
     ("edge:time@1", "monotonic_us"),
+    ("edge:time@1", "wall_ms"),
     ("edge:time@1", "timer"),
     ("edge:time@1", "delay_us"),
     ("edge:log@1", "write"),
+    ("edge:random@1", "fill"),
+    ("edge:kv@1", "open"),
+    ("edge:kv@1", "get"),
+    ("edge:kv@1", "set"),
+    ("edge:kv@1", "delete"),
+    ("edge:kv@1", "keys"),
+    ("edge:gpio@1", "open"),
+    ("edge:gpio@1", "set"),
+    ("edge:gpio@1", "get"),
+    ("edge:gpio@1", "watch"),
 ];
+
+/// The capabilities `module` imports a function of (C2 §5.1): for each of
+/// its import modules `edge:<cap>@<n>`, the `<cap>`, once. A module that
+/// [`refusal`] takes has no other import modules.
+pub fn capabilities(module: &[u8]) -> Vec<&str> {
+    let mut found = Vec::new();
+    let Some(mut rest) = module.strip_prefix(b"\0asm").and_then(|rest| rest.get(4..)) else {
+        return found;
+    };
+    while let Some((&id, after)) = rest.split_first() {
+        rest = after;
+        let Some((mut section, after)) =
+            leb(&mut rest).and_then(|size| rest.split_at_checked(size as usize))
+        else {
+            break;
+        };
+        rest = after;
+        if id != 2 {
+            continue;
+        }
+        for _ in 0..leb(&mut section).unwrap_or(0) {
+            let (Some(from), Some(_)) = (name(&mut section), name(&mut section)) else {
+                return found;
+            };
+            // The kind, then the function's type: `refusal` has seen that
+            // it is a function.
+            section = section.get(1..).unwrap_or_default();
+            if leb(&mut section).is_none() {
+                return found;
+            }
+            let cap = from
+                .strip_prefix("edge:")
+                .and_then(|rest| rest.split_once('@'))
+                .map(|(cap, _)| cap);
+            if let Some(cap) = cap.filter(|cap| !found.contains(cap)) {
+                found.push(cap);
+            }
+        }
+    }
+    found
+}
 
 /// Why a device does not take `module` on the development channel, if it
 /// does not: it is not WebAssembly bytecode, it imports what the host does
@@ -169,6 +225,28 @@ mod tests {
         }
         out.extend_from_slice(kind);
         out
+    }
+
+    #[test]
+    fn the_capabilities_of_a_module_are_those_of_its_imports() {
+        assert_eq!(capabilities(HEADER), Vec::<&str>::new());
+        assert_eq!(capabilities(b"not a module"), Vec::<&str>::new());
+        // Three imports of two modules.
+        let mut section = vec![3];
+        for (from, what) in [
+            ("edge:kv@1", "open"),
+            ("edge:core@1", "poll"),
+            ("edge:kv@1", "get"),
+        ] {
+            section.extend_from_slice(&imports(from, what, &[0, 0])[1..]);
+        }
+        assert_eq!(
+            capabilities(&module(&[(1, &[0]), (2, &section)])),
+            ["kv", "core"]
+        );
+        // Cut short: what was read of it.
+        let cut = module(&[(2, &section[..section.len() - 3])]);
+        assert_eq!(capabilities(&cut), ["kv", "core"]);
     }
 
     #[test]

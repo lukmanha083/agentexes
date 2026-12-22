@@ -7,11 +7,14 @@ use core::ffi::{c_char, c_void, CStr};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
+use edge_core::cbor::Value;
 use edge_core::exit;
-use edge_core::instance::{Instance as Record, Limits, StopReason};
+use edge_core::grants::Grants;
+use edge_core::instance::{Closed, Instance as Record, Limits, StopReason, DENIED_A_MINUTE};
+use edge_core::manifest::Manifest;
 use esp_idf_svc::sys::{self, wamr as w};
 
-use crate::{host, lock, logbuf};
+use crate::{host, lock, logbuf, pins};
 
 /// Native stack of the container's thread: the interpreter runs on it.
 const THREAD_STACK: usize = 16 * 1024;
@@ -100,14 +103,41 @@ impl Slot {
 /// to `started` or `alive`, and when the instance gets an event or is ended.
 pub type Shared = Arc<(Mutex<Slot>, Condvar)>;
 
+/// What a container runs with, of its manifest.
+pub struct Start {
+    /// The container's identity.
+    pub id: [u8; 16],
+    /// What it may use (C1 §8), and what it may call (C1 §7).
+    pub limits: Limits,
+    pub grants: Grants,
+    /// Its arguments and its configuration, as `edge:core@1` gives them:
+    /// a CBOR array and a CBOR map.
+    pub args: Vec<u8>,
+    pub config: Vec<u8>,
+}
+
+impl Start {
+    pub fn of(manifest: &Manifest) -> Start {
+        let args = manifest.args.iter().map(|arg| Value::Text(arg.clone()));
+        Start {
+            id: manifest.id,
+            limits: manifest.limits.instance(),
+            grants: Grants::of(manifest),
+            args: Value::Array(args.collect()).encode(),
+            config: manifest.config.encode(),
+        }
+    }
+}
+
 /// What a container's host calls find through the instance's custom data,
 /// which points to it while `_start` runs.
 pub struct Context {
     pub run: u32,
     pub name: String,
-    /// What its manifest lets it use (C1 §8).
-    pub limits: Limits,
+    pub start: Start,
     pub shared: Shared,
+    /// Its key-value store, once it has opened it.
+    pub kv: core::cell::Cell<Option<crate::kv::Store>>,
     /// The second in which the container last logged, and how many lines
     /// it has logged in it. Only the container's thread logs.
     pub logged: core::cell::Cell<(i64, u32)>,
@@ -143,6 +173,10 @@ impl Runner {
             log::error!("[wasm] registering the host API failed");
             return None;
         }
+        if !pins::start() {
+            log::error!("[wasm] no pin interrupts");
+            return None;
+        }
         let watched: Arc<Mutex<Vec<Shared>>> = Arc::default();
         let theirs = watched.clone();
         // Above the containers' priority, or one in a loop would keep it
@@ -151,9 +185,20 @@ impl Runner {
         let watcher = std::thread::Builder::new()
             .name("watcher".into())
             .stack_size(3 * 1024)
-            .spawn(move || loop {
-                std::thread::sleep(WATCH);
-                watch(&lock(&theirs));
+            .spawn(move || {
+                let mut looked = host::now();
+                loop {
+                    // Until it is time to look again, the edges of the
+                    // watched pins.
+                    let since = Duration::from_micros(host::now() - looked);
+                    match pins::next(WATCH.saturating_sub(since)) {
+                        Some((pin, level)) => pins::deliver(pin, level),
+                        None => {
+                            looked = host::now();
+                            watch(&lock(&theirs));
+                        }
+                    }
+                }
             });
         if let Err(e) = watcher {
             log::error!("[wasm] no watcher: {e}");
@@ -200,9 +245,10 @@ impl Runner {
         &mut self,
         name: &str,
         module: Vec<u8>,
-        limits: Limits,
+        start: Start,
         why: StopReason,
     ) -> Result<u32, String> {
+        let limits = start.limits;
         // Before the running container is stopped for it: a module that
         // imports what the host does not have, or that would run code
         // while it is instantiated, where `stop` cannot reach it, is not
@@ -262,8 +308,9 @@ impl Runner {
         let context = Context {
             run,
             name: name.to_string(),
-            limits,
+            start,
             shared: shared.clone(),
+            kv: core::cell::Cell::new(None),
             logged: core::cell::Cell::new((0, 0)),
         };
         {
@@ -342,6 +389,11 @@ impl Runner {
     }
 }
 
+/// Bytes a container could still be started into (C4 §6.3).
+pub fn budget() -> u32 {
+    free_heap().saturating_sub(NATIVE_FLOOR as u32)
+}
+
 /// Ends every container that has computed for longer than its `run_slice`
 /// without a call that waits (C4 §5.4).
 fn watch(containers: &[Shared]) {
@@ -413,7 +465,7 @@ type Refused = (u8, String);
 /// its end that the thread is gone.
 fn container(context: Context, mut module: Vec<u8>) {
     let (slot, changed) = &*context.shared;
-    let (run, name, limits) = (context.run, context.name.as_str(), context.limits);
+    let (run, name, limits) = (context.run, context.name.as_str(), context.start.limits);
     let mut err = [0 as c_char; 128];
     let (mut loaded, mut inst, mut env, mut start, mut on_stop) = (
         core::ptr::null_mut(),
@@ -567,9 +619,19 @@ fn container(context: Context, mut module: Vec<u8>) {
         let (killed, over_slice, gave, closed) = {
             let mut slot = lock(slot);
             slot.inst = None;
-            let closed = slot.record.take().map_or(0, |mut record| record.end());
+            let closed = slot
+                .record
+                .take()
+                .map_or(Vec::new(), |mut record| record.end());
             (slot.killed, slot.over_slice, slot.exit, closed)
         };
+        // What the firmware held for its handles goes back (C2 §3).
+        for resource in &closed {
+            if let Closed::Pin(pin) = resource {
+                pins::release(*pin);
+            }
+        }
+        let closed = closed.len();
         let (code, why) = if killed {
             (exit::STOPPED, " stopped".to_string())
         } else if over_slice {
@@ -578,6 +640,10 @@ fn container(context: Context, mut module: Vec<u8>) {
                 limits.run_slice_ms
             );
             (exit::CPU_QUOTA, why)
+        } else if gave == Some(exit::VIOLATION) {
+            let why =
+                format!(" made more than {DENIED_A_MINUTE} calls outside its grants in a minute");
+            (exit::VIOLATION, why)
         } else if let Some(code) = gave {
             (code, String::new())
         } else if ok {

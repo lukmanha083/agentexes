@@ -4,6 +4,7 @@
 
 pub mod cbor;
 pub mod exit;
+pub mod grants;
 pub mod handles;
 pub mod instance;
 pub mod manifest;
@@ -13,12 +14,24 @@ pub mod store;
 /// contracts' README. A host function returns the negated code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Errno {
+    /// The caller's grants do not allow this.
+    PermissionDenied = 1,
     /// An argument is malformed or out of range.
     InvalidArgument = 2,
-    /// A handle does not exist, or is stale.
+    /// A handle, key or name does not exist, or is stale.
     NoSuchResource = 3,
+    /// An exclusive resource is held by another container.
+    AlreadyInUse = 4,
     /// A limit of the caller would be passed.
     QuotaExceeded = 5,
+    /// This device or firmware does not have it.
+    NotSupported = 9,
+    /// The hardware failed.
+    IoError = 10,
+    /// The result does not fit the buffer it was to be written to.
+    BufferTooSmall = 11,
+    /// Flash or storage is full.
+    NoSpace = 15,
 }
 
 impl Errno {
