@@ -225,7 +225,7 @@ Lowering the runlevel stops the containers above it one at a time (reason `runle
 
 ### 6.3 Memory admission
 
-Before a start the supervisor checks that the sum of `memory` (C1 §8) plus host memory of all running containers plus the new one is within the budget the firmware reported. If not: a container with a lower runlevel number takes precedence; a start that still does not fit is postponed and reported (`QUOTA_EXCEEDED`). Nothing is ever started into the native floor.
+Before a start the supervisor checks that the sum of `memory` (C1 §8) plus host memory of all running containers plus the new one is within the budget the firmware reported. If not: a container with a lower runlevel number takes precedence; a start that still does not fit is postponed and reported (`QUOTA_EXCEEDED`). Nothing is ever started into the native floor: a container whose instance, with its memory allocated and what it may still grow by set aside, leaves less free than the floor is not run (exit 242).
 
 ## 7. Sleep
 

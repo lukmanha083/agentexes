@@ -65,7 +65,11 @@ fn main() -> Result<(), EspError> {
     // Kept to the end of `main`, which never ends: dropping it stops the agent.
     let _agent = container::Runner::start().and_then(|runner| {
         let mut system = system::System::boot(runner);
-        if let Err((_, why)) = system.run(HELLO_WASM.to_vec()) {
+        // As a push would carry it: the least manifest, then the module.
+        let id = edge_proto::dev_id("hello");
+        let mut hello = edge_core::manifest::minimal("hello", id, HELLO_WASM).encode();
+        hello.extend(HELLO_WASM);
+        if let Err((_, why)) = system.run(hello) {
             log::error!("the boot container did not start: {why}");
         }
         let Some(token) = edge_proto::parse_token(TOKEN) else {

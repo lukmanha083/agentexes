@@ -501,6 +501,7 @@ dependencies = [
 name = "edge-cli"
 version = "0.5.0"
 dependencies = [
+ "edge-core",
  "edge-proto",
 ]
 

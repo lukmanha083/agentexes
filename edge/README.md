@@ -13,7 +13,9 @@ The device side of agentexes: firmware for small devices (ESP32 first, Zephyr la
 | 5 | The image store, first part of Edge M1 (C4 §2): `edge install` writes a module to flash, where it survives a power cut at any byte, and the installed containers start at every boot, several at once | Done |
 | 4, rest | `edge pair` over USB, mDNS, `edge watch`, a log stream, signed modules (C5 §3) | |
 | 5, rest | The rest of Edge M1: the first host calls of C2 (`edge:core@1` `abi`, `poll`, `exit`, `close`; `edge:time@1` `monotonic_us`, `timer`, `delay_us`; `edge:log@1` `write`), the handle table, the limits on memory, handles and compute time, a stop with a grace time, `edge_on_stop`, the exit codes of C4 §4 and the call stack of a trap | Done |
-| 6 | The rest of the host API (C2), manifests (C1) and the supervisor (C4 §3: states, restarts, backoff) | |
+| 6 | Manifests, first part of Edge M2 (C1): a container is pushed with a manifest, which the device checks against every rule of C1 §11 it can check without signatures, stores with the image, and enforces: its name and identity, its limits, and whether a boot or its install starts it | Done |
+| 7 | The rest of the host API (C2: `kv`, `gpio`, `i2c`, …, each behind its capability), messages and services (C3), a guest SDK | |
+| 8 | The supervisor (C4 §3: states, triggers, restarts, backoff) | |
 
 Measured on an ESP32 rev 3.1 without PSRAM (ESP-IDF 5.5.5, WAMR 2.4.6, fast interpreter):
 
@@ -55,7 +57,8 @@ edge/
   guests/tick/     a container that keeps running: a timer, the event loop, an orderly end when stopped
   third_party/     WAMR, a git submodule pinned at the tag WAMR-2.4.6
 crates/
-  edge-core/       what runs anywhere: the image store, over a flash the platform supplies
+  edge-core/       what runs anywhere: the image store, over a flash the platform supplies;
+                   the manifest and the data model it is written in; a running container's record
   edge-proto/      the development channel as both ends see it: request signing, the announcement
   edge-cli/        the `edge` command
 ```
@@ -119,16 +122,45 @@ edge uninstall spin
 
 A board flashed before the image store existed needs one flash over USB, for the partition table; after that the firmware finds the store empty or as it left it.
 
+**Manifests.** A container is pushed with a manifest (C1): its name and identity, its trust level, its limits, when it starts and what it may use. Without `--manifest`, `edge` makes the least one: untrusted, every default, named after the file, started at boot and at install. One written by hand is JSON, with times and sizes in units; `guests/tick/manifest.json` is an example:
+
+```json
+{
+  "name": "tick",
+  "id": "5d0c6a52-8f0e-4c1b-9a37-2e4f1b7c9d10",
+  "version": "0.1.0",
+  "seq": 1,
+  "trust": "untrusted",
+  "start": { "triggers": [ { "kind": "boot" }, { "kind": "install" } ] },
+  "limits": { "memory": "12KiB", "stack": "8KiB", "handles": 2, "run_slice": "500ms" }
+}
+```
+
+```sh
+cd edge/guests/tick && cargo build --release
+edge check target/wasm32-unknown-unknown/release/tick.wasm --manifest manifest.json     # what would be pushed, or why not; asks no device
+edge install target/wasm32-unknown-unknown/release/tick.wasm --manifest manifest.json
+edge ps     # name=tick state=running run=2 installed=yes version=0.1.0 seq=1 trust=untrusted …
+```
+
+The same reader checks a manifest in `edge` and on the device (`crates/edge-core`), and a refusal names the rule of C1 §11:
+
+```
+V9: `limits.memory` is 1048576, over the 65536 a container of trust `untrusted` may ask for
+```
+
+What the device enforces of a manifest today: the name and identity (a second container of a name, or a second name for an identity, is refused, as is a `seq` lower than the installed one's); the limits on memory, stack, handles and compute time; and the `boot` and `install` triggers, so a container with neither is stored and started by `edge start` only. What it reads and checks and does not act on yet: the other triggers and the restart policy, which are the supervisor's; capabilities, since the host has no call yet that needs one; services, arguments, configuration and assets. YAML is not read yet, only JSON. A container installed by firmware from before manifests is listed with `manifest=unread` and does not start: install it again.
+
 **Which device.** A device broadcasts who it is to UDP port 1990 every 2 s, and `edge` uses the one device it hears. A firewall on the developer's computer usually drops these: either allow them (with ufw, `sudo ufw allow 1990/udp`), or name the device with `--device <address>` or `EDGE_DEVICE`. The firmware logs its address at boot.
 
 **Which token.** `edge` signs every request with the token of the device (C5 §8.3). It reads it from `--token-file`, from `EDGE_TOKEN`, or from `dev.local.toml` in the current directory or in `edge/firmware/`.
 
-What this first part does not do yet, against C5 §8: the token comes from `dev.local.toml` and not from `edge pair`; a pushed module is not signed with a developer key, so the token alone decides who may run code; discovery is the broadcast without mDNS; logs are polled, not streamed; a module is pushed without a manifest, so an installed container has a name and nothing else, and every one starts at boot; and there is no `firmware` or `state` request. A request is signed, not encrypted: anyone on the network can read a module and its logs.
+What this first part does not do yet, against C5 §8: the token comes from `dev.local.toml` and not from `edge pair`; a pushed module is not signed with a developer key, so the token alone decides who may run code; discovery is the broadcast without mDNS; logs are polled, not streamed; a manifest is not signed either, and the token stands in for its signature (so it may say `trusted`, and never `system`); and there is no `firmware` or `state` request. A request is signed, not encrypted: anyone on the network can read a module and its logs.
 
 ## Writing a container
 
 The host offers the first eight functions of contract C2: `abi`, `poll`, `exit` and `close` of `edge:core@1`, `monotonic_us`, `timer` and `delay_us` of `edge:time@1`, and `write` of `edge:log@1`. `guests/tick` uses them as a container that keeps running does: it sets a timer, waits in `poll`, and returns when it gets a `STOP` event. A module that imports anything else is refused when it is pushed. That includes a container built for the stand-in `edge.log` of earlier firmware: one that is still installed stays in the store and no longer starts, until it is rebuilt for `edge:log@1` and installed again.
 
-Until manifests (C1), every container has the limits of the `untrusted` trust level: 16 KiB of linear memory, 8 KiB of stack, 16 handles, and 2 s of computing between two calls that wait (`poll`, `delay_us`). The memory limit is on what a module may grow to, so one that contains `memory.grow` is refused unless its declared maximum is within the limit: the host does not hold back a single `memory.grow` yet, which C2 §7 asks for and a larger limit will need. A container without an event loop hears a stop through `edge_on_stop`, if it exports that function: the host calls it as the next host call of the container returns, 100 ms after the stop or later. One that neither calls `poll` nor exports it cannot be asked and is killed instead (C2 §4.4).
+A container without a manifest of its own has the limits of the `untrusted` trust level: 16 KiB of linear memory, 8 KiB of stack, 16 handles, and 2 s of computing between two calls that wait (`poll`, `delay_us`). The memory limit is on what a module may grow to, so one that contains `memory.grow` is refused unless its declared maximum is within the limit: the host does not hold back a single `memory.grow` yet, which C2 §7 asks for and a larger limit will need. A container without an event loop hears a stop through `edge_on_stop`, if it exports that function: the host calls it as the next host call of the container returns, 100 ms after the stop or later. One that neither calls `poll` nor exports it cannot be asked and is killed instead (C2 §4.4).
 
 A container is a Wasm module that imports only these and exports `_start`, its entry (C2 §2). On a device without PSRAM it must let the host shrink its memory (C2 §7): no `memory.grow`, one page declared, a small stack, and `__heap_base` and `__data_end` exported. `guests/hello/.cargo/config.toml` has the flags for Rust.

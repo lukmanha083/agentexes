@@ -285,7 +285,9 @@ The development channel takes WebAssembly bytecode only, and refuses with `400` 
 | `PUT /v1/firmware` | Firmware descriptor + image; §7 without the control plane: validation needs only the critical containers' 30 s |
 | `GET /v1/state` | The state document of C6 §5.2 |
 
-Until manifests are parsed on the device (C1, Edge M2), a module is pushed bare: the name in the path is the container's name, its id is derived from the name, and the stored manifest holds the name alone.
+Until manifests are signed (§3, Edge M5), a `PUT` carries the manifest as it is and not in a COSE envelope: the body is the manifest's CBOR (C1 §1), then the module. Where the manifest ends is where its one CBOR value ends, so the body needs no other framing; the manifest names the module's size and digest, so a body cut in another place is refused. The device checks V1 to V9 of C1 §11 and answers `400` with the rule's number and what broke it; V11 and V12, which are about what is installed, get `409`. For V10 the token stands in for the signature: who holds it may install an `untrusted` or a `trusted` container, and a `system` one is refused. The name in the path of `PUT /v1/containers/<name>` is the manifest's `name`; `PUT /v1/run` runs the module in the transient container under the manifest's limits, whatever its name, and stores nothing.
+
+A `PUT` answers `run=<n>` and `seq=<n>`: the number of the run it started and the log sequence number before it. `run=0` is no run: the container is installed and its manifest has no `install` trigger, so nothing starts it now; the version before it is stopped. The same manifest and module as installed are not written again.
 
 A request whose runtime ABI header (`Edge-ABI: 1.0`) the device cannot run gets `406`, as Jaguar does with its SDK version.
 

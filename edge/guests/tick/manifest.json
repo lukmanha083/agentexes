@@ -1,0 +1,9 @@
+{
+  "name": "tick",
+  "id": "5d0c6a52-8f0e-4c1b-9a37-2e4f1b7c9d10",
+  "version": "0.1.0",
+  "seq": 1,
+  "trust": "untrusted",
+  "start": { "triggers": [ { "kind": "boot" }, { "kind": "install" } ] },
+  "limits": { "memory": "12KiB", "stack": "8KiB", "handles": 2, "run_slice": "500ms" }
+}
