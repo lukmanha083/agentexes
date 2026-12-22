@@ -8,6 +8,7 @@
 mod container;
 mod dev;
 mod flash;
+mod host;
 mod logbuf;
 mod system;
 

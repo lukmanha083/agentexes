@@ -1,17 +1,18 @@
 //! The containers that run: each a module in a WAMR instance of its own, on
 //! a thread of its own, under a name. A module run under a name replaces
-//! the one that ran under it. The host API is one function, `edge.log`, a
-//! stand-in for `edge:log@1.write` of contract C2.
+//! the one that ran under it. What a container may call is in host.rs; what
+//! the host keeps of it while it runs is `edge_core::instance::Instance`.
 
 use core::ffi::{c_char, c_void, CStr};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::Duration;
 
+use edge_core::exit;
+use edge_core::instance::{Instance as Record, Limits, StopReason};
 use esp_idf_svc::sys::{self, wamr as w};
 
-use crate::{lock, logbuf};
+use crate::{host, lock, logbuf};
 
-/// Wasm operand/frame stack per instance (interpreter), and per exec env.
-const WASM_STACK: u32 = 8 * 1024;
 /// Native stack of the container's thread: the interpreter runs on it.
 const THREAD_STACK: usize = 16 * 1024;
 /// Priority of a container's thread: the lowest above the idle task, so
@@ -27,11 +28,13 @@ const INSTANCE: usize = 12 * 1024;
 /// Free heap that no container is started into (C4 §6.3): the radio stack
 /// and the development agent live on it.
 const NATIVE_FLOOR: usize = 48 * 1024;
-
-/// Exit codes of contract C4 §4.
-const EXIT_OK: u8 = 0;
-const EXIT_KILLED: u8 = 240;
-const EXIT_TRAP: u8 = 243;
+/// The limits of every container, until a manifest gives a container its
+/// own (C1 §8).
+const LIMITS: Limits = Limits::UNTRUSTED;
+/// How long a container that is asked to stop has to end (C4 §5.2).
+pub const GRACE: Duration = Duration::from_millis(2000);
+/// How often the containers' compute time is looked at.
+const WATCH: Duration = Duration::from_millis(100);
 
 /// What a container is doing.
 #[derive(Clone, Copy)]
@@ -55,12 +58,19 @@ struct Instance(w::wasm_module_inst_t);
 // before it frees the instance.
 unsafe impl Send for Instance {}
 
-/// Shared between the container's thread and the runner.
-struct Slot {
+/// Shared between the container's thread, the runner and the watcher.
+pub struct Slot {
     /// The running instance, from just before `_start` until it returns.
     inst: Option<Instance>,
-    /// Set by `stop`: the container is to end, or not to start.
-    stopping: bool,
+    /// What the host keeps of the running instance, for as long.
+    pub record: Option<Record>,
+    /// Set to kill the container, or to keep it from starting: by a stop
+    /// it did not follow in time, or could not hear.
+    pub killed: bool,
+    /// Set by the watcher: killed for computing past its `run_slice`.
+    over_slice: bool,
+    /// The code the container gave to `exit`.
+    pub exit: Option<u8>,
     status: Status,
     /// What the thread of the newest run has said: that `_start` is about
     /// to be called, or why it will not be. `None` until it has.
@@ -70,53 +80,87 @@ struct Slot {
     alive: bool,
 }
 
-/// The slot, and what is signalled at every change to `started` or `alive`.
-type Shared = Arc<(Mutex<Slot>, Condvar)>;
+impl Slot {
+    /// Whether the instance is being ended from outside: a host call that
+    /// waits returns at once.
+    pub fn ending(&self) -> bool {
+        self.killed || self.over_slice
+    }
 
-/// What a container's log lines and events carry. The instance's custom
-/// data points to it while `_start` runs.
-struct Tag {
-    run: u32,
-    name: String,
+    /// Ends the running instance, also one in a loop.
+    fn terminate(&self) {
+        if let Some(inst) = &self.inst {
+            // SAFETY: an instance in the slot is live: its thread takes it
+            // out, under the slot's lock, before freeing it.
+            unsafe { w::wasm_runtime_terminate(inst.0) };
+        }
+    }
+}
+
+/// The slot, and what is signalled at every change that someone waits for:
+/// to `started` or `alive`, and when the instance gets an event or is ended.
+pub type Shared = Arc<(Mutex<Slot>, Condvar)>;
+
+/// What a container's host calls find through the instance's custom data,
+/// which points to it while `_start` runs.
+pub struct Context {
+    pub run: u32,
+    pub name: String,
+    pub shared: Shared,
+    /// The second in which the container last logged, and how many lines
+    /// it has logged in it. Only the container's thread logs.
+    pub logged: core::cell::Cell<(i64, u32)>,
 }
 
 pub struct Runner {
     /// Every container that has run since boot, by name.
     containers: Vec<(String, Shared)>,
+    /// The same slots, for the watcher.
+    watched: Arc<Mutex<Vec<Shared>>>,
     /// Runs since boot, of all containers: a run's number is its own.
     runs: u32,
 }
 
 impl Runner {
-    /// Starts the WAMR runtime. Once per boot: the runtime is never torn down.
+    /// Starts the WAMR runtime and the watcher. Once per boot: the runtime
+    /// is never torn down.
     pub fn start() -> Option<Runner> {
-        // WAMR keeps a pointer to this table for the runtime's whole life.
-        let natives: &'static mut [w::NativeSymbol; 1] = Box::leak(Box::new([w::NativeSymbol {
-            symbol: c"log".as_ptr(),
-            func_ptr: edge_log as *mut c_void,
-            // `*~`: a pointer and a length; WAMR checks the range is inside linear memory.
-            signature: c"(*~)".as_ptr(),
-            attachment: core::ptr::null_mut(),
-        }]));
         // The system allocator, so that what WAMR uses shows in the ESP-IDF heap.
         let mut args = w::RuntimeInitArgs {
             mem_alloc_type: w::mem_alloc_type_t_Alloc_With_System_Allocator,
             ..Default::default()
         };
-        // SAFETY: args is valid for the call; natives is 'static.
+        // SAFETY: args is valid for the call.
         unsafe {
             if !w::wasm_runtime_full_init(&mut args) {
                 log::error!("[wasm] runtime init failed");
                 return None;
             }
             w::wasm_runtime_set_log_level(w::log_level_t_WASM_LOG_LEVEL_WARNING);
-            if !w::wasm_runtime_register_natives(c"edge".as_ptr(), natives.as_mut_ptr(), 1) {
-                log::error!("[wasm] registering edge.log failed");
-                return None;
-            }
+        }
+        if !host::register() {
+            log::error!("[wasm] registering the host API failed");
+            return None;
+        }
+        let watched: Arc<Mutex<Vec<Shared>>> = Arc::default();
+        let theirs = watched.clone();
+        // Above the containers' priority, or one in a loop would keep it
+        // from running. Started once, so what std leaves behind of a thread
+        // does not add up.
+        let watcher = std::thread::Builder::new()
+            .name("watcher".into())
+            .stack_size(3 * 1024)
+            .spawn(move || loop {
+                std::thread::sleep(WATCH);
+                watch(&lock(&theirs));
+            });
+        if let Err(e) = watcher {
+            log::error!("[wasm] no watcher: {e}");
+            return None;
         }
         Some(Runner {
             containers: Vec::new(),
+            watched,
             runs: 0,
         })
     }
@@ -141,18 +185,26 @@ impl Runner {
             .is_some_and(|shared| matches!(lock(&shared.0).status, Status::Running { .. }))
     }
 
+    fn drop_name(&mut self, name: &str) {
+        if let Some(at) = self.containers.iter().position(|(known, _)| known == name) {
+            let (_, shared) = self.containers.remove(at);
+            lock(&self.watched).retain(|other| !Arc::ptr_eq(other, &shared));
+        }
+    }
+
     /// Stops the container that runs as `name`, if one does, then runs
     /// `module` in its place. Returns the number of the run once `_start`
     /// is about to be called, or why the module cannot run.
-    pub fn run(&mut self, name: &str, module: Vec<u8>) -> Result<u32, String> {
+    pub fn run(&mut self, name: &str, module: Vec<u8>, why: StopReason) -> Result<u32, String> {
         // Before the running container is stopped for it: a module that
-        // would run code while it is instantiated, where `stop` cannot
-        // reach it, is not taken.
+        // imports what the host does not have, or that would run code
+        // while it is instantiated, where `stop` cannot reach it, is not
+        // taken.
         if let Some(why) = edge_proto::module_refusal(&module) {
             return Err(format!("the module is not taken: {why}"));
         }
         // The module is in memory already; what it takes to run is not.
-        let need = THREAD_STACK + 2 * WASM_STACK as usize + INSTANCE;
+        let need = THREAD_STACK + 2 * LIMITS.stack as usize + INSTANCE;
         let short = |free: u32| (free as usize) < need + NATIVE_FLOOR;
         // Also before the running container is stopped: one that would be
         // refused for memory must not cost the one it replaces. That one
@@ -164,7 +216,7 @@ impl Runner {
                 "no memory for another container: {free} bytes are free, it needs {need} and {NATIVE_FLOOR} stay free"
             ));
         }
-        self.stop(name);
+        self.stop(name, why);
         let free = free_heap();
         if short(free) {
             return Err(format!(
@@ -177,7 +229,10 @@ impl Runner {
                 let shared: Shared = Arc::new((
                     Mutex::new(Slot {
                         inst: None,
-                        stopping: false,
+                        record: None,
+                        killed: false,
+                        over_slice: false,
+                        exit: None,
                         status: Status::Idle,
                         started: None,
                         alive: false,
@@ -185,28 +240,35 @@ impl Runner {
                     Condvar::new(),
                 ));
                 self.containers.push((name.to_string(), shared.clone()));
+                lock(&self.watched).push(shared.clone());
                 shared
             }
         };
         self.runs += 1;
-        let tag = Tag {
-            run: self.runs,
+        let run = self.runs;
+        let context = Context {
+            run,
             name: name.to_string(),
+            shared: shared.clone(),
+            logged: core::cell::Cell::new((0, 0)),
         };
-        let run = tag.run;
         {
             let mut slot = lock(&shared.0);
-            slot.stopping = false;
+            slot.killed = false;
+            slot.over_slice = false;
+            slot.exit = None;
             slot.started = None;
             slot.alive = true;
         }
-        let theirs = shared.clone();
-        if let Err(code) = spawn_detached(THREAD_STACK, move || container(tag, module, &theirs)) {
-            let mut slot = lock(&shared.0);
-            slot.alive = false;
+        if let Err(code) = spawn_detached(THREAD_STACK, move || container(context, module)) {
+            let never_ran = {
+                let mut slot = lock(&shared.0);
+                slot.alive = false;
+                matches!(slot.status, Status::Idle)
+            };
             // A name under which nothing ever ran is not kept.
-            if matches!(slot.status, Status::Idle) {
-                self.containers.retain(|(known, _)| known != name);
+            if never_ran {
+                self.drop_name(name);
             }
             return Err(format!("no thread for the container (error {code})"));
         }
@@ -218,29 +280,38 @@ impl Runner {
             .take()
             .unwrap_or(Ok(()));
         if outcome.is_err() {
-            // The thread has nothing left to do but free what it made. A
-            // name under which nothing ever ran is not kept.
-            self.stop(name);
-            if matches!(lock(&shared.0).status, Status::Idle) {
-                self.containers.retain(|(known, _)| known != name);
-            }
+            // The thread has nothing left to do but free what it made.
+            self.stop(name, why);
         }
         outcome.map(|()| run)
     }
 
-    /// Ends the container that runs as `name`, also one in a loop, and
-    /// returns once it has freed its instance and module. Nothing to do
-    /// when none runs.
-    pub fn stop(&mut self, name: &str) {
+    /// Ends the container that runs as `name` and returns once it has
+    /// freed its instance and module. One that has an event loop or
+    /// exports `edge_on_stop` is told and has [`GRACE`] to end by itself;
+    /// one that has neither, or does not end in time, is killed, also in a
+    /// loop. Nothing to do when none runs.
+    pub fn stop(&mut self, name: &str, why: StopReason) {
         let Some((slot, changed)) = self.shared(name).map(|shared| &**shared) else {
             return;
         };
         let mut slot = lock(slot);
-        slot.stopping = true;
-        if let Some(inst) = &slot.inst {
-            // SAFETY: an instance in the slot is live: its thread takes it
-            // out, under this lock, before freeing it.
-            unsafe { w::wasm_runtime_terminate(inst.0) };
+        let grace = GRACE.as_millis() as u32;
+        if slot
+            .record
+            .as_mut()
+            .is_some_and(|record| record.ask_stop(host::now(), grace, why))
+        {
+            changed.notify_all();
+            slot = changed
+                .wait_timeout_while(slot, GRACE, |slot| slot.alive)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        if slot.alive {
+            slot.killed = true;
+            slot.terminate();
+            changed.notify_all();
         }
         drop(
             changed
@@ -250,9 +321,24 @@ impl Runner {
     }
 
     /// Stops the container `name` and forgets that it ever ran.
-    pub fn forget(&mut self, name: &str) {
-        self.stop(name);
-        self.containers.retain(|(known, _)| known != name);
+    pub fn forget(&mut self, name: &str, why: StopReason) {
+        self.stop(name, why);
+        self.drop_name(name);
+    }
+}
+
+/// Ends every container that has computed for longer than its `run_slice`
+/// without a call that waits (C4 §5.4).
+fn watch(containers: &[Shared]) {
+    let now = host::now();
+    for (slot, changed) in containers.iter().map(|shared| &**shared) {
+        let mut slot = lock(slot);
+        let over = slot.record.as_ref().is_some_and(|r| r.over_slice(now));
+        if over && !slot.ending() {
+            slot.over_slice = true;
+            slot.terminate();
+            changed.notify_all();
+        }
     }
 }
 
@@ -303,65 +389,75 @@ fn spawn_detached<F: FnOnce() + Send + 'static>(stack: usize, f: F) -> Result<()
     Ok(())
 }
 
+/// Why a module does not start: the exit code that says so (C4 §4) and a
+/// line for the one who pushed it.
+type Refused = (u8, String);
+
 /// One container's life, on its own thread: load, instantiate, `_start`,
 /// free. Says in the slot whether `_start` is about to be called, and at
 /// its end that the thread is gone.
-fn container(tag: Tag, mut module: Vec<u8>, shared: &(Mutex<Slot>, Condvar)) {
-    let (slot, changed) = shared;
-    let (run, name) = (tag.run, tag.name.as_str());
-    let say = |started: Result<(), String>| {
-        lock(slot).started = Some(started);
-        changed.notify_all();
-    };
+fn container(context: Context, mut module: Vec<u8>) {
+    let (slot, changed) = &*context.shared;
+    let (run, name) = (context.run, context.name.as_str());
     let mut err = [0 as c_char; 128];
-    let (mut inst, mut env, mut start) = (
+    let (mut loaded, mut inst, mut env, mut start, mut on_stop) = (
+        core::ptr::null_mut(),
+        core::ptr::null_mut(),
         core::ptr::null_mut(),
         core::ptr::null_mut(),
         core::ptr::null_mut(),
     );
     // SAFETY: WAMR is told about this thread first, as it must be of every
     // thread that calls it and is not the one that started the runtime.
-    if !unsafe { w::wasm_runtime_init_thread_env() } {
-        say(Err("no WAMR environment for the thread".into()));
-        lock(slot).alive = false;
-        changed.notify_all();
-        return;
-    }
-    // SAFETY: `module` is read by WAMR until `wasm_runtime_unload`, and
-    // lives to the end of this function; `err` is a valid buffer. Every
-    // pointer is checked before it is used.
-    let loaded = unsafe {
-        let loaded = w::wasm_runtime_load(
-            module.as_mut_ptr(),
-            module.len() as u32,
-            err.as_mut_ptr(),
-            err.len() as u32,
-        );
-        if !loaded.is_null() {
-            // Heap 0: the host allocates nothing inside the guest.
-            inst = w::wasm_runtime_instantiate(
-                loaded,
-                WASM_STACK,
-                0,
+    let known = unsafe { w::wasm_runtime_init_thread_env() };
+    if known {
+        // SAFETY: `module` is read by WAMR until `wasm_runtime_unload`, and
+        // lives to the end of this function; `err` is a valid buffer. Every
+        // pointer is checked before it is used.
+        unsafe {
+            loaded = w::wasm_runtime_load(
+                module.as_mut_ptr(),
+                module.len() as u32,
                 err.as_mut_ptr(),
                 err.len() as u32,
             );
+            if !loaded.is_null() {
+                // Heap 0: the host allocates nothing inside the guest.
+                inst = w::wasm_runtime_instantiate(
+                    loaded,
+                    LIMITS.stack,
+                    0,
+                    err.as_mut_ptr(),
+                    err.len() as u32,
+                );
+            }
+            if !inst.is_null() {
+                env = w::wasm_runtime_create_exec_env(inst, LIMITS.stack);
+                start = w::wasm_runtime_lookup_function(inst, c"_start".as_ptr());
+                on_stop = w::wasm_runtime_lookup_function(inst, host::ON_STOP.as_ptr());
+            }
         }
-        if !inst.is_null() {
-            env = w::wasm_runtime_create_exec_env(inst, WASM_STACK);
-            start = w::wasm_runtime_lookup_function(inst, c"_start".as_ptr());
-        }
-        loaded
-    };
+    }
 
-    let problem = if loaded.is_null() {
-        Some(format!("the module does not load: {}", cstr(err.as_ptr())))
+    let refused: Option<Refused> = if !known {
+        Some((
+            exit::MEMORY_QUOTA,
+            "no WAMR environment for the thread".into(),
+        ))
+    } else if loaded.is_null() {
+        let why = format!("the module does not load: {}", cstr(err.as_ptr()));
+        Some((exit::VIOLATION, why))
     } else if inst.is_null() {
-        Some(format!("no instance: {}", cstr(err.as_ptr())))
+        Some((
+            exit::MEMORY_QUOTA,
+            format!("no instance: {}", cstr(err.as_ptr())),
+        ))
     } else if env.is_null() {
-        Some("no memory for the execution environment".to_string())
+        let why = "no memory for the execution environment";
+        Some((exit::MEMORY_QUOTA, why.into()))
     } else if start.is_null() {
-        Some("the module does not export `_start`".to_string())
+        let why = "the module does not export `_start`";
+        Some((exit::VIOLATION, why.into()))
     // SAFETY: start is a function of the live instance.
     } else if unsafe {
         w::wasm_func_get_param_count(start, inst) != 0
@@ -369,25 +465,56 @@ fn container(tag: Tag, mut module: Vec<u8>, shared: &(Mutex<Slot>, Condvar)) {
     } {
         // Also for the host's sake: WAMR writes a function's results into
         // the argument buffer of the call, which has no room for any.
-        Some("`_start` takes or returns a value; it must do neither".to_string())
+        let why = "`_start` takes or returns a value; it must do neither";
+        Some((exit::VIOLATION, why.into()))
+    } else if !on_stop.is_null()
+        // SAFETY: on_stop is a function of the live instance.
+        && unsafe {
+            w::wasm_func_get_param_count(on_stop, inst) != 0
+                || w::wasm_func_get_result_count(on_stop, inst) != 0
+        }
+    {
+        let why = "`edge_on_stop` takes or returns a value; it must do neither";
+        Some((exit::VIOLATION, why.into()))
     } else {
-        None
+        // SAFETY: inst is live.
+        let memory = unsafe { memory_of(inst) };
+        (memory > u64::from(LIMITS.memory)).then(|| {
+            let why = format!(
+                "its memory is {memory} bytes and a container's is at most {} (C2 §7 says how a module is built small)",
+                LIMITS.memory
+            );
+            (exit::MEMORY_QUOTA, why)
+        })
     };
 
-    if let Some(problem) = problem {
-        say(Err(problem));
+    if let Some((code, why)) = refused {
+        lock(slot).status = Status::Exited { run, code };
+        logbuf::push(
+            "event",
+            &format!("exited run={run} name={name} code={code} ms=0 {why}"),
+        );
+        log::warn!("[{name} {run}] not started, exit {code}: {why}");
+        lock(slot).started = Some(Err(why));
+        changed.notify_all();
     } else {
-        // SAFETY: inst is live. `tag` outlives it: the instance is freed
-        // before this function returns.
+        // SAFETY: inst is live. `context` outlives it: the instance is
+        // freed before this function returns.
         unsafe {
-            w::wasm_runtime_set_custom_data(inst, core::ptr::from_ref(&tag).cast_mut().cast());
+            w::wasm_runtime_set_custom_data(inst, core::ptr::from_ref(&context).cast_mut().cast());
         }
         let go = {
             let mut slot = lock(slot);
             slot.inst = Some(Instance(inst));
+            let record = Record::new(LIMITS, host::now());
+            slot.record = Some(if on_stop.is_null() {
+                record
+            } else {
+                record.with_on_stop()
+            });
             slot.status = Status::Running { run };
             slot.started = Some(Ok(()));
-            !slot.stopping
+            !slot.killed
         };
         changed.notify_all();
         logbuf::push(
@@ -400,37 +527,51 @@ fn container(tag: Tag, mut module: Vec<u8>, shared: &(Mutex<Slot>, Condvar)) {
             free_heap()
         );
 
-        // SAFETY: FFI query without arguments.
-        let t0 = unsafe { sys::esp_timer_get_time() };
+        let t0 = host::now();
         let mut argv = [0u32; 1];
         // SAFETY: env and start belong to the live instance; `_start` was
         // checked to take and return nothing, so argv is neither read nor
         // written.
         let ok = go && unsafe { w::wasm_runtime_call_wasm(env, start, 0, argv.as_mut_ptr()) };
-        // SAFETY: FFI query without arguments.
-        let ms = (unsafe { sys::esp_timer_get_time() } - t0) / 1000;
+        let ms = (host::now() - t0) / 1000;
 
-        // Out of the slot before it is freed: from here `stop` cannot reach it.
-        let stopped = {
+        // Out of the slot before it is freed: from here neither `stop` nor
+        // the watcher can reach it. Its handles are closed with it (C2 §3).
+        let (killed, over_slice, gave, closed) = {
             let mut slot = lock(slot);
             slot.inst = None;
-            slot.stopping
+            let closed = slot.record.take().map_or(0, |mut record| record.end());
+            (slot.killed, slot.over_slice, slot.exit, closed)
         };
-        // SAFETY: inst is live; the string is copied before it is freed.
-        let exception = unsafe { w::wasm_runtime_get_exception(inst) };
-        let (code, why) = if stopped {
-            (EXIT_KILLED, " stopped".to_string())
+        let (code, why) = if killed {
+            (exit::STOPPED, " stopped".to_string())
+        } else if over_slice {
+            let why = format!(
+                " computed for more than {} ms without waiting",
+                LIMITS.run_slice_ms
+            );
+            (exit::CPU_QUOTA, why)
+        } else if let Some(code) = gave {
+            (code, String::new())
         } else if ok {
-            (EXIT_OK, String::new())
+            (exit::CLEAN, String::new())
         } else {
-            (EXIT_TRAP, format!(" {}", cstr(exception)))
+            // SAFETY: inst and env are live, and nothing runs in them; the
+            // strings are copied before they are freed.
+            let (exception, stack) =
+                unsafe { (w::wasm_runtime_get_exception(inst), stack_of(env)) };
+            (exit::TRAP, format!(" {}{stack}", cstr(exception)))
+        };
+        let closed = match closed {
+            0 => String::new(),
+            n => format!(" closed={n}"),
         };
         lock(slot).status = Status::Exited { run, code };
         logbuf::push(
             "event",
-            &format!("exited run={run} name={name} code={code} ms={ms}{why}"),
+            &format!("exited run={run} name={name} code={code} ms={ms}{closed}{why}"),
         );
-        log::info!("[{name} {run}] exited {code} after {ms} ms{why}");
+        log::info!("[{name} {run}] exited {code} after {ms} ms{closed}{why}");
     }
 
     // SAFETY: each was made above and is freed once, in the reverse order;
@@ -445,32 +586,58 @@ fn container(tag: Tag, mut module: Vec<u8>, shared: &(Mutex<Slot>, Condvar)) {
         if !loaded.is_null() {
             w::wasm_runtime_unload(loaded);
         }
-        w::wasm_runtime_destroy_thread_env();
+        if known {
+            w::wasm_runtime_destroy_thread_env();
+        }
     }
     drop(module);
-    log::info!("[{name} {run}] freed, free heap {} B", free_heap());
+    // SAFETY: a query about the calling task.
+    let spare = unsafe { sys::uxTaskGetStackHighWaterMark(core::ptr::null_mut()) };
+    log::info!(
+        "[{name} {run}] freed, free heap {} B, {spare} B of its stack never used",
+        free_heap()
+    );
     lock(slot).alive = false;
     changed.notify_all();
 }
 
-/// Host function `edge.log(ptr, len)`. WAMR has already checked that
-/// `[msg, msg+len)` lies inside the caller's linear memory (signature `*~`).
-extern "C" fn edge_log(env: w::wasm_exec_env_t, msg: *const u8, len: u32) {
-    // SAFETY: env is the caller's live exec env; msg/len were validated by
-    // WAMR. The custom data is the `Tag` of the container whose thread this
-    // is, set before `_start` was called and alive until it has returned.
-    let (tag, text) = unsafe {
-        let inst = w::wasm_runtime_get_module_inst(env);
-        let tag = &*w::wasm_runtime_get_custom_data(inst).cast::<Tag>();
-        (tag, core::slice::from_raw_parts(msg, len as usize))
-    };
-    let text = String::from_utf8_lossy(text);
-    // The name first: a reader of the logs tells the containers apart.
-    logbuf::push("log", &format!("{} {text}", tag.name));
-    log::info!("[{} {}] {text}", tag.name, tag.run);
+/// Bytes of the linear memory of `inst`, as the host allocated it.
+///
+/// # Safety
+/// `inst` is a live instance.
+unsafe fn memory_of(inst: w::wasm_module_inst_t) -> u64 {
+    // SAFETY: by the caller; a module without a memory gives null.
+    unsafe {
+        let memory = w::wasm_runtime_get_default_memory(inst);
+        if memory.is_null() {
+            return 0;
+        }
+        w::wasm_memory_get_cur_page_count(memory) * w::wasm_memory_get_bytes_per_page(memory)
+    }
 }
 
-fn free_heap() -> u32 {
+/// The call stack of the trap that ended the call in `env`, for the exit
+/// event: ` at f3 < f1`, the innermost function first, or nothing.
+///
+/// # Safety
+/// `env` is a live execution environment in which nothing runs.
+unsafe fn stack_of(env: w::wasm_exec_env_t) -> String {
+    // SAFETY: by the caller; WAMR writes at most the length it is given,
+    // and ends what it writes with a NUL.
+    let dump = unsafe {
+        let len = w::wasm_runtime_get_call_stack_buf_size(env);
+        let mut dump = vec![0u8; len as usize + 1];
+        w::wasm_runtime_dump_call_stack_to_buf(env, dump.as_mut_ptr().cast(), len);
+        dump
+    };
+    let text = String::from_utf8_lossy(&dump);
+    match exit::call_stack(text.trim_end_matches('\0')) {
+        stack if stack.is_empty() => stack,
+        stack => format!(" at {stack}"),
+    }
+}
+
+pub fn free_heap() -> u32 {
     // SAFETY: FFI query without arguments.
     unsafe { sys::esp_get_free_heap_size() }
 }

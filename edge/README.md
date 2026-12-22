@@ -12,8 +12,8 @@ The device side of agentexes: firmware for small devices (ESP32 first, Zephyr la
 | 4 | Development agent, first part (Edge M4): `edge run` pushes a module over Wi-Fi in place of the one running, also one in a loop, and prints its logs; every request signed | Done |
 | 5 | The image store, first part of Edge M1 (C4 §2): `edge install` writes a module to flash, where it survives a power cut at any byte, and the installed containers start at every boot, several at once | Done |
 | 4, rest | `edge pair` over USB, mDNS, `edge watch`, a log stream, signed modules (C5 §3) | |
-| 5, rest | The rest of Edge M1: the container states of C4 §3, quotas, the handle table, the call stack of a trap | |
-| 6 | The host API (C2) and the supervisor (C4) | |
+| 5, rest | The rest of Edge M1: the first host calls of C2 (`edge:core@1` `abi`, `poll`, `exit`, `close`; `edge:time@1` `monotonic_us`, `timer`, `delay_us`; `edge:log@1` `write`), the handle table, the limits on memory, handles and compute time, a stop with a grace time, `edge_on_stop`, the exit codes of C4 §4 and the call stack of a trap | Done |
+| 6 | The rest of the host API (C2), manifests (C1) and the supervisor (C4 §3: states, restarts, backoff) | |
 
 Measured on an ESP32 rev 3.1 without PSRAM (ESP-IDF 5.5.5, WAMR 2.4.6, fast interpreter):
 
@@ -23,16 +23,23 @@ Measured on an ESP32 rev 3.1 without PSRAM (ESP-IDF 5.5.5, WAMR 2.4.6, fast inte
 | WAMR runtime / one loaded module | 216 / 3,244 |
 | One instance, memory shrunk (C2 §7) / with one full 64 KiB page | 9,688 / 70,576 |
 | One running container's thread (native stack and Wasm stack) | about 28 KB |
+| One small container running, all of it (the timer container, 666 bytes of module) | about 39 KB |
+| Native stack a container's thread used at most, of its 16 KiB | about 3 KB |
 | The development agent (HTTP server, announcements, log buffer) | about 19 KB |
 | Free heap with Wi-Fi and the agent, no container / one small container running | about 191 KB / 155 KB |
 
 From `edge run` to the module running takes 170 to 330 ms on a local network; stopping a container that is in a loop first adds less than 100 ms. Fifty runs in a row leave the free heap where it was. `edge install` of a module of 60 KB, written to flash and running, takes about 400 ms; reading the store at boot, 240 pages with two images, about 300 ms.
+
+A container that waits in `poll` ends 50 to 120 ms after `edge stop`, as seen from the laptop; one without an event loop that exports `edge_on_stop` and calls the host every 100 ms, 260 to 360 ms after it; one that hears the stop and does not end is killed when its 2,000 ms of grace are over; one in a loop is ended by the host 2,026 ms after it started, its `run_slice` being 2,000. A `poll` with a timeout of 1,500 ms returns after 1,520; `delay_us` of 100 ms takes 109, of 500 µs takes 600. Fifty runs of containers that trap or leave handles open, next to one that keeps running, leave the free heap within about 2 KB of where it was.
 
 A container is started only while 48 KB of heap stay free for the radio and the agent (C4 §6.3), which on this board is three small containers at once.
 
 Findings that shape the runtime:
 
 - **A container's thread is made with `pthread_create`, not `std::thread`.** With the esp toolchain 1.100, every thread that Rust's standard library starts leaves 176 bytes behind for good, also an empty one that is joined. A device that starts a thread for every run of every container would run out of memory in days. A thread made by `pthread_create` or a FreeRTOS task leaves nothing.
+- **WAMR's allocator for ESP-IDF loses a block's content when the block moves.** Its `os_realloc` (WAMR 2.4.6, `espidf_malloc.c`) keeps a block 8-byte aligned with 4 or 8 bytes before it, and does not see that the moved block may need the other number: the content is then 4 bytes off. The loader grows its block stack that way for a function with more than eight nested blocks. Such a module, the timer container was the first, sometimes failed to load ("br_table targets must all use same result type") and sometimes loaded and corrupted the heap, which restarted the board. The firmware's WAMR component builds `firmware/components/wamr/edge_malloc.c` in its place. Not yet reported upstream.
+- **WAMR's thread manager cuts a guest's stack into five.** One part for the instance and four for threads it might start, so a container with 8 KiB of stack had 1.6, and one with less than 1.3 KiB was refused as out of memory. `WASM_ENABLE_HEAP_AUX_STACK_ALLOCATION` turns the split off; no contract lets a guest start a thread.
+- **A pointer argument is checked by the host function, not by WAMR's signature.** With `*~` in a native's signature WAMR checks the pointer itself and traps the guest when it is bad; C2 §2.3 has the call fail with `INVALID_ARGUMENT` instead.
 - **Stopping a container that is in a loop needs WAMR's thread manager.** Without it `wasm_runtime_terminate` only marks the instance, and the interpreter does not look until the guest calls the host. The component WAMR ships for ESP-IDF turns the thread manager on only together with the guest pthread library, which no contract allows a guest, so the firmware has its own component file, `firmware/components/wamr/CMakeLists.txt`.
 
 - **A container's thread has the lowest priority, on the second core.** A thread made by `pthread_create` gets priority 5 on any core. A container in a loop at that priority kept the main task from running and the board dropped off the network. Now containers hold up nothing but each other (C4 §5.4). One in a loop still keeps its core's idle task from running, so that core's idle watchdog is off; the `run_slice` quota of C1 §8 is what will end such a container.
@@ -44,7 +51,8 @@ Findings that shape the runtime:
 edge/
   firmware/        ESP-IDF application in Rust (esp-idf-svc), WAMR as an ESP-IDF component
   guests/hello/    the container run at boot, no_std Rust for wasm32-unknown-unknown
-  guests/spin/     a container that never returns, to show that the host can stop it
+  guests/spin/     a container that never returns, to show that the host ends it
+  guests/tick/     a container that keeps running: a timer, the event loop, an orderly end when stopped
   third_party/     WAMR, a git submodule pinned at the tag WAMR-2.4.6
 crates/
   edge-core/       what runs anywhere: the image store, over a flash the platform supplies
@@ -52,7 +60,7 @@ crates/
   edge-cli/        the `edge` command
 ```
 
-The design documents are in `docs/edge/`, as for every component. `firmware/` and the containers in `guests/` are **not members of the Cargo workspace**: each has its own `[workspace]`, lock file and lints. The firmware cannot follow the workspace's rules: it is built for `xtensa-esp32-espidf` with Espressif's toolchain and `build-std`, and every call into ESP-IDF or WAMR is `unsafe`. So that most of the code still runs under the workspace's rules and tests, the firmware is kept thin: whatever can run on a laptop (manifest validation, the data model, the container state machine, goal reconciliation) belongs in crates under `crates/`, and the firmware is glue to ESP-IDF and WAMR. `crates/edge-proto` is the first: the firmware and the `edge` command both build on it, so they cannot disagree about how a request is signed. `crates/edge-core` is the second: the image store, whose tests cut the power at every byte, which no board can do. CI for `edge/` is `.github/workflows/edge.yml`, which runs only when `edge/` or one of the two crates changes; the crates are tested with the workspace.
+The design documents are in `docs/edge/`, as for every component. `firmware/` and the containers in `guests/` are **not members of the Cargo workspace**: each has its own `[workspace]`, lock file and lints. The firmware cannot follow the workspace's rules: it is built for `xtensa-esp32-espidf` with Espressif's toolchain and `build-std`, and every call into ESP-IDF or WAMR is `unsafe`. So that most of the code still runs under the workspace's rules and tests, the firmware is kept thin: whatever can run on a laptop (manifest validation, the data model, the container state machine, goal reconciliation) belongs in crates under `crates/`, and the firmware is glue to ESP-IDF and WAMR. `crates/edge-proto` is the first: the firmware and the `edge` command both build on it, so they cannot disagree about how a request is signed. `crates/edge-core` is the second: the image store, whose tests cut the power at every byte, which no board can do, and what the host keeps of a running container (its handles, timers, pending events and compute time), which the firmware only wraps in host calls. CI for `edge/` is `.github/workflows/edge.yml`, which runs only when `edge/` or one of the two crates changes; the crates are tested with the workspace.
 
 ## Setting up
 
@@ -98,7 +106,7 @@ edge ps                                         # name=run state=running run=2
 edge run ../hello/target/wasm32-unknown-unknown/release/hello.wasm
 ```
 
-`edge run` stops the module it ran before, starts this one in its place and prints what it logs until it ends; its exit code is the container's (C4 §4: 0, 243 for a trap, 240 when stopped). Nothing of it is left after a restart.
+`edge run` stops the module it ran before, starts this one in its place and prints what it logs until it ends; its exit code is the container's (C4 §4: 0, what the container gave to `exit`, 240 when stopped, 241 when it computed for 2 s without waiting, 243 for a trap, with its call stack in the log). Nothing of it is left after a restart.
 
 ```sh
 edge install target/wasm32-unknown-unknown/release/spin.wasm    # as `spin`; --name gives another
@@ -119,6 +127,8 @@ What this first part does not do yet, against C5 §8: the token comes from `dev.
 
 ## Writing a container
 
-Until step 5 the host offers one function, `edge.log(ptr, len)`: a stand-in for `edge:log@1` `write(level, ptr, len)` of contract C2 §6.3, which replaces it.
+The host offers the first eight functions of contract C2: `abi`, `poll`, `exit` and `close` of `edge:core@1`, `monotonic_us`, `timer` and `delay_us` of `edge:time@1`, and `write` of `edge:log@1`. `guests/tick` uses them as a container that keeps running does: it sets a timer, waits in `poll`, and returns when it gets a `STOP` event. A module that imports anything else is refused when it is pushed.
 
-A container is a Wasm module that imports only from the module `edge` and exports `_start`, its entry (C2 §2). On a device without PSRAM it must let the host shrink its memory (C2 §7): no `memory.grow`, one page declared, a small stack, and `__heap_base` and `__data_end` exported. `guests/hello/.cargo/config.toml` has the flags for Rust.
+Until manifests (C1), every container has the limits of the `untrusted` trust level: 16 KiB of linear memory, 8 KiB of stack, 16 handles, and 2 s of computing between two calls that wait (`poll`, `delay_us`). A container without an event loop hears a stop through `edge_on_stop`, if it exports that function: the host calls it as the next host call of the container returns, 100 ms after the stop or later. One that neither calls `poll` nor exports it cannot be asked and is killed instead (C2 §4.4).
+
+A container is a Wasm module that imports only these and exports `_start`, its entry (C2 §2). On a device without PSRAM it must let the host shrink its memory (C2 §7): no `memory.grow`, one page declared, a small stack, and `__heap_base` and `__data_end` exported. `guests/hello/.cargo/config.toml` has the flags for Rust.

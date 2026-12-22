@@ -118,7 +118,9 @@ The host reports each condition once per change: `READABLE` again only after a r
 
 ### 4.4 Stop
 
-A `STOP` event is delivered once. The instance should end with exit 0 within the grace time; after it, the host kills it (exit 240, C4 §5.2). A module that exports `edge_on_stop` and has not called `poll` within 100 ms of the stop gets that call instead, on its own thread, when its current host call returns.
+A `STOP` event is delivered once. The instance should end with exit 0 within the grace time; after it, the host kills it (exit 240, C4 §5.2). A module that exports `edge_on_stop` and has not called `poll` within 100 ms of the stop gets that call instead, on its own thread, when its current host call returns, or its next one if it was in none. The call comes once for a stop and takes the place of the event. In it the module may call the host, also `exit`; when it returns, the host call it came with returns as it would have. A module that makes no host call in the grace time gets no call and is killed.
+
+An instance that has never called `poll` and has no `edge_on_stop` cannot hear a stop: it is killed at once, without the grace time (exit 240). A module that computes and returns, or loops without waiting, is of that kind.
 
 ## 5. Capabilities
 
