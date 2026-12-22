@@ -1,7 +1,8 @@
 //! The development agent (contract C5 §8): a small HTTP API on port 9000
-//! through which the `edge` command line pushes a module and reads its logs,
-//! and a broadcast that lets it find the device. Every request is signed with
-//! the pairing token; a device without a token does not start the agent.
+//! through which the `edge` command line runs, installs and removes
+//! containers and reads their logs, and a broadcast that lets it find the
+//! device. Every request is signed with the pairing token; a device without
+//! a token does not start the agent.
 
 use std::net::UdpSocket;
 use std::sync::{Arc, Mutex};
@@ -17,11 +18,11 @@ use esp_idf_svc::io::{EspIOError, Write};
 use esp_idf_svc::nvs::{EspDefaultNvsPartition, EspNvs, NvsDefault};
 use esp_idf_svc::sys::{self, EspError};
 
-use crate::container::{Runner, Status};
+use crate::system::{Refusal, System};
 use crate::{lock, logbuf};
 
-/// Name of the one transient container (`PUT /v1/run`).
-const TRANSIENT: &str = "run";
+/// Path that every request about one container begins with.
+const CONTAINERS: &str = "/v1/containers/";
 /// NVS namespace and key of the highest nonce a changing request has used.
 const NVS_NAMESPACE: &str = "edge-dev";
 const NVS_NONCE: &str = "nonce";
@@ -82,7 +83,7 @@ pub struct Agent {
 }
 
 pub fn start(
-    runner: Arc<Mutex<Runner>>,
+    system: Arc<Mutex<System>>,
     token: Token,
     nvs: EspDefaultNvsPartition,
     identity: Identity,
@@ -98,11 +99,14 @@ pub fn start(
         http_port: DEV_PORT,
         // A handler hashes the body and starts a thread.
         stack_size: 8 * 1024,
+        // For the paths that end in a container's name.
+        uri_match_wildcard: true,
         ..Default::default()
     })
     .map_err(|e| e.0)?;
 
     let who = identity.clone();
+    let sys_ = system.clone();
     route(&mut server, &gate, "/v1/info", Method::Get, move |_, _| {
         // SAFETY: FFI queries without arguments.
         let (free, low, uptime) = unsafe {
@@ -113,54 +117,59 @@ pub fn start(
             )
         };
         let text = format!(
-            "id={}\nname={}\nabi={ABI}\nchip=esp32\nfirmware={}\nuptime_ms={uptime}\nfree_heap={free}\nlowest_free_heap={low}\n",
+            "id={}\nname={}\nabi={ABI}\nchip=esp32\nfirmware={}\nuptime_ms={uptime}\nfree_heap={free}\nlowest_free_heap={low}\n{}",
             who.id,
             who.name,
             env!("CARGO_PKG_VERSION"),
+            lock(&sys_).store_info(),
         );
         (200, text)
     })?;
 
-    let r = runner.clone();
-    route(
-        &mut server,
-        &gate,
-        "/v1/containers",
-        Method::Get,
-        move |_, _| {
-            let text = match lock(&r).status() {
-                Status::Idle => String::new(),
-                Status::Running { run } => format!("name={TRANSIENT} state=running run={run}\n"),
-                Status::Exited { run, code } => {
-                    format!("name={TRANSIENT} state=exited run={run} code={code}\n")
-                }
-            };
-            (200, text)
-        },
-    )?;
+    let sys_ = system.clone();
+    let list = move |_: &str, _| (200, lock(&sys_).containers());
+    route(&mut server, &gate, "/v1/containers", Method::Get, list)?;
 
-    let r = runner.clone();
-    route(
-        &mut server,
-        &gate,
-        "/v1/run",
-        Method::Put,
-        move |_, module| {
-            // Read before the container starts: its first lines come after
-            // this, and so does the end of the one it replaces.
-            let seq = logbuf::last();
-            match lock(&r).run(module) {
-                Ok(run) => (200, format!("run={run}\nseq={seq}\n")),
-                Err(why) => (400, format!("{why}\n")),
+    // The sequence number is read before a container starts: its first
+    // lines come after it, and so does the end of the one it replaces.
+    let started = |seq: u32, outcome: Result<u32, Refusal>| match outcome {
+        Ok(run) => (200, format!("run={run}\nseq={seq}\n")),
+        Err((status, why)) => (status, format!("{why}\n")),
+    };
+
+    let sys_ = system.clone();
+    let run = move |_: &str, module| started(logbuf::last(), lock(&sys_).run(module));
+    route(&mut server, &gate, "/v1/run", Method::Put, run)?;
+
+    let any = format!("{CONTAINERS}*");
+    let sys_ = system.clone();
+    let install = move |target: &str, module| {
+        started(logbuf::last(), lock(&sys_).install(name_in(target), module))
+    };
+    route(&mut server, &gate, &any, Method::Put, install)?;
+
+    let sys_ = system.clone();
+    let uninstall = move |target: &str, _| match lock(&sys_).uninstall(name_in(target)) {
+        Ok(()) => (200, String::new()),
+        Err((status, why)) => (status, format!("{why}\n")),
+    };
+    route(&mut server, &gate, &any, Method::Delete, uninstall)?;
+
+    let act = move |target: &str, _| {
+        let seq = logbuf::last();
+        match name_in(target).split_once('/') {
+            Some((name, "start")) => started(seq, lock(&system).start(name)),
+            Some((name, "stop")) => {
+                lock(&system).stop(name);
+                (200, String::new())
             }
-        },
-    )?;
-
-    let stop = format!("/v1/containers/{TRANSIENT}/stop");
-    route(&mut server, &gate, &stop, Method::Post, move |_, _| {
-        lock(&runner).stop();
-        (200, String::new())
-    })?;
+            _ => (
+                404,
+                "a container is told to `start` or to `stop`\n".to_string(),
+            ),
+        }
+    };
+    route(&mut server, &gate, &any, Method::Post, act)?;
 
     route(&mut server, &gate, "/v1/logs", Method::Get, |target, _| {
         let after = target
@@ -173,6 +182,12 @@ pub fn start(
     announce(identity);
     log::info!("[dev] agent on port {DEV_PORT}");
     Ok(Agent { _server: server })
+}
+
+/// What follows `/v1/containers/` in a request target, without a query.
+fn name_in(target: &str) -> &str {
+    let path = target.split('?').next().unwrap_or(target);
+    path.strip_prefix(CONTAINERS).unwrap_or("")
 }
 
 /// Registers `answer` for one path: it gets the request target and body of
@@ -192,6 +207,7 @@ where
         Method::Get => "GET",
         Method::Put => "PUT",
         Method::Post => "POST",
+        Method::Delete => "DELETE",
         _ => unreachable!("the agent has no route of another method"),
     };
     server.fn_handler(

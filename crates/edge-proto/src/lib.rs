@@ -5,11 +5,13 @@
 
 mod announce;
 mod auth;
+mod container;
 mod logs;
 mod module;
 
 pub use announce::Announce;
 pub use auth::{AUTH_HEADER, TOKEN_LEN, Token, authorization, parse_token, sign, verify};
+pub use container::{TRANSIENT, dev_id, dev_manifest, dev_manifest_name, valid_name};
 pub use logs::{LOG_LINE_BYTES, LOG_LINES, LogRing, parse_log_line};
 pub use module::refusal as module_refusal;
 
@@ -21,8 +23,8 @@ pub const ANNOUNCE_PORT: u16 = 1990;
 pub const ABI_HEADER: &str = "Edge-ABI";
 /// The runtime ABI of this version of the channel.
 pub const ABI: &str = "1.0";
-/// Largest module `PUT /v1/run` takes, until the image store (Edge M1)
-/// writes modules to flash: it is held in RAM next to the running container.
+/// Largest module the channel takes: the device holds the whole request
+/// in RAM, next to the running containers, before it runs or stores it.
 pub const MAX_MODULE: usize = 64 * 1024;
 
 /// Whether a device of runtime ABI [`ABI`] runs what was built for

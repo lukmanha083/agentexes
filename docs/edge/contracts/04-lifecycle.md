@@ -14,7 +14,7 @@ As in Toit, **mechanism is native and policy is the supervisor's**. The system m
 
 | # | Choice | Section |
 |---|---|---|
-| L1 | **Header-last install.** An image is valid only once its header is written, and the header is written last | §2 |
+| L1 | **Magic-last install.** An image is valid only once the first four bytes of its header are written, and they are written last | §2 |
 | L2 | **A container is a group.** A non-zero exit of any instance ends all of them with that code | §3.3 |
 | L3 | **Exit codes say who ended a container**: the container, the supervisor, a quota, a trap, a violation or a watchdog. Toit cannot tell a stop from a clean exit; this can | §4 |
 | L4 | **Failures are counted, backed off and escalated**, across reboots | §3.4 |
@@ -37,27 +37,29 @@ The system manager's own failure (a panic, its task watchdog) and the supervisor
 
 ### 2.1 Layout
 
-A partition of its own (type `data`, subtype `0x40` on ESP-IDF, a flash area on Zephyr), memory-mapped for XIP. Allocations are aligned to the flash erase unit (4 KiB) and each starts with a header:
+A partition of its own (on ESP-IDF of type `0x40`, the first that ESP-IDF leaves to applications, with the label `images`; a flash area on Zephyr), memory-mapped for XIP. An image takes whole flash erase units (pages of 4 KiB), in a row, and starts with a header of 64 bytes. Numbers are little-endian.
 
 | Offset | Size | Field |
 |---|---|---|
-| 0 | 4 | Magic `0x45444731` ("EDG1") |
-| 4 | 4 | Header CRC32 over bytes 8–63 |
-| 8 | 2 | Header version (1) |
-| 10 | 1 | Kind: 1 = module, 2 = asset |
-| 11 | 1 | Flags: bit 0 committed (1), bit 1 staged (§2.4) |
-| 12 | 4 | Size in 4 KiB pages, header included |
+| 0 | 4 | Magic: the bytes `EDG1`. The `1` is the header version |
+| 4 | 4 | CRC-32 over bytes 8–63, with the flags byte taken as `0xFF` |
+| 8 | 1 | Kind: 1 = module, 2 = asset |
+| 9 | 1 | Flags. Bit 1 is set while the image is staged (§2.4) and cleared when it is promoted; the other bits are ones. A flag is only ever cleared, which flash can do in place, and the CRC does not cover the byte, so clearing one leaves the header valid |
+| 10 | 2 | Length of the manifest in bytes |
+| 12 | 4 | Length of the module or asset in bytes |
 | 16 | 16 | Container id |
-| 32 | 32 | Module digest (SHA-256) |
-| 64 | … | Manifest (CBOR, ≤ 4 KiB) with its signature (COSE_Sign1), then padding to a 64-byte boundary, then the module or asset bytes |
+| 32 | 32 | Digest (SHA-256) of the module or asset |
+| 64 | … | Manifest (CBOR, ≤ 4 KiB) with its signature (COSE_Sign1), then padding to a 64-byte boundary, then the module or asset |
+
+The lengths give the pages an image takes: the header, the padded manifest and the module, rounded up to whole pages.
 
 ### 2.2 Writing
 
-1. `install_open` verifies the manifest's signature and rules (C1 §11), finds a free run of pages, erases it, and writes everything after offset 0 **except the header's first 16 bytes**, which stay erased (all ones).
+1. `install_open` verifies the manifest's signature and rules (C1 §11) and finds a free run of pages. Free pages are erased (§2.6). It writes the header **except its magic**, which stays erased (all ones), then the manifest.
 2. The module arrives in chunks; the system manager writes and hashes them as they come.
-3. `install_commit` checks size and SHA-256 against the manifest, then writes the first 16 bytes of the header. Only then is the image valid.
+3. `install_commit` checks length and SHA-256 against the header, then writes the magic. Only then is the image valid.
 
-A power cut at any byte before step 3 leaves pages whose magic is erased: the scan of §1 step 3 treats them as free. There is no half-valid image.
+The header, with its lengths and its CRC, is on flash before the first byte that the sender of the module chose. That order is what §2.6 rests on.
 
 ### 2.3 XIP
 
@@ -67,16 +69,45 @@ An `aot` module with `xip: true` runs in place from the mapped partition. The wr
 
 | State | Meaning | Next |
 |---|---|---|
-| `WRITING` | Pages reserved, header not committed | `INSTALLED` on commit; free on failure or reboot |
+| `WRITING` | Pages reserved, magic not written | `INSTALLED` on commit; erased on failure or at the next boot |
 | `INSTALLED` | Committed, may run | `DELETED` on uninstall |
 | `STAGED` | Committed with flag bit 1: a new version of an installed container waiting for its swap (C5 §6) | `INSTALLED` when promoted (the old version becomes `DELETED`); `DELETED` when rolled back |
-| `DELETED` | Magic overwritten with zeros; pages free after the next compaction | — |
+| `DELETED` | Magic overwritten with zeros; its pages are erased at once, and are then free | — |
 
 At most two images of one container id exist: the installed one and one staged.
+
+**Promotion** deletes the installed image first, then clears the staged flag of the new one. A power cut between the two leaves a staged image with no installed one beside it, which only this order produces, and which the next boot promotes.
 
 ### 2.5 Uninstall
 
 Stops the container (§5.2, reason `uninstall`), waits for its instances to end, deletes its image, its assets and its flash KV. Its RTC KV is dropped at the next write of the RTC region.
+
+### 2.6 After a power cut
+
+At boot the system manager reads the store page by page. At each page it finds one of:
+
+| The page starts with | It is | The scan |
+|---|---|---|
+| A header whose CRC is right and whose magic is `EDG1` | A committed image | Checks its digest, and steps over its pages |
+| A header whose CRC is right and whose magic is anything else | What is left of an image: one being written (magic erased), one deleted (magic zero), or one whose magic a cut left half written | Steps over its pages and erases them |
+| Bytes that are no header, not all erased | What a cut left of the write or the erase of a header | Erases the page |
+| An erased page | Free | Goes on |
+
+It then drops every image whose digest is wrong, and promotes a staged image that stands alone (§2.4).
+
+Three rules make this safe at any byte:
+
+1. **The magic is written last** (§2.2), so an image is committed or it is not.
+2. **The pages of a dead image are erased from the last to the first.** The header, which gives the image its length, is the last to go: a cut leaves either a header the scan still steps over, or nothing.
+3. **Nothing is written into a page that is not erased.**
+
+Rules 2 and 3 are there for more than tidiness. A module is bytes its author chose, and may hold, at the start of a page, a valid header with a valid magic: an image nobody verified. The scan never looks inside a region that a header covers, and a region loses its header only after every other page of it is erased, so such bytes are never read as a header. A header whose bytes rot in flash would expose the pages after it; verifying the manifest's signature again at boot (C5 §3) closes that too, and is done when signatures are (Edge M5).
+
+One case is left to chance. A deleted image has its magic at zero, and an erase that is cut sets bits: it could set exactly the bits of the magic and leave the rest of the header and, for an image of one page, the module as they were, and the image would be back. Nothing a module's author does makes that more likely, and it takes thirty-two bits to fall one way while thousands of others do not move; the store does not guard against it.
+
+The store does not move images, so free pages may be in several runs and an image needs one run: an install may be refused `NO_SPACE` while as many pages are free in pieces. The supervisor reports the longest run with the free pages (C6 §5.2).
+
+These rules are tested with a flash in memory that loses power after any number of bytes written or pages erased, in the middle of the operation or before it: after every cut the store holds what it held before the interrupted operation or what it holds after it (`crates/edge-core`).
 
 ## 3. Container states
 

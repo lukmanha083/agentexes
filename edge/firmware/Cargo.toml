@@ -38,6 +38,8 @@ esp-idf-svc = "0.54"
 libc = "=0.2.191"
 # The development channel as the `edge` command line also sees it.
 edge-proto = { path = "../../crates/edge-proto" }
+# The image store, over the flash partition this firmware gives it.
+edge-core = { path = "../../crates/edge-core" }
 
 [build-dependencies]
 embuild = "0.33"

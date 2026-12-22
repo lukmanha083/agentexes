@@ -3,3 +3,8 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=8000
 # Classic ESP32 DevKit with a CP2102: 4 MB flash.
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
+# Containers run on the second core at the lowest priority, and one that
+# computes without a pause keeps that core's idle task from running; that is
+# a container's business, not a hung firmware. The first core's idle task is
+# still watched.
+CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=n
