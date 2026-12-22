@@ -80,8 +80,10 @@ impl Space {
                 key.as_ptr(),
                 blob.as_mut_ptr().cast(),
                 &mut len,
-            ))
-            .map(|()| blob)
+            ))?;
+            // Shorter, if it was set again between the two calls.
+            blob.truncate(len);
+            Ok(blob)
         }
     }
 

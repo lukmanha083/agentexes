@@ -32,6 +32,10 @@ pub struct System {
     store: Option<Store<PartitionFlash>>,
     /// The identity of the container that was last run and not installed.
     transient: Option<[u8; 16]>,
+    /// Whether it is known which containers are installed: not when the
+    /// image store is there and did not open, and then no key-value
+    /// store is deleted for being nobody's.
+    known: bool,
 }
 
 fn refuse<T>(status: u16, why: impl Into<String>) -> Result<T, Refusal> {
@@ -132,18 +136,24 @@ impl System {
     /// Opens the image store, puts right what a power cut left in it, and
     /// starts the installed containers.
     pub fn boot(runner: Runner) -> System {
-        let store = PartitionFlash::find().and_then(|flash| {
+        let flash = PartitionFlash::find();
+        // Without a partition for it, no container is installed.
+        let known = flash.is_none();
+        let store = flash.and_then(|flash| {
             Store::open(flash)
                 .map_err(|e| log::error!("[store] not opened: {e}"))
                 .ok()
         });
         let Some((mut store, repairs)) = store else {
             log::warn!("[store] no image store: containers cannot be installed");
-            return System {
+            let mut system = System {
                 runner,
                 store: None,
                 transient: None,
+                known,
             };
+            system.sweep(None);
+            return system;
         };
         // No swap is ever in progress across a restart yet (C5 §6.3): a
         // staged image beside an installed one is a swap that did not happen.
@@ -172,6 +182,7 @@ impl System {
             runner,
             store: Some(store),
             transient: None,
+            known: true,
         };
         system.sweep(None);
         for container in found {
@@ -335,13 +346,13 @@ impl System {
     /// Deletes the key-value stores that are no installed container's,
     /// nor that of the container `running`.
     fn sweep(&mut self, running: Option<[u8; 16]>) {
-        let Some(store) = self.store.as_ref() else {
+        if !self.known {
             return;
-        };
+        }
         // By the images, not by their manifests: one that does not read
         // now is installed all the same.
-        let mut kept: Vec<[u8; 16]> = store
-            .images()
+        let images = self.store.as_ref().map_or(&[][..], |store| store.images());
+        let mut kept: Vec<[u8; 16]> = images
             .iter()
             .filter(|image| image.kind == Kind::Module)
             .map(|image| image.id)
