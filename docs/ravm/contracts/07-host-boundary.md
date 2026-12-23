@@ -182,6 +182,8 @@ A read that finds a row keeps it on the host's side until the module takes it wi
 
 A table the store never wrote to has no row. A bound is any bytes, not only a key (contract 06 §2.1).
 
+The module holds the lengths a read gives against contract 06 §2.1: a key of 1 to 512 bytes and a value of at most 1,049,600. A row of another length is no row of a store: the module does not take it, and holds the read for one that failed, so it answers the export with `stopped` (§4.2, §6.4). So the answer 0 of `next` or `prev`, a key of no bytes, is a failure, while 0 of `get` is a value of no bytes.
+
 ### 4.2 Failure
 
 A read that fails returns −2, and the host follows §6.4 once the export has returned: the module answers the export with `stopped`. **An import never throws and never traps**: an exception that would cross the module leaves it in a state nothing is known of.

@@ -79,6 +79,10 @@ impl<H: Host> HostStore<H> {
             return Err(StoreError::Failed);
         }
         let key = Self::length(found >> 32, MAX_KEY_BYTES)?;
+        // A key has at least one byte (contract 06 §2.1).
+        if key == 0 {
+            return Err(StoreError::Failed);
+        }
         let value = Self::length(found & 0xffff_ffff, MAX_VALUE_BYTES)?;
         let mut row = vec![0; key + value];
         if self.host.take(&mut row) != 0 {

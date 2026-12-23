@@ -10,7 +10,7 @@ A planted fault is one change to the code that a test should notice (`engineerin
 - **Machine:** AMD Ryzen 7 PRO 5850U, 16 threads, 30 GB of memory, Linux 7.2, Rust 1.99.1.
 - **Limit:** each run in a group of its own, 8 GB for `ravm-format` and 16 GB for `ravm-core`, without swap (`engineering_setup.md` §6.5).
 - **Timeout:** set by the tool from the tests of the unchanged code for the first run of a crate: 20 seconds for `ravm-format`, 93 for `ravm-core`. The last runs of `ravm-core` and of `ravm-cf` had 300 seconds and two to four jobs (§2.1 says why).
-- **Duration:** `ravm-format` 25 minutes for all 535. `ravm-core` five hours for the first run with five jobs; the faults it left were run again three times as tests were added (`--iterate`), the last two with 300 seconds each: 79 minutes for 110 faults, then 31 minutes for the 93 at the places that still survived. `ravm-cf` 10 minutes for the last run of the 34 faults its first run left; what the first took was not kept. No run of `ravm-core` with the last settings was made over all 1,307 at once.
+- **Duration:** `ravm-format` 25 minutes for all 535. `ravm-core` five hours for the first run with five jobs; the faults it left were run again three times as tests were added (`--iterate`), the last two with 300 seconds each: 79 minutes for 110 faults, then 31 minutes for the 93 at the places that still survived. `ravm-cf` 10 minutes for the last run of the 34 faults its first run left; what the first took was not kept. After the change of issue #175 the crate was run whole again, with three jobs and 300 seconds: 9 minutes for 164. No run of `ravm-core` with the last settings was made over all 1,307 at once.
 - A fault is held against the tests of its own crate.
 
 ## 2. Counts
@@ -19,7 +19,7 @@ A planted fault is one change to the code that a test should notice (`engineerin
 |---|---|---|---|---|---|---|
 | `ravm-format` | `instr.rs`, `module.rs`, `rtf.rs`, `term.rs`, `validate.rs`, `wire.rs` | 535 | 451 | 76 | 4 | 4 |
 | `ravm-core` | `shard.rs`, `store.rs`, `pending.rs` | 1,307 | 1,048 | 198 | 27 | 34 |
-| `ravm-cf` | `runtime.rs`, `host.rs` | 163 | 145 | 13 | 2 | 3 |
+| `ravm-cf` | `runtime.rs`, `host.rs` | 164 | 146 | 13 | 2 | 3 |
 
 **Survive** is what no test of the crate notices after the tests of this document were added. Each of them is in the section of its crate with the reason it is left: none is unread.
 
@@ -174,7 +174,7 @@ The first run left 32 faults that no test noticed. With these, 29 of them are ca
 
 | Where | Fault | Why it is left |
 |---|---|---|
-| `host.rs`, `HostStore::row`: `found < 0` | `<` to `<=`, `<` to `==` | Both differ from the code only for the answer 0, which is a row with an empty key and an empty value. A key has at least one byte (contract 06 §2.1), so no store gives it; a negative answer is refused by the length it gives as well. The code takes the answer 0 as a row and the faults refuse it: neither is pinned, and which is right is a question for the contract (§6) |
+| `host.rs`, `HostStore::row`: `found < 0` | `<` to `<=`, `<` to `==` | Both differ from the code only for the answer 0, which gives a key of no bytes, and that is refused two lines further down, as a negative answer is by the length it gives. When the run was first made the code took the answer 0 as a row with an empty key, which contract 06 §2.1 does not allow: that was issue #175, and the refusal and its test (`a_row_with_lengths_no_row_has_is_a_read_that_failed`) came of it. The count of this crate is of the run after that change |
 | `runtime.rs`, `Runtime::check_store`: `Err(what) if what.is_empty()` | Never | `ravm_core::conformance::store` gives no empty text: each of its failures is a sentence or begins with the name of the operation. The arm keeps an empty answer from meaning that the store conforms |
 
 ### 5.3 Timeouts
@@ -183,6 +183,5 @@ Two faults of `Runtime::run` make it say that there is more to do when there is 
 
 ## 6. Left open
 
-- **The answer 0 of a host's `next` or `prev`** (§5.2): `HostStore::row` takes it as a row with an empty key, which contract 06 §2.1 does not allow. Refusing it is a change to the runtime behind the boundary and was not made here.
 - **The reasons of §4.2 are read from the code.** Two of them were wrong (§4.3). The others were not each shown by a test, and a fault among them may be one a test can catch.
 - **The probe at the ceiling of a durable turn** (§4.2) is reached by no test. A state whose continuation stops for its budget with only free work left would show whether it is needed.
