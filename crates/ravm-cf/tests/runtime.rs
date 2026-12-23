@@ -910,6 +910,71 @@ fn no_timeout_is_told_of_a_shard_whose_store_cannot_be_read() {
     assert_eq!(runtime.run(), Err(Refusal::Stopped));
 }
 
+/// A host that answers every search with the same lengths, and fills
+/// what is taken with one byte. It counts what was taken of it.
+#[derive(Debug)]
+struct Says(i64, Rc<Cell<u32>>);
+
+impl Host for Says {
+    fn get(&self, _: &str, _: &[u8]) -> i64 {
+        NONE
+    }
+
+    fn next(&self, _: &str, _: &[u8]) -> i64 {
+        self.0
+    }
+
+    fn prev(&self, _: &str, _: Option<&[u8]>) -> i64 {
+        self.0
+    }
+
+    fn take(&self, into: &mut [u8]) -> i32 {
+        into.fill(7);
+        self.1.set(self.1.get() + 1);
+        0
+    }
+
+    fn commit(&self, _: &[u8]) -> i32 {
+        0
+    }
+}
+
+#[test]
+fn a_row_with_lengths_no_row_has_is_a_read_that_failed() {
+    use ravm_core::store::{MAX_KEY_BYTES, MAX_VALUE_BYTES, StoreError};
+    let lengths = |key: usize, value: usize| (key as i64) << 32 | value as i64;
+    let searches = |answer: i64| {
+        let takes = Rc::new(Cell::new(0));
+        let store = HostStore::new(Says(answer, takes.clone()));
+        let next = store.next("t", b"a");
+        assert_eq!(store.prev("t", Some(b"a")), next);
+        assert_eq!(store.prev("t", None), next);
+        // A row is taken once, and what is no row is not taken at all.
+        let taken = if matches!(next, Ok(Some(_))) { 3 } else { 0 };
+        assert_eq!(takes.get(), taken);
+        next
+    };
+    // A key has at least one byte (contract 06 §2.1): the answer 0 is
+    // no row, and neither is a value alone.
+    assert_eq!(searches(0), Err(StoreError::Failed));
+    assert_eq!(searches(lengths(0, 3)), Err(StoreError::Failed));
+    assert_eq!(searches(lengths(1, 0)), Ok(Some((vec![7], vec![]))));
+    assert_eq!(searches(lengths(2, 1)), Ok(Some((vec![7, 7], vec![7]))));
+    // And at most 512, with a value of at most 1,049,600.
+    let most = searches(lengths(MAX_KEY_BYTES, MAX_VALUE_BYTES)).expect("a row");
+    let (key, value) = most.expect("a row");
+    assert_eq!((key.len(), value.len()), (MAX_KEY_BYTES, MAX_VALUE_BYTES));
+    for beyond in [
+        lengths(MAX_KEY_BYTES + 1, 0),
+        lengths(1, MAX_VALUE_BYTES + 1),
+    ] {
+        assert_eq!(searches(beyond), Err(StoreError::Failed));
+    }
+    assert_eq!(searches(NONE), Ok(None));
+    assert_eq!(searches(FAILED), Err(StoreError::Failed));
+    assert_eq!(searches(i64::MIN), Err(StoreError::Failed));
+}
+
 #[test]
 fn a_store_gives_the_host_whole_transactions_in_the_layout_of_the_contract() {
     let host = Fake::default();
