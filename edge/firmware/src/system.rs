@@ -7,13 +7,13 @@
 
 use edge_core::cbor;
 use edge_core::instance::StopReason;
-use edge_core::manifest::{self, Host, Manifest};
+use edge_core::manifest::{self, Host, Manifest, Trigger};
 use edge_core::store::{self, Image, Kind, Spec, Store};
 use edge_proto::{MAX_MODULE, TRANSIENT};
 
 use crate::container::{Runner, Start, Status};
 use crate::flash::PartitionFlash;
-use crate::kv;
+use crate::{kv, logbuf};
 
 /// An HTTP status and a line for the one who asked.
 pub type Refusal = (u16, String);
@@ -379,6 +379,46 @@ impl System {
         self.runner
             .run(name, module, Start::of(&manifest), StopReason::Operator)
             .map_err(|why| (500, why))
+    }
+
+    /// Starts the installed containers that do not run and have a trigger
+    /// for the service `uuid`, which someone looked for (C3 §6.4).
+    pub fn demand(&mut self, uuid: &[u8; 16]) {
+        let wanted = Trigger::Service { uuid: *uuid };
+        let found = self.store.as_ref().map_or(Vec::new(), installed);
+        for container in found {
+            let starts = container.manifest.as_ref().is_some_and(|manifest| {
+                manifest.start.triggers.contains(&wanted)
+                    && manifest.provides.iter().any(|p| p.uuid == *uuid)
+            });
+            if !starts || self.runner.runs(&container.name) {
+                continue;
+            }
+            let name = &container.name;
+            match self.start(name) {
+                Ok(run) => logbuf::push("event", &format!("demanded run={run} name={name}")),
+                Err((_, why)) => logbuf::push("event", &format!("not-started name={name} {why}")),
+            }
+        }
+    }
+
+    /// Each container that is installed or has run: its name, its state,
+    /// and whether it is installed.
+    pub fn states(&self) -> Vec<(String, Status, bool)> {
+        let ran = self.runner.list();
+        let found = self.store.as_ref().map_or(Vec::new(), installed);
+        let status = |name: &str| {
+            let known = ran.iter().find(|(known, _)| *known == name);
+            known.map_or(Status::Idle, |(_, status)| *status)
+        };
+        let installed = found
+            .iter()
+            .map(|c| (c.name.clone(), status(&c.name), true));
+        let others = ran
+            .iter()
+            .filter(|(name, _)| !found.iter().any(|c| c.name == *name))
+            .map(|(name, status)| (name.to_string(), *status, false));
+        installed.chain(others).collect()
     }
 
     /// Stops the container `name` if it runs.

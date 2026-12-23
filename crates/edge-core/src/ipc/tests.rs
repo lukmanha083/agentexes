@@ -453,7 +453,14 @@ fn a_frame_the_host_cannot_read_goes_through() {
         assert_eq!(exchange.send(0, 3, 2, RPC_REQUEST, bad), Ok(()));
         assert_eq!(exchange.send(0, 2, 3, RPC_REPLY, bad), Ok(()));
         exchange.recv(2, 32).expect("a message");
-        exchange.recv(3, 32).expect("a message");
+        // A reply the host can read answers no call: it reaches nobody.
+        let read = bad == b"\x82\x01";
+        assert_eq!(exchange.recv(3, 32).is_err(), read);
+    }
+    // A request it can read, of a length nothing answers, is refused.
+    for bad in [&b"\x82\x01\x01"[..], b"\x85\x01\x01\xf6\x01\x01"] {
+        let sent = exchange.send(0, 3, 2, RPC_REQUEST, bad);
+        assert_eq!(sent, Err(Errno::InvalidArgument));
     }
     // None of them is a pending call.
     assert_eq!(exchange.leave(0, 2, 0), []);
@@ -547,4 +554,91 @@ fn what_an_event_said_is_what_is_read() {
         exchange.recv(2, 32).expect("the reply of 5").kind,
         RPC_REPLY
     );
+}
+
+#[test]
+fn a_provider_takes_the_requests_its_services_have_room_for() {
+    let mut exchange = Exchange::new();
+    let mut serves = provider(2, Trust::Trusted, 10);
+    serves.provides[0].concurrency = 1;
+    serves.provides[0].queue = 2;
+    exchange.join(2, 2, serves);
+    let asks = || Member {
+        pending_calls: 8,
+        ..member(Trust::Trusted)
+    };
+    exchange.join(3, 3, asks());
+    exchange.join(4, 4, asks());
+    let ask = |id| request(id, 7, Value::Null, None);
+    // Before it listens it is no provider, and nothing bounds it here.
+    for id in 1..=4 {
+        assert_eq!(exchange.send(0, 3, 2, RPC_REQUEST, &ask(id)), Ok(()));
+        exchange.recv(2, 32).expect("the request");
+        let reply = Value::Array(vec![Value::Int(id), Value::Bool(false), Value::Null]).encode();
+        assert_eq!(exchange.send(0, 2, 3, RPC_REPLY, &reply), Ok(()));
+        exchange.recv(3, 32).expect("the reply");
+    }
+    exchange
+        .listen(2, SERVICE, 1, 2, 10, None)
+        .expect("listens");
+    // One at work and two that wait, whoever asks; the fourth is refused.
+    assert_eq!(exchange.send(0, 3, 2, RPC_REQUEST, &ask(1)), Ok(()));
+    assert_eq!(exchange.send(0, 4, 2, RPC_REQUEST, &ask(1)), Ok(()));
+    assert_eq!(exchange.send(0, 3, 2, RPC_REQUEST, &ask(2)), Ok(()));
+    assert_eq!(
+        exchange.send(0, 4, 2, RPC_REQUEST, &ask(2)),
+        Err(Errno::Busy)
+    );
+    // An answer makes room, and other messages are not counted.
+    assert_eq!(exchange.send(0, 4, 2, 64, b""), Ok(()));
+    let reply = Value::Array(vec![Value::Int(1), Value::Bool(false), Value::Null]).encode();
+    assert_eq!(exchange.send(0, 2, 3, RPC_REPLY, &reply), Ok(()));
+    exchange.recv(2, 32).expect("room in the mailbox");
+    assert_eq!(exchange.send(0, 4, 2, RPC_REQUEST, &ask(2)), Ok(()));
+}
+
+#[test]
+fn the_system_is_an_instance_anyone_may_write_to() {
+    let mut exchange = Exchange::new();
+    let mut system = provider(0, Trust::System, 200);
+    system.provides[0].uuid = *b"edge-sys-time\0\0\0";
+    exchange.join(SYSTEM, SYSTEM, system);
+    exchange
+        .listen(SYSTEM, *b"edge-sys-time\0\0\0", 1, 0, 200, None)
+        .expect("listens");
+    exchange.join(2, 2, member(Trust::Untrusted));
+    assert_eq!(exchange.send(0, 2, SYSTEM, 64, b"x"), Ok(()));
+    let read = exchange.recv(SYSTEM, 32).expect("the message");
+    assert_eq!((read.from, read.kind), (2, 64));
+    assert_eq!(exchange.send(0, SYSTEM, 2, RPC_REPLY, b""), Ok(()));
+}
+
+#[test]
+fn a_reply_reaches_only_who_still_waits_for_it() {
+    let mut exchange = Exchange::new();
+    exchange.join(2, 2, member(Trust::Trusted));
+    exchange.join(3, 3, member(Trust::Trusted));
+    let reply = |id| Value::Array(vec![Value::Int(id), Value::Bool(false), Value::Null]).encode();
+    let ask = |exchange: &mut Exchange, now, id, deadline| {
+        let asked = request(id, 302, Value::Null, deadline);
+        assert_eq!(exchange.send(now, 2, 3, RPC_REQUEST, &asked), Ok(()));
+        exchange.recv(3, 64).expect("the request");
+    };
+    // In time it is delivered, and once only.
+    ask(&mut exchange, 0, 1, Some(10));
+    assert_eq!(exchange.send(9_999, 3, 2, RPC_REPLY, &reply(1)), Ok(()));
+    assert_eq!(exchange.recv(2, 64).expect("the reply").kind, RPC_REPLY);
+    assert_eq!(exchange.send(9_999, 3, 2, RPC_REPLY, &reply(1)), Ok(()));
+    assert_eq!(exchange.recv(2, 64).err(), Some(Errno::WouldBlock));
+    // Past the deadline the caller has given up.
+    ask(&mut exchange, 20_000, 2, Some(10));
+    assert_eq!(exchange.send(30_000, 3, 2, RPC_REPLY, &reply(2)), Ok(()));
+    assert_eq!(exchange.recv(2, 64).err(), Some(Errno::WouldBlock));
+    // So it has when it cancelled.
+    ask(&mut exchange, 40_000, 3, None);
+    assert_eq!(exchange.send(40_000, 2, 3, RPC_CANCEL, &ints(&[3])), Ok(()));
+    assert_eq!(exchange.send(40_000, 3, 2, RPC_REPLY, &reply(3)), Ok(()));
+    assert_eq!(exchange.recv(2, 64).err(), Some(Errno::WouldBlock));
+    // None of them is pending.
+    assert_eq!(exchange.leave(50_000, 3, 0), []);
 }

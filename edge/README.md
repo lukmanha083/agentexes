@@ -16,7 +16,8 @@ The device side of agentexes: firmware for small devices (ESP32 first, Zephyr la
 | 6 | Manifests, first part of Edge M2 (C1): a container is pushed with a manifest, which the device checks against every rule of C1 §11 it can check without signatures, stores with the image, and enforces: its name and identity, its limits, and whether a boot or its install starts it | Done |
 | 7 | Capabilities and more of the host API, second part of Edge M2 (C2 §5, §6): a module may import only what its manifest grants, and each call is checked against the grant; `self`, `args`, `config` and `info` of `edge:core@1`, `edge:random@1`, the key-value store of `edge:kv@1` in flash, and the pins of `edge:gpio@1` with `PIN` events | Done |
 | 7, messages | Messages and services, third part of Edge M2 (C3 §3, §6, §8; `edge:ipc@1`): a container sends bytes to another, which the host copies into a bounded mailbox and stamps with the sender; a container listens for a service its manifest `provides`, and one that `consumes` it finds it by discovery; an `OPEN` is checked against both manifests; when a container ends, those that watched it are told and its unanswered calls are answered for it | Done |
-| 7, rest | The buses of C2 (`i2c`, `spi`, `uart`, `adc`, `pwm`), the network, the system's own services (C3 §7), a guest SDK with the RPC frames of C3 §4 and §5 | |
+| 7, services | Fourth part of Edge M2: the system manager is pid 1 and provides the first services of the system (C3 §7: time, containers, network); a stopped provider with a `service` trigger is started when a container looks for its service (C3 §6.4); a provider takes the requests its `concurrency` and `queue` have room for; `sdk`, a Rust library for containers with the host calls and the service frames of C3 §4 and §5, and two containers that use it | Done |
+| 7, rest | The buses of C2 (`i2c`, `spi`, `uart`, `adc`, `pwm`), the network, the services `edge-sys-cloud` and `edge-sys-mqtt` (with Edge M5), `spawn` | |
 | 8 | The supervisor (C4 §3: states, triggers, restarts, backoff) | |
 
 Measured on an ESP32 rev 3.1 without PSRAM (ESP-IDF 5.5.5, WAMR 2.4.6, fast interpreter):
@@ -58,6 +59,9 @@ edge/
   guests/spin/     a container that never returns, to show that the host ends it
   guests/tick/     a container that keeps running: a timer, the event loop, an orderly end when stopped
   guests/blink/    a container that uses what its manifest grants: a pin it drives, a store that outlives it
+  guests/env/      a container that provides a service, started when another looks for it
+  guests/reader/   a container that uses services: the one of `env`, and those of the system manager
+  sdk/             the library for containers in Rust: host calls, events, messages, service frames
   third_party/     WAMR, a git submodule pinned at the tag WAMR-2.4.6
 crates/
   edge-core/       what runs anywhere: the image store, over a flash the platform supplies;
@@ -220,6 +224,41 @@ Containers share no memory; they send each other messages (contract C3). The add
 - An `OPEN` request (procedure 300) is refused with `PERMISSION_DENIED` unless the sender `consumes` the service and the receiver listens for it, whoever gave the sender the pid.
 - An `untrusted` container may send only to pid 1, to a pid that discovery gave it, and to a pid that wrote to it.
 - `watch(pid)` asks for a `TERMINATED` message (type 0, `[pid, gid, exit_code]`, from pid 1) when `pid` ends. A request that the container which ended had not answered is answered by the host, from its pid: `[id, true, 8, "provider ended"]`.
-- A `TRACE` message (type 2, `[level, text]`) to pid 1 is a line of the log. Pid 1 takes nothing else yet.
+- A `TRACE` message (type 2, `[level, text]`) to pid 1 is a line of the log. Its other messages are requests to the system manager's services, below.
 
-Not built yet: starting a stopped provider when someone discovers its service (C3 §6.4, with the supervisor), the `concurrency` and `queue` of a `provides` entry, the system's own services (C3 §7), `spawn`, and the guest library that hides the frames. Three containers of `trusted` limits do not fit into this board's memory beside each other with the defaults: give them smaller `limits` (`stack`, `memory`) or run two.
+- A provider with requests unanswered up to the `concurrency` plus the `queue` of its `provides` entries takes no more: the send answers `BUSY`.
+- A container with a `service` trigger need not run: when another looks for its service and finds no provider, the device starts it, and the next `discover` finds it. `edge logs` shows `demanded`, or `not-started` with the reason.
+
+The system manager provides services of its own at pid 1, with the UUIDs of 16 ASCII bytes below, version 1.0. Any container may name them under `consumes`.
+
+| Service | UUID | Methods |
+|---|---|---|
+| time | `edge-sys-time` and three zero bytes | 10 `now`: `[wall_ms or null, monotonic_us]`; 11 `synced`: whether the time of day is known (not yet) |
+| containers | `edge-sys-contain` | 10 `list`: `[name, state, run or null, exit code or null, installed]` for each |
+| network | `edge-sys-network` | 10 `status`: `[connected, address or null]` |
+
+### The library for containers in Rust
+
+`sdk` (crate `edge-sdk`, `no_std`, no allocator) has the host calls with Rust types, the events of `poll`, a CBOR reader and writer over buffers, and the service frames: `rpc::Client` opens a service and calls its methods, `rpc::Provider` answers them.
+
+```rust
+let mut sensor = Client::open(&SENSOR, 1, 0, &mut buf, 1000)?;
+let mut reading = sensor.invoke(10, |args| { args.array(0); }, &mut buf, 1000)?;
+```
+
+`guests/env` provides a pretend sensor and is started on demand; `guests/reader` reads it every two seconds and asks the system manager about the device first. Build both, then install them and watch `edge logs`, all from `edge/`:
+
+```sh
+(cd guests/env && cargo build --release)
+(cd guests/reader && cargo build --release)
+edge install guests/env/target/wasm32-unknown-unknown/release/env.wasm --manifest guests/env/manifest.json
+edge install guests/reader/target/wasm32-unknown-unknown/release/reader.wasm --manifest guests/reader/manifest.json
+```
+
+Things to know:
+
+- A container must read a message after its `MESSAGE` event: the next one is not announced before. `Client` reads the mailbox while it waits for a reply and drops what is not the reply, and the timer and pin events of that time.
+- `core::fmt` (`write!`, `{:?}`) makes a module several times larger, and the device keeps the code of a running module in memory in a form about three times its size. `edge_sdk::line("…").num(n).info()` logs without it. `reader` is about 10 KB and takes about 75 KB of memory while it runs; `tick`, at 0.5 KB, takes about 39 KB.
+- This board runs two such containers beside each other, not three: `edge stop tick` before trying the pair.
+
+Not built yet: the services `edge-sys-cloud` and `edge-sys-mqtt` (with the cloud link, Edge M5), `start` and `stop` of `edge-sys-containers`, and `spawn`.
