@@ -32,7 +32,8 @@ pub fn send(pid: u32, kind: u32, payload: &[u8]) -> Result<(), Errno> {
 /// its bytes. `WOULD_BLOCK` if there is none.
 /// `BUFFER_TOO_SMALL` leaves it there, and nothing after it is read: give
 /// a buffer of the manifest's `limits.message_bytes`, which no message
-/// exceeds.
+/// exceeds, and of 32 bytes at least, for what the host itself says
+/// (`TERMINATED`, and the reply for a provider that ended).
 pub fn recv(buf: &mut [u8]) -> Result<(Stamp, &[u8]), Errno> {
     let mut info = [0u32; 3];
     // SAFETY: the host writes at most `len` bytes into `buf`, and 12 into

@@ -412,6 +412,11 @@ impl Exchange {
         match kind {
             RPC_REQUEST => {
                 if let Some((len, [id, procedure], at)) = frame(payload, 2) {
+                    // Nothing answers a request of another length, which
+                    // would keep its place at the provider (C3 §4.2).
+                    if !matches!(len, 3 | 4) {
+                        return Err(Errno::InvalidArgument);
+                    }
                     if procedure == OPEN {
                         let opens = open_args(payload, at).is_some_and(|(uuid, major, minor)| {
                             let listens = |l: &&Listen| l.uuid == uuid && l.major == major;

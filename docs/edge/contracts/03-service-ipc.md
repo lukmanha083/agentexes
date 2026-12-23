@@ -152,7 +152,7 @@ Each payload is a CBOR array.
 | Handler failed | `[id, true, code, message]` from the handler |
 | Provider died with the request pending | Host replies `[id, true, 8, "provider ended"]` (`NO_SUCH_PROCESS`, §8) |
 
-A malformed request (not an array, wrong arity) is dropped and counted; no reply.
+A malformed request (not an array, wrong arity) is dropped and counted; no reply. The host refuses the `send` of a request whose id and procedure it can read but which has not three or four elements, with `INVALID_ARGUMENT`: nothing would answer it, and it would hold a place at the provider.
 
 ### 4.3 Cancel
 

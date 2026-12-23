@@ -457,6 +457,11 @@ fn a_frame_the_host_cannot_read_goes_through() {
         let read = bad == b"\x82\x01";
         assert_eq!(exchange.recv(3, 32).is_err(), read);
     }
+    // A request it can read, of a length nothing answers, is refused.
+    for bad in [&b"\x82\x01\x01"[..], b"\x85\x01\x01\xf6\x01\x01"] {
+        let sent = exchange.send(0, 3, 2, RPC_REQUEST, bad);
+        assert_eq!(sent, Err(Errno::InvalidArgument));
+    }
     // None of them is a pending call.
     assert_eq!(exchange.leave(0, 2, 0), []);
 }

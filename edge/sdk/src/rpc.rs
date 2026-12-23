@@ -6,6 +6,17 @@
 use crate::cbor::{Reader, Writer};
 use crate::ipc::{self, Stamp, TERMINATED};
 use crate::{monotonic_us, poll, Errno, Event};
+use core::sync::atomic::{AtomicU32, Ordering};
+
+/// The id of the last request of this container. No two of its requests
+/// share one, whichever client sent them: a reply ends its own call only.
+static CALLS: AtomicU32 = AtomicU32::new(0);
+
+fn next() -> u32 {
+    let id = CALLS.load(Ordering::Relaxed) % 0x3fff_fffe + 1;
+    CALLS.store(id, Ordering::Relaxed);
+    id
+}
 
 const REQUEST: u32 = 3;
 const REPLY: u32 = 4;
@@ -60,7 +71,6 @@ impl From<Errno> for Error {
 pub struct Client {
     provider: u32,
     id: u64,
-    calls: u32,
 }
 
 /// Sends the request `[id, procedure, args]` to `pid`, with `args` written
@@ -143,24 +153,15 @@ impl Client {
                 .uint(u64::from(major))
                 .uint(u64::from(min_minor));
         };
-        let mut result = call(provider, 1, OPEN, args, buf, timeout_ms)?;
+        let mut result = call(provider, next(), OPEN, args, buf, timeout_ms)?;
         result.array().ok_or(Error::Malformed)?;
         let id = result.uint().ok_or(Error::Malformed)?;
-        Ok(Client {
-            provider,
-            id,
-            calls: 1,
-        })
+        Ok(Client { provider, id })
     }
 
     /// The pid of the provider.
     pub fn provider(&self) -> u32 {
         self.provider
-    }
-
-    fn next(&mut self) -> u32 {
-        self.calls = self.calls % 0x3fff_fffe + 1;
-        self.calls
     }
 
     /// Calls the method `method`: `args` writes its arguments as one item
@@ -173,7 +174,7 @@ impl Client {
         buf: &'b mut [u8],
         timeout_ms: u32,
     ) -> Result<Reader<'b>, Error> {
-        let (call_id, id) = (self.next(), self.id);
+        let (call_id, id) = (next(), self.id);
         let frame = |frame: &mut Writer| {
             frame.array(3).uint(id).uint(u64::from(method));
             args(frame);
@@ -182,8 +183,8 @@ impl Client {
     }
 
     /// Closes the service at the provider.
-    pub fn close(mut self, buf: &mut [u8], timeout_ms: u32) -> Result<(), Error> {
-        let (call_id, id) = (self.next(), self.id);
+    pub fn close(self, buf: &mut [u8], timeout_ms: u32) -> Result<(), Error> {
+        let (call_id, id) = (next(), self.id);
         let args = |frame: &mut Writer| {
             frame.uint(id);
         };
@@ -277,7 +278,10 @@ impl<const N: usize> Provider<N> {
                 .uint(u64::from(code))
                 .text("");
         }
-        let len = reply.len();
+        // An `out` too small even for the error: no reply, not half of one.
+        let Some(len) = reply.done() else {
+            return true;
+        };
         // A client that does not read its replies loses this one.
         let _ = ipc::send(stamp.from, REPLY, &out[..len]);
         true

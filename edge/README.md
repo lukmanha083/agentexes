@@ -224,7 +224,7 @@ Containers share no memory; they send each other messages (contract C3). The add
 - An `OPEN` request (procedure 300) is refused with `PERMISSION_DENIED` unless the sender `consumes` the service and the receiver listens for it, whoever gave the sender the pid.
 - An `untrusted` container may send only to pid 1, to a pid that discovery gave it, and to a pid that wrote to it.
 - `watch(pid)` asks for a `TERMINATED` message (type 0, `[pid, gid, exit_code]`, from pid 1) when `pid` ends. A request that the container which ended had not answered is answered by the host, from its pid: `[id, true, 8, "provider ended"]`.
-- A `TRACE` message (type 2, `[level, text]`) to pid 1 is a line of the log. Pid 1 takes nothing else yet.
+- A `TRACE` message (type 2, `[level, text]`) to pid 1 is a line of the log. Its other messages are requests to the system manager's services, below.
 
 - A provider with requests unanswered up to the `concurrency` plus the `queue` of its `provides` entries takes no more: the send answers `BUSY`.
 - A container with a `service` trigger need not run: when another looks for its service and finds no provider, the device starts it, and the next `discover` finds it. `edge logs` shows `demanded`, or `not-started` with the reason.
@@ -246,9 +246,11 @@ let mut sensor = Client::open(&SENSOR, 1, 0, &mut buf, 1000)?;
 let mut reading = sensor.invoke(10, |args| { args.array(0); }, &mut buf, 1000)?;
 ```
 
-`guests/env` provides a pretend sensor and is started on demand; `guests/reader` reads it every two seconds and asks the system manager about the device first. Install both and watch `edge logs`:
+`guests/env` provides a pretend sensor and is started on demand; `guests/reader` reads it every two seconds and asks the system manager about the device first. Build both, then install them and watch `edge logs`, all from `edge/`:
 
 ```sh
+(cd guests/env && cargo build --release)
+(cd guests/reader && cargo build --release)
 edge install guests/env/target/wasm32-unknown-unknown/release/env.wasm --manifest guests/env/manifest.json
 edge install guests/reader/target/wasm32-unknown-unknown/release/reader.wasm --manifest guests/reader/manifest.json
 ```
