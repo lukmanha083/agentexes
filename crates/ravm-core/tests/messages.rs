@@ -1652,6 +1652,52 @@ fn a_timeout_that_expires_during_the_search_fires_when_the_search_ends() {
 }
 
 #[test]
+fn a_search_that_ends_after_its_timeout_goes_on_in_the_same_slice() {
+    // Two that search side by side: the timeout of the first expires
+    // while it searches, and the other is still at it when the first is
+    // through. The first does not wait behind it to be told.
+    let foreign = Term::Reference(Id::new(9, 5).expect("serial"));
+    for time in [10, 20] {
+        let mut shard = shard_with(Config {
+            actor_slice: 4,
+            shard_slice: 4,
+            ..Config::default()
+        });
+        shard.trace_slices(true);
+        let waiter = spawn(&mut shard, "wait_ref_for", &[foreign.clone(), int(10)]);
+        let other = spawn(&mut shard, "wait_ref_for", &[foreign.clone(), int(1_000)]);
+        for n in 0..2_000 {
+            assert_eq!(shard.send(waiter, &int(n)), Ok(()));
+        }
+        for n in 0..4_000 {
+            assert_eq!(shard.send(other, &int(n)), Ok(()));
+        }
+        for _ in 0..10 {
+            assert_eq!(shard.run(), Progress::More);
+        }
+        // At its time, and after it.
+        assert_eq!(shard.advance(time), 0);
+        shard.take_records();
+        let records = settle(&mut shard);
+        assert_eq!(end_of(&shard, &records, waiter), timed_out());
+        let at = records
+            .iter()
+            .position(|record| matches!(record, Record::Exited { pid, .. } if *pid == waiter))
+            .expect("it ended");
+        // They ran in turns until then: the other had no slice more
+        // than the first, which a wait behind it would have given it.
+        let slices = |records: &[Record], of: Id| {
+            records
+                .iter()
+                .filter(|record| matches!(record, Record::Slice { pid, .. } if *pid == of))
+                .count()
+        };
+        assert_eq!(slices(&records[..at], other) + 1, slices(&records, waiter));
+        assert_eq!(shard.next_timer(), Some(1_000));
+    }
+}
+
+#[test]
 fn the_same_events_at_the_same_times_give_the_same_run() {
     // What happened, slice by slice, as text.
     fn run(slice: u64) -> Vec<String> {

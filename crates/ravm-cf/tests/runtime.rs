@@ -886,9 +886,6 @@ fn a_read_that_fails_ends_the_instance() {
     rest(&mut runtime);
     rest(&mut runtime);
     host.fails.set(true);
-    // No timeout is told of a shard that has stopped: the first that
-    // could be earlier is read from the store.
-    assert_eq!(runtime.next_timer(), -1);
     // The counter is in the store only: who has the name is read.
     let mut input = Vec::new();
     bytes(&mut input, b"counter");
@@ -897,6 +894,19 @@ fn a_read_that_fails_ends_the_instance() {
     // And an opening over a store that cannot be read is none.
     let mut runtime = Runtime::new(host.clone());
     assert_eq!(runtime.open(&opening(1, 0, &[])), Err(Refusal::Stopped));
+    assert_eq!(runtime.run(), Err(Refusal::Stopped));
+}
+
+#[test]
+fn no_timeout_is_told_of_a_shard_whose_store_cannot_be_read() {
+    let host = Fake::default();
+    let (mut runtime, _) = opened(&host, &[(13, 0)]);
+    spawn(&mut runtime, "durable_counter", "main", &[]);
+    rest(&mut runtime);
+    rest(&mut runtime);
+    host.fails.set(true);
+    // The first that could be earlier is read from the store.
+    assert_eq!(runtime.next_timer(), -1);
     assert_eq!(runtime.run(), Err(Refusal::Stopped));
 }
 
