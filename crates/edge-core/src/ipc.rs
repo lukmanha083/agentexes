@@ -102,6 +102,9 @@ struct Listen {
     priority: u8,
     name: String,
     tags: Vec<String>,
+    /// Requests it may have unanswered: those it works on at once and
+    /// those that wait behind them (C1 §9).
+    room: usize,
 }
 
 /// A request an instance received and has not answered.
@@ -398,7 +401,8 @@ impl Exchange {
         if payload.len() > receiver.member.message_bytes {
             return Err(Errno::InvalidArgument);
         }
-        if sender.member.trust == Trust::Untrusted && !sender.known.contains(&to) {
+        let known = to == SYSTEM || sender.known.contains(&to);
+        if sender.member.trust == Trust::Untrusted && !known {
             return Err(Errno::PermissionDenied);
         }
         // What the host needs of an RPC frame; one it cannot read goes
@@ -422,6 +426,13 @@ impl Exchange {
                     }
                     if self.pending(from) >= sender.member.pending_calls {
                         return Err(Errno::QuotaExceeded);
+                    }
+                    // A provider takes what its services have room for
+                    // (C3 §4.2).
+                    let room = receiver.listens.iter().map(|listen| listen.room);
+                    let room = room.fold(0, usize::saturating_add);
+                    if !receiver.listens.is_empty() && receiver.unanswered.len() >= room {
+                        return Err(Errno::Busy);
                     }
                     // The deadline is the fourth element, after the
                     // arguments, whatever those are.
@@ -572,6 +583,8 @@ impl Exchange {
             priority: priority as u8,
             name: entry.name.clone(),
             tags: tags.unwrap_or_else(|| entry.tags.clone()),
+            room: usize::try_from(entry.concurrency.saturating_add(entry.queue))
+                .unwrap_or(usize::MAX),
         });
         self.services = service;
         Ok(service)

@@ -147,7 +147,7 @@ Each payload is a CBOR array.
 | Situation | Reply |
 |---|---|
 | Unknown procedure or method | `[id, true, 2, "unknown method"]` (`INVALID_ARGUMENT`) |
-| Provider at `concurrency` and `queue` full | `[id, true, 17, …]` (`BUSY`) |
+| Provider at `concurrency` and `queue` full | The host refuses the `send` of the request with `BUSY`: it counts the requests a provider has not answered, against the sum of `concurrency` and `queue` of the services it listens for. How many of them it works on at once is the provider's own matter |
 | Client id not opened by this sender (§5.4) | `[id, true, 1, "client not owned"]` |
 | Handler failed | `[id, true, code, message]` from the handler |
 | Provider died with the request pending | Host replies `[id, true, 8, "provider ended"]` (`NO_SUCH_PROCESS`, §8) |
@@ -242,6 +242,8 @@ UUIDs with the prefix `edge-sys-` (first 8 bytes `65 64 67 65 2d 73 79 73`) are 
 | `edge-sys-mqtt` | supervisor | §7.1 |
 
 Their full WIT is kept with the supervisor's code; this table fixes their names and owners, and §7.1 the one whose grants are not an import.
+
+A system service's UUID is its name in ASCII, cut or filled with zero bytes to 16: `edge-sys-time\0\0\0`, `edge-sys-network`, `edge-sys-contain`. The system manager provides them at pid 1 with version 1.0 and priority 255. Method indexes in runtime ABI 1.0: time 10 `now` → `[wall_ms or null, monotonic_us]`, 11 `synced` → bool; network 10 `status` → `[connected, address text or null]`; containers 10 `list` → an array of `[name, state text, run or null, exit code or null, installed]`.
 
 ### 7.1 `edge-sys-mqtt`
 

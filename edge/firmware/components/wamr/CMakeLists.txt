@@ -27,6 +27,10 @@ if (NOT CMAKE_BUILD_EARLY_EXPANSION)
   set (WAMR_BUILD_INTERP 1)
   set (WAMR_BUILD_FAST_INTERP 1)
   set (WAMR_BUILD_AOT 1)
+  # Compilers turn reference types on by default now (Rust since 1.87):
+  # an indirect call then names its table in a form that a loader without
+  # them refuses ("zero byte expected"), also in a module that uses none.
+  set (WAMR_BUILD_REF_TYPES 1)
   # No WASI, libc or pthread for guests: the edge host API (contract C2)
   # replaces them, and each costs RAM.
   set (WAMR_BUILD_LIBC_BUILTIN 0)

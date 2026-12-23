@@ -1,0 +1,27 @@
+[package]
+name = "edge-sdk"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "What a container written in Rust needs of the edge host API: the calls, the events, messages and services"
+
+# Not a member of the agentexes workspace: a container, which is built on
+# its own for wasm32, names it by its path.
+[workspace]
+
+[features]
+default = ["panic"]
+# A panic handler that ends the container with a trap.
+panic = []
+
+# Outside the workspace, so its lints are not inherited: the workspace's, but
+# with `unsafe` allowed (FFI) and every unsafe block documented.
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+undocumented_unsafe_blocks = "warn"
+
+[lints.rust]
+missing_docs = "warn"

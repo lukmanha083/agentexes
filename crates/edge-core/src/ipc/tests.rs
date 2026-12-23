@@ -548,3 +548,60 @@ fn what_an_event_said_is_what_is_read() {
         RPC_REPLY
     );
 }
+
+#[test]
+fn a_provider_takes_the_requests_its_services_have_room_for() {
+    let mut exchange = Exchange::new();
+    let mut serves = provider(2, Trust::Trusted, 10);
+    serves.provides[0].concurrency = 1;
+    serves.provides[0].queue = 2;
+    exchange.join(2, 2, serves);
+    let asks = || Member {
+        pending_calls: 8,
+        ..member(Trust::Trusted)
+    };
+    exchange.join(3, 3, asks());
+    exchange.join(4, 4, asks());
+    let ask = |id| request(id, 7, Value::Null, None);
+    // Before it listens it is no provider, and nothing bounds it here.
+    for id in 1..=4 {
+        assert_eq!(exchange.send(0, 3, 2, RPC_REQUEST, &ask(id)), Ok(()));
+        exchange.recv(2, 32).expect("the request");
+        let reply = Value::Array(vec![Value::Int(id), Value::Bool(false), Value::Null]).encode();
+        assert_eq!(exchange.send(0, 2, 3, RPC_REPLY, &reply), Ok(()));
+        exchange.recv(3, 32).expect("the reply");
+    }
+    exchange
+        .listen(2, SERVICE, 1, 2, 10, None)
+        .expect("listens");
+    // One at work and two that wait, whoever asks; the fourth is refused.
+    assert_eq!(exchange.send(0, 3, 2, RPC_REQUEST, &ask(1)), Ok(()));
+    assert_eq!(exchange.send(0, 4, 2, RPC_REQUEST, &ask(1)), Ok(()));
+    assert_eq!(exchange.send(0, 3, 2, RPC_REQUEST, &ask(2)), Ok(()));
+    assert_eq!(
+        exchange.send(0, 4, 2, RPC_REQUEST, &ask(2)),
+        Err(Errno::Busy)
+    );
+    // An answer makes room, and other messages are not counted.
+    assert_eq!(exchange.send(0, 4, 2, 64, b""), Ok(()));
+    let reply = Value::Array(vec![Value::Int(1), Value::Bool(false), Value::Null]).encode();
+    assert_eq!(exchange.send(0, 2, 3, RPC_REPLY, &reply), Ok(()));
+    exchange.recv(2, 32).expect("room in the mailbox");
+    assert_eq!(exchange.send(0, 4, 2, RPC_REQUEST, &ask(2)), Ok(()));
+}
+
+#[test]
+fn the_system_is_an_instance_anyone_may_write_to() {
+    let mut exchange = Exchange::new();
+    let mut system = provider(0, Trust::System, 200);
+    system.provides[0].uuid = *b"edge-sys-time\0\0\0";
+    exchange.join(SYSTEM, SYSTEM, system);
+    exchange
+        .listen(SYSTEM, *b"edge-sys-time\0\0\0", 1, 0, 200, None)
+        .expect("listens");
+    exchange.join(2, 2, member(Trust::Untrusted));
+    assert_eq!(exchange.send(0, 2, SYSTEM, 64, b"x"), Ok(()));
+    let read = exchange.recv(SYSTEM, 32).expect("the message");
+    assert_eq!((read.from, read.kind), (2, 64));
+    assert_eq!(exchange.send(0, SYSTEM, 2, RPC_REPLY, b""), Ok(()));
+}

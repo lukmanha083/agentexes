@@ -1,0 +1,16 @@
+{
+  "name": "reader",
+  "id": "7e6d5c4b-3a29-4f18-8e07-9d8c7b6a5f4e",
+  "version": "0.1.0",
+  "seq": 1,
+  "trust": "untrusted",
+  "limits": { "memory": "12KiB", "stack": "4KiB", "handles": 2, "run_slice": "500ms" },
+  "services": {
+    "consumes": [
+      { "uuid": "0b1d5c1e-7a2f-4e3b-8c9d-0e1f2a3b4c5d", "major": 1, "provider": "c2a1f0e4-3b5d-4c6a-9e7f-1a2b3c4d5e6f" },
+      { "uuid": "656467652d7379732d74696d65000000", "major": 1 },
+      { "uuid": "656467652d7379732d6e6574776f726b", "major": 1 },
+      { "uuid": "656467652d7379732d636f6e7461696e", "major": 1 }
+    ]
+  }
+}

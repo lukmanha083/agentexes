@@ -46,7 +46,7 @@ jobs:
         run: rustup toolchain install
       - name: Test containers
         run: |
-          for guest in edge/guests/*/; do
+          for guest in edge/sdk/ edge/guests/*/; do
             (cd "$guest" && cargo fmt --check \
               && cargo clippy --locked --release -- -D warnings \
               && cargo build --locked --release)
