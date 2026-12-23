@@ -139,7 +139,7 @@ Each payload is a CBOR array.
 
 - `id`: integer 1 … 2³⁰ − 1, chosen by the caller, unique among its pending requests to that receiver; wraps.
 - `procedure`: integer. 0–299 are free for direct RPC between cooperating containers; 300–303 are the service procedures of §5.1; 304–999 reserved.
-- `deadline_ms`: optional, milliseconds the caller will wait from sending. A provider may drop the work when it has passed and must not reply after it (the caller has given up). This adds to Toit, where only the caller's task timeout cancels.
+- `deadline_ms`: optional, milliseconds the caller will wait from sending. A provider may drop the work when it has passed and must not reply after it (the caller has given up). The host holds it to that: a reply to a call that is no longer pending (§8: answered, cancelled, or past its deadline) is taken from the provider and not delivered. This adds to Toit, where only the caller's task timeout cancels.
 - `code`: a shared error code (README) or a service-specific code ≥ 1000. `message`: text ≤ 256 bytes.
 
 ### 4.2 Errors

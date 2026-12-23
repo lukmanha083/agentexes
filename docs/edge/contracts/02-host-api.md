@@ -221,7 +221,7 @@ The transport of C3. Meanings and rules are there.
 | `discover(uuid_ptr, major, min_minor, buf, cap, need_ptr)` | C3 §6.2. Writes the providers as CBOR |
 | `watch(pid: u32)` | C3 §8: the caller gets a TERMINATED message when `pid` ends |
 
-`recv` checks `buf` and `info_ptr` before it takes the message: one that cannot be written stays in the mailbox. With `BUFFER_TOO_SMALL` it stays too; the `MESSAGE` event gave its length. `listen` with `tags_len` 0 uses the tags of the manifest's `provides` entry; otherwise the tags are a CBOR array of texts, at most 256 bytes. A `send` to pid 1 takes `TRACE` and answers `NOT_SUPPORTED` for any other type, until the system manager has services of its own. A `send` answers `BUSY` also when the device could not keep the message without passing its floor of free memory (C4 §6.3).
+`recv` checks `buf` and `info_ptr` before it takes the message: one that cannot be written stays in the mailbox. With `BUFFER_TOO_SMALL` it stays too; the `MESSAGE` event gave its length. `listen` with `tags_len` 0 uses the tags of the manifest's `provides` entry; otherwise the tags are a CBOR array of texts, at most 256 bytes. A `send` to pid 1 of type `TRACE` is a log line; any other goes to the system manager (C3 §7). A `send` answers `BUSY` also when the device could not keep the message without passing its floor of free memory (C4 §6.3).
 
 ### 6.6 `edge:kv@1`
 

@@ -253,7 +253,7 @@ impl<const N: usize> Provider<N> {
         if stamp.kind != REQUEST {
             return false;
         }
-        let (Some(_), Some(id), Some(procedure)) = (frame.array(), frame.uint(), frame.uint())
+        let (Some(3 | 4), Some(id), Some(procedure)) = (frame.array(), frame.uint(), frame.uint())
         else {
             // Not a request: dropped (C3 §4.2).
             return true;

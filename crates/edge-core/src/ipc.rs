@@ -450,6 +450,21 @@ impl Exchange {
             }
             RPC_REPLY | RPC_CANCEL => {
                 answered = frame(payload, 1).map(|(_, [id, _], _)| id);
+                // A reply to a call that is over (answered, cancelled or
+                // past its deadline) reaches nobody (C3 §4.1).
+                if let (RPC_REPLY, Some(id)) = (kind, answered) {
+                    let awaited = |call: &Call| {
+                        call.caller == to
+                            && call.id == id
+                            && call.until.is_none_or(|until| until > now)
+                    };
+                    if !sender.unanswered.iter().any(awaited) {
+                        self.peer_mut(from)?
+                            .unanswered
+                            .retain(|call| call.caller != to || call.id != id);
+                        return Ok(());
+                    }
+                }
             }
             _ => {}
         }

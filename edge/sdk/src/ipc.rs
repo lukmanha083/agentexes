@@ -30,6 +30,9 @@ pub fn send(pid: u32, kind: u32, payload: &[u8]) -> Result<(), Errno> {
 
 /// Takes the message at the head of the mailbox into `buf`: its stamp and
 /// its bytes. `WOULD_BLOCK` if there is none.
+/// `BUFFER_TOO_SMALL` leaves it there, and nothing after it is read: give
+/// a buffer of the manifest's `limits.message_bytes`, which no message
+/// exceeds.
 pub fn recv(buf: &mut [u8]) -> Result<(Stamp, &[u8]), Errno> {
     let mut info = [0u32; 3];
     // SAFETY: the host writes at most `len` bytes into `buf`, and 12 into

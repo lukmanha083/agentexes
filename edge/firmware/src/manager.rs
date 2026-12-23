@@ -121,17 +121,6 @@ pub fn start(system: Arc<Mutex<System>>) {
         provides: provides.collect(),
         consumes: Vec::new(),
     };
-    ipc::with(|exchange| {
-        exchange.join(SYSTEM, SYSTEM, member);
-        for service in &SERVICES {
-            if let Err(errno) = exchange.listen(SYSTEM, service.uuid, 1, 0, 255, None) {
-                log::error!(
-                    "[manager] the service {} is not offered: {errno:?}",
-                    service.name
-                );
-            }
-        }
-    });
     let run = move || {
         // The client ids given out, each with the pid and the service.
         let mut clients: Vec<(i64, u32, usize)> = Vec::new();
@@ -164,7 +153,20 @@ pub fn start(system: Arc<Mutex<System>>) {
     };
     if let Err(code) = spawn_detached(STACK, run) {
         log::error!("[manager] no thread for the system manager: error {code}");
+        return;
     }
+    // Only now, with a thread to answer: its work waits for it till then.
+    ipc::with(|exchange| {
+        exchange.join(SYSTEM, SYSTEM, member);
+        for service in &SERVICES {
+            if let Err(errno) = exchange.listen(SYSTEM, service.uuid, 1, 0, 255, None) {
+                log::error!(
+                    "[manager] the service {} is not offered: {errno:?}",
+                    service.name
+                );
+            }
+        }
+    });
 }
 
 /// Answers a request to a service of the system; anything else is dropped
@@ -181,8 +183,8 @@ fn answer(
     let Ok((Value::Array(frame), _)) = cbor::decode(&message.payload, false) else {
         return;
     };
-    let (Some(Value::Int(id)), Some(Value::Int(procedure)), Some(args)) =
-        (frame.first(), frame.get(1), frame.get(2))
+    let (3 | 4, Some(Value::Int(id)), Some(Value::Int(procedure)), Some(args)) =
+        (frame.len(), frame.first(), frame.get(1), frame.get(2))
     else {
         return;
     };
@@ -197,25 +199,28 @@ fn answer(
     let result = match (*procedure, args) {
         (300, Value::Array(args)) => match args.first() {
             // The exchange let it through: the service is one of these.
-            Some(Value::Bytes(_)) if clients.len() >= MAX_CLIENTS => {
-                Err((Errno::Busy, "too many clients"))
-            }
             Some(Value::Bytes(uuid)) => {
                 match SERVICES
                     .iter()
                     .position(|service| service.uuid[..] == uuid[..])
                 {
                     Some(service) => {
-                        *ids += 1;
-                        clients.push((*ids, from, service));
-                        Ok(Value::Array(vec![
-                            Value::Int(*ids),
-                            Value::text(SERVICES[service].name),
-                            Value::Int(1),
-                            Value::Int(0),
-                            Value::Int(0),
-                            Value::Array(Vec::new()),
-                        ]))
+                        // One id for a caller and a service, also if it
+                        // opens again: a reply that was lost holds none.
+                        let again = clients
+                            .iter()
+                            .find(|(_, pid, open)| *pid == from && *open == service);
+                        match again {
+                            Some((id, ..)) => Ok(opened(*id, service)),
+                            None if clients.len() >= MAX_CLIENTS => {
+                                Err((Errno::Busy, "too many clients"))
+                            }
+                            None => {
+                                *ids += 1;
+                                clients.push((*ids, from, service));
+                                Ok(opened(*ids, service))
+                            }
+                        }
                     }
                     None => Err((Errno::InvalidArgument, "unknown service")),
                 }
@@ -255,6 +260,18 @@ fn answer(
         // It ended, or does not read its mailbox: it asked in vain.
         Err(errno) => logbuf::push("event", &format!("sys reply to={from} lost={errno:?}")),
     }
+}
+
+/// The result of an `OPEN` of the service `service` as the client `id`.
+fn opened(id: i64, service: usize) -> Value {
+    Value::Array(vec![
+        Value::Int(id),
+        Value::text(SERVICES[service].name),
+        Value::Int(1),
+        Value::Int(0),
+        Value::Int(0),
+        Value::Array(Vec::new()),
+    ])
 }
 
 /// The result of the method `method` of the service `service`.
@@ -318,7 +335,11 @@ fn address() -> Option<[u8; 4]> {
     let info = unsafe {
         let netif = sys::esp_netif_get_handle_from_ifkey(c"WIFI_STA_DEF".as_ptr());
         let mut info: sys::esp_netif_ip_info_t = core::mem::zeroed();
-        if netif.is_null() || sys::esp_netif_get_ip_info(netif, &mut info) != 0 {
+        // An interface that is down keeps its last address for a while.
+        if netif.is_null()
+            || !sys::esp_netif_is_netif_up(netif)
+            || sys::esp_netif_get_ip_info(netif, &mut info) != 0
+        {
             return None;
         }
         info

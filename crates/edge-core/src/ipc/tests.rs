@@ -453,7 +453,9 @@ fn a_frame_the_host_cannot_read_goes_through() {
         assert_eq!(exchange.send(0, 3, 2, RPC_REQUEST, bad), Ok(()));
         assert_eq!(exchange.send(0, 2, 3, RPC_REPLY, bad), Ok(()));
         exchange.recv(2, 32).expect("a message");
-        exchange.recv(3, 32).expect("a message");
+        // A reply the host can read answers no call: it reaches nobody.
+        let read = bad == b"\x82\x01";
+        assert_eq!(exchange.recv(3, 32).is_err(), read);
     }
     // None of them is a pending call.
     assert_eq!(exchange.leave(0, 2, 0), []);
@@ -604,4 +606,34 @@ fn the_system_is_an_instance_anyone_may_write_to() {
     let read = exchange.recv(SYSTEM, 32).expect("the message");
     assert_eq!((read.from, read.kind), (2, 64));
     assert_eq!(exchange.send(0, SYSTEM, 2, RPC_REPLY, b""), Ok(()));
+}
+
+#[test]
+fn a_reply_reaches_only_who_still_waits_for_it() {
+    let mut exchange = Exchange::new();
+    exchange.join(2, 2, member(Trust::Trusted));
+    exchange.join(3, 3, member(Trust::Trusted));
+    let reply = |id| Value::Array(vec![Value::Int(id), Value::Bool(false), Value::Null]).encode();
+    let ask = |exchange: &mut Exchange, now, id, deadline| {
+        let asked = request(id, 302, Value::Null, deadline);
+        assert_eq!(exchange.send(now, 2, 3, RPC_REQUEST, &asked), Ok(()));
+        exchange.recv(3, 64).expect("the request");
+    };
+    // In time it is delivered, and once only.
+    ask(&mut exchange, 0, 1, Some(10));
+    assert_eq!(exchange.send(9_999, 3, 2, RPC_REPLY, &reply(1)), Ok(()));
+    assert_eq!(exchange.recv(2, 64).expect("the reply").kind, RPC_REPLY);
+    assert_eq!(exchange.send(9_999, 3, 2, RPC_REPLY, &reply(1)), Ok(()));
+    assert_eq!(exchange.recv(2, 64).err(), Some(Errno::WouldBlock));
+    // Past the deadline the caller has given up.
+    ask(&mut exchange, 20_000, 2, Some(10));
+    assert_eq!(exchange.send(30_000, 3, 2, RPC_REPLY, &reply(2)), Ok(()));
+    assert_eq!(exchange.recv(2, 64).err(), Some(Errno::WouldBlock));
+    // So it has when it cancelled.
+    ask(&mut exchange, 40_000, 3, None);
+    assert_eq!(exchange.send(40_000, 2, 3, RPC_CANCEL, &ints(&[3])), Ok(()));
+    assert_eq!(exchange.send(40_000, 3, 2, RPC_REPLY, &reply(3)), Ok(()));
+    assert_eq!(exchange.recv(2, 64).err(), Some(Errno::WouldBlock));
+    // None of them is pending.
+    assert_eq!(exchange.leave(50_000, 3, 0), []);
 }
