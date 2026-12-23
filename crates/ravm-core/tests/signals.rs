@@ -15,6 +15,58 @@ const SOURCE: &str = r"
 module s abi 1
 const #{}
 
+; Monitors Pid twice and sends To the integers 1 and 2, in one turn;
+; then it is as idle/0.
+func busy/2 export locals 2 stack 2
+    LOAD_LOCAL 0
+    MONITOR
+    POP
+    LOAD_LOCAL 0
+    MONITOR
+    POP
+    LOAD_LOCAL 1
+    INT 1
+    SEND
+    LOAD_LOCAL 1
+    INT 2
+    SEND
+    TAIL_CALL idle/0
+end
+
+; Monitors Pid, spawns an actor that waits, and returns.
+func heir/1 export locals 1 stack 4
+    LOAD_LOCAL 0
+    MONITOR
+    POP
+    ATOM s
+    ATOM idle
+    NIL
+    CONST 0
+    SPAWN
+    RETURN
+end
+
+; Monitors five actors and returns.
+func monitors/5 export locals 5 stack 1
+    LOAD_LOCAL 0
+    MONITOR
+    POP
+    LOAD_LOCAL 1
+    MONITOR
+    POP
+    LOAD_LOCAL 2
+    MONITOR
+    POP
+    LOAD_LOCAL 3
+    MONITOR
+    POP
+    LOAD_LOCAL 4
+    MONITOR
+    POP
+    NIL
+    RETURN
+end
+
 ; Ends with the first message it gets as the reason.
 func idle/0 export locals 0 stack 1
     ATOM infinity
@@ -918,6 +970,166 @@ fn a_link_made_in_a_turn_that_is_aborted_does_not_exist() {
     assert_eq!(end_of(&shard, &records, failing), End::Error(atom("bad")));
     assert_eq!(ended(&shard, &records, plain), None);
     assert_eq!(shard.actors(), 1);
+}
+
+#[test]
+fn each_monitor_an_exit_undoes_is_a_piece_of_its_own() {
+    // An actor that monitors five others ends. Nobody is told of it: the
+    // five are only made to forget the monitors, each for what a piece
+    // costs. A shard slice of one reduction does one of them.
+    let mut shard = shard_with(Config {
+        shard_slice: 1,
+        ..Config::default()
+    });
+    let targets: Vec<Term> = (0..5)
+        .map(|_| pid(spawn(&mut shard, "idle", &[])))
+        .collect();
+    settle(&mut shard);
+    let ending = spawn(&mut shard, "monitors", &targets);
+    let (records, unsettled) = settle_in_pieces(&mut shard);
+    assert_eq!(end_of(&shard, &records, ending), End::Normal);
+    assert!(unsettled >= 5, "{unsettled}");
+}
+
+#[test]
+fn what_happened_before_a_last_turn_is_told_while_it_commits() {
+    let mut shard = shard_with(Config {
+        shard_slice: 1,
+        ..Config::default()
+    });
+    // An actor ends, and nobody takes the record of it.
+    let first = spawn(&mut shard, "idle", &[]);
+    settle(&mut shard);
+    shard.send(first, &int(1)).expect("sent");
+    while shard.run() != Progress::Idle {}
+    // The last turn of another is stopped in its commit, which a shard
+    // slice of one reduction does at the first monitor on nobody.
+    let nobody: Vec<Term> = (0..5).map(|_| pid(nobody())).collect();
+    let last = spawn(&mut shard, "monitors", &nobody);
+    while shard.is_settled() {
+        assert_eq!(shard.run(), Progress::More);
+    }
+    // What stands before its exit is given, and nothing of the exit.
+    let records = shard.take_records();
+    assert_eq!(ended(&shard, &records, first), Some(End::Exit(int(1))));
+    assert_eq!(ended(&shard, &records, last), None);
+    assert!(shard.take_records().is_empty());
+    let records = settle(&mut shard);
+    assert_eq!(end_of(&shard, &records, last), End::Normal);
+}
+
+#[test]
+fn a_child_that_a_commit_has_still_to_make_is_counted_with_it() {
+    // The commit is stopped at its monitor on nobody, with the child of
+    // its spawn still to make: the shard agrees with itself there, and
+    // holds no more when the child is there.
+    let mut shard = shard_with(Config {
+        shard_slice: 1,
+        ..Config::default()
+    });
+    let heir = spawn(&mut shard, "heir", &[pid(nobody())]);
+    while shard.is_settled() {
+        assert_eq!(shard.run(), Progress::More);
+    }
+    assert_eq!(shard.actors(), 1);
+    assert_eq!(shard.check(), Ok(()));
+    let held = shard.memory();
+    let (records, _) = settle_in_pieces(&mut shard);
+    assert_eq!(end_of(&shard, &records, heir), End::Normal);
+    assert_eq!(shard.actors(), 1);
+    assert!(shard.memory() < held, "{held:?} {:?}", shard.memory());
+}
+
+#[test]
+fn a_message_from_outside_fits_beside_what_a_commit_still_puts_there() {
+    // A turn that monitors nobody twice and sends another actor two
+    // messages. A shard slice of one reduction stops its commit after
+    // the first monitor: the `'DOWN'` of that one is the next signal,
+    // and the second monitor and the two messages are still to come.
+    let stopped = |messages: usize, bytes: usize| {
+        let mut shard = shard_with(Config {
+            shard_slice: 1,
+            max_mailbox_messages: messages,
+            max_mailbox_bytes: bytes,
+            ..Config::default()
+        });
+        let taker = spawn(&mut shard, "idle", &[]);
+        let other = spawn(&mut shard, "idle", &[]);
+        settle(&mut shard);
+        let busy = spawn(&mut shard, "busy", &[pid(nobody()), pid(taker)]);
+        while shard.is_settled() {
+            assert_eq!(shard.run(), Progress::More);
+        }
+        assert_eq!(
+            (shard.mailbox(busy), shard.mailbox(taker)),
+            (Some(0), Some(0))
+        );
+        (shard, busy, taker, other)
+    };
+    let full = Err(SendError::MailboxFull);
+    let bytes = Config::default().max_mailbox_bytes;
+    // The two messages have their places in the mailbox they go to, and
+    // the two `'DOWN'`s theirs in the mailbox of the actor that commits.
+    for which in [0, 1] {
+        let (mut shard, busy, taker, other) = stopped(3, bytes);
+        let to = [busy, taker][which];
+        assert_eq!(shard.send(to, &int(9)), Ok(()));
+        assert_eq!(shard.send(to, &int(9)), full);
+        assert_eq!(shard.send(other, &int(9)), Ok(()));
+        let records = settle(&mut shard);
+        // What came from outside was there first.
+        assert_eq!(end_of(&shard, &records, to), End::Exit(int(9)));
+        let (mut shard, busy, taker, other) = stopped(2, bytes);
+        let to = [busy, taker][which];
+        assert_eq!(shard.send(to, &int(9)), full);
+        assert_eq!(shard.send(other, &int(9)), Ok(()));
+        assert_eq!(shard.send(other, &int(9)), Ok(()));
+        assert_eq!(shard.send(other, &int(9)), full);
+    }
+    // No other mailbox has less room for them: one takes a message that
+    // fills it to the byte.
+    let size = |message: &Term| {
+        ravm_format::rtf::encode_document(message, ravm_format::rtf::Context::Storage, usize::MAX)
+            .expect("a document")
+            .len()
+            - 1
+    };
+    let large = binary(&[7; 900]);
+    let (mut shard, _, _, other) = stopped(3, size(&large));
+    assert_eq!(shard.send(other, &large), Ok(()));
+}
+
+#[test]
+fn a_reason_is_too_large_by_what_it_encodes_to_however_it_was_made() {
+    // `{nocatch, Thrown}`, as the reason of an exit and made of what
+    // was thrown.
+    let thrown = binary(&[7; 100]);
+    let reason = tuple(vec![atom("nocatch"), thrown.clone()]);
+    // The least `max_message_bytes` under which the one that is linked
+    // is told the reason itself.
+    let least = |function: &str, value: &Term| {
+        (1..400usize)
+            .find(|limit| {
+                let mut shard = shard_with(Config {
+                    max_message_bytes: *limit,
+                    ..Config::default()
+                });
+                let trapping = spawn(&mut shard, "trap", &[]);
+                settle(&mut shard);
+                let ending = spawn(&mut shard, function, &[pid(trapping), value.clone()]);
+                let records = settle(&mut shard);
+                end_of(&shard, &records, trapping)
+                    == End::Exit(exit_message(ending, reason.clone()))
+            })
+            .expect("it fits")
+    };
+    let size =
+        ravm_format::rtf::encode_document(&reason, ravm_format::rtf::Context::Storage, usize::MAX)
+            .expect("a document")
+            .len()
+            - 1;
+    assert_eq!(least("link_exit", &reason), size);
+    assert_eq!(least("linked_throw", &thrown), size);
 }
 
 #[test]

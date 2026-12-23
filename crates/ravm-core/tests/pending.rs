@@ -168,6 +168,13 @@ fn it_gives_the_store_below_the_transaction_and_no_more() {
     pending.delete_range("u", b"", None).expect("deletes");
     pending.put("u", b"b", b"there").expect("puts");
     pending.delete("u", b"c").expect("deletes");
+    // A range in which no key is deletes nothing, and is not given.
+    pending
+        .delete_range("t", b"x", Some(b"x"))
+        .expect("deletes");
+    pending
+        .delete_range("t", b"x", Some(b"w"))
+        .expect("deletes");
     assert!(pending.is_open());
     assert_eq!(
         below.writes(),
@@ -303,6 +310,11 @@ fn a_search_does_not_pay_again_for_the_rows_deleted_in_front_of_it() {
     assert_eq!(found.map(|(key, _)| key), Some(key(699)));
     assert!(first <= 301, "{first}");
     assert_eq!(cost(&pending, &tail).1, 1);
+    // A search that begins among them begins where they do.
+    let among = |store: &dyn Store| store.prev("queue", Some(&key(850))).expect("reads");
+    let (found, searches_made) = cost(&pending, &among);
+    assert_eq!(found.map(|(key, _)| key), Some(key(699)));
+    assert_eq!(searches_made, 1);
     // One more row deleted at the head costs one more search, once.
     pending.delete("queue", &key(400)).expect("deletes");
     assert!(cost(&pending, &head).1 <= 2);

@@ -167,6 +167,29 @@ fn an_actor_that_has_waited_long_enough_is_dropped_and_is_as_it_was() {
 }
 
 #[test]
+fn an_actor_that_is_to_collect_is_not_dropped_before_it_has() {
+    let store = MemoryStore::new();
+    let mut shard = open(&store, 10, usize::MAX);
+    let keeper = child(&mut shard, "keeper", vec![list(vec![int(1)])], true);
+    let other = child(&mut shard, "keeper", vec![list(vec![int(2)])], true);
+    settle(&mut shard);
+    assert_eq!((shard.actors(), shard.in_memory()), (2, 2));
+    // The collection it was asked for would be lost with it.
+    assert!(shard.request_collection(keeper));
+    pass(&mut shard, 10);
+    assert_eq!((shard.actors(), shard.in_memory()), (2, 1));
+    pass(&mut shard, 30);
+    assert_eq!(shard.in_memory(), 1);
+    // It collects when it runs, and is dropped as the other was.
+    shard.send(keeper, &atom("m")).expect("sent");
+    settle(&mut shard);
+    pass(&mut shard, 50);
+    assert_eq!((shard.actors(), shard.in_memory()), (2, 0));
+    assert_eq!(kept(&mut shard, keeper), [atom("m"), int(1)]);
+    assert_eq!(kept(&mut shard, other), [int(2)]);
+}
+
+#[test]
 fn a_timeout_fires_for_an_actor_that_is_not_in_memory() {
     let store = MemoryStore::new();
     let mut shard = open(&store, 5, usize::MAX);
@@ -253,6 +276,23 @@ fn a_shard_runs_more_durable_actors_than_it_keeps_in_memory() {
         );
     }
     assert_eq!(shard.actors(), 0);
+}
+
+#[test]
+fn as_many_actors_as_the_shard_keeps_in_memory_stay_there() {
+    let store = MemoryStore::new();
+    let mut shard = open(&store, u64::MAX, 4);
+    let module = shard.atoms().lookup("r").expect("module atom");
+    let keeper = shard.atoms().lookup("keeper").expect("function atom");
+    // From outside, so that no other actor is there with them.
+    for spawned in 1..=10 {
+        shard
+            .spawn_durable(module, keeper, &[list(vec![])], Priority::Normal, true)
+            .expect("spawns");
+        settle(&mut shard);
+        assert_eq!(shard.in_memory(), spawned.min(4));
+    }
+    assert_eq!(shard.actors(), 10);
 }
 
 #[test]
@@ -354,6 +394,49 @@ fn an_actor_whose_rows_cannot_be_read_when_it_is_needed_exits() {
 }
 
 #[test]
+fn only_those_that_knew_an_actor_that_cannot_be_read_are_told() {
+    let store = MemoryStore::new();
+    let mut shard = open(&store, 5, usize::MAX);
+    // The one that will not be read monitors a keeper, and a volatile
+    // actor is linked with it.
+    let target = child(&mut shard, "keeper", vec![list(vec![])], true);
+    let broken = child(&mut shard, "monitoring", vec![Term::Pid(target)], true);
+    let linked = child(&mut shard, "linked", vec![Term::Pid(broken)], false);
+    // Two that have a link and a monitor with each other, and none with
+    // it.
+    let other = child(&mut shard, "keeper", vec![list(vec![])], true);
+    let watcher = child(&mut shard, "watcher", vec![Term::Pid(other)], true);
+    pass(&mut shard, 10);
+    assert_eq!((shard.actors(), shard.in_memory()), (5, 1));
+    assert!(shard.persist());
+    let mut handle = store.clone();
+    handle
+        .put("state", &rows::state(broken.serial.get(), 0), &[0xff; 7])
+        .expect("put");
+    handle.commit().expect("commit");
+
+    assert_eq!(shard.send(broken, &int(1)), Err(SendError::NoActor));
+    let records = settle(&mut shard);
+    let corrupt = atom("state_corrupt");
+    assert_eq!(
+        ends(&shard, &records),
+        [(broken, corrupt.clone()), (linked, corrupt)]
+    );
+    // The monitor it had is gone from the rows of its target.
+    let of_target = rows::actor(target.serial.get());
+    assert!(
+        table(&store, "relation")
+            .iter()
+            .all(|(key, _)| !key.starts_with(&of_target))
+    );
+    assert_eq!(kept(&mut shard, target), []);
+    // The two others have what they had, and were told nothing of it:
+    // the one is told of the other's end, as a link and as a monitor.
+    assert_eq!(kept(&mut shard, other), []);
+    assert_eq!(kept(&mut shard, watcher).len(), 2);
+}
+
+#[test]
 fn a_shard_built_again_has_the_actors_that_were_not_in_memory() {
     let store = MemoryStore::new();
     let mut shard = open(&store, 0, 0);
@@ -403,6 +486,79 @@ fn a_name_taken_from_an_actor_that_is_not_in_memory_is_gone_from_its_rows() {
 }
 
 #[test]
+fn an_actor_that_is_not_in_memory_has_the_name_its_rows_give_it() {
+    let store = MemoryStore::new();
+    let mut shard = open(&store, 5, usize::MAX);
+    let holder = child(&mut shard, "named", vec![atom("held")], true);
+    pass(&mut shard, 10);
+    assert_eq!(shard.in_memory(), 0);
+    // An actor has one name at most: the one that would give it a
+    // second finds that it has one, where it tries.
+    let module = shard.atoms().lookup("r").expect("module atom");
+    let namer = shard.atoms().lookup("namer").expect("function atom");
+    let arguments = [atom("second"), Term::Pid(holder)];
+    let namer = shard
+        .spawn(module, namer, &arguments, Priority::Normal)
+        .expect("spawns");
+    let records = settle(&mut shard);
+    assert_eq!(ends(&shard, &records), [(namer, atom("badarg"))]);
+    assert_eq!(shard.in_memory(), 0);
+    assert_eq!(shard.whereis("second"), None);
+    assert_eq!(shard.whereis("held"), Some(holder));
+    assert_eq!(table(&store, "name").len(), 1);
+}
+
+#[test]
+fn a_name_that_another_has_in_memory_is_not_given_by_the_rows() {
+    let store = MemoryStore::new();
+    let mut shard = open(&store, 5, usize::MAX);
+    let waiting = child(&mut shard, "keeper", vec![list(vec![])], true);
+    pass(&mut shard, 10);
+    assert_eq!(shard.in_memory(), 0);
+    let holder = child(&mut shard, "named", vec![atom("held")], true);
+    assert_eq!(
+        (shard.in_memory(), shard.whereis("held")),
+        (1, Some(holder))
+    );
+    assert!(shard.persist());
+    // The rows are made to give the name to the one that is not in
+    // memory, under the shard.
+    let own = waiting.serial.get();
+    let mut handle = store.clone();
+    handle
+        .put("relation", &rows::relation(own, rows::NAMED), b"held")
+        .expect("put");
+    handle
+        .put("name", b"held", &rows::number(own))
+        .expect("put");
+    handle.commit().expect("commit");
+
+    // It cannot be read: the name is the other's.
+    assert_eq!(shard.send(waiting, &int(1)), Err(SendError::NoActor));
+    // Not held against the store, which was damaged.
+    let mut records = shard.take_records();
+    while shard.run() == Progress::More {}
+    records.extend(shard.take_records());
+    assert_eq!(ends(&shard, &records), [(waiting, atom("state_corrupt"))]);
+    assert_eq!(shard.check(), Ok(()));
+    assert_eq!(shard.whereis("held"), Some(holder));
+}
+
+#[test]
+fn the_row_of_a_timeout_that_its_actor_waits_for_no_longer_is_no_timer() {
+    let store = MemoryStore::new();
+    let mut shard = open(&store, u64::MAX, usize::MAX);
+    let timed = child(&mut shard, "timed", vec![int(50)], true);
+    assert_eq!((shard.in_memory(), shard.next_timer()), (1, Some(50)));
+    assert_eq!(table(&store, "due").len(), 1);
+    // A message has arrived: it waits no longer, though the row of its
+    // timeout is there until its turn commits.
+    shard.send(timed, &int(1)).expect("sent");
+    assert_eq!(table(&store, "due").len(), 1);
+    assert_eq!(shard.next_timer(), None);
+}
+
+#[test]
 fn a_timeout_of_an_actor_that_is_gone_from_the_store_is_nobodys() {
     let store = MemoryStore::new();
     let mut shard = open(&store, 5, usize::MAX);
@@ -432,4 +588,59 @@ fn a_timeout_of_an_actor_that_is_gone_from_the_store_is_nobodys() {
     assert_eq!(ends(&shard, &records), [(other, atom("timed_out"))]);
     assert_eq!(table(&store, "due"), []);
     assert_eq!(shard.next_timer(), None);
+}
+
+#[test]
+fn a_row_of_an_actor_that_is_not_in_memory_is_held_against_its_other_rows() {
+    let store = MemoryStore::new();
+    let mut shard = open(&store, 5, usize::MAX);
+    let timed = child(&mut shard, "timed", vec![int(1_000)], true);
+    pass(&mut shard, 10);
+    assert_eq!(shard.in_memory(), 0);
+    assert_eq!(shard.check_stored(), Ok(()));
+    let own = timed.serial.get();
+    // Each row is put beside those that are there, found, and taken away.
+    let found = |table: &str, key: &[u8], value: &[u8]| {
+        let mut handle = store.clone();
+        assert_eq!(handle.get(table, key), Ok(None));
+        handle.put(table, key, value).expect("put");
+        handle.commit().expect("commit");
+        let found = shard.check_stored();
+        handle.delete(table, key).expect("delete");
+        handle.commit().expect("commit");
+        assert!(found.is_err(), "{table} {key:?}");
+        assert_eq!(shard.check_stored(), Ok(()));
+    };
+    // A timeout at another time than its own row says: one that has
+    // been looked at, the start among them, and one that has not.
+    found("due", &rows::due(0, own), &[]);
+    found("due", &rows::due(7, own), &[]);
+    found("due", &rows::due(500, own), &[]);
+    // A name that its own rows do not give it.
+    found("name", b"other", &rows::number(own));
+    // A relation of a volatile actor under its serial.
+    found("volatile", &rows::link(own, timed), &[]);
+    // Its timeout where its own row says, but at a time that was looked
+    // at when it was not loaded: both rows say 10, which is now.
+    let mut handle = store.clone();
+    let actor = rows::actor(own);
+    let row = handle.get("actor", &actor).expect("reads").expect("a row");
+    let (priority, trap, until) = rows::read_actor(&row).expect("an actor's row");
+    assert_eq!(until, Some(1_000));
+    let wait = rows::read_wait(&row).expect("an actor's row");
+    let moved = rows::actor_value_with(priority, trap, Some(10), wait);
+    handle.put("actor", &actor, &moved).expect("put");
+    handle
+        .delete("due", &rows::due(1_000, own))
+        .expect("delete");
+    handle.put("due", &rows::due(10, own), &[]).expect("put");
+    handle.commit().expect("commit");
+    assert!(shard.check_stored().is_err());
+    // At a time that is still to come it is sound.
+    let moved = rows::actor_value_with(priority, trap, Some(11), wait);
+    handle.put("actor", &actor, &moved).expect("put");
+    handle.delete("due", &rows::due(10, own)).expect("delete");
+    handle.put("due", &rows::due(11, own), &[]).expect("put");
+    handle.commit().expect("commit");
+    assert_eq!(shard.check_stored(), Ok(()));
 }

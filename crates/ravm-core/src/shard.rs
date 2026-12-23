@@ -5657,4 +5657,299 @@ end
             (Outcome::Paused, Some(StoreError::Failed))
         ));
     }
+
+    /// `Shard::check` is what the tests, the simulation and the fuzzing
+    /// hold a shard against, and no function of the shard brings one to
+    /// a state it refuses: so what it refuses is put there by hand.
+    #[test]
+    fn check_finds_what_does_not_agree() {
+        const WAITING: &str = "
+module w abi 1
+func wait/0 export locals 0 stack 1
+    ATOM infinity
+    RECEIVE @none
+    RETURN
+none:
+    NIL
+    RETURN
+end
+";
+        // Two actors that wait, `a` and `b`, and no third.
+        let two = || {
+            let mut atoms = AtomTable::default();
+            let module = assemble(WAITING, DEFAULT_MAX_MODULE_BYTES).expect("assembles");
+            let loaded = LoadedModule::load(&module, SHARD, &mut atoms).expect("loads");
+            let mut release = Release::new();
+            release.add(loaded).expect("a new name");
+            let (module, wait) = (
+                atoms.lookup("w").expect("atom"),
+                atoms.lookup("wait").expect("atom"),
+            );
+            let mut shard = Shard::new(SHARD, Config::default(), atoms, release);
+            let mut spawn = || {
+                shard
+                    .spawn(module, wait, &[], Priority::Normal)
+                    .expect("spawns")
+                    .serial
+            };
+            let (a, b) = (spawn(), spawn());
+            while shard.run() != Progress::Idle {}
+            (shard, a, b)
+        };
+        type Damage = fn(&mut Shard, NonZeroU64, NonZeroU64);
+        fn actor(shard: &mut Shard, serial: NonZeroU64) -> &mut Actor {
+            shard.actors.get_mut(&serial).expect("an actor")
+        }
+        // An actor that is not there, and the exit of it that is being
+        // told, to nobody.
+        fn nobody() -> NonZeroU64 {
+            NonZeroU64::new(9).expect("not zero")
+        }
+        fn telling(shard: &mut Shard) {
+            shard.telling = Some(Telling {
+                pid: shard.pid(nobody()),
+                durable: false,
+                reason: Reason::atom("gone"),
+                links: BTreeSet::new(),
+                watchers: BTreeMap::new(),
+                monitors: BTreeMap::new(),
+            });
+        }
+        let cases: [(&str, Damage); 26] = [
+            ("a serial without an actor", |shard, _, _| {
+                shard.live.insert(nobody());
+            }),
+            ("one that was roused and is in no queue", |shard, _, _| {
+                shard.roused.0.insert(nobody());
+            }),
+            ("one that was roused and is in memory", |shard, a, _| {
+                shard.roused.0.insert(a);
+                shard.queues[Priority::High.queue()].push_back(a);
+            }),
+            ("a name in one map only", |shard, a, _| {
+                shard.named.insert(a, 5);
+            }),
+            ("a name without an actor", |shard, _, _| {
+                shard.names.insert(5, nobody());
+                shard.named.insert(nobody(), 5);
+            }),
+            ("a name that its actor has otherwise", |shard, a, b| {
+                shard.names.insert(5, a);
+                shard.named.insert(b, 5);
+            }),
+            ("a link with one side", |shard, a, b| {
+                let peer = shard.pid(b);
+                actor(shard, a).links.insert(peer);
+            }),
+            ("a link with nobody", |shard, a, _| {
+                let peer = shard.pid(nobody());
+                actor(shard, a).links.insert(peer);
+            }),
+            ("a link with itself", |shard, a, _| {
+                let own = shard.pid(a);
+                actor(shard, a).links.insert(own);
+            }),
+            (
+                "a link that the one that is gone did not have",
+                |shard, a, _| {
+                    telling(shard);
+                    let peer = shard.pid(nobody());
+                    actor(shard, a).links.insert(peer);
+                },
+            ),
+            ("a monitor with one side", |shard, a, b| {
+                let target = shard.pid(b);
+                actor(shard, a).monitors.insert(7, target);
+            }),
+            (
+                "a monitor on one that is gone, which had none",
+                |shard, a, _| {
+                    telling(shard);
+                    let target = shard.pid(nobody());
+                    actor(shard, a).monitors.insert(7, target);
+                },
+            ),
+            ("a monitor that nobody holds", |shard, a, b| {
+                actor(shard, a).watchers.insert(7, b);
+            }),
+            (
+                "a monitor of one that is gone, which held none",
+                |shard, a, _| {
+                    telling(shard);
+                    actor(shard, a).watchers.insert(7, nobody());
+                },
+            ),
+            ("a mailbox of another size", |shard, a, _| {
+                actor(shard, a).mailbox_bytes += 1;
+            }),
+            (
+                "one that waits in a queue that is not its own",
+                |shard, a, _| {
+                    shard.queues[Priority::High.queue()].push_back(a);
+                },
+            ),
+            ("one that waits in its own queue", |shard, a, _| {
+                shard.queues[Priority::Normal.queue()].push_back(a);
+            }),
+            ("a timer that is nobody's", |shard, a, _| {
+                shard.timers.insert((5, a));
+            }),
+            (
+                "a volatile actor among those that may be dropped",
+                |shard, a, _| {
+                    let now = shard.now;
+                    shard.idle.insert((now, a));
+                },
+            ),
+            ("a free place too many", |shard, _, _| {
+                shard.free += 1;
+            }),
+            (
+                "free places while the shard is over its limit",
+                |shard, _, _| {
+                    shard.free += 1;
+                    shard.over = 1;
+                },
+            ),
+            ("an actor that is counted wrong", |shard, a, _| {
+                actor(shard, a).counted.0 += 8;
+            }),
+            ("a sum that is not that of its actors", |shard, _, _| {
+                shard.memory.1 += 1;
+            }),
+            ("an actor that ends without a last turn", |shard, a, _| {
+                actor(shard, a).phase = Phase::Ending;
+            }),
+            (
+                "an actor that is parked while nothing recovers",
+                |shard, a, _| {
+                    actor(shard, a).phase = Phase::Parked {
+                        place: Place::Receive,
+                    };
+                },
+            ),
+            (
+                "a signal that is held while nothing commits",
+                |shard, a, b| {
+                    let from = shard.pid(b);
+                    shard.held.push(Signal::Exit {
+                        to: a,
+                        from,
+                        reason: Reason::atom("held"),
+                        sent: false,
+                    });
+                },
+            ),
+        ];
+        for (what, damage) in cases {
+            let (mut shard, a, b) = two();
+            assert_eq!(shard.check(), Ok(()));
+            damage(&mut shard, a, b);
+            assert!(shard.check().is_err(), "{what}");
+        }
+        // While an actor that could not be read is still to be told of,
+        // nothing is held against the shard.
+        let (mut shard, a, _) = two();
+        shard.live.insert(nobody());
+        shard.broken.push_back((a, "state_corrupt"));
+        assert_eq!(shard.check(), Ok(()));
+    }
+
+    #[test]
+    fn check_stored_finds_what_the_rows_do_not_bear_out() {
+        const WAITING: &str = "
+module w abi 1
+func wait/0 export locals 0 stack 1
+    ATOM infinity
+    RECEIVE @none
+    RETURN
+none:
+    NIL
+    RETURN
+end
+func nap/0 export locals 0 stack 1
+    INT 1000
+    RECEIVE @none
+    RETURN
+none:
+    NIL
+    RETURN
+end
+";
+        // A durable actor that waits, for ever or until 1,000, over a
+        // store that holds what the shard says.
+        let waiting = |function: &str| {
+            let mut atoms = AtomTable::default();
+            let module = assemble(WAITING, DEFAULT_MAX_MODULE_BYTES).expect("assembles");
+            let loaded = LoadedModule::load(&module, SHARD, &mut atoms).expect("loads");
+            let mut release = Release::new();
+            release.add(loaded).expect("a new name");
+            let (module, function) = (
+                atoms.lookup("w").expect("atom"),
+                atoms.lookup(function).expect("atom"),
+            );
+            let store = Box::new(MemoryStore::new());
+            let mut shard =
+                Shard::open(SHARD, Config::default(), atoms, release, store).expect("activates");
+            let serial = shard
+                .spawn_durable(module, function, &[], Priority::Normal, true)
+                .expect("spawns")
+                .serial;
+            while shard.run() != Progress::Idle {}
+            assert!(shard.persist());
+            assert_eq!(shard.check_stored(), Ok(()));
+            (shard, serial)
+        };
+        let due_now = Phase::Looking {
+            reference: None,
+            until: Until::Now,
+            next: 0,
+        };
+        // More atoms counted as stored than there are.
+        let (mut shard, _) = waiting("wait");
+        shard.storage.atoms += 1;
+        assert!(shard.check_stored().is_err());
+        // An actor that has run no turn, and is not due at its start.
+        let (mut shard, serial) = waiting("wait");
+        shard.actors.get_mut(&serial).expect("an actor").turn = 0;
+        assert!(shard.check_stored().is_err());
+        // One whose time has come, and that was to wait for ever.
+        let (mut shard, serial) = waiting("wait");
+        shard.actors.get_mut(&serial).expect("an actor").phase = due_now;
+        assert!(shard.check_stored().is_err());
+        // One whose time has come where its rows say: it is sound.
+        let (mut shard, serial) = waiting("nap");
+        shard.actors.get_mut(&serial).expect("an actor").phase = due_now;
+        assert_eq!(shard.check_stored(), Ok(()));
+        // One that waits, or searches, until another time than its rows
+        // say.
+        let (mut shard, serial) = waiting("nap");
+        let actor = shard.actors.get_mut(&serial).expect("an actor");
+        let Phase::Waiting {
+            reference,
+            timer: Some(1_000),
+            since,
+        } = actor.phase
+        else {
+            panic!("it waits until 1,000");
+        };
+        actor.phase = Phase::Waiting {
+            reference,
+            timer: Some(999),
+            since,
+        };
+        assert!(shard.check_stored().is_err());
+        shard.actors.get_mut(&serial).expect("an actor").phase = Phase::Looking {
+            reference,
+            until: Until::At(999),
+            next: 0,
+        };
+        assert!(shard.check_stored().is_err());
+        shard.actors.get_mut(&serial).expect("an actor").phase = Phase::Looking {
+            reference,
+            until: Until::At(1_000),
+            next: 0,
+        };
+        assert_eq!(shard.check_stored(), Ok(()));
+    }
 }

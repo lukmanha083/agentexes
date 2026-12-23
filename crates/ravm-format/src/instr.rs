@@ -680,5 +680,66 @@ mod tests {
         assert_eq!(effect(&[0x68, 0x02], 0), (3, 0));
         assert_eq!(effect(&[0x82, 0x00, 0x02], 0), (2, 1));
         assert_eq!(effect(&[0x10], 9), (2, 1));
+        // Two terms for each pair of a map, not two more than the pairs.
+        assert_eq!(effect(&[0x32, 0x03], 0), (6, 1));
+    }
+
+    #[test]
+    fn every_label_of_a_switch_is_visited() {
+        let labels = |bytes: &[u8]| {
+            let mut seen = Vec::new();
+            decode(bytes)
+                .expect("instruction")
+                .for_each_label(|label| seen.push(label));
+            seen
+        };
+        assert_eq!(
+            labels(&[0x5D, 0x02, 0x00, 0x05, 0x03, 0x09, 0x0C]),
+            [5, 9, 12]
+        );
+        assert_eq!(
+            labels(&[0x5E, 0x02, 0x01, 0x05, 0x02, 0x09, 0x0C]),
+            [5, 9, 12]
+        );
+    }
+
+    #[test]
+    fn a_switch_has_between_one_case_and_the_limit() {
+        let cases = |count: u32| (0..count).map(|key| (key, 0)).collect::<Vec<_>>();
+        let switch = |count| Instr::new(Opcode::SwitchAtom, Args::SwitchAtom(cases(count), 0));
+        assert_eq!(switch(0), Err(CodeError::BadCount));
+        assert!(switch(1).is_ok());
+        assert!(switch(MAX_TUPLE_COUNT).is_ok());
+        assert_eq!(switch(MAX_TUPLE_COUNT + 1), Err(CodeError::BadCount));
+        assert_eq!(
+            Instr::new(Opcode::SwitchInt, Args::SwitchInt(Vec::new(), 0)),
+            Err(CodeError::BadCount)
+        );
+
+        // A decoder says that the count is too large before it asks for the
+        // bytes of the entries: 65,535 is a count, 65,536 is not.
+        assert_eq!(
+            decode(&[0x5D, 0xFF, 0xFF, 0x03]),
+            Err(CodeError::TruncatedInstruction)
+        );
+        assert_eq!(decode(&[0x5D, 0x80, 0x80, 0x04]), Err(CodeError::BadCount));
+        // Two bytes for each entry are asked for and no more: one entry in
+        // two bytes is read, and its key is what is wrong with it. Three
+        // entries in two bytes are not read at all.
+        assert_eq!(
+            decode(&[0x5D, 0x01, 0x80, 0x00]),
+            Err(CodeError::NonCanonical)
+        );
+        assert_eq!(
+            decode(&[0x5D, 0x03, 0x80, 0x00]),
+            Err(CodeError::TruncatedInstruction)
+        );
+        let mut most = vec![0x5D, 0xFF, 0xFF, 0x03];
+        for key in 0..MAX_TUPLE_COUNT {
+            wire::write_uleb(&mut most, u64::from(key));
+            most.push(0x00);
+        }
+        most.push(0x00);
+        assert!(decode(&most).is_ok());
     }
 }

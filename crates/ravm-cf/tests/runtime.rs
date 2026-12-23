@@ -46,6 +46,34 @@ func same/1 export locals 1 stack 1
     LOAD_LOCAL 0
     RETURN
 end
+
+; Each ends with a closure in the reason of an error: the reason itself,
+; and in a tuple, a list and a map.
+func closure/0 export locals 0 stack 1
+    MAKE_CLOSURE same/1 0
+    RAISE error
+end
+
+func in_tuple/0 export locals 0 stack 2
+    ATOM a
+    MAKE_CLOSURE same/1 0
+    MAKE_TUPLE 2
+    RAISE error
+end
+
+func in_list/0 export locals 0 stack 2
+    MAKE_CLOSURE same/1 0
+    NIL
+    CONS
+    RAISE error
+end
+
+func in_map/0 export locals 0 stack 2
+    ATOM a
+    MAKE_CLOSURE same/1 0
+    MAKE_MAP 1
+    RAISE error
+end
 ";
 
 /// A host whose store is in memory: the imports of contract 07 §4.
@@ -312,6 +340,7 @@ fn the_store_behind_the_imports_does_what_every_store_must() {
     host.fails.set(true);
     let said = Runtime::new(host).check_store().expect("checks");
     assert!(!said.is_empty());
+    assert_ne!(said, b"a check does not hold");
 }
 
 #[test]
@@ -502,6 +531,90 @@ fn a_reason_leaves_as_a_term() {
             reason: Some(pid),
         })
     );
+}
+
+#[test]
+fn a_reason_that_cannot_leave_the_shard_leaves_as_undefined() {
+    let host = Fake::default();
+    let (mut runtime, _) = opened(&host, &[]);
+    for function in ["closure", "in_tuple", "in_list", "in_map"] {
+        let serial = spawn(&mut runtime, "t", function, &[]);
+        rest(&mut runtime);
+        assert_eq!(
+            news(&mut runtime).pop(),
+            Some(News::Ended {
+                serial,
+                how: 1,
+                reason: Some(atom("undefined")),
+            }),
+            "{function}"
+        );
+    }
+}
+
+#[test]
+fn the_numbers_of_the_boundary_are_those_of_the_contract() {
+    // Contract 07 §4.1: what a read gives when no row is there, and when
+    // it failed.
+    assert_eq!((NONE, FAILED), (-1, -2));
+    // §3.7: what an export returns when it refuses.
+    let codes = [
+        (Refusal::Stopped, -1),
+        (Refusal::BadState, -2),
+        (Refusal::BadInput, -3),
+        (Refusal::Undef, -4),
+        (Refusal::SystemLimit, -5),
+        (Refusal::NoProc, -6),
+        (Refusal::MailboxFull, -7),
+        (Refusal::BadTerm, -8),
+        (Refusal::BadModule, -9),
+        (Refusal::Format, -16),
+        (Refusal::Shard, -17),
+        (Refusal::Meta, -18),
+        (Refusal::Atom, -19),
+        (Refusal::Atoms, -20),
+    ];
+    for (refusal, code) in codes {
+        assert_eq!(refusal.code(), code, "{refusal:?}");
+    }
+}
+
+#[test]
+fn an_actor_from_outside_has_the_priority_it_is_given_and_255_arguments_at_most() {
+    let host = Fake::default();
+    let (mut runtime, _) = opened(&host, &[]);
+    let input = |priority: u8, arguments: usize| {
+        let mut input = Vec::new();
+        bytes(&mut input, b"t");
+        bytes(&mut input, b"same");
+        input.push(priority);
+        input.push(0);
+        write_uleb(&mut input, arguments as u64);
+        for _ in 0..arguments {
+            bytes(&mut input, &document(&Term::Nil));
+        }
+        input
+    };
+    // Each priority of contract 07 §3.4, and no other.
+    for priority in 0..3 {
+        let output = runtime.spawn(&input(priority, 1)).expect("spawns");
+        let serial = u64::from_le_bytes(output.try_into().expect("a serial"));
+        rest(&mut runtime);
+        let began = news(&mut runtime).into_iter().find_map(|news| match news {
+            News::Began {
+                serial: began,
+                priority,
+                ..
+            } if began == serial => Some(priority),
+            _ => None,
+        });
+        assert_eq!(began, Some(priority));
+    }
+    assert_eq!(runtime.spawn(&input(3, 1)), Err(Refusal::BadInput));
+    // A function can have 255 arguments: this one has not. More are no
+    // call at all.
+    assert_eq!(runtime.spawn(&input(2, 255)), Err(Refusal::Undef));
+    assert_eq!(runtime.spawn(&input(2, 256)), Err(Refusal::BadInput));
 }
 
 #[test]
@@ -773,6 +886,9 @@ fn a_read_that_fails_ends_the_instance() {
     rest(&mut runtime);
     rest(&mut runtime);
     host.fails.set(true);
+    // No timeout is told of a shard that has stopped: the first that
+    // could be earlier is read from the store.
+    assert_eq!(runtime.next_timer(), -1);
     // The counter is in the store only: who has the name is read.
     let mut input = Vec::new();
     bytes(&mut input, b"counter");
