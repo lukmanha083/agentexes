@@ -608,8 +608,8 @@ fn a_store_that_cannot_be_the_shards_is_refused_and_not_written() {
     type Damage = fn(&mut MemoryStore);
     let cases: [(Damage, OpenError); 10] = [
         (
-            |store| store.put("meta", b"format", &[2]).expect("put"),
-            OpenError::Format(2),
+            |store| store.put("meta", b"format", &[3]).expect("put"),
+            OpenError::Format(3),
         ),
         (
             |store| store.delete("meta", b"format").expect("delete"),
@@ -991,6 +991,148 @@ fn a_row_that_is_not_what_the_shard_holds_is_found() {
     shard.advance(5);
     assert_eq!(shard.check_stored(), Ok(()));
     wrong(&shard, "meta", b"clock", &rows::clock((7, 7, 7)));
+}
+
+/// The rows of a channel (contract 08 §7): a record for another shard
+/// under its position, the mark of a sender, and the format that says
+/// there are such rows.
+#[test]
+fn a_channel_is_stored_record_by_record() {
+    use ravm_core::channel;
+    const PEER: u32 = SHARD + 1;
+    let store = MemoryStore::new();
+    let mut shard = shard_over(&store, Config::default());
+    let far = Id::new(PEER, 9).expect("a pid");
+    let document =
+        |term: &Term| encode_document(term, Context::Channel, usize::MAX).expect("encodes");
+    let durable = child(&mut shard, "pusher", vec![Term::Pid(far)], true);
+    let volatile = child(&mut shard, "pusher", vec![Term::Pid(far)], false);
+    assert_eq!(
+        (table(&store, "outbox"), meta(&store, "format")),
+        (vec![], vec![1])
+    );
+
+    // What a volatile actor sends has no row.
+    shard.send(volatile, &int(7)).expect("is taken");
+    settle(&mut shard);
+    assert_eq!(shard.channels(), [PEER]);
+    assert_eq!(
+        (table(&store, "outbox"), meta(&store, "format")),
+        (vec![], vec![1])
+    );
+
+    // What a durable actor sends has one, in the transaction of its
+    // turn: and so has then what stands in front of it. The key is the
+    // receiving shard and the position, the value the kind (a message),
+    // the serial of the receiver and the document behind its length.
+    shard.send(durable, &atom("ok")).expect("is taken");
+    settle(&mut shard);
+    let key = |number: u64| {
+        [
+            &PEER.to_be_bytes()[..],
+            &1u64.to_be_bytes(),
+            &number.to_be_bytes(),
+        ]
+        .concat()
+    };
+    let value = |term: &Term| {
+        let document = document(term);
+        let length = u8::try_from(document.len()).expect("short");
+        [&[0x01, 9, length][..], &document].concat()
+    };
+    assert_eq!(
+        table(&store, "outbox"),
+        [
+            (key(1), value(&int(7))),
+            (key(2), value(&int(7))),
+            (key(3), value(&atom("ok"))),
+            (key(4), value(&atom("ok"))),
+        ]
+    );
+    assert_eq!(key(3), rows::outbox(PEER, (1, 3)));
+    assert_eq!(value(&int(7)), channel::message(9, &document(&int(7))));
+    // A store with a row of a channel has the format of channels.
+    assert_eq!(meta(&store, "format"), [2]);
+
+    // An answer deletes what it covers, with the next commit.
+    shard.acked(PEER, (1, 2)).expect("an answer");
+    assert!(shard.persist());
+    assert_eq!(keys(&store, "outbox"), [key(3), key(4)]);
+
+    // A batch of that shard leaves its mark: the sender, and the
+    // position of the last record that was applied.
+    let keeper = child(&mut shard, "keeper", vec![list(vec![])], true);
+    let mut batch = channel::head(PEER, SHARD, 2);
+    for number in [4, 6] {
+        let body = channel::message(keeper.serial.get(), &document(&int(number)));
+        channel::push(&mut batch, (3, number.unsigned_abs()), &body);
+    }
+    assert_eq!(table(&store, "inbox"), []);
+    shard.deliver(&batch).expect("is taken");
+    settle(&mut shard);
+    assert_eq!(
+        table(&store, "inbox"),
+        [(PEER.to_be_bytes().to_vec(), vec![3, 6])]
+    );
+    assert_eq!(rows::peer(PEER), PEER.to_be_bytes());
+    assert_eq!(rows::mark((3, 6)), [3, 6]);
+    assert_eq!(keys(&store, "mailbox").len(), 0);
+    assert_eq!(shard.mailbox(keeper), Some(0));
+
+    // A row that is not what the shard holds is found.
+    let wrong = |shard: &Shard, table: &str, key: &[u8], value: Option<&[u8]>| {
+        let mut handle = store.clone();
+        let good = store.get(table, key).expect("reads");
+        match value {
+            Some(value) => handle.put(table, key, value).expect("put"),
+            None => handle.delete(table, key).expect("delete"),
+        }
+        handle.commit().expect("commit");
+        let found = shard.check_stored();
+        match &good {
+            Some(good) => handle.put(table, key, good).expect("put"),
+            None => handle.delete(table, key).expect("delete"),
+        }
+        handle.commit().expect("commit");
+        assert!(found.is_err(), "{table} {key:?}");
+        assert_eq!(shard.check_stored(), Ok(()));
+    };
+    wrong(&shard, "outbox", &key(3), None);
+    wrong(&shard, "outbox", &key(3), Some(&value(&int(7))));
+    wrong(&shard, "outbox", &key(5), Some(&value(&int(7))));
+    wrong(
+        &shard,
+        "outbox",
+        &rows::outbox(PEER + 1, (1, 3)),
+        Some(&value(&int(7))),
+    );
+    wrong(&shard, "inbox", &rows::peer(PEER), None);
+    wrong(
+        &shard,
+        "inbox",
+        &rows::peer(PEER),
+        Some(&rows::mark((3, 5))),
+    );
+    wrong(&shard, "meta", b"format", Some(&rows::number(1)));
+
+    // The next life has the mark, and holds the records again.
+    drop(shard);
+    let mut shard = shard_over(&store, Config::default());
+    settle(&mut shard);
+    assert_eq!(shard.channels(), [PEER]);
+    shard.deliver(&batch).expect("is taken");
+    let records = settle(&mut shard);
+    assert!(records.iter().any(|record| matches!(
+        record,
+        Record::Applied {
+            peer: PEER,
+            mark: (3, 6)
+        }
+    )));
+    assert_eq!(
+        table(&store, "inbox"),
+        [(PEER.to_be_bytes().to_vec(), vec![3, 6])]
+    );
 }
 
 #[test]

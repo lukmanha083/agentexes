@@ -35,7 +35,8 @@ use ravm_core::atoms::AtomTable;
 use ravm_core::code::{LoadedModule, Release};
 use ravm_core::interp::Class;
 use ravm_core::shard::{
-    Config, Exit, OpenError, Priority, Progress, Record, SendError, Shard, SpawnError,
+    AckError, Config, DeliverError, Exit, OpenError, Priority, Progress, Record, SendError, Shard,
+    SpawnError,
 };
 use ravm_core::store::{MemoryStore, Row, Store, StoreError, TableRow, rows};
 use ravm_format::module::DEFAULT_MAX_MODULE_BYTES;
@@ -829,6 +830,11 @@ pub enum Event {
     Advance(u64),
     /// Run this many shard slices.
     Run(u32),
+    /// Give the shard this batch of another shard (contract 08 §6.1).
+    Deliver(Vec<u8>),
+    /// Give the shard the answer of this shard: it has applied the
+    /// channel up to this position (contract 08 §2.2).
+    Acked(u32, (u64, u64)),
     /// Lose the process: the shard's memory and the open transaction. The
     /// next shard is activated over the store.
     Crash,
@@ -957,6 +963,64 @@ pub fn generate_crashing(seed: u64) -> Log {
         .flatten()
         .collect();
     log
+}
+
+/// A log with channels (contract 08), for the tests that lose a shard at
+/// every write: durable and volatile actors send to another shard, whose
+/// batches and answers come in between, some of them twice. The shard
+/// slice is so short that a batch is applied over several.
+pub fn channels() -> Log {
+    use ravm_core::channel;
+    let far = |serial| Term::Pid(Id::new(SHARD + 1, serial).expect("a serial"));
+    let document = |term: &Term| {
+        ravm_format::rtf::encode_document(term, ravm_format::rtf::Context::Channel, usize::MAX)
+            .expect("encodes")
+    };
+    // Records of the other shard from `first` on: to the first actor,
+    // to the second and to nobody in turn.
+    let batch = |first: u64, count: u64| {
+        let mut batch = channel::head(SHARD + 1, SHARD, usize::try_from(count).expect("few"));
+        for number in first..first + count {
+            let message = Term::Integer(i64::try_from(number).expect("small"));
+            let body = channel::message(1 + number % 3, &document(&message));
+            channel::push(&mut batch, (1, number), &body);
+        }
+        batch
+    };
+    let run = |slices: usize| vec![Event::Run(1); slices];
+    let events = [
+        vec![
+            Event::Adopt("sink", vec![]),
+            Event::Adopt("hold", vec![Term::Integer(4)]),
+            // Four records with rows.
+            Event::Adopt("relay", vec![far(5), Term::Integer(4)]),
+        ],
+        run(3),
+        // Three in memory only, which the next that has a row stores.
+        vec![Event::Spawn("relay", vec![far(5), Term::Integer(3)])],
+        run(3),
+        vec![
+            Event::Adopt("relay", vec![far(6), Term::Integer(2)]),
+            Event::Deliver(batch(1, 6)),
+        ],
+        run(4),
+        vec![Event::Acked(SHARD + 1, (1, 3))],
+        run(2),
+        // The same again, with more behind it.
+        vec![Event::Deliver(batch(1, 9))],
+        run(6),
+        vec![Event::Acked(SHARD + 1, (1, 9)), Event::Deliver(batch(4, 8))],
+        run(6),
+    ]
+    .concat();
+    let config = Config {
+        shard_slice: 30,
+        // No actor that waits is kept in memory.
+        max_loaded: 0,
+        passivate_after: 0,
+        ..Config::default()
+    };
+    Log { config, events }
 }
 
 /// The events of `log` with every run of shard slices as single slices:
@@ -1282,6 +1346,12 @@ impl Replay {
                     self.number(reductions);
                     self.number(beyond);
                 }
+                Record::Applied { peer, mark } => {
+                    self.sequence.push(4);
+                    self.number(u64::from(peer));
+                    self.number(mark.0);
+                    self.number(mark.1);
+                }
             }
         }
         // A shard that has stopped is to be dropped: nothing of it holds.
@@ -1416,6 +1486,18 @@ impl Replay {
                 }
                 ran
             }
+            Event::Deliver(batch) => match self.shard.deliver(batch) {
+                Ok(()) => 0,
+                Err(DeliverError::Busy) => 1,
+                Err(DeliverError::BadBatch) => 2,
+                Err(DeliverError::BadVersion) => 3,
+                Err(DeliverError::Stopped) => 4,
+            },
+            Event::Acked(peer, mark) => match self.shard.acked(*peer, *mark) {
+                Ok(()) => 0,
+                Err(AckError::BadInput) => 1,
+                Err(AckError::Stopped) => 2,
+            },
             Event::Crash => {
                 self.crash();
                 self.lost() as u64

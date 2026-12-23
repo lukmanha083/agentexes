@@ -723,6 +723,8 @@ impl<'a> Replay<'a> {
                     }
                 }
             }
+            // The boundary has no call for a batch or its answer yet.
+            Event::Deliver(_) | Event::Acked(..) => {}
             Event::Crash => {
                 self.activate();
             }

@@ -113,7 +113,7 @@ fn left(shard: &mut Shard, mut records: Vec<Record>) -> Left {
                 };
                 ends.push((*pid, how));
             }
-            Record::Slice { .. } => {}
+            Record::Slice { .. } | Record::Applied { .. } => {}
         }
     }
     Left {
@@ -334,14 +334,18 @@ fn write_fuzz_seeds() {
     ];
     for (name, source) in sources {
         let module = assemble(source, DEFAULT_MAX_MODULE_BYTES).expect("assembles");
-        // Spawn a function, send its actor a message, run: for the first
-        // functions of the module, with different arguments.
-        let whole: Vec<u8> = (0u8..80).flat_map(|n| [0, n, 1, n, 6, 7]).collect();
+        // Spawn a function, send its actor a message, give the shard a
+        // batch of another shard, answer what it has for that one, run:
+        // for the first functions of the module, with different
+        // arguments.
+        let whole: Vec<u8> = (0u8..50)
+            .flat_map(|n| [0, n, 1, n, 6, n, 7, n, 8, 7])
+            .collect();
         // The same, with a shard lost before every second run of slices,
-        // and a store that fails some writes into the others: 7 and 14
-        // more than the 6 of a run.
-        let lost: Vec<u8> = (0u8..60)
-            .flat_map(|n| [0, n, 1, n, if n % 2 == 0 { 13 } else { 20 }, n])
+        // and a store that fails some writes into the others: 9 and 18
+        // more than the 8 of a run.
+        let lost: Vec<u8> = (0u8..40)
+            .flat_map(|n| [0, n, 1, n, 6, n, 7, n, if n % 2 == 0 { 17 } else { 26 }, n])
             .collect();
         for (name, events) in [(name.to_string(), whole), (format!("{name}-lives"), lost)] {
             let mut seed = vec![

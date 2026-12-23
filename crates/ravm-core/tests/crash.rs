@@ -103,6 +103,34 @@ fn a_shard_lost_at_any_write_is_as_one_lost_after_its_last_commit() {
     assert!(losses > 300 && transactions > 50, "{losses} {transactions}");
 }
 
+/// The same of a shard with channels (contract 08): every write of a
+/// commit with rows of the outbox, and of the transactions that apply a
+/// batch.
+#[test]
+fn a_shard_with_channels_lost_at_any_write_is_as_one_lost_after_its_last_commit() {
+    let log = sim::channels();
+    // The log does what it is there for.
+    let whole = sim::run_in_replay(Replay::with_lives(log.config), &log);
+    let rows = whole.store.as_ref().expect("a store").rows();
+    let count = |table: &str| rows.iter().filter(|(name, _, _)| name == table).count();
+    assert_eq!(
+        (count("outbox"), count("inbox")),
+        (9, 1),
+        "{:?}",
+        whole.exits
+    );
+    // All three batches were applied: the mark is at the last record.
+    let mark = rows
+        .iter()
+        .find(|(name, _, _)| name == "inbox")
+        .expect("a mark");
+    assert_eq!(mark.2, [1, 11]);
+    let swept = sim::sweep(&replay_of(&log), &sim::steps(&log), &[], 0.., true)
+        .unwrap_or_else(|what| panic!("{what}"));
+    assert_eq!(swept.late, swept.between - 1);
+    assert!(swept.losses > 80 && swept.between > 14, "{swept:?}");
+}
+
 #[test]
 fn a_shard_lost_while_it_is_activated_or_recovers_is_lost_at_no_worse_a_place() {
     let (mut losses, mut transactions) = (0, 0);

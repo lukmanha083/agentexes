@@ -5,7 +5,9 @@
 //! how many events follow, two bytes each: what is done, and to what. The
 //! rest is a module file. An event spawns an exported function with small
 //! integers and Pids as arguments, sends a message, kills an actor, asks
-//! one to collect, gives one a name, lets time pass, or runs shard slices.
+//! one to collect, gives one a name, lets time pass, gives the shard a
+//! batch of another shard, answers a part of what the shard has for that
+//! one (contract 08), or runs shard slices.
 //!
 //! Nothing may panic. After every event and every slice the shard must
 //! agree with itself ([`Shard::check`]) and its store must hold it
@@ -22,14 +24,18 @@
 
 use libfuzzer_sys::fuzz_target;
 use ravm_core::atoms::AtomTable;
+use ravm_core::channel;
 use ravm_core::code::{LoadedModule, Release};
 use ravm_core::shard::{Config, Exit, Priority, Progress, Record, Shard};
 use ravm_core::store::MemoryStore;
 use ravm_format::module::Module;
+use ravm_format::rtf::{Context, encode_document};
 use ravm_format::term::{Id, Term};
 
 const MODULE_LIMIT: usize = 1 << 16;
 const SHARD: u32 = 1;
+/// The shard at the other end of the channel (contract 08).
+const PEER: u32 = 2;
 /// Shard slices one replay runs, at most.
 const SLICES: usize = 400;
 /// The serials events are about.
@@ -64,8 +70,14 @@ fn pid(serial: u64) -> Id {
     Id::new(SHARD, serial).expect("a serial that is not 0")
 }
 
+/// An actor of the other shard.
+fn far(serial: u64) -> Id {
+    Id::new(PEER, serial).expect("a serial that is not 0")
+}
+
 fn message(choice: u8) -> Term {
-    match choice % 5 {
+    match choice % 6 {
+        5 => Term::Pid(far(1 + u64::from(choice) % SERIALS)),
         0 => Term::atom("hello").expect("an atom"),
         1 => Term::Integer(i64::from(choice)),
         2 => Term::Pid(pid(1 + u64::from(choice) % SERIALS)),
@@ -149,6 +161,9 @@ impl World<'_> {
                     } => {
                         sequence.extend([3, pid.serial.get(), reductions, beyond]);
                     }
+                    Record::Applied { peer, mark } => {
+                        sequence.extend([4, u64::from(peer), mark.0, mark.1]);
+                    }
                 }
             }
             // A shard that has stopped is to be dropped: nothing of it
@@ -179,7 +194,7 @@ impl World<'_> {
         };
         for (index, [kind, to]) in self.events.iter().enumerate() {
             if life == Life::Lives {
-                match kind / 7 {
+                match kind / 9 {
                     _ if index == self.events.len() / 2 => revive(&mut shard),
                     1 => revive(&mut shard),
                     2 => store.fail_after(u64::from(to % 16)),
@@ -188,13 +203,16 @@ impl World<'_> {
             }
             let from = if to & 0x80 == 0 { 1 } else { first.get() };
             let serial = from + u64::from(*to) % SERIALS;
-            let came_to = match kind % 7 {
+            let came_to = match kind % 9 {
                 0 if !entries.is_empty() => {
                     let entry = &entries[usize::from(*to) % entries.len()];
                     let arguments: Vec<Term> = (0..entry.arity)
                         .map(|n| {
                             if (to >> (n % 8)) & 1 == 0 {
                                 Term::Integer(i64::from(n))
+                            } else if n % 2 == 1 {
+                                // One to send to over the channel.
+                                Term::Pid(far(1 + u64::from(n) % SERIALS))
                             } else {
                                 Term::Pid(pid(1 + u64::from(n) % SERIALS))
                             }
@@ -213,6 +231,40 @@ impl World<'_> {
                 5 => {
                     let now = shard.now() + u64::from(*to);
                     shard.advance(now) as u64
+                }
+                6 => {
+                    // A batch of the other shard: up to three records
+                    // from a position the log gives, so that some are
+                    // above the mark and some are not; one in eight
+                    // with a body that is no record.
+                    let count = 1 + usize::from(to % 3);
+                    let mut batch = channel::head(PEER, SHARD, count);
+                    let document = encode_document(&message(*to), Context::Channel, usize::MAX)
+                        .expect("a term of a channel");
+                    for n in 0..count as u64 {
+                        let position = (1 + u64::from(to >> 7), u64::from(to % 8) + n);
+                        if to % 8 == 7 {
+                            channel::push(&mut batch, position, &[0x0A]);
+                        } else {
+                            channel::push(&mut batch, position, &channel::message(serial, &document));
+                        }
+                    }
+                    u64::from(shard.deliver(&batch).is_ok())
+                }
+                7 => {
+                    // What the shard has for the other, and an answer
+                    // for a part of it.
+                    assert_eq!(shard.channels().contains(&PEER), shard.batch(PEER).is_some());
+                    match shard.batch(PEER) {
+                        Some(batch) => {
+                            let batch = channel::read(&batch).expect("a batch of this build");
+                            assert_eq!((batch.from, batch.to), (SHARD, PEER));
+                            let (mark, _) = batch.records[usize::from(*to) % batch.records.len()];
+                            shard.acked(PEER, mark).expect("a position the shard made");
+                            batch.records.len() as u64
+                        }
+                        None => 0,
+                    }
                 }
                 _ => {
                     for _ in 0..=to % 8 {
