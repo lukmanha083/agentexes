@@ -671,7 +671,7 @@ Between each ordered pair of shards there is a logical channel with a sequence n
 |---|---|---|
 | 1 | Commit turn, including outbox rows | |
 | 2 | Send batch over DO RPC | |
-| 3 | | In one transaction: apply messages above the stored mark, advance the mark |
+| 3 | | Apply each message above the stored mark and advance the mark to it, in one transaction with what the message does |
 | 4 | | Acknowledge |
 | 5 | Delete acknowledged outbox rows | |
 
@@ -679,7 +679,7 @@ Result: at-least-once transmission, exactly-once application, and per-pair order
 
 Volatile senders use the same channel but their outbox rows live only in memory.
 
-The exact rules are `contracts/08-shard-channels.md`: the records and the batch, byte for byte, what each end stores, and what a host carries. What it decided beyond this section: the sequence number is a position, the incarnation of the sender and a number, so nothing is reserved for it; a batch always begins with the oldest record its sender holds, so the receiver looks for no gap; one batch of a channel is under way at a time; of a volatile sender only its messages and exit signals are in memory only, and they are always the end of their channel, so what is lost with a shard's memory is a tail; and an unlink between two shards is answered, so that a link is never held by one side only.
+The exact rules are `contracts/08-shard-channels.md`: the records and the batch, byte for byte, what each end stores, and what a host carries. What it decided beyond this section: the sequence number is a position, the incarnation of the sender and a number, so nothing is reserved for it; a batch always begins with the oldest record its sender holds, so the receiver looks for no gap; one batch of a channel is under way at a time, and it is applied record by record, so it need not be one transaction; of a volatile sender only its messages and exit signals are in memory only, and they are always the end of their channel, so what is lost with a shard's memory is a tail; and an unlink between two shards is answered, so that a link is never held by one side only.
 
 A shard keeps one stub for each shard it sends to and sends every batch of that channel through it, for as long as the stub holds; a stub that broke is replaced by one new stub. In the experiments of M6a, calls through one stub arrived in the order they were made, and calls through several stubs of one object in any order (`platform.md` §7.2; this is fact 6 of §18, which is written back with the other facts). The order of a channel does not rest on this: the sequence numbers give it, whatever arrives when. The one stub keeps batches from arriving out of order, which would cost a batch that is sent again, and it spares the first call through a new stub, which is slow. A stub is held in memory only and nothing is billed for it: it does not keep the shard it leads to in memory, and still leads to it after that shard was dropped and built again (measured, `platform.md` §7.2). A shard may drop the stub of a channel that has nothing to send.
 
@@ -694,9 +694,11 @@ A shard keeps one stub for each shard it sends to and sends every batch of that 
 
 ### 10.4 Remote links and monitors
 
-A remote monitor writes a row in the target shard's `relations` table (a durable fact, even for a volatile target). When the target exits, or is lost in a shard restart, `DOWN` travels over the shard channel. There is no `nodedown` and no heartbeat. A watcher that needs a deadline uses a receive timeout.
+A remote monitor writes a row in the target shard's store (a durable fact, even for a volatile target: in `relation` for a durable target and in `volatile` for a volatile one, contract 08 §7.3). When the target exits, or is lost in a shard restart, `DOWN` travels over the shard channel. There is no `nodedown` and no heartbeat. A watcher that needs a deadline uses a receive timeout.
 
 This is stronger than BEAM in one respect: a `DOWN` is never lost to a network partition, only delayed.
+
+What a link and a monitor with an actor of another shard do at each end, record by record, is `contracts/08-shard-channels.md` §4.
 
 ### 10.5 Backpressure
 

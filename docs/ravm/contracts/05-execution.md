@@ -293,7 +293,7 @@ What happens at a limit (decision D10, made precise):
 | A `SEND` would take what the shard holds past its budget, `shard_bytes` (specification §7.6) | `SEND` raises `system_limit`, as for the turn's own limits. What the budget counts is the same whatever the shard keeps in memory, so the same `SEND` raises it in every run |
 | A turn's `SEND` to an actor **in the same shard** would exceed that actor's limits when the effect is applied (§2.4) | The sending turn is aborted; the sender exits with `mailbox_full` (§2.4). Nothing is raised at `SEND` |
 | A turn's messages to **another shard** would exceed that shard's outbox limit at commit | The sending turn is aborted; the sender exits with `outbox_full` |
-| A message from another shard arrives and the receiver's mailbox is full | The message is dropped and counted. The sender, whose turn committed long ago, is not told |
+| A message from another shard arrives and the receiver's mailbox is full, or the message would take the receiving shard past its budget (contract 08 §6.3) | The message is dropped and counted. The sender, whose turn committed long ago, is not told |
 | An `'EXIT'` or `'DOWN'` message or a host reply arrives at a full mailbox | Delivered regardless. These are never refused. Once in the mailbox they count for its limits like any message |
 
 The check counts the messages the same turn sent earlier to the same receiver. An actor that sends to itself is subject to the same rule.
@@ -327,7 +327,7 @@ An actor exits exactly once, with one reason term. At that moment, as one step f
 
 Replies to its outstanding host calls are dropped when they arrive.
 
-Signals to actors in other shards travel over the shard channel and take effect when the other shard applies them. They are never lost, only delayed (specification §10.4). The channel, its records and what a link or a monitor with an actor of another shard does at each end are contract 08; whether such an actor is alive is known only in its shard, so the `noproc` of §4.4 and §4.5 comes as that shard's answer, later than within one shard (contract 08 §4).
+Signals to actors in other shards travel over the shard channel and take effect when the other shard applies them. They are never lost, only delayed (specification §10.4). The channel, its records and what a link or a monitor with an actor of another shard does at each end are contract 08; whether such an actor is alive is known only in its shard, so the `noproc` of §4.4 and §4.5 comes as that shard's answer, later than within one shard (contract 08 §4). "Never lost" is of what an exit tells, which is stored whoever exits. A message or an `EXIT_SIGNAL` that a **volatile** actor sends to another shard is kept in memory only, and may be lost if its shard's memory is lost before the other shard applied it; the actor is lost with it, and those linked with it or monitoring it are told `shard_restart` (§4.9, contract 08 §2.3).
 
 **The reason as observers see it.** An exit reason is any term, but what a link or monitor carries must be deliverable. Each observer gets the reason itself, unless:
 
@@ -544,7 +544,7 @@ Contract 02 §6.3 leaves to the caller what to do when a decoder rejects somethi
 
 If the receiving shard's decoder rejects an **ordinary message** from the channel, with any error of contract 02 §8 (including `atom_limit`), that message is dropped, counted and logged. The channel's sequence number still advances, so one bad message cannot block the channel. The sender is not told.
 
-**Exit signals and `'DOWN'` notifications are not dropped.** The channel carries them as records of their own, whose fixed fields (kind, source Pid, target Pid, monitor Reference) are separate from the reason term (the channel format is contract 08 §3, which meets this requirement). If the reason is rejected by the decoder, the signal is delivered with the reason replaced by `invalid_reason` (§4.1). A record whose fixed fields are malformed is a channel-level fault, handled as corruption of the channel, not as a bad message (contract 08 §6.4).
+**Exit signals and `'DOWN'` notifications are not dropped** by a receiver (what a volatile sender's lost memory takes with it is contract 08 §2.3). The channel carries them as records of their own, whose fixed fields (kind, source Pid, target Pid, monitor Reference) are separate from the reason term (the channel format is contract 08 §3, which meets this requirement). If the reason is rejected by the decoder, the signal is delivered with the reason replaced by `invalid_reason` (§4.1). A record whose fixed fields are malformed is a channel-level fault, handled as corruption of the channel, not as a bad message (contract 08 §6.4).
 
 ### 8.2 A request from outside
 

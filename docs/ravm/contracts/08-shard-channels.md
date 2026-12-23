@@ -32,8 +32,8 @@ The specification left these open. They are binding like the rest of the contrac
 | X11 | **A channel holds at most `max_outbox_messages` records and `max_outbox_bytes` of their terms** (10,000 and 8 MiB, **Proposed**). Only the messages and exit signals that a turn sends are held against it; what the shard itself must tell is never refused, and counts | §8 |
 | X12 | **The store has format 2 once it holds a row that this contract adds**, and not before: a shard that has sent nothing to another shard, and was sent nothing, has the rows of contract 06 and no other | §7.5 |
 | X13 | **A batch states its version.** A shard refuses a batch of a version it does not read and keeps its mark; the sender keeps the records and sends them again. Nothing is lost between two releases, and nothing is passed over that was not understood | §9 |
-| X14 | **A batch whose fixed parts are wrong is refused whole**, and its channel carries nothing until an operator has looked. A message whose term does not decode is dropped and the channel goes on (05 §8.1) | §6.4 |
-| X15 | **No count of a channel is stored.** After its memory was lost a shard reads the stored records of a channel to learn what it holds, which it does to send them again | §7.4 |
+| X14 | **A batch whose fixed parts are wrong is refused whole** and nothing of it is applied; it is reported and given again, and a channel that is refused so every time needs an operator. A message whose term does not decode is dropped and the channel goes on (05 §8.1) | §6.4 |
+| X15 | **No count of a channel is stored.** After its memory was lost a shard reads the stored records of a channel to learn what it holds, which it does to send them again. So nothing that must be known without reading them rests on a count: stored records are not held against the shard's budget | §7.4, §8 |
 
 ---
 
@@ -86,7 +86,7 @@ Nothing of step 2 is given for a transaction that is not committed, and nothing 
 
 ### 2.3 Stored, and in memory only
 
-A record is **kept in memory only** if it is a message or an exit signal (§3, kinds `0x01` and `0x02`) that a turn of a volatile actor sent. Every other record is **stored**: its row is written in the transaction of the commit or of the exit it comes from (§7.3).
+A record is **kept in memory only** if it is a message or an exit signal (§3, kinds `0x01` and `0x02`) that a turn of a volatile actor sent. Every other record is **stored**: its row is written in the transaction of the commit or of the exit it comes from (§7.4).
 
 When a stored record is added to a channel that holds records in memory only, those are stored in the same transaction, under their positions (X6). So the records a channel holds are always stored ones, and behind them those in memory only.
 
@@ -176,9 +176,11 @@ Its unlinks that were not answered are forgotten with it.
 
 A record that the receiver makes in answer is a record of the channel in the other direction, stored, in the transaction of the record it answers.
 
-**Why an unlink is answered (X7).** A link is two rows in two shards, and each side changes its own row at its own commit. If `A` unlinks `P` while `P` links `A`, the two records cross: `P`'s `link` would give `A` the link again and `A`'s `unlink` would take it from `P`, and `A` would hold a link whose other end tells it nothing. So from its `UNLINK` until the `unlinked` that answers it, `A` passes over every `link` of `P`: such a `link` was sent before `P`'s shard applied the `unlink`, which then removed `P`'s side, and both sides end without the link. A `link` that comes after the `unlinked` was sent after it, and stands. An actor may unlink the same actor again before the first is answered, so what it keeps is how many of its unlinks are not answered (the kind `0x05` of §7.3).
+**Why an unlink is answered (X7).** A link is two rows in two shards, and each side changes its own row at its own commit. If `A` unlinks `P` while `P` links `A`, the two records cross: `P`'s `link` would give `A` the link again and `A`'s `unlink` would take it from `P`, and `A` would hold a link whose other end tells it nothing. So from its `UNLINK` until the `unlinked` that answers it, `A` passes over every `link` of `P`: such a `link` was sent before `P`'s shard applied the `unlink`, which then removed `P`'s side, and both sides end without the link. A `link` that comes after the `unlinked` was sent after it, and stands. An actor may unlink the same actor again before the first is answered, so what it keeps is how many of its unlinks are not answered (the rows of the kind `0x05` in `relation`, §7.3; not the record `link`, which has the same number).
 
 An `exit` is not passed over in that time: it is told to `T` only if `T` has the link, which it has again only by a `LINK` of its own after the unlink.
+
+One thing follows that one shard does not have: an actor that links an actor of another shard which is not there, and unlinks it before the answer has come, is not told `noproc`. Its unlink came first.
 
 A monitor needs no such answer. Only its holder makes and removes it, and what its target sends is a `down`, which the holder takes only for a monitor it still holds.
 
@@ -218,7 +220,7 @@ The positions of a batch need not follow one another, and its records may be of 
 
 ### 5.3 Its size
 
-A batch is at most **4,194,304 bytes** (4 MiB, **v1**), and holds as many records as the sender chooses within that, at least one. A record is at most a term of `max_message_bytes`, which is at most 1 MiB (06 §2.1), and some forty bytes before it: so every record fits a batch.
+A batch is at most **4,194,304 bytes** (4 MiB, **v1**), and holds as many records as the sender chooses within that, at least one. A record is at most a term of `max_message_bytes`, which is at most 1 MiB (06 §2.1), and at most 54 bytes before it: so every record fits a batch.
 
 One call from a Durable Object to another carries 32 MiB (specification §18, fact 7). A batch is far below that so that the receiver, which holds it in memory until it is applied, and the transaction that applies it stay small beside the memory of a shard (specification §7.6).
 
@@ -245,7 +247,7 @@ A batch that was taken is the shard's work, done in pieces like what an exit lea
 - The work begins when no commit is under way and no signal waits, behind what was there.
 - **Until the batch is applied no actor runs.** The records are taken in the order of the batch.
 - A record at or below the mark is passed over.
-- A record above the mark is applied (§4.2, §6.3), **and the mark becomes its position, in the same transaction** (§7.3).
+- A record above the mark is applied (§4.2, §6.3), **and the mark becomes its position, in the same transaction** (§7.4).
 - A record that is a signal is handled with all that follows from it before the next record is applied, as an exit signal among the effects of a turn is (05 §4.3). So a message that was sent after a signal arrives after what the signal did.
 - Between two records, when nothing else waits, the shard is settled and its transaction may end there (06 §6.1). A batch is not one transaction.
 
@@ -256,7 +258,8 @@ What comes from outside while a batch is being applied is taken as it comes (05 
 | Found when a record is applied | Result |
 |---|---|
 | The `document` of a `message` is rejected by the RTF decoder (02 §8), `too_large` and `atom_limit` among the errors | The message is dropped and counted (05 §8.1). The mark moves |
-| The receiver's mailbox is full (05 §3.5), or the message would take the shard past its budget (specification §7.6) | The message is dropped and counted (05 C4). The mark moves |
+| The receiver's mailbox is full (05 §3.5, C4) | The message is dropped and counted. The mark moves |
+| The message would take the receiving shard past its budget (specification §7.6) | The same. The message was held against the budget of its sender's shard, not of this one, and a batch is not refused for it: what stands behind the message must not wait |
 | The `reason` of a `signal`, an `exit` or a `down` is rejected by the decoder | The record is applied with the atom `invalid_reason` in its place (05 §4.1, §8.1) |
 
 A `signal`, an `exit` and a `down` are never refused by a limit (05 C5), and count for the mailbox they become a message in (05 C23).
@@ -269,7 +272,7 @@ The shard counts what it dropped, apart for the two reasons, from the beginning 
 
 `busy` and `bad_version` say that the batch may be given again later, unchanged.
 
-`bad_batch` says that the channel is broken: the bytes were changed on their way, or the sender wrote what no build of §5 writes. Nothing of the batch is applied and the mark stays. The receiver's host reports it and answers the sender's host with the refusal; the sender's host stops carrying that channel and reports it too. The sender keeps its records, and its channel fills to its limit (§8): the channel needs an operator, as a shard whose own rows cannot be read does (06 §9.2). No actor of either shard observes anything but what a full channel does.
+`bad_batch` says that the bytes are not a batch: they were changed on their way, or the sender wrote what no build of §5 writes. Nothing of the batch is applied and the mark stays. The receiver's host reports it and answers the sender's host with the refusal, which reports it too and goes on as after a call that failed (§11.1): a batch that is asked for anew cures the first cause. The second comes again with every try. The sender keeps its records, its channel fills to its limit (§8), and the channel needs an operator, as a shard whose own rows cannot be read does (06 §9.2). Nothing is kept of a refusal, in the store or by a host beyond its memory. No actor of either shard observes anything but what a full channel does.
 
 ### 6.5 The answer
 
@@ -289,7 +292,7 @@ Keys and values follow the rules of 06 §5: integers in keys are big-endian and 
 |---|---|---|
 | `outbox` | `peer:u32be incarnation:u64be number:u64be` | `kind:u8 fields`: the record of §5.1 without its position |
 
-A row exists exactly for every stored record that the shard holds (§2.3). The rows of one peer are its channel in order. A value is at most 1 MiB and some forty bytes, within what a row takes (06 §2.1).
+A row exists exactly for every stored record that the shard holds (§2.3). The rows of one peer are its channel in order. A value is at most 1 MiB and 34 bytes, within what a row takes (06 §2.1).
 
 ### 7.2 `inbox`
 
@@ -325,6 +328,8 @@ Beside the writes of 06 §6.2, in the same transactions:
 | An answer covers records (§2.2 step 5) | `delete_range` in `outbox`, from the first row of the peer to the row of the mark, that one included |
 | An actor exits | As 06 §6.2; its rows of the kind `0x05` go with its `relation` rows |
 
+Where these stand among the steps of 06 §6.2: the row of a record is put where the effect it comes from is applied, in step 3, in buffered order, and for what an exit tells where the other side's row is deleted. The records that were in memory only are put before the row that has them stored, in the order of their positions. The `inbox` row is put once in the transaction, in step 5, with the mark as the transaction leaves it; so is `format` in the one transaction that makes it 2 (§7.5).
+
 A record in memory only writes nothing, and a turn of a volatile actor that sends to another shard writes no row.
 
 Deleting what an answer covered may be lost with the transaction it is in. The records are then sent again and passed over, and the next answer deletes them.
@@ -335,7 +340,7 @@ Deleting what an answer covered may be lost with the transaction it is in. The r
 - **A lost volatile actor** (06 §7.2) is found by its rows in `volatile`, those of §7.3 among them. For each of its rows that names an actor of another shard the record of §4.1 is made, with the reason `shard_restart`, and stored, in the transaction that deletes the row. Whether the other actor still has the link or the monitor is found where it lives (§4.2).
 - **The channels that hold records** are found from `outbox` by seeking from one peer's rows to the next, when the lost actors have exited. Their records are held again, with what the recovery added. Nothing in memory only is left: the records of every channel are stored ones.
 - **A batch that was being applied** is gone with the memory. The mark is where the last committed transaction left it, and the sender gives the records again.
-- The shard keeps no count of what a channel holds (X15): it learns the records and their sizes by reading the rows, at the latest when it is asked for a batch or when a turn's commit must be held against the limits of §8. Reading them is charged to nobody.
+- The shard keeps no count of what a channel holds (X15): it learns the records and their sizes by reading the rows of that channel, at the latest when it is asked for its batch or when a turn's commit must be held against its limits (§8). Reading them is charged to nobody. Nothing else needs them: admission does not count stored records (§8).
 
 So after a recovery a channel is as it was at the last committed transaction, less the records that were in memory only; and 06 §7.4 holds with one line more: every actor of another shard has been told of every volatile actor that was lost.
 
@@ -346,6 +351,8 @@ So after a recovery a channel is as it was at the last committed transaction, le
 A store that holds a row this contract adds (a row of `outbox` or of `inbox`, a row of the kind `0x05`, or a row of `volatile` that names an actor of another shard) has the format **2** (06 §5.1). The row `format` is written as 2 in the first transaction that writes such a row, and never goes back. A build of this contract reads the formats 1 and 2; a build of M6 reads 1 and refuses 2 (06 §9.2), as it must: it would take a row of the kind `0x05` for one that does not decode, and would leave `outbox` unsent.
 
 So a shard that never has to do with another shard stays a store that the release before reads, and a deploy that is rolled back finds it (specification §11).
+
+Specification §11 asks that a release stores nothing new until it is kept. Here that is the deployment's to keep, and it can: a row of this contract is written only for an actor of another shard, and an actor learns the Pid of one only by a start on another shard or a name found there, never from a request from outside (02 §5). Neither is part of this contract (§12): with it alone no actor has such a Pid, and no store gets format 2 before one of them is built and a program uses it. A namespace whose programs do not stays at format 1 under the new release, for as long as it likes. Once a shard has format 2 the release before cannot be gone back to for that shard, and would not serve it: it drops what is sent between shards. A switch that a host sets, if the upgrade procedure wants one beside this, comes with that procedure (M9).
 
 ---
 
@@ -366,7 +373,7 @@ A channel's count is of every record it holds, stored and in memory only, whatev
 | A record that is not a `message` or a `signal` of a turn: one of a link or a monitor, and every one an exit or an answer makes | Never refused. It counts for the channel, which can hold more than its limits by such records, as a mailbox can by `'EXIT'` and `'DOWN'` (05 C23) |
 | A `message` arrives at a full mailbox, or at a shard whose budget it would pass | Dropped and counted (§6.3) |
 
-What a channel holds counts for the budget of its shard (specification §7.6) as the messages of a mailbox do, by the bytes of its terms, and is part of what admission holds against the budget: it is the same whatever the shard keeps in memory. So `SEND` and `EXIT_SIGNAL` raise `system_limit` for a message that would take the shard past its budget, wherever it is addressed (05 C15).
+**The budget.** Of what a channel holds, the records in memory only count for the budget of the shard (specification §7.6), by the bytes of their terms, and are part of what admission holds against it. The stored records are not, as a durable actor that is as its continuation has it is not (06 §8.1): whether the shard has read them cannot be observed, and admission must be the same before and after (X15). What a turn has sent is held against the budget until its commit, wherever it is addressed (05 C15).
 
 A channel empties as its receiver answers. One whose receiver does not answer fills, and the actors that send into it exit with `outbox_full`: that is how a shard that cannot be reached is felt by those that send to it. What is done about a shard that never answers again is not decided here (§12).
 
@@ -387,15 +394,17 @@ After every deploy, shards of two releases of the runtime send to each other for
 
 ## 10. The calls of the boundary
 
-These are added to contract 07 and raise the number of the boundary (07 §1.2) from 4 to **5**; no call of 07 changes. They follow its rules: bytes cross through the two buffers (07 §2), a negative result is an error (07 §3.7), and every export here before `ravm_open` has succeeded is refused (`bad_state`). `peer` is the index of a shard.
+These are added to contract 07 and raise the number of the boundary (07 §1.2) from 4 to **5**. No layout of a call of 07 changes: `ravm_take` gives one more record, `ravm_open` takes two more parameters, and `ravm_run` has one more kind of work. They follow its rules: bytes cross through the two buffers (07 §2), a negative result is an error (07 §3.7), and every export here before `ravm_open` has succeeded is refused (`bad_state`). `peer` is the index of a shard.
 
 ### 10.1 What a shard has for others
 
 | Export | Input | Output | |
 |---|---|---|---|
-| `ravm_channels() → i32` | | `dropped: uleb`, `rejected: uleb`, then to the end of the output, in ascending order of `peer`: `peer: u32`, `held: uleb` | The messages of other shards that were dropped at a full mailbox or budget, and those dropped because they did not decode, since the instance began (§6.3). Then each channel that holds a record of a committed transaction, and how many. It changes nothing |
+| `ravm_channels() → i32` | | `dropped: uleb`, `rejected: uleb`, then to the end of the output, in ascending order: `peer: u32` | The messages of other shards that were dropped at a full mailbox or budget, and those dropped because they did not decode, since the instance began (§6.3). Then each channel that holds a record of a committed transaction. How many it holds is not given: the shard need not have read them (X15). It changes nothing |
 | `ravm_batch(peer: i32) → i32` | | A batch (§5), or nothing: the result 0 | The batch of that channel, from its oldest record on, of committed transactions only. It changes nothing: until an answer is given or a transaction ends, the same call gives the same batch |
-| `ravm_acked(len: i32) → i32` | `peer: u32`, `incarnation: uleb`, `number: uleb` | | An answer of that peer: the shard drops every record of the channel at or below this position (§2.2 step 5). A position below every record it holds changes nothing. An incarnation above the shard's own, and its own index as `peer`, are `bad_input` |
+| `ravm_acked(len: i32) → i32` | `peer: u32`, `incarnation: uleb`, `number: uleb` | | An answer of that peer: the shard drops every record of the channel at or below this position (§2.2 step 5). A position below every record it holds changes nothing. A position the shard cannot have made (an incarnation above its own, or its own with a number above the last it used) and its own index as `peer` are `bad_input` |
+
+While the shard recovers (06 §7.2, §7.3) `ravm_channels` names no channel and `ravm_batch` gives nothing: the channels are found when the recovery is finished (§7.4). `ravm_acked` is taken as at any time.
 
 An answer is an input of the shard like any other (05 §4.10, specification §9.7): it is part of the open transaction, and what a channel holds, which a turn's commit is held against (§8), depends on when it was given.
 
@@ -442,9 +451,9 @@ Beside what contract 07 §6 asks.
 
 1. **After a commit and after every activation** the host asks which channels hold records (`ravm_channels`), and for each that has no call under way asks for its batch (`ravm_batch`) and sends it to the shard of that peer.
 2. **One call of a channel at a time** (X4). The next batch is asked for when the call is answered or given up.
-3. **The answer is given to the shard** (`ravm_acked`), and the shard is run or its transaction ended (`ravm_persist`) as after any input.
+3. **The answer is given to the shard** (`ravm_acked`), and the shard is run or its transaction ended (`ravm_persist`) as after any input. An answer is taken only from the shard it is the answer of: one that names another peer than the shard it came from is not given to the module, since it would drop records that were never applied.
 4. **A call that fails, or is not answered in the host's time, is made again**, with a batch that is asked for anew, for as long as the channel holds records. How long the host waits between two tries is its policy; that it tries again must not depend on another event coming: a Durable Object arms its alarm (specification §9.5).
-5. **A refusal** is `busy` or `bad_version`: the same, later. Or `bad_batch`: the host carries that channel no more and reports it (§6.4).
+5. **A refusal** is `busy` or `bad_version`: the same, later. Or `bad_batch`: the host reports it, and goes on as after a call that failed (§6.4).
 6. **Everything of one channel goes through one stub**, kept for as long as it holds (specification §10.2, §12.5). The order of a channel does not rest on it.
 
 Nothing is waited for before a batch is sent: it holds records of committed transactions only, and an engine that holds back what leaves an object until its writes are durable holds the call (06 §2.3).
