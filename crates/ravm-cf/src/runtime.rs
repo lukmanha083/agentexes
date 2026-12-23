@@ -277,7 +277,9 @@ fn record(out: &mut Vec<u8>, record: Record, atoms: &AtomTable) {
                 Exit::Unsupported(_) | Exit::Fault(_) => out.push(10),
             }
         }
-        Record::Slice { .. } => {}
+        // The answer to a batch leaves with the calls for channels
+        // (contract 08 §10.2), which this boundary does not have yet.
+        Record::Slice { .. } | Record::Applied { .. } => {}
     }
 }
 

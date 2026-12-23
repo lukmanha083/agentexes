@@ -15,6 +15,8 @@
 //!   shard writes to its store.
 //! - [`store`]: the store a shard keeps its durable actors in (contract 06
 //!   §2), and one that holds everything in memory.
+//! - [`channel`]: the records two shards send each other, and the batch
+//!   they cross in (contract 08).
 //! - [`conformance`]: what every store must do, to be run against each
 //!   adapter.
 //!
@@ -28,6 +30,7 @@ extern crate alloc;
 pub mod arena;
 pub mod atoms;
 pub mod budget;
+pub mod channel;
 pub mod code;
 pub mod conformance;
 mod gc;

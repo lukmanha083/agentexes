@@ -219,6 +219,42 @@ fn a_shard_lost_at_a_write_leaves_in_the_file_what_it_leaves_in_memory() {
     assert!(swept.losses > 60 && swept.between > 20, "{swept:?}");
 }
 
+/// The same of a shard with channels (contract 08): the rows of the
+/// outbox and the marks, lost at every write of the file.
+#[test]
+fn a_shard_with_channels_lost_at_a_write_leaves_in_the_file_what_it_leaves_in_memory() {
+    let log = sim::channels();
+    let events = sim::steps(&log);
+    let config = log.config;
+    let path = file("channels");
+    let on_file = || {
+        // A new file for each replay.
+        let _ = file("channels");
+        living(config, &path)
+    };
+    let in_memory = move || sim::Replay::with_lives(config);
+    let mut losses = 0;
+    for write in 0.. {
+        let Some(memory) = sim::lose(&in_memory, &events, &[write]) else {
+            break;
+        };
+        let file = sim::lose(&on_file, &events, &[write]).expect("as many writes");
+        assert!(
+            memory.loss.rows == file.loss.rows,
+            "a loss at write {write} left other rows"
+        );
+        assert!(
+            memory.tail == file.tail && memory.end == file.end,
+            "a loss at write {write} led elsewhere"
+        );
+        losses += 1;
+    }
+    assert!(losses > 80, "{losses}");
+    let swept = sim::sweep(&on_file, &events, &[], 0.., false)
+        .unwrap_or_else(|what| panic!("over the file: {what}"));
+    assert!(swept.losses > 80 && swept.between > 14, "{swept:?}");
+}
+
 /// The name of the variable that makes this program the one that is
 /// killed: the file, and the write at which.
 const KILLED: &str = "RAVM_HOST_KILLED_AT";

@@ -78,10 +78,30 @@
 //! actors an exit and all that follows from it still happen in one
 //! step, between two actor slices (contract 05 §4.10).
 //!
-//! What does not exist yet: a message or a signal to another shard is
-//! encoded under the rules for leaving the shard and then dropped, and a
+//! # Other shards
+//!
+//! A message for an actor of another shard is a record of the channel
+//! to that shard (contract 08): the shard gives it a position, holds it
+//! until that shard has answered for it ([`Shard::acked`]), and stores
+//! it in `outbox` when a durable actor sent it. A host carries what is
+//! held as a batch ([`Shard::batch`]) and gives the batch to the other
+//! shard ([`Shard::deliver`]), which applies each record once: it
+//! stores, in `inbox`, the position up to which it has applied the
+//! sender's, and passes over what is not above it. A batch is applied
+//! as the shard's own work, before any actor runs
+//! ([`RECORD_REDUCTIONS`], [`PASSED_REDUCTIONS`]), and the answer is
+//! recorded when its last record is applied ([`Record::Applied`]): like
+//! every record it is a host's to pass on once the shard has committed
+//! ([`Shard::persist`]).
+//!
+//! What does not exist yet: a signal to another shard is dropped, and a
 //! link or a monitor with an actor of another shard is kept and tells
-//! nothing, because there are no channels.
+//! nothing; a batch with a record of those kinds is refused. A channel
+//! has no limit of its own yet, and what it holds is not held against
+//! the shard's budget: neither the records in memory nor the batch that
+//! is being applied. And a recovery reads every row of `outbox` when it
+//! is finished, where contract 08 §7.4 has the records of a channel read
+//! when a batch of it is asked for.
 //!
 //! # Children and names
 //!
@@ -176,6 +196,7 @@ use ravm_format::term::{Id, Term, TermType};
 use crate::arena::Arena;
 use crate::atoms::{AtomError, AtomTable, known};
 use crate::budget::{Budget, Step};
+use crate::channel::{self, BatchError, Position};
 use crate::code::{LoadError, LoadedModule, Release};
 use crate::interp::{
     Class, Outcome, Persist, Place, Process, Restore, RestoreError, Restored, Settle, SettleError,
@@ -624,6 +645,50 @@ pub const SIGNAL_REDUCTIONS: u64 = 12;
 /// How many actors one call drops from memory, at most (contract 06
 /// §8.3: what a host does of it in one event is bounded).
 const DROPPED: usize = 64;
+
+/// What a record of another shard costs the shard slice when it is
+/// applied (contract 08 §6.2), beside what its length costs.
+pub const RECORD_REDUCTIONS: u64 = 12;
+/// What a record costs that is passed over, because it was applied
+/// before.
+pub const PASSED_REDUCTIONS: u64 = 1;
+/// Bytes of a record that are read for one reduction, as the RTF decoder
+/// reads them.
+const RECORD_BYTES_PER_REDUCTION: usize = 32;
+
+/// A channel (contract 08 §2): the records the shard holds for another
+/// shard, the oldest first.
+#[derive(Debug, Default)]
+struct Channel {
+    /// Each with its position, and its body as it is stored and sent.
+    records: VecDeque<(Position, Vec<u8>)>,
+    /// How many of them, from the oldest on, have a row of `outbox`. The
+    /// rest are in memory only, and are the end of the channel (§2.3).
+    stored: usize,
+}
+
+/// A batch that was taken and is not yet applied (contract 08 §6).
+#[derive(Debug)]
+struct Incoming {
+    /// The shard that sent it.
+    from: u32,
+    bytes: Vec<u8>,
+    /// The records that are still to be applied: the position of each,
+    /// and where its body is in `bytes`.
+    records: VecDeque<(Position, core::ops::Range<usize>)>,
+}
+
+/// Why a message is not put in a mailbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refused {
+    NoActor,
+    MailboxFull,
+    /// The shard's budget has no room for it.
+    Budget,
+    /// The atom table has no room for its atoms.
+    Atoms,
+    Stopped,
+}
 
 /// A commit that is under way: the effects of a turn of `serial` that
 /// are still to be applied, in order.
@@ -1171,6 +1236,18 @@ struct Storage {
     /// The `clock` row as it was last written: the time, the messages
     /// ever stored, the durable actors.
     clock: (u64, u64, u64),
+    /// The format the store has when the open transaction has ended
+    /// (contract 08 §7.5), and the one its `format` row says.
+    format: (u64, u64),
+    /// How many records for other shards the shard has made in this
+    /// incarnation (contract 08 §2.1), and how many of them are of
+    /// transactions that were committed.
+    made: (u64, u64),
+    /// The marks of the channels of other shards (contract 08 §2.2), as
+    /// far as they were read or moved.
+    marks: BTreeMap<u32, Position>,
+    /// The shards whose `inbox` rows are behind their marks.
+    unwritten: BTreeSet<u32>,
 }
 
 impl Storage {
@@ -1306,7 +1383,9 @@ impl Storage {
         self.store.is_some()
             && (self.open
                 || self.atoms != atoms.len()
-                || self.clock != (now, self.arrivals, self.durable))
+                || self.clock != (now, self.arrivals, self.durable)
+                || self.format.0 != self.format.1
+                || !self.unwritten.is_empty())
     }
 
     /// Ends the open transaction, if there is something to commit, with
@@ -1324,7 +1403,13 @@ impl Storage {
         records: usize,
         reserve: bool,
     ) {
-        if self.store.is_none() || self.stopped.get().is_some() {
+        if self.store.is_none() {
+            // Without a store the shard that is settled has committed:
+            // what it made for other shards may leave it.
+            self.made.1 = self.made.0;
+            return;
+        }
+        if self.stopped.get().is_some() {
             return;
         }
         // A counter that is low is reason enough: so one is reserved
@@ -1334,8 +1419,10 @@ impl Storage {
             .into_iter()
             .any(|counter| counter.is_low());
         if !(reserve || low || self.is_behind(atoms, now)) {
-            // Nothing is open: what was recorded so far is durable.
+            // Nothing is open: what was recorded so far is durable, and
+            // so is what was made for other shards.
             self.recorded = records;
+            self.made.1 = self.made.0;
             return;
         }
         for name in names(atoms, self.atoms) {
@@ -1351,6 +1438,17 @@ impl Storage {
                 self.put(rows::META, name.as_bytes(), &further);
             }
         }
+        // The marks that moved, and the format when the first row of a
+        // channel is written (contract 08 §7.4, §7.5).
+        for peer in core::mem::take(&mut self.unwritten) {
+            if let Some(mark) = self.marks.get(&peer).copied() {
+                self.put(rows::INBOX, &rows::peer(peer), &rows::mark(mark));
+            }
+        }
+        if self.format.0 != self.format.1 {
+            let format = rows::number(self.format.0);
+            self.put(rows::META, rows::FORMAT.as_bytes(), &format);
+        }
         self.write(|store| store.commit());
         if self.stopped.get().is_some() {
             return;
@@ -1365,6 +1463,8 @@ impl Storage {
         self.atoms = atoms.len();
         self.clock = clock;
         self.recorded = records;
+        self.format.1 = self.format.0;
+        self.made.1 = self.made.0;
     }
 }
 
@@ -1545,6 +1645,14 @@ pub enum Record {
         /// the turn, and not to the shard slice.
         beyond: u64,
     },
+    /// A batch of another shard was applied ([`Shard::deliver`]): the
+    /// answer to it (contract 08 §6.5).
+    Applied {
+        /// The shard that sent it.
+        peer: u32,
+        /// The position up to which its records are applied.
+        mark: Position,
+    },
 }
 
 /// Why [`Shard::spawn`] made no actor.
@@ -1609,6 +1717,37 @@ pub enum SendError {
     /// No such actor is alive: the message is dropped (contract 05 §3.6).
     #[error("noproc")]
     NoActor,
+    /// The shard has stopped ([`Shard::stopped`]).
+    #[error("stopped")]
+    Stopped,
+}
+
+/// Why [`Shard::deliver`] took no batch (contract 08 §6.1). The shard is
+/// as it was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum DeliverError {
+    /// Another batch is not yet applied, or the shard recovers: the
+    /// batch may be given again.
+    #[error("busy")]
+    Busy,
+    /// The batch is not the layout of contract 08 §5, or is not for this
+    /// shard.
+    #[error("bad_batch")]
+    BadBatch,
+    /// The batch is of a version this build does not read.
+    #[error("bad_version")]
+    BadVersion,
+    /// The shard has stopped ([`Shard::stopped`]).
+    #[error("stopped")]
+    Stopped,
+}
+
+/// Why [`Shard::acked`] took no answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum AckError {
+    /// The answer names this shard, or a position it cannot have made.
+    #[error("bad_input")]
+    BadInput,
     /// The shard has stopped ([`Shard::stopped`]).
     #[error("stopped")]
     Stopped,
@@ -1699,6 +1838,13 @@ pub struct Shard {
     records: Vec<Record>,
     trace: bool,
     storage: Storage,
+    /// The channels to other shards that hold a record (contract 08 §2).
+    channels: BTreeMap<u32, Channel>,
+    /// The batch that is being applied (contract 08 §6).
+    incoming: Option<Incoming>,
+    /// How many messages of other shards were dropped: at a full mailbox
+    /// or budget, and because they did not decode (contract 08 §6.3).
+    dropped: (u64, u64),
 }
 
 impl Shard {
@@ -1739,6 +1885,9 @@ impl Shard {
             records: Vec::new(),
             trace: false,
             storage: Storage::default(),
+            channels: BTreeMap::new(),
+            incoming: None,
+            dropped: (0, 0),
         }
     }
 
@@ -1793,14 +1942,17 @@ impl Shard {
         // Everything is read and checked before anything is written.
         let mut serials = Serials::new();
         let (mut incarnation, mut clock) = (0, (0, 0, 0));
+        let mut format = rows::FORMAT_VERSION;
         // The `clock` row as it is, which may count actors that are not
         // there.
         let mut stored_clock = clock;
         let mut stored = BTreeSet::new();
         if !is_new {
-            let format = small(rows::FORMAT)?;
-            if u64::from(format) != rows::FORMAT_VERSION {
-                return Err(OpenError::Format(format));
+            let found = small(rows::FORMAT)?;
+            format = u64::from(found);
+            // With the rows of channels, and without (contract 08 §7.5).
+            if ![rows::FORMAT_VERSION, rows::FORMAT_CHANNELS].contains(&format) {
+                return Err(OpenError::Format(found));
             }
             let shard = small(rows::SHARD)?;
             if shard != id {
@@ -1849,7 +2001,11 @@ impl Shard {
             if !stored {
                 clock.2 = 0;
             }
-            recovers = stored || store.next(rows::VOLATILE, &[])?.is_some();
+            // Or a record for another shard, which is held again when
+            // the recovery is finished (contract 08 §7.4).
+            recovers = stored
+                || store.next(rows::VOLATILE, &[])?.is_some()
+                || store.next(rows::OUTBOX, &[])?.is_some();
         }
         let incarnation = incarnation
             .checked_add(1)
@@ -1909,6 +2065,7 @@ impl Shard {
             incarnation,
             atoms: shard.atoms.len(),
             clock: stored_clock,
+            format: (format, format),
             ..Storage::default()
         };
         Ok(shard)
@@ -2018,6 +2175,7 @@ impl Shard {
         self.storage.stopped.get().is_none()
             && (!self.is_settled()
                 || self.recovering
+                || self.incoming.is_some()
                 || self.queues.iter().any(|queue| !queue.is_empty()))
     }
 
@@ -3003,6 +3161,7 @@ impl Shard {
     /// when its slice comes at the latest. This is one step, and what
     /// arrived during the recovery is in the rows it looks at.
     fn finish(&mut self) {
+        self.hold_again();
         let issued = self.serials.next_reference();
         // Each with the key of its `due` row, if that is why it is here.
         let mut order: Vec<(NonZeroU64, Option<Vec<u8>>)> = Vec::new();
@@ -3194,6 +3353,13 @@ impl Shard {
                     // that what the recovery cost shortens none.
                     break;
                 }
+                continue;
+            }
+            if self.incoming.is_some() {
+                // No actor runs before a batch that was taken is applied
+                // (contract 08 §6.2): its next record, the shard being
+                // settled here.
+                left = left.saturating_sub(self.absorb());
                 continue;
             }
             let Some(serial) = self.pick() else {
@@ -4077,9 +4243,13 @@ impl Shard {
                 }
             }
             Effect::Send { to, bytes, key } => {
-                // Other shards are reached over channels: M7.
                 if to.shard == self.id {
                     self.arrive(to.serial, bytes, None, key);
+                } else {
+                    // What a volatile actor sends to another shard is
+                    // kept in memory only (contract 08 §2.3).
+                    let durable = self.actors.get(&serial).is_some_and(|actor| actor.durable);
+                    self.post(to.shard, channel::message(to.serial.get(), &bytes), durable);
                 }
             }
             Effect::Link(peer) => self.link(serial, pid, peer),
@@ -4456,14 +4626,30 @@ impl Shard {
                 return Err(SendError::Stopped);
             }
         }
-        let actor = match self.actors.get(&to.serial) {
-            Some(actor) if to.shard == self.id => actor,
-            _ => return Err(SendError::NoActor),
+        if to.shard != self.id {
+            return Err(SendError::NoActor);
+        }
+        self.accept(to.serial, message, bytes)
+            .map_err(|refused| match refused {
+                Refused::NoActor => SendError::NoActor,
+                Refused::MailboxFull => SendError::MailboxFull,
+                Refused::Budget | Refused::Atoms => SendError::SystemLimit,
+                Refused::Stopped => SendError::Stopped,
+            })
+    }
+
+    /// Puts `message`, whose document is `bytes`, in the mailbox of the
+    /// actor `to`, which was loaded if it is there: if there is room for
+    /// it in the mailbox (contract 05 §3.5), in the shard's budget and in
+    /// the atom table.
+    fn accept(&mut self, to: NonZeroU64, message: &Term, bytes: Vec<u8>) -> Result<(), Refused> {
+        let Some(actor) = self.actors.get(&to) else {
+            return Err(Refused::NoActor);
         };
-        let (reserved, reserved_bytes) = self.reserved(to.serial);
+        let (reserved, reserved_bytes) = self.reserved(to);
         // Asking whether an actor is there may have read the store.
         if self.storage.stopped.get().is_some() {
-            return Err(SendError::Stopped);
+            return Err(Refused::Stopped);
         }
         if actor.messages().saturating_add(reserved) >= self.config.max_mailbox_messages
             || actor
@@ -4472,7 +4658,7 @@ impl Shard {
                 .saturating_add(size(&bytes))
                 > self.config.max_mailbox_bytes
         {
-            return Err(SendError::MailboxFull);
+            return Err(Refused::MailboxFull);
         }
         // There must be room for it in the shard's budget (specification
         // §7.6).
@@ -4482,22 +4668,305 @@ impl Shard {
             .saturating_add(u64::try_from(size(&bytes)).unwrap_or(u64::MAX))
             > self.budget()
         {
-            return Err(SendError::SystemLimit);
+            return Err(Refused::Budget);
         }
         // The receiver reads the message with the shard's atoms: they must
         // all be in the table. Only a message that is delivered adds any,
         // so there must be room for all of them before the first is added.
         if new_atoms(message, &self.atoms) > self.atoms.free_slots() {
-            return Err(SendError::SystemLimit);
+            return Err(Refused::Atoms);
         }
         Arena::new(self.id, usize::MAX)
             .import(message, &mut self.atoms)
-            .map_err(|_| SendError::SystemLimit)?;
-        self.arrive(to.serial, bytes, None, key(message));
+            .map_err(|_| Refused::Atoms)?;
+        self.arrive(to, bytes, None, key(message));
         // A message whose row was not written was not taken.
         match self.storage.stopped.get() {
-            Some(_) => Err(SendError::Stopped),
+            Some(_) => Err(Refused::Stopped),
             None => Ok(()),
+        }
+    }
+
+    /// Makes a record for the shard `peer` with the body `body`, at the
+    /// next position (contract 08 §2.1). One that is `stored` has its
+    /// row, and so have the records of its channel that were in memory
+    /// only until now (§2.3). Without a store nothing is written.
+    fn post(&mut self, peer: u32, body: Vec<u8>, stored: bool) {
+        // A record that no batch can hold is not made: it would stand
+        // at the head of its channel for ever. A message within what a
+        // row holds (contract 06 §2.1) is never one (contract 08 §5.3).
+        let most = channel::record_bytes((u64::MAX, u64::MAX), &body);
+        if channel::MAX_HEAD_BYTES.saturating_add(most) > channel::MAX_BATCH_BYTES {
+            return;
+        }
+        self.storage.made.0 += 1;
+        let position = (self.storage.incarnation.max(1), self.storage.made.0);
+        let channel = self.channels.entry(peer).or_default();
+        channel.records.push_back((position, body));
+        if stored && self.storage.store.is_some() {
+            self.storage.format.0 = rows::FORMAT_CHANNELS;
+            for (position, body) in channel.records.iter().skip(channel.stored) {
+                self.storage
+                    .put(rows::OUTBOX, &rows::outbox(peer, *position), body);
+            }
+            channel.stored = channel.records.len();
+        }
+    }
+
+    /// Whether the record at `position` may leave the shard: the
+    /// transaction it was made in is committed (contract 06 §6.1).
+    fn is_released(&self, position: Position) -> bool {
+        position.0 < self.storage.incarnation.max(1) || position.1 <= self.storage.made.1
+    }
+
+    /// The shards this shard holds a record for that may leave it
+    /// (contract 08 §10.1), in ascending order: those [`Shard::batch`]
+    /// gives a batch for. None while the shard recovers.
+    #[must_use]
+    pub fn channels(&self) -> Vec<u32> {
+        if self.recovering || self.storage.stopped.get().is_some() {
+            return Vec::new();
+        }
+        self.channels
+            .iter()
+            .filter(|(_, channel)| {
+                channel
+                    .records
+                    .front()
+                    .is_some_and(|(position, _)| self.is_released(*position))
+            })
+            .map(|(peer, _)| *peer)
+            .collect()
+    }
+
+    /// The batch of the channel to the shard `peer` (contract 08 §5): the
+    /// records the shard holds for it, from the oldest on and none left
+    /// out, as many as a batch takes, of committed transactions only.
+    /// `None` if there is none to give. It changes nothing: the same
+    /// records are given again until [`Shard::acked`] has covered them.
+    ///
+    /// A record always fits a batch while `max_message_bytes` is at most
+    /// 1 MiB, as it is with a store.
+    #[must_use]
+    pub fn batch(&self, peer: u32) -> Option<Vec<u8>> {
+        if self.recovering || self.storage.stopped.get().is_some() {
+            return None;
+        }
+        let channel = self.channels.get(&peer)?;
+        let (mut count, mut bytes) = (0, channel::MAX_HEAD_BYTES);
+        for (position, body) in &channel.records {
+            if !self.is_released(*position) {
+                break;
+            }
+            bytes = bytes.saturating_add(channel::record_bytes(*position, body));
+            if count > 0 && bytes > channel::MAX_BATCH_BYTES {
+                break;
+            }
+            count += 1;
+        }
+        if count == 0 {
+            return None;
+        }
+        let mut batch = channel::head(self.id, peer, count);
+        for (position, body) in channel.records.iter().take(count) {
+            channel::push(&mut batch, *position, body);
+        }
+        Some(batch)
+    }
+
+    /// Takes the answer of the shard `peer` to a batch (contract 08 §2.2,
+    /// step 5): that shard has applied the channel up to `mark`, and
+    /// every record at or below it is dropped, its row with it. An input
+    /// like any other: it is part of the open transaction.
+    pub fn acked(&mut self, peer: u32, mark: Position) -> Result<(), AckError> {
+        if self.storage.stopped.get().is_some() {
+            return Err(AckError::Stopped);
+        }
+        // Nothing is answered that has not left the shard.
+        let made = self.storage.made.1;
+        let own = self.storage.incarnation.max(1);
+        if peer == self.id || mark.0 > own || (mark.0 == own && mark.1 > made) {
+            return Err(AckError::BadInput);
+        }
+        // Until a recovery is finished the rows of a channel are not
+        // held again: they are there, if any is.
+        let mut stored = self.recovering;
+        if let Some(channel) = self.channels.get_mut(&peer) {
+            let covered = channel
+                .records
+                .partition_point(|(position, _)| *position <= mark);
+            channel.records.drain(..covered);
+            let removed = covered.min(channel.stored);
+            channel.stored -= removed;
+            stored |= removed > 0;
+            if channel.records.is_empty() {
+                self.channels.remove(&peer);
+            }
+        }
+        if stored && self.storage.store.is_some() {
+            let from = rows::peer(peer);
+            // The row of the mark is among them.
+            let mut to = rows::outbox(peer, mark);
+            to.push(0);
+            self.storage
+                .write(|store| store.delete_range(rows::OUTBOX, &from, Some(&to)));
+        }
+        match self.storage.stopped.get() {
+            Some(_) => Err(AckError::Stopped),
+            None => Ok(()),
+        }
+    }
+
+    /// Takes a batch of another shard (contract 08 §6.1), which the
+    /// [`Shard::run`]s that follow apply, record by record, before any
+    /// actor runs. When it is applied the shard records the answer
+    /// ([`Record::Applied`]). A batch that is refused changes nothing.
+    pub fn deliver(&mut self, batch: &[u8]) -> Result<(), DeliverError> {
+        if self.storage.stopped.get().is_some() {
+            return Err(DeliverError::Stopped);
+        }
+        let read = channel::read(batch).map_err(|error| match error {
+            BatchError::Version => DeliverError::BadVersion,
+            BatchError::Malformed => DeliverError::BadBatch,
+        })?;
+        if read.to != self.id {
+            return Err(DeliverError::BadBatch);
+        }
+        // A signal, a link or a monitor of another shard is not applied
+        // yet. A batch with one is refused whole, so that its sender
+        // keeps it: passed over, the record would be answered for and
+        // lost.
+        let messages = read.records.iter().all(|(_, range)| {
+            batch
+                .get(range.clone())
+                .is_some_and(|body| channel::read_message(body).is_some())
+        });
+        if !messages {
+            return Err(DeliverError::BadBatch);
+        }
+        if self.recovering || self.incoming.is_some() {
+            return Err(DeliverError::Busy);
+        }
+        // The mark of that shard, if it was not read in this life.
+        if self.storage.store.is_some() && !self.storage.marks.contains_key(&read.from) {
+            let row = self
+                .storage
+                .read(|store| store.get(rows::INBOX, &rows::peer(read.from)))
+                .map_err(|_| DeliverError::Stopped)?;
+            match row.as_deref().map(rows::numbers::<2>) {
+                Some(Some([incarnation, number])) => {
+                    self.storage.marks.insert(read.from, (incarnation, number));
+                }
+                // A mark that cannot be read is not guessed: what was
+                // applied would be applied again.
+                Some(None) => {
+                    self.storage.fail(StoreError::Failed);
+                    return Err(DeliverError::Stopped);
+                }
+                None => {}
+            }
+        }
+        self.incoming = Some(Incoming {
+            from: read.from,
+            bytes: batch.to_vec(),
+            records: read.records.into(),
+        });
+        Ok(())
+    }
+
+    /// How many messages of other shards were dropped since the shard
+    /// was made: at a full mailbox or budget, and because they did not
+    /// decode (contract 08 §6.3).
+    #[must_use]
+    pub fn dropped(&self) -> (u64, u64) {
+        self.dropped
+    }
+
+    /// The next record of the batch that is being applied (contract 08
+    /// §6.2), and what it costs the shard slice. One at or below the mark
+    /// is passed over; another is applied and the mark moves to it. When
+    /// none is left the batch is answered.
+    fn absorb(&mut self) -> u64 {
+        let Some(mut incoming) = self.incoming.take() else {
+            return 0;
+        };
+        let from = incoming.from;
+        let mark = self.storage.marks.get(&from).copied().unwrap_or((0, 0));
+        let Some((position, range)) = incoming.records.pop_front() else {
+            self.records.push(Record::Applied { peer: from, mark });
+            return 0;
+        };
+        let body = incoming.bytes.get(range).unwrap_or_default();
+        let cost = if position <= mark {
+            PASSED_REDUCTIONS
+        } else {
+            self.storage.marks.insert(from, position);
+            if self.storage.store.is_some() {
+                self.storage.unwritten.insert(from);
+                self.storage.format.0 = rows::FORMAT_CHANNELS;
+            }
+            if let Some((to, document)) = channel::read_message(body)
+                && let Some(to) = NonZeroU64::new(to)
+            {
+                self.take_in(to, document);
+            }
+            // No other kind is taken yet ([`Shard::deliver`]).
+            RECORD_REDUCTIONS.saturating_add(
+                u64::try_from(body.len() / RECORD_BYTES_PER_REDUCTION).unwrap_or(u64::MAX),
+            )
+        };
+        self.incoming = Some(incoming);
+        cost
+    }
+
+    /// A message of another shard for the actor `to` arrives (contract
+    /// 08 §4.2, §6.3): one that does not decode is dropped and counted,
+    /// as is one the mailbox or the budget has no room for; one for an
+    /// actor that is not there is dropped.
+    fn take_in(&mut self, to: NonZeroU64, document: &[u8]) {
+        let options = DecodeOptions::new(Context::Channel, self.config.max_message_bytes);
+        let Ok(message) = decode_document(document, &options) else {
+            self.dropped.1 += 1;
+            return;
+        };
+        self.present(to);
+        match self.accept(to, &message, document.to_vec()) {
+            Ok(()) | Err(Refused::NoActor | Refused::Stopped) => {}
+            Err(Refused::MailboxFull | Refused::Budget) => self.dropped.0 += 1,
+            Err(Refused::Atoms) => self.dropped.1 += 1,
+        }
+    }
+
+    /// The records that an earlier life stored for other shards are held
+    /// again, in front of what this life has made (contract 08 §7.4). A
+    /// row that is no record of an earlier life is nobody's, and goes.
+    fn hold_again(&mut self) {
+        let mut found: BTreeMap<u32, VecDeque<(Position, Vec<u8>)>> = BTreeMap::new();
+        let mut from = Vec::new();
+        while let Ok(Some((key, value))) = self.storage.next(rows::OUTBOX, &from) {
+            from.clone_from(&key);
+            from.push(0);
+            match rows::read_outbox(&key) {
+                Some((peer, position))
+                    if peer != self.id
+                        && position.0 != 0
+                        && position.1 != 0
+                        && position.0 <= self.storage.incarnation
+                        && channel::is_body(&value) =>
+                {
+                    // What this life made is held already.
+                    if position.0 < self.storage.incarnation {
+                        found.entry(peer).or_default().push_back((position, value));
+                    }
+                }
+                _ => self.storage.delete(rows::OUTBOX, &key),
+            }
+        }
+        for (peer, mut records) in found {
+            let channel = self.channels.entry(peer).or_default();
+            channel.stored += records.len();
+            records.append(&mut channel.records);
+            channel.records = records;
         }
     }
 
@@ -4740,6 +5209,55 @@ impl Shard {
             self.held.is_empty() || open.is_some(),
             "a signal is held and no commit applies effects",
         )?;
+        // The channels (contract 08 §2): each holds a record, for another
+        // shard, in the order of the positions; what has no row is the
+        // end of its channel, and was made in this life.
+        let own = self.storage.incarnation.max(1);
+        for (&peer, channel) in &self.channels {
+            holds(
+                peer != self.id && !channel.records.is_empty(),
+                "a channel is empty, or leads to its own shard",
+            )?;
+            holds(
+                channel.stored <= channel.records.len(),
+                "a channel has more rows than records",
+            )?;
+            let positions = || channel.records.iter().map(|(position, _)| *position);
+            holds(
+                positions().zip(positions().skip(1)).all(|(a, b)| a < b),
+                "the records of a channel are not in the order of their positions",
+            )?;
+            holds(
+                positions().all(|position| {
+                    position.0 != 0
+                        && position.1 != 0
+                        && position.0 <= own
+                        && (position.0 < own || position.1 <= self.storage.made.0)
+                }),
+                "a record has a position the shard has not made",
+            )?;
+            holds(
+                positions()
+                    .skip(channel.stored)
+                    .all(|position| position.0 == own),
+                "a record of an earlier life has no row",
+            )?;
+            holds(
+                channel
+                    .records
+                    .iter()
+                    .all(|(_, body)| channel::is_body(body)),
+                "a channel holds what is no record",
+            )?;
+        }
+        holds(
+            self.storage.made.1 <= self.storage.made.0,
+            "more records count as committed than were made",
+        )?;
+        holds(
+            !(self.recovering && self.incoming.is_some()),
+            "a batch is applied while the shard recovers",
+        )?;
         // The actor whose turn commits is in no queue, and the one that
         // has exited is still known to those that have not been told.
         let committing = self.commit.as_ref().map(|commit| commit.serial);
@@ -4952,6 +5470,75 @@ impl Shard {
         )
     }
 
+    /// Whether `store` holds the rows of the shard's channels (contract
+    /// 08 §7): a row of `outbox` for each record that is stored and no
+    /// other, and of `inbox` the marks that are not behind.
+    fn check_channels(&self, store: &dyn Store) -> Result<(), String> {
+        use alloc::format;
+        let failed = |error: StoreError| format!("a read failed: {error}");
+        let (format, stored) = self.storage.format;
+        if stored > format {
+            return Err(format!("the format is stored as {stored} and is {format}"));
+        }
+        for (&peer, mark) in &self.storage.marks {
+            let row = store.get(rows::INBOX, &rows::peer(peer)).map_err(failed)?;
+            let written = !self.storage.unwritten.contains(&peer);
+            if written && row != Some(rows::mark(*mark)) {
+                return Err(format!(
+                    "the mark of shard {peer} is {mark:?} and is not stored"
+                ));
+            }
+            // A mark only moves on.
+            let before = row.as_deref().map(rows::numbers::<2>);
+            if before.is_some_and(|before| before.is_none_or(|[i, n]| (i, n) > *mark)) {
+                return Err(format!(
+                    "the mark of shard {peer} is stored beyond {mark:?}"
+                ));
+            }
+        }
+        if self
+            .storage
+            .unwritten
+            .iter()
+            .any(|peer| !self.storage.marks.contains_key(peer))
+        {
+            return Err(String::from("a mark that is not there is to be written"));
+        }
+        // Until a recovery is finished the rows are not held again.
+        if self.recovering {
+            return Ok(());
+        }
+        let mut expected = self.channels.iter().flat_map(|(&peer, channel)| {
+            channel
+                .records
+                .iter()
+                .take(channel.stored)
+                .map(move |(position, body)| (rows::outbox(peer, *position), body.clone()))
+        });
+        let mut from = Vec::new();
+        loop {
+            let found = store.next(rows::OUTBOX, &from).map_err(failed)?;
+            let expected = expected.next();
+            if found != expected {
+                return Err(format!(
+                    "outbox: the store has {found:02x?} where memory has {expected:02x?}"
+                ));
+            }
+            let Some((key, _)) = found else {
+                break;
+            };
+            from = key;
+            from.push(0);
+        }
+        let outbox = self.channels.values().any(|channel| channel.stored > 0);
+        if (outbox || !self.storage.marks.is_empty()) && format != rows::FORMAT_CHANNELS {
+            return Err(String::from(
+                "a row of a channel is written and the format is not that of channels",
+            ));
+        }
+        Ok(())
+    }
+
     /// Whether the store holds what the shard's memory says it must
     /// (contract 06 §3, §5), between two calls, settled or not, the open
     /// transaction included: row by row, for every actor. `Ok` also when
@@ -4995,7 +5582,7 @@ impl Shard {
             let value = store.get(rows::META, name.as_bytes()).map_err(failed)?;
             Ok(value.and_then(|value| rows::numbers::<1>(&value).map(|[number]| number)))
         };
-        if number(rows::FORMAT)? != Some(rows::FORMAT_VERSION)
+        if number(rows::FORMAT)? != Some(self.storage.format.1)
             || number(rows::SHARD)? != Some(u64::from(self.id))
             || number(rows::INCARNATION)? != Some(self.storage.incarnation)
         {
@@ -5332,6 +5919,7 @@ impl Shard {
                 from.push(0);
             }
         }
+        self.check_channels(&**store)?;
         if u64::try_from(alive) != Ok(self.storage.durable) {
             return Err(format!(
                 "{alive} durable actors are counted as {}",
@@ -5951,5 +6539,170 @@ end
             next: 0,
         };
         assert_eq!(shard.check_stored(), Ok(()));
+    }
+
+    /// A shard over a store with two records for shard 2, the first with
+    /// a row and the second in memory only, and a mark of shard 3.
+    fn with_channels() -> Shard {
+        channels_over(&MemoryStore::new())
+    }
+
+    fn channels_over(store: &MemoryStore) -> Shard {
+        let mut shard = Shard::open(
+            SHARD,
+            Config::default(),
+            AtomTable::default(),
+            Release::new(),
+            Box::new(store.clone()),
+        )
+        .expect("activates");
+        shard.post(2, channel::message(1, &[1, 0]), true);
+        shard.post(2, channel::message(1, &[1, 0]), false);
+        let mut batch = channel::head(3, SHARD, 1);
+        channel::push(&mut batch, (1, 1), &channel::message(9, &[1, 0]));
+        shard.deliver(&batch).expect("is taken");
+        while shard.run() != Progress::Idle {}
+        assert_eq!((shard.check(), shard.check_stored()), (Ok(()), Ok(())));
+        shard
+    }
+
+    #[test]
+    fn check_finds_a_channel_that_does_not_agree() {
+        type Damage = fn(&mut Shard);
+        fn channel(shard: &mut Shard) -> &mut Channel {
+            shard.channels.get_mut(&2).expect("a channel")
+        }
+        let damages: [(Damage, &str); 11] = [
+            (|shard| channel(shard).records[0].0 = (0, 1), "has not made"),
+            (|shard| channel(shard).records.clear(), "a channel is empty"),
+            (
+                |shard| {
+                    let channel = shard.channels.remove(&2).expect("a channel");
+                    shard.channels.insert(SHARD, channel);
+                },
+                "a channel is empty, or leads to its own shard",
+            ),
+            (|shard| channel(shard).stored = 3, "more rows than records"),
+            (
+                |shard| channel(shard).records.swap(0, 1),
+                "the order of their positions",
+            ),
+            (|shard| channel(shard).records[0].0 = (1, 0), "has not made"),
+            (|shard| channel(shard).records[1].0 = (2, 1), "has not made"),
+            (|shard| channel(shard).records[1].0 = (1, 3), "has not made"),
+            (
+                |shard| {
+                    // As if the shard were in its second life.
+                    shard.storage.incarnation = 2;
+                    channel(shard).stored = 0;
+                },
+                "an earlier life has no row",
+            ),
+            (
+                |shard| channel(shard).records[0].1 = vec![0x0A],
+                "no record",
+            ),
+            (
+                |shard| shard.storage.made.1 = 3,
+                "more records count as committed",
+            ),
+        ];
+        for (damage, what) in damages {
+            let mut shard = with_channels();
+            damage(&mut shard);
+            let found = shard.check().expect_err(what);
+            assert!(found.contains(what), "{found}: {what}");
+        }
+        let mut shard = with_channels();
+        shard.recovering = true;
+        shard.incoming = Some(Incoming {
+            from: 3,
+            bytes: Vec::new(),
+            records: VecDeque::new(),
+        });
+        assert!(shard.check().is_err());
+    }
+
+    #[test]
+    fn check_stored_finds_what_the_rows_of_a_channel_do_not_bear_out() {
+        type Damage = fn(&mut Shard);
+        let damages: [(Damage, &str); 9] = [
+            // A record that counts as stored and has no row, and a row
+            // of none.
+            (
+                |shard| shard.channels.get_mut(&2).expect("a channel").stored = 2,
+                "outbox",
+            ),
+            (
+                |shard| shard.channels.get_mut(&2).expect("a channel").stored = 0,
+                "outbox",
+            ),
+            (|shard| drop(shard.channels.remove(&2)), "outbox"),
+            (
+                |shard| {
+                    shard.channels.get_mut(&2).expect("a channel").records[0].1 =
+                        channel::message(2, &[1, 0])
+                },
+                "outbox",
+            ),
+            // A mark that is not the one that is stored.
+            (
+                |shard| {
+                    shard.storage.marks.insert(3, (1, 2));
+                },
+                "the mark of shard 3",
+            ),
+            (
+                |shard| {
+                    shard.storage.marks.insert(3, (0, 9));
+                },
+                "the mark of shard 3",
+            ),
+            (
+                |shard| {
+                    shard.storage.marks.insert(4, (1, 1));
+                },
+                "the mark of shard 4",
+            ),
+            (
+                |shard| {
+                    shard.storage.unwritten.insert(5);
+                },
+                "is to be written",
+            ),
+            // The format that is stored is another.
+            (|shard| shard.storage.format = (1, 1), "the format"),
+        ];
+        for (damage, what) in damages {
+            let mut shard = with_channels();
+            damage(&mut shard);
+            let found = shard.check_stored().expect_err(what);
+            assert!(found.contains(what), "{found}: {what}");
+        }
+        // A mark that is behind its row is fine until the commit, and
+        // one that is beyond what memory has is not.
+        let mut shard = with_channels();
+        shard.storage.marks.insert(3, (1, 5));
+        shard.storage.unwritten.insert(3);
+        assert_eq!(shard.check_stored(), Ok(()));
+        shard.storage.marks.insert(3, (0, 5));
+        let found = shard.check_stored().expect_err("a mark that went back");
+        assert!(found.contains("stored beyond"), "{found}");
+        // Rows of a channel under the format of a store without one:
+        // in memory and in the row alike.
+        let mut store = MemoryStore::new();
+        let mut shard = channels_over(&store);
+        shard.storage.format = (1, 1);
+        store
+            .put(rows::META, rows::FORMAT.as_bytes(), &rows::number(1))
+            .expect("put");
+        store.commit().expect("commit");
+        let found = shard.check_stored().expect_err("the format of no channel");
+        assert!(found.contains("not that of channels"), "{found}");
+        // The format may be behind while a transaction is open, never
+        // ahead.
+        let mut shard = with_channels();
+        shard.storage.format = (1, 2);
+        assert!(shard.check_stored().is_err());
     }
 }

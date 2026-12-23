@@ -444,18 +444,26 @@ pub mod rows {
     /// The actors whose rows could not be read (§9.3).
     pub const QUARANTINE: &str = "quarantine";
 
+    /// The records the shard holds for other shards (contract 08 §7.1).
+    pub const OUTBOX: &str = "outbox";
+    /// Up to where the shard has applied the records of each other shard
+    /// (contract 08 §7.2).
+    pub const INBOX: &str = "inbox";
+
     /// The tables of the rows of actors.
     pub const TABLES: [&str; 7] = [ACTOR, STATE, MAILBOX, RELATION, VOLATILE, NAME, DUE];
     /// Every table of the core: a store in which none has a row is new
     /// (§7.1).
-    pub const ALL: [&str; 10] = [
-        META, ATOM, ACTOR, STATE, MAILBOX, RELATION, VOLATILE, NAME, DUE, QUARANTINE,
+    pub const ALL: [&str; 12] = [
+        META, ATOM, ACTOR, STATE, MAILBOX, RELATION, VOLATILE, NAME, DUE, QUARANTINE, OUTBOX, INBOX,
     ];
 
     /// The rows of `meta`: the format of the store.
     pub const FORMAT: &str = "format";
     /// The format this contract defines.
     pub const FORMAT_VERSION: u64 = 1;
+    /// The format of a store that holds a row of contract 08 (its §7.5).
+    pub const FORMAT_CHANNELS: u64 = 2;
     /// The index of the shard.
     pub const SHARD: &str = "shard";
     /// How often the shard has been activated.
@@ -504,6 +512,43 @@ pub mod rows {
     pub const WATCHER: u8 = 0x03;
     /// The actor's name.
     pub const NAMED: u8 = 0x04;
+
+    /// The key of the `outbox` row of the record at the position
+    /// `(incarnation, number)` for the shard `peer` (contract 08 §7.1).
+    #[must_use]
+    pub fn outbox(peer: u32, (incarnation, number): (u64, u64)) -> Vec<u8> {
+        let mut key = peer.to_be_bytes().to_vec();
+        key.extend_from_slice(&incarnation.to_be_bytes());
+        key.extend_from_slice(&number.to_be_bytes());
+        key
+    }
+
+    /// The shard and the position the key of an `outbox` row names.
+    #[must_use]
+    pub fn read_outbox(key: &[u8]) -> Option<(u32, (u64, u64))> {
+        let (peer, rest) = key.split_first_chunk::<4>()?;
+        let (incarnation, number) = rest.split_first_chunk::<8>()?;
+        let number = <[u8; 8]>::try_from(number).ok()?;
+        Some((
+            u32::from_be_bytes(*peer),
+            (u64::from_be_bytes(*incarnation), u64::from_be_bytes(number)),
+        ))
+    }
+
+    /// The key of the `inbox` row of the shard `peer` (contract 08 §7.2),
+    /// and the beginning of the key of every `outbox` row for it.
+    #[must_use]
+    pub fn peer(peer: u32) -> Vec<u8> {
+        peer.to_be_bytes().to_vec()
+    }
+
+    /// The value of an `inbox` row: a position.
+    #[must_use]
+    pub fn mark((incarnation, number): (u64, u64)) -> Vec<u8> {
+        let mut out = self::number(incarnation);
+        write_uleb(&mut out, number);
+        out
+    }
 
     /// The key of the `actor` row of `serial`, and the beginning of the
     /// key of every other row that belongs to it.

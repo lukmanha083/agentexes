@@ -1,0 +1,278 @@
+//! What crosses between two shards (contract 08): the records of a
+//! channel, and the batch they cross in.
+//!
+//! A record is kept and stored as its **body**: its kind and its fields,
+//! without its position (contract 08 §7.1). A batch puts a position in
+//! front of each body (§5.1).
+
+use alloc::vec::Vec;
+
+use ravm_format::wire::{Reader, write_uleb};
+
+/// The version of the batch layout this build reads and sends (§9).
+pub const VERSION: u8 = 0x01;
+
+/// The most bytes a batch has (§5.3).
+pub const MAX_BATCH_BYTES: usize = 4 << 20;
+/// The most bytes the head of a batch has: two versions and three
+/// numbers of 32 bits.
+pub const MAX_HEAD_BYTES: usize = 2 + 3 * 5;
+
+/// The position of a record (§2.1): the incarnation of its sender, and
+/// the number of the record in that incarnation.
+pub type Position = (u64, u64);
+
+/// A message (§3).
+pub const MESSAGE: u8 = 0x01;
+/// The last kind of record there is (§3).
+const LAST_KIND: u8 = 0x09;
+
+/// Why a batch is not taken (§6.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum BatchError {
+    /// Its version, or that of its terms, is not one this build reads.
+    #[error("bad_version")]
+    Version,
+    /// It is not the layout of contract 08 §5.
+    #[error("bad_batch")]
+    Malformed,
+}
+
+/// The body of a message for the actor `to`, whose document is
+/// `document`.
+#[must_use]
+pub fn message(to: u64, document: &[u8]) -> Vec<u8> {
+    let mut body = Vec::with_capacity(document.len() + 16);
+    body.push(MESSAGE);
+    write_uleb(&mut body, to);
+    write_uleb(&mut body, document.len() as u64);
+    body.extend_from_slice(document);
+    body
+}
+
+/// A message's body, read: the serial of its receiver, and its document.
+#[must_use]
+pub fn read_message(body: &[u8]) -> Option<(u64, &[u8])> {
+    let mut reader = Reader::new(body);
+    if reader.u8().ok()? != MESSAGE {
+        return None;
+    }
+    let to = reader.uleb64().ok()?;
+    let length = usize::try_from(reader.uleb64().ok()?).ok()?;
+    let document = reader.bytes(length).ok()?;
+    (to != 0 && reader.remaining() == 0).then_some((to, document))
+}
+
+/// Reads one body from `reader`, and says whether it is one of §3: its
+/// kind is known, no serial of it is 0, and its term is all there.
+fn skip_body(reader: &mut Reader) -> Option<()> {
+    let kind = reader.u8().ok()?;
+    // How many serials stand in front of the term, and whether there is
+    // a term.
+    let (serials, term) = match kind {
+        0x01 => (1, true),
+        0x02 | 0x03 => (2, true),
+        0x04 => (3, true),
+        0x05..=0x07 => (2, false),
+        0x08 | LAST_KIND => (3, false),
+        _ => return None,
+    };
+    for _ in 0..serials {
+        if reader.uleb64().ok()? == 0 {
+            return None;
+        }
+    }
+    if term {
+        let length = usize::try_from(reader.uleb64().ok()?).ok()?;
+        reader.bytes(length).ok()?;
+    }
+    Some(())
+}
+
+/// Whether `body` is exactly one body of §3.
+#[must_use]
+pub fn is_body(body: &[u8]) -> bool {
+    let mut reader = Reader::new(body);
+    skip_body(&mut reader).is_some() && reader.remaining() == 0
+}
+
+/// A batch that was read: who sent it, whom it is for, and where each of
+/// its records is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Batch {
+    /// The index of the sender.
+    pub from: u32,
+    /// The index of the receiver.
+    pub to: u32,
+    /// Each record: its position, and where its body is in the batch.
+    pub records: Vec<(Position, core::ops::Range<usize>)>,
+}
+
+/// Reads a batch (§5.1): everything of it but its terms, which are read
+/// when their records are applied (§6.1).
+pub fn read(bytes: &[u8]) -> Result<Batch, BatchError> {
+    // Whatever is too long is no batch, whatever version it says.
+    if bytes.len() > MAX_BATCH_BYTES {
+        return Err(BatchError::Malformed);
+    }
+    let mut reader = Reader::new(bytes);
+    let versions = reader
+        .u8()
+        .and_then(|version| Ok((version, reader.u8()?)))
+        .map_err(|_| BatchError::Malformed)?;
+    if versions != (VERSION, ravm_format::rtf::VERSION) {
+        return Err(BatchError::Version);
+    }
+    parse(&mut reader).ok_or(BatchError::Malformed)
+}
+
+/// For how many records room is made before one is read.
+const RESERVED: usize = 256;
+
+fn parse(reader: &mut Reader) -> Option<Batch> {
+    let from = reader.uleb32().ok()?;
+    let to = reader.uleb32().ok()?;
+    let count = reader.uleb32().ok()?;
+    if from == to || count == 0 {
+        return None;
+    }
+    // Little is reserved on the word of a count: the records that are
+    // there make room for themselves.
+    let mut records = Vec::with_capacity(usize::try_from(count).ok()?.min(RESERVED));
+    let mut last = (0, 0);
+    for _ in 0..count {
+        let position = (reader.uleb64().ok()?, reader.uleb64().ok()?);
+        if position.0 == 0 || position.1 == 0 || position <= last {
+            return None;
+        }
+        last = position;
+        let start = reader.position();
+        skip_body(reader)?;
+        records.push((position, start..reader.position()));
+    }
+    (reader.remaining() == 0).then_some(Batch { from, to, records })
+}
+
+/// The head of a batch from `from` to `to` with `records` records.
+#[must_use]
+pub fn head(from: u32, to: u32, records: usize) -> Vec<u8> {
+    let mut batch = alloc::vec![VERSION, ravm_format::rtf::VERSION];
+    write_uleb(&mut batch, u64::from(from));
+    write_uleb(&mut batch, u64::from(to));
+    write_uleb(&mut batch, records as u64);
+    batch
+}
+
+/// Adds the record at `position` with the body `body` to `batch`.
+pub fn push(batch: &mut Vec<u8>, position: Position, body: &[u8]) {
+    write_uleb(batch, position.0);
+    write_uleb(batch, position.1);
+    batch.extend_from_slice(body);
+}
+
+/// How many bytes the record at `position` with the body `body` is in a
+/// batch.
+#[must_use]
+pub fn record_bytes(position: Position, body: &[u8]) -> usize {
+    let uleb = |value: u64| ravm_format::wire::uleb(value).1;
+    uleb(position.0) + uleb(position.1) + body.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn batch(records: &[(Position, Vec<u8>)]) -> Vec<u8> {
+        let mut batch = head(1, 2, records.len());
+        for (position, body) in records {
+            push(&mut batch, *position, body);
+        }
+        batch
+    }
+
+    #[test]
+    fn a_batch_is_read_as_it_was_written() {
+        let bodies = [message(7, &[1, 2, 3]), message(u64::MAX, &[])];
+        let bytes = batch(&[((1, 1), bodies[0].clone()), ((2, 9), bodies[1].clone())]);
+        let read = read(&bytes).expect("is a batch");
+        assert_eq!((read.from, read.to), (1, 2));
+        let found: Vec<_> = read
+            .records
+            .iter()
+            .map(|(position, range)| (*position, bytes[range.clone()].to_vec()))
+            .collect();
+        assert_eq!(
+            found,
+            [((1, 1), bodies[0].clone()), ((2, 9), bodies[1].clone())]
+        );
+        assert_eq!(read_message(&bodies[0]), Some((7, &[1u8, 2, 3][..])));
+        assert_eq!(record_bytes((1, 300), &bodies[0]), 1 + 2 + bodies[0].len());
+    }
+
+    #[test]
+    fn every_kind_of_record_is_read_and_no_other() {
+        // One serial, two or three, with a term behind them or without.
+        let serials = [0, 1, 2, 2, 3, 2, 2, 2, 3, 3, 0];
+        for kind in 0..=10u8 {
+            let mut body = alloc::vec![kind];
+            body.extend(core::iter::repeat_n(5, serials[usize::from(kind)]));
+            if (1..=4).contains(&kind) {
+                body.extend([2, 0xAA, 0xBB]);
+            }
+            assert_eq!(is_body(&body), (1..=9).contains(&kind), "kind {kind}");
+            // One byte more is no body, nor one fewer.
+            body.push(0);
+            assert!(!is_body(&body), "kind {kind} with a byte more");
+            body.truncate(body.len() - 2);
+            assert!(!is_body(&body), "kind {kind} with a byte fewer");
+        }
+        // A serial is never 0.
+        assert!(!is_body(&[MESSAGE, 0, 0]));
+        assert!(!is_body(&[0x05, 1, 0]));
+        assert_eq!(read_message(&[MESSAGE, 0, 0]), None);
+        assert_eq!(read_message(&[0x02, 1, 1, 0]), None);
+    }
+
+    #[test]
+    fn what_is_not_a_batch_is_refused() {
+        let body = message(1, &[9]);
+        let good = batch(&[((1, 1), body.clone()), ((1, 2), body.clone())]);
+        assert!(read(&good).is_ok());
+        // Another version, of the batch or of its terms.
+        for at in 0..2 {
+            let mut other = good.clone();
+            other[at] = 2;
+            assert_eq!(read(&other), Err(BatchError::Version));
+        }
+        // Cut anywhere, or with a byte more.
+        for cut in 0..good.len() {
+            assert_eq!(read(&good[..cut]), Err(BatchError::Malformed), "{cut}");
+        }
+        let mut longer = good.clone();
+        longer.push(0);
+        assert_eq!(read(&longer), Err(BatchError::Malformed));
+        // No record; a shard that sends to itself.
+        assert_eq!(read(&head(1, 2, 0)), Err(BatchError::Malformed));
+        let mut own = head(3, 3, 1);
+        push(&mut own, (1, 1), &body);
+        assert_eq!(read(&own), Err(BatchError::Malformed));
+        // Positions that do not grow, or have a 0.
+        for positions in [
+            [(1, 2), (1, 2)],
+            [(2, 1), (1, 9)],
+            [(0, 1), (1, 1)],
+            [(1, 0), (1, 1)],
+        ] {
+            let bytes = batch(&[(positions[0], body.clone()), (positions[1], body.clone())]);
+            assert_eq!(read(&bytes), Err(BatchError::Malformed), "{positions:?}");
+        }
+        // A `uleb` that is not minimal.
+        let mut padded = alloc::vec![VERSION, ravm_format::rtf::VERSION, 0x81, 0x00, 2, 1];
+        push(&mut padded, (1, 1), &body);
+        assert_eq!(read(&padded), Err(BatchError::Malformed));
+        // More than a batch may be, whatever it says of itself.
+        let long = alloc::vec![9u8; MAX_BATCH_BYTES + 1];
+        assert_eq!(read(&long), Err(BatchError::Malformed));
+        assert!(head(u32::MAX, u32::MAX - 1, u32::MAX as usize).len() <= MAX_HEAD_BYTES);
+    }
+}
