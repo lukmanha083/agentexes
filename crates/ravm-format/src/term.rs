@@ -1038,4 +1038,37 @@ mod tests {
         drop(deep);
         drop(copy);
     }
+
+    #[test]
+    fn deep_maps_and_closures_are_dropped_without_the_native_stack() {
+        let mut deep = Term::Nil;
+        for _ in 0..200_000 {
+            deep = Term::map(alloc::vec![(Term::Integer(0), deep)]).expect("map");
+        }
+        drop(deep);
+        let mut deep = Term::Nil;
+        for _ in 0..200_000 {
+            let closure = Closure::new([0; 32], 0, alloc::vec![deep]).expect("closure");
+            deep = Term::Closure(Box::new(closure));
+        }
+        drop(deep);
+    }
+
+    #[test]
+    fn floats_and_closures_compare_by_what_they_hold() {
+        assert!(float(1.0) < float(2.0));
+        assert!(float(2.0) > float(1.0));
+        assert_ne!(float(1.0), float(2.0));
+        let closure = |function, captured| {
+            Term::Closure(Box::new(
+                Closure::new([0; 32], function, captured).expect("closure"),
+            ))
+        };
+        let one = || alloc::vec![Term::Integer(1)];
+        let two = || alloc::vec![Term::Integer(2)];
+        assert_eq!(closure(0, one()), closure(0, one()));
+        assert!(closure(0, one()) < closure(0, two()));
+        assert!(closure(0, two()) < closure(1, one()));
+        assert!(closure(0, two()) < closure(0, alloc::vec![Term::Integer(1); 2]));
+    }
 }

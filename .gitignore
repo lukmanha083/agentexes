@@ -9,3 +9,4 @@ node_modules/
 # Claude Code's local files; the project skills in .claude/skills/ are shared.
 /.claude/settings.local.json
 /.claude/scheduled_tasks.lock
+mutants.out*/

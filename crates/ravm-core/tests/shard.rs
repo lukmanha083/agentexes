@@ -809,6 +809,23 @@ fn the_ceiling_of_a_turn_does_not_depend_on_its_slices() {
     for actor_slice in [1, 2, 3, 7, 50] {
         assert_eq!(needed(actor_slice), whole, "slices of {actor_slice}");
     }
+    // It is what the turn spends: a turn that has spent exactly its
+    // ceiling when it ends has ended in time.
+    let mut shard = shard();
+    shard.trace_slices(true);
+    let pid = spawn(&mut shard, "calls", &[int(40)], Priority::Normal);
+    let records = settle(&mut shard, 10);
+    assert_eq!(end_of(&shard, &records, pid), End::Normal);
+    let spent: u64 = records
+        .iter()
+        .map(|record| match record {
+            Record::Slice {
+                reductions, beyond, ..
+            } => reductions + beyond,
+            _ => 0,
+        })
+        .sum();
+    assert_eq!(whole, spent);
 }
 
 #[test]

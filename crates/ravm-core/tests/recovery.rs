@@ -776,6 +776,14 @@ fn rows_that_say_what_no_other_row_does_harm_nobody_else() {
             // with the keeper, which has no such link; and with nobody.
             ("volatile", rows::link(own(never), keeper), vec![]),
             ("volatile", rows::link(own(never), nobody), vec![]),
+            // And that the keeper monitored it, and it the keeper, of
+            // which the keeper's rows say nothing.
+            (
+                "volatile",
+                rows::watcher(own(never), Id::new(SHARD, 77).expect("an id")),
+                rows::id(keeper),
+            ),
+            ("volatile", rows::monitor(own(never), 55), rows::id(keeper)),
             // No actor's row.
             ("volatile", vec![9], vec![]),
             // An actor with a serial that this life may still issue.
@@ -785,6 +793,9 @@ fn rows_that_say_what_no_other_row_does_harm_nobody_else() {
             // A time at which nobody is due.
             ("due", rows::due(77, own(keeper)), vec![]),
             ("due", rows::due(78, own(nobody)), vec![]),
+            // A time that has come, of an actor that the recovery loads
+            // and that is not due then.
+            ("due", rows::due(0, own(watcher)), vec![]),
             // A message that the shard has not counted.
             (
                 "mailbox",
@@ -814,7 +825,9 @@ fn rows_that_say_what_no_other_row_does_harm_nobody_else() {
         [(lost, restart.clone()), (never, restart), (late, corrupt)]
     );
     // The keeper was told nothing, and the watcher of what it knew.
+    // The keeper was not needed in memory for it.
     assert_eq!(shard.actors(), 2);
+    assert_eq!(shard.moved().1, 1);
     assert_eq!(shard.mailbox(keeper), Some(0));
     assert_eq!(table(&store, "volatile"), []);
     // One actor, and its messages with it: the next recovery finds none
@@ -976,31 +989,204 @@ fn rows_under_a_serial_of_this_life_are_not_those_of_its_actor() {
     assert_eq!(kept(&mut shard, keeper), list(vec![atom("m"), int(1)]));
 }
 
-#[test]
-fn a_message_stamped_before_its_key_is_corrupt() {
+/// The store of a shard that is gone, in which a durable keeper waits
+/// with what it was sent.
+fn keeper_in_store(sent: &[Term]) -> (MemoryStore, Id) {
     let store = MemoryStore::new();
     let mut shard = open(&store, Config::default());
     let keeper = child(&mut shard, "keeper", vec![list(vec![])], true);
+    for message in sent {
+        shard.send(keeper, message).expect("sent");
+    }
     assert!(shard.persist());
     drop(shard);
     store.lose();
-    // A message with a Reference of this shard as its key, stamped at
-    // the Reference itself.
+    (store, keeper)
+}
+
+/// How the actors of the next life over `store` end when `keeper` is
+/// told to stop: one that is read ends with what it kept.
+fn ends_when_stopped(store: &MemoryStore, keeper: Id) -> Vec<(Id, Term)> {
+    let mut shard = open(store, Config::default());
+    // There is no such actor if its rows cannot be read.
+    let _ = shard.send(keeper, &atom("stop"));
+    let records = rest(&mut shard);
+    ends(&shard, &records)
+}
+
+#[test]
+fn a_message_is_one_that_arrived_as_its_row_says() {
+    // A message with a Reference of this shard as its key. Its atom is
+    // one the shard has.
     let reference = Id::new(SHARD, 5).expect("an id");
-    let term = tuple(vec![atom("answer"), Term::Reference(reference)]);
-    let mut value = rows::mailbox_head(5, Some(reference));
-    value.extend_from_slice(
-        &ravm_format::rtf::encode_document(&term, ravm_format::rtf::Context::Storage, usize::MAX)
+    let answer = tuple(vec![atom("infinity"), Term::Reference(reference)]);
+    let row = |stamp: u64, key: Option<Id>, term: &Term| {
+        let mut value = rows::mailbox_head(stamp, key);
+        value.extend_from_slice(
+            &ravm_format::rtf::encode_document(
+                term,
+                ravm_format::rtf::Context::Storage,
+                usize::MAX,
+            )
             .expect("a document"),
-    );
-    damage(
-        &store,
-        &[("mailbox", rows::mailbox(keeper.serial.get(), 0), value)],
-        &[],
-    );
+        );
+        value
+    };
+    let unheard = tuple(vec![atom("unheard_of"), Term::Reference(reference)]);
+    // The row, and whether it is a message.
+    let cases = [
+        // Stamped at the Reference itself, and just after it.
+        (row(5, Some(reference), &answer), false),
+        (row(6, Some(reference), &answer), true),
+        // Its key is not said, and one is said that it does not have.
+        (row(6, None, &answer), false),
+        (row(6, Some(reference), &atom("infinity")), false),
+        // An atom the shard does not have.
+        (row(6, Some(reference), &unheard), false),
+    ];
+    for (index, (value, good)) in cases.into_iter().enumerate() {
+        let (store, keeper) = keeper_in_store(&[int(1)]);
+        let key = rows::mailbox(keeper.serial.get(), 0);
+        assert!(store.get("mailbox", &key).expect("reads").is_some());
+        damage(&store, &[("mailbox", key, value)], &[]);
+        let reason = if good {
+            list(vec![answer.clone()])
+        } else {
+            atom("state_corrupt")
+        };
+        assert_eq!(
+            ends_when_stopped(&store, keeper),
+            [(keeper, reason)],
+            "case {index}"
+        );
+    }
+}
+
+#[test]
+fn a_relation_row_that_is_none_of_the_contract_is_corrupt() {
+    let nobody = Id::new(SHARD, 900).expect("an id");
+    let elsewhere = Id::new(SHARD + 1, 3).expect("an id");
+    let cases = |own: u64, pid: Id| {
+        [
+            // A link with a value, and one with the actor itself.
+            (rows::link(own, nobody), vec![0]),
+            (rows::link(own, pid), Vec::new()),
+            // A monitor under no reference.
+            (rows::monitor(own, 0), rows::id(nobody)),
+            // A monitor on it that an actor of another shard holds, and
+            // one under a reference of another shard.
+            (rows::watcher(own, nobody), rows::id(elsewhere)),
+            (rows::watcher(own, elsewhere), rows::id(nobody)),
+            // No kind of row.
+            (rows::relation(own, 0x09), Vec::new()),
+        ]
+    };
+    for index in 0..6 {
+        let (store, keeper) = keeper_in_store(&[]);
+        let (key, value) = cases(keeper.serial.get(), keeper)[index].clone();
+        damage(&store, &[("relation", key, value)], &[]);
+        assert_eq!(
+            ends_when_stopped(&store, keeper),
+            [(keeper, atom("state_corrupt"))],
+            "case {index}"
+        );
+    }
+}
+
+#[test]
+fn a_continuation_whose_pieces_are_not_whole_and_in_their_order_is_corrupt() {
+    for index in 0..3 {
+        let (store, keeper) = keeper_in_store(&[]);
+        let own = keeper.serial.get();
+        let first = rows::state(own, 0);
+        let state = store
+            .get("state", &first)
+            .expect("reads")
+            .expect("its state");
+        let (front, back) = state.split_at(state.len() / 2);
+        let second = ("state", rows::state(own, 1), back.to_vec());
+        match index {
+            // The only piece is not the first.
+            0 => damage(
+                &store,
+                &[("state", rows::state(own, 1), state.clone())],
+                &[("state", first)],
+            ),
+            // A piece that is not the last is not full.
+            1 => damage(&store, &[("state", first, front.to_vec()), second], &[]),
+            // The last piece is empty.
+            _ => damage(&store, &[("state", rows::state(own, 1), Vec::new())], &[]),
+        }
+        assert_eq!(
+            ends_when_stopped(&store, keeper),
+            [(keeper, atom("state_corrupt"))],
+            "case {index}"
+        );
+    }
+}
+
+#[test]
+fn rows_that_are_corrupt_are_so_whatever_the_continuation_is() {
+    // A continuation that no longer fits, of an actor with a row that
+    // is none of the contract.
+    let store = MemoryStore::new();
     let mut shard = open(&store, Config::default());
-    let records = settle(&mut shard);
+    let big: Vec<Term> = (0..200).map(int).collect();
+    let keeper = child(&mut shard, "keeper", vec![list(big)], true);
+    assert!(shard.persist());
+    drop(shard);
+    store.lose();
+    let key = rows::relation(keeper.serial.get(), 0x09);
+    damage(&store, &[("relation", key, Vec::new())], &[]);
+    let config = Config {
+        actor_words: 64,
+        ..Config::default()
+    };
+    let mut shard = open(&store, config);
+    assert_eq!(shard.send(keeper, &atom("m")), Err(SendError::NoActor));
+    let records = rest(&mut shard);
     assert_eq!(ends(&shard, &records), [(keeper, atom("state_corrupt"))]);
+}
+
+#[test]
+fn an_actor_that_is_gone_when_its_slice_comes_is_waited_for_no_longer() {
+    let (store, keeper) = keeper_in_store(&[int(1)]);
+    let mut shard = open(&store, Config::default());
+    // The recovery ends in a shard slice of its own, with the keeper in
+    // its queue and not in memory.
+    assert_eq!(shard.run(), Progress::More);
+    assert!(!shard.is_recovering());
+    assert_eq!((shard.actors(), shard.in_memory()), (1, 0));
+    // Its row is taken away under the shard: there is no such actor
+    // when its slice comes.
+    damage(&store, &[], &[("actor", rows::actor(keeper.serial.get()))]);
+    assert!(rest(&mut shard).is_empty());
+    assert_eq!(shard.check(), Ok(()));
+    assert_eq!(shard.in_memory(), 0);
+}
+
+#[test]
+fn a_durable_actor_has_its_priority_in_the_next_life() {
+    let store = MemoryStore::new();
+    let mut shard = open(&store, Config::default());
+    let module = shard.atoms().lookup("r").expect("module atom");
+    let keeper = shard.atoms().lookup("keeper").expect("function atom");
+    let actors = [Priority::Normal, Priority::High, Priority::Max].map(|priority| {
+        shard
+            .spawn_durable(module, keeper, &[list(vec![])], priority, true)
+            .expect("spawns")
+    });
+    settle(&mut shard);
+    drop(shard);
+    let mut shard = again(&store);
+    assert!(settle(&mut shard).is_empty());
+    shard.trace_slices(true);
+    for pid in actors {
+        shard.send(pid, &int(1)).expect("sent");
+    }
+    let records = settle(&mut shard);
+    let [normal, high, max] = actors;
+    assert_eq!(first_slices(&records), [max, high, normal]);
 }
 
 #[test]
@@ -1231,4 +1417,103 @@ fn what_a_recovery_reads_does_not_grow_with_the_actors_that_wait() {
     assert_eq!(few, many);
     assert_eq!(few_run, many_run);
     assert!(few.0 > 0 && few_run.0 > 0, "{few:?} {few_run:?}");
+}
+
+#[test]
+fn a_lost_actor_that_was_only_linked_or_only_monitored_tells_its_peer() {
+    let store = MemoryStore::new();
+    let mut shard = open(&store, Config::default());
+    let lost = child(&mut shard, "keeper", vec![list(vec![])], false);
+    let linked = child(&mut shard, "linked", vec![Term::Pid(lost)], true);
+    let watched = child(&mut shard, "keeper", vec![list(vec![])], false);
+    let watcher = child(&mut shard, "monitoring", vec![Term::Pid(watched)], true);
+    drop(shard);
+    let mut shard = again(&store);
+    let records = settle(&mut shard);
+    let restart = atom("shard_restart");
+    assert_eq!(
+        ends(&shard, &records),
+        [
+            (lost, restart.clone()),
+            (linked, restart.clone()),
+            (watched, restart)
+        ]
+    );
+    assert_eq!(shard.actors(), 1);
+    let told = kept(&mut shard, watcher);
+    assert!(
+        matches!(&told, Term::List(told) if told.elements().len() == 1),
+        "{told:?}"
+    );
+}
+
+#[test]
+fn an_actor_that_is_set_aside_leaves_no_timeout_and_its_place() {
+    let store = MemoryStore::new();
+    let mut shard = open(&store, Config::default());
+    let timed = child(&mut shard, "timed", vec![int(1_000)], true);
+    let others = [(); 2].map(|()| child(&mut shard, "keeper", vec![list(vec![])], true));
+    assert_eq!(
+        table(&store, "due"),
+        [(rows::due(1_000, timed.serial.get()), vec![])]
+    );
+    drop(shard);
+    store.lose();
+    damage(
+        &store,
+        &[("state", rows::state(timed.serial.get(), 0), vec![1])],
+        &[],
+    );
+    // The next life has room for two actors, and finds three.
+    let config = Config {
+        max_actors: 2,
+        ..Config::default()
+    };
+    let mut shard = open(&store, config);
+    assert!(settle(&mut shard).is_empty());
+    assert_eq!(shard.actors(), 3);
+    // The one that cannot be read is found when it is needed. Its
+    // timeout goes with it, and its place is the one that was too many.
+    assert_eq!(shard.send(timed, &int(1)), Err(SendError::NoActor));
+    let records = settle(&mut shard);
+    assert_eq!(ends(&shard, &records), [(timed, atom("state_corrupt"))]);
+    assert_eq!(table(&store, "due"), []);
+    assert_eq!(shard.actors(), 2);
+    assert_eq!(shard.check(), Ok(()));
+    assert_eq!(shard.check_stored(), Ok(()));
+    let module = shard.atoms().lookup("r").expect("module atom");
+    let keeper = shard.atoms().lookup("keeper").expect("function atom");
+    let spawn = |shard: &mut Shard| shard.spawn(module, keeper, &[list(vec![])], Priority::Normal);
+    assert!(spawn(&mut shard).is_err());
+    // When another is gone there is room for one.
+    assert!(shard.kill(others[0]));
+    settle(&mut shard);
+    assert!(spawn(&mut shard).is_ok());
+    assert!(spawn(&mut shard).is_err());
+    assert_eq!(shard.check(), Ok(()));
+}
+
+#[test]
+fn an_actor_whose_module_the_release_does_not_have_ends_with_undef() {
+    let store = MemoryStore::new();
+    let mut shard = open(&store, Config::default());
+    let keeper = child(&mut shard, "keeper", vec![list(vec![])], true);
+    drop(shard);
+    store.lose();
+    // The next life is given a release without the module.
+    let other =
+        "module elsewhere abi 1\nfunc f/0 export locals 0 stack 1\n    NIL\n    RETURN\nend\n";
+    let Vm { atoms, release } = vm(&[other]);
+    let mut shard = Shard::open(
+        SHARD,
+        Config::default(),
+        atoms,
+        release,
+        Box::new(store.clone()),
+    )
+    .expect("activates");
+    assert_eq!(shard.send(keeper, &int(1)), Err(SendError::NoActor));
+    let records = settle(&mut shard);
+    assert_eq!(ends(&shard, &records), [(keeper, atom("undef"))]);
+    assert_eq!(table(&store, "quarantine").len(), 1);
 }

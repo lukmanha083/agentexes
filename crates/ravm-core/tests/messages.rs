@@ -250,6 +250,18 @@ done:
     RETURN
 end
 
+; Spawns m:take/0 and sends it the integers 0 … N-1 in the same turn.
+func flood_child/1 export locals 1 stack 4
+    ATOM m
+    ATOM take
+    NIL
+    CONST 0
+    SPAWN
+    LOAD_LOCAL 0
+    CALL flood/2
+    RETURN
+end
+
 ; Sends itself the integers 0 … N-1 and returns.
 func flood_self/1 export locals 1 stack 2
     SELF
@@ -804,6 +816,75 @@ fn receive_ref_looks_at_the_whole_mailbox_for_a_reference_from_elsewhere() {
 }
 
 #[test]
+fn a_search_costs_a_reduction_for_sixteen_messages_and_one_each_time_it_is_taken_up() {
+    // A reference of another shard: every message is looked at.
+    let foreign = Term::Reference(Id::new(9, 5).expect("serial"));
+    // What the actor spent with `junk` messages in front of the one it
+    // takes, in slices of 20 reductions, with what went over a slice.
+    let spent_with = |junk: i64| {
+        let mut shard = shard_with(Config {
+            actor_slice: 20,
+            ..Config::default()
+        });
+        shard.trace_slices(true);
+        let waiter = spawn(&mut shard, "wait_ref", core::slice::from_ref(&foreign));
+        for n in 0..junk {
+            assert_eq!(shard.send(waiter, &int(n)), Ok(()));
+        }
+        let wanted = tuple(vec![atom("it"), foreign.clone()]);
+        assert_eq!(shard.send(waiter, &wanted), Ok(()));
+        let records = settle(&mut shard);
+        assert_eq!(end_of(&shard, &records, waiter), End::Exit(wanted));
+        records
+            .iter()
+            .map(|record| match record {
+                Record::Slice {
+                    reductions, beyond, ..
+                } => reductions + beyond,
+                _ => 0,
+            })
+            .sum::<u64>()
+    };
+    // The sixteenth message looked at is the first to cost.
+    let alone = spent_with(0);
+    assert_eq!(spent_with(14), alone);
+    assert_eq!(spent_with(15), alone + 1);
+    // A slice of 20 pays one to take the search up and looks at 320
+    // messages for the rest, which it goes over by that one: ten such
+    // slices pass 3,200 messages.
+    assert_eq!(spent_with(3_200), alone + 10 * 21);
+}
+
+#[test]
+fn a_search_begins_at_the_first_message_unless_the_shard_made_the_reference_later() {
+    // A reference of another shard, with a serial that this shard has
+    // issued since the messages arrived: nothing says when it was made.
+    let mut shard = shard();
+    let makers: Vec<Id> = (0..8).map(|_| spawn(&mut shard, "miss", &[])).collect();
+    let foreign = Term::Reference(Id::new(9, 5).expect("serial"));
+    let waiter = spawn(&mut shard, "wait_ref", core::slice::from_ref(&foreign));
+    let wanted = tuple(vec![atom("it"), foreign]);
+    assert_eq!(shard.send(waiter, &int(1)), Ok(()));
+    assert_eq!(shard.send(waiter, &wanted), Ok(()));
+    // The eight run first, and each makes a reference.
+    let records = settle(&mut shard);
+    assert_eq!(end_of(&shard, &records, waiter), End::Exit(wanted));
+    assert!(makers.iter().all(|maker| shard.mailbox(*maker) == Some(0)));
+    // A reference that names this shard with the serial its next one
+    // gets, or a later one, came from outside too. Whatever that serial
+    // is here, it is one of these.
+    for serial in 1..40 {
+        let mut shard = shard_with(Config::default());
+        let unmade = Term::Reference(Id::new(SHARD, serial).expect("serial"));
+        let waiter = spawn(&mut shard, "wait_ref", core::slice::from_ref(&unmade));
+        let wanted = tuple(vec![atom("it"), unmade]);
+        assert_eq!(shard.send(waiter, &wanted), Ok(()));
+        let records = settle(&mut shard);
+        assert_eq!(end_of(&shard, &records, waiter), End::Exit(wanted));
+    }
+}
+
+#[test]
 fn taking_from_the_middle_is_charged_by_what_moves() {
     // A message taken at position 64 moves the shorter side: 63 messages
     // of 128, and 64 of 129, which is the first to cost a reduction.
@@ -924,6 +1005,95 @@ fn a_mailbox_is_limited_in_bytes_too() {
         Err(SendError::MailboxFull)
     );
     assert_eq!(shard.mailbox(taker), Some(0));
+    // What fills the mailbox to the byte fits, from an actor and from
+    // outside, and nothing after it.
+    let mut shard = shard_with(Config {
+        max_mailbox_bytes: 4,
+        ..Config::default()
+    });
+    let taker = spawn(&mut shard, "take", &[]);
+    let fits = spawn(&mut shard, "flood", &[pid(taker), int(2)]);
+    let records = settle(&mut shard);
+    assert_eq!(end_of(&shard, &records, fits), End::Normal);
+    let waiting = spawn(&mut shard, "collect", &[int(3)]);
+    assert_eq!(shard.send(waiting, &int(1)), Ok(()));
+    assert_eq!(shard.send(waiting, &int(2)), Ok(()));
+    assert_eq!(shard.send(waiting, &int(3)), Err(SendError::MailboxFull));
+    assert_eq!(shard.mailbox(waiting), Some(2));
+}
+
+#[test]
+fn a_mailbox_is_full_only_for_an_actor_of_the_shard_that_is_there() {
+    let mut shard = shard_with(Config {
+        max_mailbox_messages: 1,
+        ..Config::default()
+    });
+    let taker = spawn(&mut shard, "take", &[]);
+    settle(&mut shard);
+    // More messages than a mailbox holds, to an actor that has ended and
+    // to one of another shard with the serial of one that waits here:
+    // they are dropped, or leave, and fit.
+    let gone = spawn(&mut shard, "poll", &[]);
+    settle(&mut shard);
+    let away = Id::new(SHARD + 1, taker.serial.get()).expect("serial");
+    for to in [gone, away] {
+        let sender = spawn(&mut shard, "flood", &[pid(to), int(3)]);
+        let records = settle(&mut shard);
+        assert_eq!(end_of(&shard, &records, sender), End::Normal, "{to:?}");
+    }
+    assert_eq!(shard.mailbox(taker), Some(0));
+    // Nor is that one reached from outside by the Pid of another shard,
+    // which has no mailbox here.
+    assert_eq!(shard.send(away, &int(1)), Err(SendError::NoActor));
+    assert_eq!((shard.mailbox(away), shard.mailbox(taker)), (None, Some(0)));
+    assert!(!shard.kill(away));
+    assert!(settle(&mut shard).is_empty());
+    assert_eq!(shard.mailbox(taker), Some(0));
+    // A child of the turn has a mailbox from its first message on.
+    let fits = spawn(&mut shard, "flood_child", &[int(1)]);
+    let too_much = spawn(&mut shard, "flood_child", &[int(2)]);
+    let records = settle(&mut shard);
+    assert_eq!(end_of(&shard, &records, fits), End::Normal);
+    assert_eq!(
+        end_of(&shard, &records, too_much),
+        End::Other(Exit::MailboxFull)
+    );
+}
+
+#[test]
+fn a_turn_that_has_spent_exactly_its_ceiling_when_it_waits_has_ended_in_time() {
+    // The turn that takes a large message and waits for the next. It
+    // began when the turn before it ended: what it spends is the search
+    // that found nothing then, which is the last slice before the
+    // message, and the first slice after it.
+    let message = binary(&[7; 4_000]);
+    let turn = |ceiling: u64| {
+        let mut shard = shard_with(Config {
+            max_turn_reductions: ceiling,
+            ..Config::default()
+        });
+        shard.trace_slices(true);
+        let taker = spawn(&mut shard, "collect", &[int(2)]);
+        let slice = |record: &Record| match record {
+            Record::Slice {
+                reductions, beyond, ..
+            } => Some(reductions + beyond),
+            _ => None,
+        };
+        let searched = settle(&mut shard).iter().rev().find_map(slice);
+        shard.send(taker, &message).expect("sent");
+        let records = settle(&mut shard);
+        let ran = records.iter().find_map(slice);
+        (
+            searched.expect("a slice") + ran.expect("a slice"),
+            ended(&shard, &records, taker),
+        )
+    };
+    let (cost, end) = turn(Config::default().max_turn_reductions);
+    assert_eq!(end, None);
+    assert!(cost > 50, "{cost}");
+    assert_eq!(turn(cost), (cost, None));
+    assert_eq!(turn(cost - 1).1, Some(End::Other(Exit::TurnLimit)));
 }
 
 #[test]
@@ -1272,6 +1442,18 @@ fn a_message_from_outside_adds_all_its_atoms_or_none() {
     let two = tuple(vec![atom("never_seen_1"), atom("never_seen_2")]);
     assert_eq!(shard.send(taker, &two), Err(SendError::SystemLimit));
     assert_eq!(shard.atoms().len(), used);
+    // So wherever in the message they are.
+    let (first, second) = (atom("never_seen_1"), atom("never_seen_2"));
+    let closure = ravm_format::term::Closure::new([0; 32], 0, vec![first.clone(), second.clone()])
+        .expect("a closure");
+    for inside in [
+        list(vec![first.clone(), second.clone()]),
+        Term::map(vec![(first, second)]).expect("a map"),
+        Term::Closure(Box::new(closure)),
+    ] {
+        assert_eq!(shard.send(taker, &inside), Err(SendError::SystemLimit));
+        assert_eq!(shard.atoms().len(), used);
+    }
     // The same atom twice needs one place.
     let one = tuple(vec![atom("never_seen_2"), atom("never_seen_2")]);
     assert_eq!(shard.send(taker, &one), Ok(()));
@@ -1467,6 +1649,64 @@ fn a_timeout_that_expires_during_the_search_fires_when_the_search_ends() {
     let records = settle(&mut shard);
     assert_eq!(end_of(&shard, &records, waiter), timed_out());
     assert_eq!(shard.next_timer(), None);
+}
+
+#[test]
+fn a_search_that_ends_after_its_timeout_goes_on_in_the_same_slice() {
+    // Two that search side by side, in slices of eight reductions. The
+    // other is still at it when the first is through. The slices each
+    // had when the first ended, of which it is told `timeout` `late`
+    // after its time, if it has a time at all.
+    let slices = |messages: i64, timeout: i64, late: Option<u64>| {
+        let foreign = Term::Reference(Id::new(9, 5).expect("serial"));
+        let mut shard = shard_with(Config {
+            actor_slice: 8,
+            shard_slice: 8,
+            ..Config::default()
+        });
+        shard.trace_slices(true);
+        let waiter = spawn(&mut shard, "wait_ref_for", &[foreign.clone(), int(timeout)]);
+        let other = spawn(&mut shard, "wait_ref_for", &[foreign, int(1_000)]);
+        for n in 0..messages {
+            assert_eq!(shard.send(waiter, &int(n)), Ok(()));
+        }
+        for n in 0..4_000 {
+            assert_eq!(shard.send(other, &int(n)), Ok(()));
+        }
+        let mut records = Vec::new();
+        for _ in 0..10 {
+            assert_eq!(shard.run(), Progress::More);
+            records.extend(shard.take_records());
+        }
+        if let Some(late) = late {
+            assert_eq!(shard.advance(10 + late), 0);
+        }
+        records.extend(settle(&mut shard));
+        assert_eq!(end_of(&shard, &records, waiter), timed_out());
+        let at = records
+            .iter()
+            .position(|record| matches!(record, Record::Exited { pid, .. } if *pid == waiter))
+            .expect("it ended");
+        records[..at]
+            .iter()
+            .filter_map(|record| match record {
+                Record::Slice {
+                    pid, reductions, ..
+                } => Some((*pid == other, *reductions)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    // An actor that does not wait at all goes on when its search ends, in
+    // the slice that ended it if something is left of that. So does one
+    // whose time came while it searched, at that time or after it: it
+    // does not wait behind the other to be told. The searches end at
+    // every place of a slice.
+    for messages in 2_000..2_128 {
+        let at_once = slices(messages, 0, None);
+        assert_eq!(slices(messages, 10, Some(0)), at_once, "{messages}");
+        assert_eq!(slices(messages, 10, Some(5)), at_once, "{messages}");
+    }
 }
 
 #[test]

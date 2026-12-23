@@ -1,0 +1,16 @@
+# The mutation run of docs/engineering_setup.md §6.5: which files get planted faults, and how
+# their tests are built. Run by hand, one crate at a time; never a check of a pull request.
+examine_globs = [
+    "crates/ravm-core/src/shard.rs",
+    "crates/ravm-core/src/store.rs",
+    "crates/ravm-core/src/pending.rs",
+    "crates/ravm-format/src/instr.rs",
+    "crates/ravm-format/src/module.rs",
+    "crates/ravm-format/src/rtf.rs",
+    "crates/ravm-format/src/term.rs",
+    "crates/ravm-format/src/validate.rs",
+    "crates/ravm-format/src/wire.rs",
+    "crates/ravm-cf/src/runtime.rs",
+    "crates/ravm-cf/src/host.rs",
+]
+profile = "mutants"

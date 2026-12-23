@@ -378,6 +378,21 @@ fn a_large_continuation_is_stored_in_pieces() {
             .all(|(_, piece)| piece.len() == rows::PIECE_BYTES)
     );
     assert_eq!(pieces.concat_values(), state);
+    // The same bytes in pieces of other sizes are not what is stored.
+    assert_eq!(shard.check_stored(), Ok(()));
+    let (first, second) = (&pieces[0], &pieces[1]);
+    let (front, moved) = first.1.split_at(rows::PIECE_BYTES - 10);
+    let mut handle = store.clone();
+    handle.put("state", &first.0, front).expect("put");
+    handle
+        .put("state", &second.0, &[moved, &second.1].concat())
+        .expect("put");
+    handle.commit().expect("commit");
+    assert!(shard.check_stored().is_err());
+    handle.put("state", &first.0, &first.1).expect("put");
+    handle.put("state", &second.0, &second.1).expect("put");
+    handle.commit().expect("commit");
+    assert_eq!(shard.check_stored(), Ok(()));
 
     // A smaller one after it leaves no piece of the larger.
     shard.send(keeper, &atom("drop")).expect("sent");
@@ -665,6 +680,31 @@ fn a_store_that_cannot_be_the_shards_is_refused_and_not_written() {
         }
         handle.commit().expect("commit");
     }
+    // A bound at the end of its counter, from which nothing is issued,
+    // and the most messages that can have been counted, are a shard's.
+    let fresh = MemoryStore::new();
+    drop(open(&fresh, SHARD, 1 << 16).expect("a new store"));
+    let mut handle = fresh.clone();
+    handle
+        .put("meta", b"pids", &rows::number(ravm_core::word::MAX_PAYLOAD))
+        .expect("put");
+    handle
+        .put("meta", b"clock", &rows::clock((0, u64::MAX / 2, 0)))
+        .expect("put");
+    handle.commit().expect("commit");
+    let mut shard = open(&fresh, SHARD, 1 << 16).expect("the shard's store");
+    assert_eq!(shard.id(), SHARD);
+    // A value has 1 MiB and 1,024 bytes at most (contract 06 §2.1).
+    assert_eq!(ravm_core::store::MAX_VALUE_BYTES, 1_049_600);
+    let elsewhere = open(&MemoryStore::new(), SHARD + 6, 1 << 16).expect("a new store");
+    assert_eq!(elsewhere.id(), SHARD + 6);
+    // Nothing is left to reserve for a counter at its end: it is not a
+    // reason to write.
+    assert!(shard.persist());
+    let commits = fresh.commits();
+    assert!(shard.persist());
+    assert_eq!(fresh.commits(), commits);
+    assert_eq!(shard.check_stored(), Ok(()));
     // The store of another shard, and more atoms than the table takes.
     assert_eq!(
         open(&store, SHARD + 1, 1 << 16).err(),
@@ -792,12 +832,21 @@ fn a_block_is_reserved_ahead_where_nothing_else_is_written() {
         bound
     };
     assert_eq!(block(&store), 4097);
-    // Over half a block of spawns, each run to its end.
-    for _ in 0..2_100 {
+    // Half a block of spawns, each run to its end: half a block is left,
+    // which is not less than half.
+    for _ in 0..2_048 {
         spawn(&mut shard).expect("spawns");
         settle(&mut shard);
     }
+    assert_eq!(block(&store), 4097);
+    // One more, and less than half is.
+    spawn(&mut shard).expect("spawns");
+    settle(&mut shard);
     assert_eq!(block(&store), 4097 + 4096);
+    for _ in 0..51 {
+        spawn(&mut shard).expect("spawns");
+        settle(&mut shard);
+    }
     assert!(!store.is_open());
     // So the spawns from outside that follow find serials without a
     // transaction of their own, for more than the rest of the first
@@ -830,6 +879,339 @@ fn a_block_is_reserved_ahead_where_nothing_else_is_written() {
     }
     assert_eq!(refused, Some(SpawnError::Stopped));
     assert_eq!(shard.stopped(), Some(StoreError::Failed));
+}
+
+#[test]
+fn no_serial_is_issued_past_the_bound_where_none_can_be_reserved() {
+    let store = MemoryStore::new();
+    let mut shard = shard_over(
+        &store,
+        Config {
+            max_actors: 10_000,
+            ..Config::default()
+        },
+    );
+    let (module, keeper, ties) = (
+        shard.atoms().lookup("s").expect("an atom"),
+        shard.atoms().lookup("keeper").expect("an atom"),
+        shard.atoms().lookup("ties").expect("an atom"),
+    );
+    let spawn = |shard: &mut Shard, function: u32, arguments: &[Term]| {
+        shard.spawn(module, function, arguments, Priority::Normal)
+    };
+    // An actor is killed that another is linked with: until that one is
+    // told, the shard is not settled, and no transaction can end.
+    let peer = spawn(&mut shard, keeper, &[list(vec![])]).expect("spawns");
+    spawn(&mut shard, ties, &[Term::Pid(peer), atom("infinity")]).expect("spawns");
+    settle(&mut shard);
+    assert!(shard.kill(peer));
+    assert!(!shard.is_settled());
+    // Nor is the time that the shard is told written before it is.
+    shard.advance(5);
+    assert!(!shard.persist());
+    // The spawns from outside take what is reserved, and then there is
+    // no serial.
+    let [bound] = rows::numbers::<1>(&meta(&store, "pids")).expect("a number");
+    let mut spawned = 0;
+    let refused = loop {
+        match spawn(&mut shard, keeper, &[list(vec![])]) {
+            Ok(_) => spawned += 1,
+            Err(error) => break error,
+        }
+        assert!(spawned < 5_000);
+    };
+    assert_eq!(refused, SpawnError::SystemLimit);
+    assert_eq!(shard.next_serials()[0], bound);
+    assert_eq!(shard.stopped(), None);
+    // Settled, it reserves the next block.
+    settle(&mut shard);
+    spawn(&mut shard, keeper, &[list(vec![])]).expect("spawns");
+}
+
+#[test]
+fn a_mailbox_is_held_against_what_a_turn_sends_whether_its_actor_is_in_memory_or_not() {
+    let store = MemoryStore::new();
+    let config = Config {
+        max_mailbox_messages: 1,
+        max_loaded: 0,
+        ..Config::default()
+    };
+    let mut shard = shard_over(&store, config);
+    let keeper = child(&mut shard, "keeper", vec![list(vec![])], true);
+    let pusher = child(&mut shard, "pusher", vec![Term::Pid(keeper)], false);
+    assert_eq!((shard.actors(), shard.in_memory()), (2, 1));
+    // Two messages in one turn to a mailbox of one.
+    shard.send(pusher, &int(1)).expect("sent");
+    let records = settle(&mut shard);
+    assert!(records.iter().any(|record| matches!(
+        record,
+        Record::Exited { pid, exit: Exit::MailboxFull, .. } if *pid == pusher
+    )));
+    assert_eq!(shard.mailbox(keeper), Some(0));
+}
+
+#[test]
+fn a_row_that_is_not_what_the_shard_holds_is_found() {
+    let store = MemoryStore::new();
+    let mut shard = shard_over(&store, Config::default());
+    let keeper = child(&mut shard, "keeper", vec![list(vec![])], true);
+    assert!(shard.persist());
+    assert_eq!(shard.check_stored(), Ok(()));
+    // Each row is put in place of the one that is there, found, and put
+    // back.
+    let wrong = |shard: &Shard, table: &str, key: &[u8], value: &[u8]| {
+        let mut handle = store.clone();
+        let good = store.get(table, key).expect("reads").expect("a row");
+        handle.put(table, key, value).expect("put");
+        handle.commit().expect("commit");
+        let found = shard.check_stored();
+        handle.put(table, key, &good).expect("put");
+        handle.commit().expect("commit");
+        assert!(found.is_err(), "{table} {key:?}");
+        assert_eq!(shard.check_stored(), Ok(()));
+    };
+    // A bound that is not the one the shard has reserved.
+    wrong(&shard, "meta", b"pids", &rows::number(5));
+    // Another format, another shard, another life: each by itself.
+    wrong(&shard, "meta", b"format", &rows::number(2));
+    wrong(
+        &shard,
+        "meta",
+        b"shard",
+        &rows::number(u64::from(SHARD) + 1),
+    );
+    let life = store.get("meta", b"incarnation").expect("reads");
+    let [life] = rows::numbers(&life.expect("a row")).expect("a number");
+    wrong(&shard, "meta", b"incarnation", &rows::number(life + 1));
+    // A piece of a continuation that is not there in full.
+    wrong(&shard, "state", &rows::state(keeper.serial.get(), 0), &[]);
+    wrong(&shard, "meta", b"clock", &rows::clock((7, 7, 7)));
+    // The clock is the one that was last written, also while the shard
+    // has a later time that it has not written yet.
+    shard.advance(5);
+    assert_eq!(shard.check_stored(), Ok(()));
+    wrong(&shard, "meta", b"clock", &rows::clock((7, 7, 7)));
+}
+
+#[test]
+fn the_pieces_of_an_actor_in_its_turn_are_held_to_their_sizes() {
+    // One reduction in a slice, so that a turn can be looked at.
+    let store = MemoryStore::new();
+    let config = Config {
+        actor_slice: 1,
+        shard_slice: 1,
+        ..Config::default()
+    };
+    let mut shard = shard_over(&store, config);
+    let keeper = child(&mut shard, "keeper", vec![list(vec![])], true);
+    shard.send(keeper, &int(1)).expect("sent");
+    // In its turn the actor is not what its continuation says, which is
+    // then held to what a continuation is stored as (contract 06 §5.4).
+    while shard.memory().0 == 0 {
+        assert_eq!(shard.run(), Progress::More);
+    }
+    assert_eq!(shard.check_stored(), Ok(()));
+    let key = rows::state(keeper.serial.get(), 0);
+    let good = store.get("state", &key).expect("reads").expect("a piece");
+    let mut handle = store.clone();
+    handle.put("state", &key, &[]).expect("put");
+    handle.commit().expect("commit");
+    assert!(shard.check_stored().is_err());
+    handle.put("state", &key, &good).expect("put");
+    handle.commit().expect("commit");
+    assert_eq!(shard.check_stored(), Ok(()));
+    settle(&mut shard);
+}
+
+/// A store that counts the ranges it is asked to delete.
+#[derive(Debug)]
+struct Ranges(MemoryStore, std::rc::Rc<std::cell::Cell<u64>>);
+
+/// A store whose reads fail once it is told so.
+#[derive(Debug)]
+struct Unread(MemoryStore, std::rc::Rc<std::cell::Cell<bool>>);
+
+impl Unread {
+    fn read<T>(&self, read: Result<T, StoreError>) -> Result<T, StoreError> {
+        if self.1.get() {
+            Err(StoreError::Failed)
+        } else {
+            read
+        }
+    }
+}
+
+impl Store for Unread {
+    fn get(&self, table: &str, key: &[u8]) -> Result<Option<Vec<u8>>, StoreError> {
+        self.read(self.0.get(table, key))
+    }
+
+    fn put(&mut self, table: &str, key: &[u8], value: &[u8]) -> Result<(), StoreError> {
+        self.0.put(table, key, value)
+    }
+
+    fn delete(&mut self, table: &str, key: &[u8]) -> Result<(), StoreError> {
+        self.0.delete(table, key)
+    }
+
+    fn delete_range(
+        &mut self,
+        table: &str,
+        from: &[u8],
+        to: Option<&[u8]>,
+    ) -> Result<(), StoreError> {
+        self.0.delete_range(table, from, to)
+    }
+
+    fn next(&self, table: &str, from: &[u8]) -> Result<Option<ravm_core::store::Row>, StoreError> {
+        self.read(self.0.next(table, from))
+    }
+
+    fn prev(
+        &self,
+        table: &str,
+        before: Option<&[u8]>,
+    ) -> Result<Option<ravm_core::store::Row>, StoreError> {
+        self.read(self.0.prev(table, before))
+    }
+
+    fn commit(&mut self) -> Result<(), StoreError> {
+        self.0.commit()
+    }
+}
+
+#[test]
+fn a_read_that_fails_stops_the_shard() {
+    let store = MemoryStore::new();
+    let fails = std::rc::Rc::new(std::cell::Cell::new(false));
+    let Vm { atoms, release } = vm(&[SOURCE]);
+    let config = Config {
+        max_loaded: 0,
+        ..Config::default()
+    };
+    let unread = Unread(store.clone(), fails.clone());
+    let mut shard =
+        Shard::open(SHARD, config, atoms, release, Box::new(unread)).expect("activates");
+    assert_eq!(shard.id(), SHARD);
+    let keeper = child(&mut shard, "keeper", vec![list(vec![])], true);
+    let volatile = child(&mut shard, "keeper", vec![list(vec![])], false);
+    assert!(shard.persist());
+    assert_eq!((shard.actors(), shard.in_memory()), (2, 1));
+    // The actor is in the store only: to take a message it is read.
+    fails.set(true);
+    assert_eq!(shard.send(keeper, &int(1)), Err(SendError::Stopped));
+    assert_eq!(shard.stopped(), Some(StoreError::Failed));
+    assert_eq!(shard.run(), Progress::Stopped);
+    // Nor is one that is in memory ended on a shard that has stopped.
+    assert!(!shard.kill(volatile));
+    assert_eq!(shard.actors(), 2);
+    // It stays stopped when the store reads again.
+    fails.set(false);
+    assert_eq!(shard.send(keeper, &int(1)), Err(SendError::Stopped));
+    assert_eq!(table(&store, "mailbox"), []);
+}
+
+impl Store for Ranges {
+    fn get(&self, table: &str, key: &[u8]) -> Result<Option<Vec<u8>>, StoreError> {
+        self.0.get(table, key)
+    }
+
+    fn put(&mut self, table: &str, key: &[u8], value: &[u8]) -> Result<(), StoreError> {
+        self.0.put(table, key, value)
+    }
+
+    fn delete(&mut self, table: &str, key: &[u8]) -> Result<(), StoreError> {
+        self.0.delete(table, key)
+    }
+
+    fn delete_range(
+        &mut self,
+        table: &str,
+        from: &[u8],
+        to: Option<&[u8]>,
+    ) -> Result<(), StoreError> {
+        self.1.set(self.1.get() + 1);
+        self.0.delete_range(table, from, to)
+    }
+
+    fn next(&self, table: &str, from: &[u8]) -> Result<Option<ravm_core::store::Row>, StoreError> {
+        self.0.next(table, from)
+    }
+
+    fn prev(
+        &self,
+        table: &str,
+        before: Option<&[u8]>,
+    ) -> Result<Option<ravm_core::store::Row>, StoreError> {
+        self.0.prev(table, before)
+    }
+
+    fn commit(&mut self) -> Result<(), StoreError> {
+        self.0.commit()
+    }
+}
+
+#[test]
+fn no_range_is_deleted_in_which_no_row_can_be() {
+    let store = MemoryStore::new();
+    let ranges = std::rc::Rc::new(std::cell::Cell::new(0));
+    let Vm { atoms, release } = vm(&[SOURCE]);
+    let counting = Ranges(store.clone(), ranges.clone());
+    let mut shard = Shard::open(SHARD, Config::default(), atoms, release, Box::new(counting))
+        .expect("activates");
+    let keeper = child(&mut shard, "keeper", vec![list(vec![])], true);
+    let volatile = child(&mut shard, "keeper", vec![list(vec![])], false);
+    assert!(shard.persist());
+    // A turn that leaves the continuation in as many pieces as it was
+    // in has no piece to delete, and neither has a turn of a volatile
+    // actor, or its end when it has no row.
+    let before = ranges.get();
+    for to in [keeper, volatile, keeper] {
+        shard.send(to, &int(1)).expect("sent");
+        settle(&mut shard);
+    }
+    assert!(shard.kill(volatile));
+    settle(&mut shard);
+    assert!(shard.persist());
+    assert_eq!(ranges.get(), before);
+    assert_eq!(shard.actors(), 1);
+}
+
+#[test]
+fn a_durable_actor_from_outside_is_stored_within_what_a_turn_may_spend() {
+    // What it costs to write the continuation of a keeper that begins.
+    let spawn = |reductions: u64| {
+        let store = MemoryStore::new();
+        let config = Config {
+            max_turn_reductions: reductions,
+            ..Config::default()
+        };
+        let mut shard = shard_over(&store, config);
+        let (module, keeper) = (
+            shard.atoms().lookup("s").expect("an atom"),
+            shard.atoms().lookup("keeper").expect("an atom"),
+        );
+        let kept = list((0..40).map(int).collect());
+        let spawned = shard.spawn_durable(module, keeper, &[kept], Priority::Normal, true);
+        (
+            spawned.map(|_| ()),
+            shard.actors(),
+            table(&store, "state").len(),
+        )
+    };
+    let needed = (1..10_000)
+        .find(|reductions| spawn(*reductions).0.is_ok())
+        .expect("it is stored for less");
+    assert!(needed > 1, "{needed}");
+    assert_eq!(spawn(needed), (Ok(()), 1, 1));
+    // With any less it is not there, and nothing of it is stored.
+    for reductions in 1..needed {
+        assert_eq!(
+            spawn(reductions),
+            (Err(SpawnError::SystemLimit), 0, 0),
+            "{reductions}"
+        );
+    }
 }
 
 #[test]

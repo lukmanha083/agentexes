@@ -37,6 +37,7 @@ Everything CI runs can be run locally. What a development machine needs:
 | `wasmtime` | A package, `mise`, or the upstream installer. Runs `cargo wasm-test` | For the Wasm tests |
 | Nightly toolchain and `cargo-fuzz` | `rustup toolchain install nightly --profile minimal` and `cargo install cargo-fuzz --locked`. The pinned toolchain stays the default | For fuzzing (§6.2) |
 | `cargo-deny` | `cargo install cargo-deny --locked` | No: the audit runs in CI |
+| `cargo-mutants` 27.1 | `cargo install cargo-mutants --locked`. A tool that is run, not a dependency of a crate | For the mutation run (§6.5) |
 | CodeRabbit CLI | See §8 | For the local review |
 | `espup`, `ldproxy`, `espflash`, and `uv` for `esptool` | `cargo install espup ldproxy espflash`, then `espup install --targets esp32 --toolchain-version 1.100.0.0`; ESP-IDF is downloaded by the first build. See `edge/README.md` | For the edge firmware only |
 | Node.js 22.19 or later, and a Cloudflare account | `npm ci` in `cloudflare/experiments/` installs `wrangler` and `typescript` at the versions of its lock file | Only to run the experiments of M6a (§7.1) |
@@ -232,6 +233,35 @@ Workflow: branch → pull request → CI green → squash-merge (auto-merge can 
 Secret scanning and CodeQL are free because the repository is public. If it becomes private again they need GitHub Advanced Security, which GitHub Pro does not include; the rest stays available under Pro.
 
 Still to do: pin third-party actions to commit hashes (Dependabot keeps them current).
+
+### 6.5 Planted faults (the mutation run)
+
+The checks above say that the code does what the tests ask. They do not say which mistakes would pass unseen. The mutation run measures that: `cargo-mutants` changes the code in one place (a function's body replaced by a value of its type, an operator by another, a comparison by its neighbour), builds the tests and runs them. A fault that a test notices is **caught**. One that no test notices **survives**, and is either a missing test or code whose change nobody can see. A fault that does not compile is not counted, and one whose tests do not end is a **timeout**, which is noticed too. The idea is from the research on Rattle (`ravm/rattle-research.md`), whose authors plant known faults in a copy of their checker.
+
+`cargo-mutants` was chosen because it needs nothing of the code: no dependency, no attribute, no nightly compiler. It is installed on the machine that runs it (§2) and no crate names it.
+
+**What is examined** is in `.cargo/mutants.toml`: the shard and its stores (`shard.rs`, `store.rs` and `pending.rs` of `ravm-core`), the decoders and the validator (`instr.rs`, `module.rs`, `rtf.rs`, `term.rs`, `validate.rs` and `wire.rs` of `ravm-format`), and what is behind the boundary (`runtime.rs` and `host.rs` of `ravm-cf`). A fault is held against the tests of its own crate only, so a fault of the shard that only the standard library's tests would notice counts as surviving.
+
+**The profile `mutants`** (root `Cargo.toml`) builds the tests optimized, so that the simulations take seconds, with `debug-assertions` and `overflow-checks` on: the replay's checks and the overflow of an integer are among what catches a fault.
+
+**How to run it**, one crate at a time, from the root:
+
+```sh
+mkdir -p ~/.cache/cargo-mutants-tmp
+TMPDIR=$HOME/.cache/cargo-mutants-tmp systemd-run --user --scope \
+    -p MemoryMax=16G -p MemorySwapMax=0 -p OOMPolicy=continue -- \
+    cargo mutants -p ravm-core -o mutants.out-core -j 3 --timeout 300
+```
+
+and the same with `-p ravm-format -o mutants.out-format` and `-p ravm-cf -o mutants.out-cf`, which need no `--timeout`: their tests take seconds. Each crate has a directory of its own, since a run into a directory replaces what the run before it left there. The result is in `mutants.out-core/mutants.out/`: `missed.txt` is the faults that survive, `timeout.txt` those whose tests did not end, and `diff/` what each one changed. `--iterate` leaves out the faults that an earlier run into the same directory caught, which is how a test that was added is tried. The directories `mutants.out*/` are not kept in git.
+
+**The memory limit is not optional.** Some faults make a decoder read without going forward (`Reader::u8` giving a constant, for one), and its test then asks for memory without end: one test process took 55 GB of memory and swap inside its timeout of 20 seconds, and the machine's out-of-memory guard ended the whole terminal session, four times, before the run was put under a limit. `systemd-run --scope` gives the run a group of its own with at most `MemoryMax` and no swap, so the kernel ends the one test that grows, which counts as caught, and `OOMPolicy=continue` keeps `systemd` from stopping the run because of it. `MemoryMax` must be well below the memory the machine has, or the limit is never reached before the machine itself is out of memory: 16G is half of the 30 GB of the machine these runs were made on, and a percentage does as well (`MemoryMax=50%`). `TMPDIR` on a disk matters for the same reason: `cargo-mutants` copies the tree once for each job, without `target/`, and builds in each copy: that is a build of the crate and what it depends on for each job, and `/tmp` is memory on most machines.
+
+**A timeout is not a catch until it is read.** Without `--timeout` the tool allows a test a multiple of what the tests of the unchanged code took, measured before the jobs run side by side. The tests of `ravm-core` take 40 seconds alone and over 100 with five jobs and other work on the machine, so in the first run half of the 100 timeouts were faults whose tests passed, slowly. Hence three jobs and 300 seconds, an idle machine, and a look at each fault in `timeout.txt`: it counts as noticed when it is seen why nothing ends under it.
+
+**A fault in a check needs a test of the check.** `Shard::check` and `Shard::check_stored` are what the tests hold a shard against. A fault that makes one of them accept more passes every test of the shard, since the shard does not bring itself to a state they refuse. They are held against shards and rows broken by hand: the unit tests at the end of `shard.rs`, and `a_row_that_is_not_what_the_shard_holds_is_found` and its like in `tests/store.rs` and `tests/passive.rs`. A new clause of either check gets a line there.
+
+**When it is run.** By hand, after a change that adds much to one of the files above and before a release; never as a check of a pull request, since a run of `ravm-core` takes hours. A fault that survives is read, and then one of three things is done: a test is added, a check is added to `Shard::check_stored` or `Shard::check`, or the fault is written down as harmless with the reason. The counts of the last run and every fault that was argued harmless are in `ravm/planted-faults.md`; a run that is made again writes that document again.
 
 ## 7. Continuous deployment (designed now, built at M6)
 

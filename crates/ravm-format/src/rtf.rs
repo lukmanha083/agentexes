@@ -819,4 +819,22 @@ mod tests {
         bytes.extend(body);
         assert_eq!(decode(&bytes), Err(DecodeError::Truncated));
     }
+
+    #[test]
+    fn the_default_limits_are_those_of_the_contract() {
+        assert_eq!(DEFAULT_MAX_MESSAGE_BYTES, 1_048_576);
+        assert_eq!(DEFAULT_MAX_STATE_BYTES, 8_388_608);
+    }
+
+    #[test]
+    fn a_tuple_has_at_most_65_535_elements() {
+        let tuple = |count: u64| {
+            let mut bytes = alloc::vec![VERSION, 0x08];
+            wire::write_uleb(&mut bytes, count);
+            bytes.extend((0..count).map(|_| 0x09));
+            decode(&bytes)
+        };
+        assert!(tuple(65_535).is_ok());
+        assert_eq!(tuple(65_536), Err(DecodeError::OutOfRange));
+    }
 }
