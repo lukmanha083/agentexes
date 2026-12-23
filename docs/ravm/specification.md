@@ -519,8 +519,8 @@ On activation the shard does the minimum, lazily (startup has a 1 s limit):
 
 1. Read shard metadata and bump the shard **incarnation** number. A store whose format version the build does not read, that is another shard's, or whose rows of the shard itself are missing or cannot be read, is refused: no shard is activated and nothing is written (contract 06 §7.1, §9.2). The atom table is built from the stored atoms, and the shard goes on at the stored time.
 2. Arm the alarm for the earliest timer.
-3. Re-send the outbox; re-issue pending host calls (same idempotency keys).
-4. For every volatile actor recorded as having cross-shard watchers, emit `DOWN` / exit with reason `shard_restart`.
+3. For every volatile actor recorded as having links or monitors with other shards, put `DOWN` / exit with reason `shard_restart` into the outbox.
+4. Re-send the outbox, with what step 3 added behind what was there (contract 08 §7.4); re-issue pending host calls (same idempotency keys).
 5. Load actors on demand: when a message arrives or a timer fires.
 
 The actors that have something to do when the shard is activated, a message that was stored or a time that has come, are found from the tables `mailbox` and `due` and join their run queues; each is loaded when its slice comes (contract 06 §7.3). An actor whose rows cannot be read exits when it is loaded, with `state_corrupt`, `undef` or `system_limit`, and not before: its `actor` row is set aside and the others are affected only as by any exit (contract 06 §9.3). A recovery does not look through the store for such rows, or for rows that disagree with each other. Until the recovery is finished no actor runs and no timeout fires, and an input is only stored (contract 06 §7.3).
