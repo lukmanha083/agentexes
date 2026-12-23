@@ -519,8 +519,8 @@ On activation the shard does the minimum, lazily (startup has a 1 s limit):
 
 1. Read shard metadata and bump the shard **incarnation** number. A store whose format version the build does not read, that is another shard's, or whose rows of the shard itself are missing or cannot be read, is refused: no shard is activated and nothing is written (contract 06 §7.1, §9.2). The atom table is built from the stored atoms, and the shard goes on at the stored time.
 2. Arm the alarm for the earliest timer.
-3. Re-send the outbox; re-issue pending host calls (same idempotency keys).
-4. For every volatile actor recorded as having cross-shard watchers, emit `DOWN` / exit with reason `shard_restart`.
+3. For every volatile actor recorded as having links or monitors with other shards, put `DOWN` / exit with reason `shard_restart` into the outbox.
+4. Re-send the outbox, with what step 3 added behind what was there (contract 08 §7.4); re-issue pending host calls (same idempotency keys).
 5. Load actors on demand: when a message arrives or a timer fires.
 
 The actors that have something to do when the shard is activated, a message that was stored or a time that has come, are found from the tables `mailbox` and `due` and join their run queues; each is loaded when its slice comes (contract 06 §7.3). An actor whose rows cannot be read exits when it is loaded, with `state_corrupt`, `undef` or `system_limit`, and not before: its `actor` row is set aside and the others are affected only as by any exit (contract 06 §9.3). A recovery does not look through the store for such rows, or for rows that disagree with each other. Until the recovery is finished no actor runs and no timeout fires, and an input is only stored (contract 06 §7.3).
@@ -556,7 +556,7 @@ The store is an ordered key-value store with named tables: a key and a value are
 | `name` | Name | Actor |
 | `due` | Time, actor | Nothing: the actor has something to do then |
 | `quarantine` | Local id | An actor whose stored state could not be read |
-| `outbox`, `inbox` | — | Channels to other shards (M7) |
+| `outbox`, `inbox` | Peer, position; peer | Channels to other shards (M7): the records a shard holds for another, and the position up to which it applied another's (contract 08 §7) |
 | `host_call`, `module` | — | Host calls and cached modules (M8) |
 | `db_…` | — | The tables of programs (§8.7) |
 
@@ -671,13 +671,15 @@ Between each ordered pair of shards there is a logical channel with a sequence n
 |---|---|---|
 | 1 | Commit turn, including outbox rows | |
 | 2 | Send batch over DO RPC | |
-| 3 | | In one transaction: apply messages above the stored mark, advance the mark |
+| 3 | | Apply each message above the stored mark and advance the mark to it, in one transaction with what the message does |
 | 4 | | Acknowledge |
 | 5 | Delete acknowledged outbox rows | |
 
 Result: at-least-once transmission, exactly-once application, and per-pair ordering — the same guarantee BEAM gives between two processes. No dedup table that grows; one number per peer shard.
 
 Volatile senders use the same channel but their outbox rows live only in memory.
+
+The exact rules are `contracts/08-shard-channels.md`: the records and the batch, byte for byte, what each end stores, and what a host carries. What it decided beyond this section: the sequence number is a position, the incarnation of the sender and a number, so nothing is reserved for it; a batch always begins with the oldest record its sender holds, so the receiver looks for no gap; one batch of a channel is under way at a time, and it is applied record by record, so it need not be one transaction; of a volatile sender only its messages and exit signals are in memory only, and they are always the end of their channel, so what is lost with a shard's memory is a tail; and an unlink between two shards is answered, so that a link is never held by one side only.
 
 A shard keeps one stub for each shard it sends to and sends every batch of that channel through it, for as long as the stub holds; a stub that broke is replaced by one new stub. In the experiments of M6a, calls through one stub arrived in the order they were made, and calls through several stubs of one object in any order (`platform.md` §7.2; this is fact 6 of §18, which is written back with the other facts). The order of a channel does not rest on this: the sequence numbers give it, whatever arrives when. The one stub keeps batches from arriving out of order, which would cost a batch that is sent again, and it spares the first call through a new stub, which is slow. A stub is held in memory only and nothing is billed for it: it does not keep the shard it leads to in memory, and still leads to it after that shard was dropped and built again (measured, `platform.md` §7.2). A shard may drop the stub of a channel that has nothing to send.
 
@@ -692,9 +694,11 @@ A shard keeps one stub for each shard it sends to and sends every batch of that 
 
 ### 10.4 Remote links and monitors
 
-A remote monitor writes a row in the target shard's `relations` table (a durable fact, even for a volatile target). When the target exits, or is lost in a shard restart, `DOWN` travels over the shard channel. There is no `nodedown` and no heartbeat. A watcher that needs a deadline uses a receive timeout.
+A remote monitor writes a row in the target shard's store (a durable fact, even for a volatile target: in `relation` for a durable target and in `volatile` for a volatile one, contract 08 §7.3). When the target exits, or is lost in a shard restart, `DOWN` travels over the shard channel. There is no `nodedown` and no heartbeat. A watcher that needs a deadline uses a receive timeout.
 
 This is stronger than BEAM in one respect: a `DOWN` is never lost to a network partition, only delayed.
+
+What a link and a monitor with an actor of another shard do at each end, record by record, is `contracts/08-shard-channels.md` §4.
 
 ### 10.5 Backpressure
 
@@ -776,7 +780,7 @@ Runtime upgrades (a new RAVM build) are different: continuations must be readabl
 
 M6a found how a deploy reaches the shards (§18, fact 10). The Worker is new within seconds. A Durable Object that is busy stays the old version for about five minutes and is then replaced whole, in another isolate; one that was idle, or that ends itself, has the new version at once. Its event that is running fails at its next write, and what was committed is kept; an event that does not write may go on beside the new object for a while, and cannot write. A deploy can also give two versions each a share, and each object then has one of them for as long as the shares stand. So:
 
-- **Two releases of the runtime run at the same time after every deploy**: a gateway of either with a shard of either, and shards of both that send to each other. A release reads what the release before it stores, and what it sends through a shard channel (§10.2); and it sends nothing the release before it cannot read until no shard of that release is left. How a release is told that is part of the upgrade procedure (M9); the version in a channel's messages is part of M7.
+- **Two releases of the runtime run at the same time after every deploy**: a gateway of either with a shard of either, and shards of both that send to each other. A release reads what the release before it stores, and what it sends through a shard channel (§10.2); and it sends nothing the release before it cannot read until no shard of that release is left. How a release is told that is part of the upgrade procedure (M9); the version in a channel's messages is part of M7 (contract 08 §9).
 - **A rollback is a deploy too.** A release that stores what the one before it cannot read cannot be rolled back once a shard has committed with it; so a release stores nothing new until it is kept, and a new stored form is turned on by a later deploy. The upgrade procedure (M9) says how.
 - **A shard is not upgraded in the middle of anything.** The store has one version of the runtime at a time, and the new one begins as any shard does after a loss of memory, with a recovery (§8.4).
 - **A deploy costs every shard its memory**, and its volatile actors with it. A shard need not wait five minutes for its new version: it gets it when it ends itself (§7.6).
@@ -830,7 +834,7 @@ Rules that M6a's results set for the adapter of M6 (`platform.md` has the measur
 | The Wasm instance is held by the object, not by the code of the Worker, so that an object that ends gives its memory back | §9.1 |
 | The shard guards its memory budget by the size of its own Wasm memory; no error of the platform comes before the reset | §8.2 |
 | One stub for each shard it sends to, kept for as long as it holds | §7.2 |
-| What it puts into one call to another shard stays under 32 MiB serialized (M7) | §7.3 |
+| What it puts into one call to another shard stays under 32 MiB serialized (M7): a batch is at most 4 MiB (contract 08 §5.3) | §7.3 |
 
 ---
 
