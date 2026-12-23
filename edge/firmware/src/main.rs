@@ -9,6 +9,7 @@ mod container;
 mod dev;
 mod flash;
 mod host;
+mod ipc;
 mod kv;
 mod logbuf;
 mod pins;

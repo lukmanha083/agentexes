@@ -31,6 +31,8 @@ impl Limits {
 
 /// Bytes of an event record as `poll` writes it.
 pub const EVENT_BYTES: usize = 16;
+/// Event kind `MESSAGE`: a message is at the head of the mailbox.
+pub const MESSAGE: u16 = 1;
 /// Event kind `TIMER`: a timer fired.
 pub const TIMER: u16 = 5;
 /// Event kind `PIN`: a watched pin changed.
@@ -66,7 +68,7 @@ pub enum StopReason {
 /// One event of `poll` (C2 §4.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Event {
-    /// What happened: [`TIMER`], [`PIN`] or [`STOP`].
+    /// What happened: [`MESSAGE`], [`TIMER`], [`PIN`] or [`STOP`].
     pub kind: u16,
     /// The handle it happened to, or 0.
     pub handle: Handle,
@@ -297,6 +299,11 @@ impl Instance {
     /// `edge:core@1.close`: what the handle named.
     pub fn close(&mut self, handle: Handle) -> Result<Closed, Errno> {
         self.handles.close(handle).map(|resource| resource.closed())
+    }
+
+    /// Whether a stop was asked for that no `poll` has said yet.
+    pub fn stop_unsaid(&self) -> bool {
+        self.stop.is_some()
     }
 
     /// The events pending at `now`, at most `max` of them: a stop first,

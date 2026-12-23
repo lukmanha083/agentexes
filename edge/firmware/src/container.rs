@@ -11,10 +11,11 @@ use edge_core::cbor::Value;
 use edge_core::exit;
 use edge_core::grants::Grants;
 use edge_core::instance::{Closed, Instance as Record, Limits, StopReason, DENIED_A_MINUTE};
+use edge_core::ipc::Member;
 use edge_core::manifest::Manifest;
 use esp_idf_svc::sys::{self, wamr as w};
 
-use crate::{host, lock, logbuf, pins};
+use crate::{host, ipc, lock, logbuf, pins};
 
 /// Native stack of the container's thread: the interpreter runs on it.
 const THREAD_STACK: usize = 16 * 1024;
@@ -110,6 +111,8 @@ pub struct Start {
     /// What it may use (C1 §8), and what it may call (C1 §7).
     pub limits: Limits,
     pub grants: Grants,
+    /// What it is to the other containers (C3).
+    pub member: Member,
     /// Its arguments and its configuration, as `edge:core@1` gives them:
     /// a CBOR array and a CBOR map.
     pub args: Vec<u8>,
@@ -123,6 +126,7 @@ impl Start {
             id: manifest.id,
             limits: manifest.limits.instance(),
             grants: Grants::of(manifest),
+            member: Member::of(manifest),
             args: Value::Array(args.collect()).encode(),
             config: manifest.config.encode(),
         }
@@ -208,7 +212,9 @@ impl Runner {
         Some(Runner {
             containers: Vec::new(),
             watched,
-            runs: 0,
+            // A run's number is its pid, and 1 is the system manager's
+            // (C3 §3.1).
+            runs: 1,
         })
     }
 
@@ -596,6 +602,7 @@ fn container(context: Context, mut module: Vec<u8>) {
             slot.started = Some(Ok(()));
             !slot.killed
         };
+        ipc::join(run, context.start.member.clone(), &context.shared);
         changed.notify_all();
         logbuf::push(
             "event",
@@ -660,6 +667,10 @@ fn container(context: Context, mut module: Vec<u8>) {
             0 => String::new(),
             n => format!(" closed={n}"),
         };
+        // Before the exit is reported: its services, its mailbox, and
+        // the word to those that watched it or wait for its answer
+        // (C3 §8).
+        ipc::leave(run, code);
         lock(slot).status = Status::Exited { run, code };
         logbuf::push(
             "event",

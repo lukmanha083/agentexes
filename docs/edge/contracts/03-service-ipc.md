@@ -94,7 +94,7 @@ The host does not decode the payload. It copies `len` bytes into a buffer owned 
 
 ### 3.3 Mailboxes and backpressure
 
-- Each instance has one mailbox, bounded by `mailbox_bytes` and `mailbox_count` of its manifest.
+- Each instance has one mailbox, bounded by `mailbox_bytes` and `mailbox_count` of its manifest. A device short of memory may refuse with `BUSY` before these are reached (C2 §6.5).
 - A full mailbox refuses with `BUSY`; the sender decides whether to retry. This differs from RAVM, which fails the sending turn: on a device the sender is often a driver loop that must not die because a consumer is slow.
 - Messages the host itself makes (TERMINATED, and the reply it makes for a dead provider, §8) are never refused and take no room in the mailbox: the host does not queue their bytes. It marks the entry it already keeps, of the watch or of the outstanding request, and makes the message when the receiver calls `recv` and its mailbox holds no message from the dead pid, so that what the pid sent before it ended is read first. How many can be waiting is bounded by `limits.watches` and `limits.pending_calls` (C1 §8), which bound those tables.
 
@@ -272,8 +272,8 @@ When an instance ends, for any reason, the host, before reporting the exit (C4 �
 
 1. closes its handles (C2 §3);
 2. removes its `listen`s;
-3. for each instance that `watch`ed it, enqueues `TERMINATED [pid, gid, exit_code]`;
-4. for each request it received and has not answered, enqueues to the caller `RPC_REPLY [id, true, 8, "provider ended"]`, from the dead pid. The host tracks this from the request and reply frames it sees pass: it reads only the first two elements of type 3 and 4 payloads, and the arguments of an `OPEN` (§5.1). A request past the sender's `limits.pending_calls` is refused `QUOTA_EXCEEDED`;
+3. for each request it received and has not answered, enqueues to the caller `RPC_REPLY [id, true, 8, "provider ended"]`, from the dead pid. The host tracks this from the request and reply frames it sees pass: it reads only the first two elements of type 3 and 4 payloads, and the arguments of an `OPEN` (§5.1). A request past the sender's `limits.pending_calls` is refused `QUOTA_EXCEEDED`. A request is no longer pending once it is answered, cancelled (§4.3), or past its `deadline_ms`, and one past its deadline gets no reply from the host;
+4. for each instance that `watch`ed it, enqueues `TERMINATED [pid, gid, exit_code]`, from pid 1, after those replies;
 5. drops its mailbox.
 
 Client libraries `watch` every provider they open, and providers `watch` every client: a provider that gets `TERMINATED` for a client closes that client's resources and cancels its work. A client whose provider ended must open again, which finds a new provider through discovery.
