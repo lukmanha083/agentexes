@@ -109,7 +109,8 @@ struct Listen {
 struct Call {
     caller: u32,
     id: u64,
-    /// When the caller stops waiting, if it said.
+    /// When the caller stops waiting, if it said: the call is dropped at
+    /// the next request anyone sends after that.
     until: Option<u64>,
 }
 
@@ -118,17 +119,22 @@ struct Peer {
     pid: u32,
     gid: u32,
     member: Member,
-    /// What it has not read yet, and whether each counts against the
-    /// limits of its mailbox: what the host itself makes does not.
-    mailbox: VecDeque<(Message, bool)>,
-    /// Bytes of the messages that count.
+    /// What it has not read yet.
+    mailbox: VecDeque<Message>,
+    /// Bytes of the messages in it.
     queued: usize,
     /// Whether the message at the head was said in an event.
     announced: bool,
     listens: Vec<Listen>,
-    /// The pids it watches.
-    watching: Vec<u32>,
+    /// The pids it watches. One that ended keeps its place, with its gid
+    /// and its exit code, until the `TERMINATED` for it is read: so the
+    /// host keeps no more of these than `watches` (C3 §3.3).
+    watching: Vec<(u32, Option<(u32, u8)>)>,
     unanswered: Vec<Call>,
+    /// The pid, the gid and the id of each request it sent to an instance
+    /// that ended without an answer. They stay pending calls until the
+    /// host's reply is read, which bounds them too.
+    orphaned: Vec<(u32, u32, u64)>,
     /// The pids an untrusted instance may send to (C3 §3.6).
     known: Vec<u32>,
 }
@@ -213,6 +219,65 @@ fn usable(caller: &Member, provider: &Member, listen: &Listen, min_minor: u64) -
     allowed && listen.minor >= min_minor.max(consume.min_minor)
 }
 
+/// What the host has to say to an instance of one that ended, and where
+/// the instance keeps it. The message is made when it is read (C3 §3.3).
+#[derive(Clone, Copy)]
+enum Notice {
+    /// The place among the orphaned calls; the pid, the gid, the call.
+    Reply(usize, u32, u32, u64),
+    /// The place among the watches; the pid, the gid, the exit code.
+    Ended(usize, u32, u32, u8),
+}
+
+impl Notice {
+    fn message(self) -> Message {
+        let int = |n: u64| Value::Int(i64::try_from(n).unwrap_or(0));
+        match self {
+            Notice::Reply(_, pid, gid, id) => Message {
+                from: pid,
+                gid,
+                kind: RPC_REPLY,
+                payload: Value::Array(vec![
+                    int(id),
+                    Value::Bool(true),
+                    Value::Int(Errno::NoSuchProcess as i64),
+                    Value::text("provider ended"),
+                ])
+                .encode(),
+            },
+            Notice::Ended(_, pid, gid, code) => Message {
+                from: SYSTEM,
+                gid: SYSTEM,
+                kind: TERMINATED,
+                payload: Value::Array(vec![
+                    int(u64::from(pid)),
+                    int(u64::from(gid)),
+                    int(u64::from(code)),
+                ])
+                .encode(),
+            },
+        }
+    }
+}
+
+impl Peer {
+    /// The next thing the host has to say to it: of an instance that left
+    /// nothing in the mailbox, its answers first and then its end.
+    fn notice(&self) -> Option<Notice> {
+        let read = |pid: u32| !self.mailbox.iter().any(|message| message.from == pid);
+        let replies = self.orphaned.iter().enumerate();
+        let reply = replies
+            .filter(|(_, (pid, ..))| read(*pid))
+            .map(|(at, &(pid, gid, id))| Notice::Reply(at, pid, gid, id));
+        let ended = self.watching.iter().enumerate().filter_map(|(at, watch)| {
+            let (pid, (gid, code)) = (watch.0, watch.1?);
+            let answered = !self.orphaned.iter().any(|orphan| orphan.0 == pid);
+            (read(pid) && answered).then_some(Notice::Ended(at, pid, gid, code))
+        });
+        reply.chain(ended).next()
+    }
+}
+
 impl Exchange {
     /// An exchange without instances.
     pub const fn new() -> Exchange {
@@ -244,6 +309,7 @@ impl Exchange {
             listens: Vec::new(),
             watching: Vec::new(),
             unanswered: Vec::new(),
+            orphaned: Vec::new(),
             known: Vec::new(),
         });
     }
@@ -258,49 +324,24 @@ impl Exchange {
         };
         let gone = self.peers.swap_remove(at);
         let mut told = Vec::new();
-        let ended = Value::Array(vec![
-            Value::Int(i64::from(pid)),
-            Value::Int(i64::from(gone.gid)),
-            Value::Int(i64::from(code)),
-        ])
-        .encode();
         // What was asked of it, it will not answer: the host does.
         for call in gone.unanswered {
             if call.until.is_some_and(|until| until <= now) {
                 continue;
             }
-            let Ok(caller) = self.peer_mut(call.caller) else {
-                continue;
-            };
-            let payload = Value::Array(vec![
-                Value::Int(i64::try_from(call.id).unwrap_or(0)),
-                Value::Bool(true),
-                Value::Int(Errno::NoSuchProcess as i64),
-                Value::text("provider ended"),
-            ])
-            .encode();
-            let message = Message {
-                from: pid,
-                gid: gone.gid,
-                kind: RPC_REPLY,
-                payload,
-            };
-            caller.mailbox.push_back((message, false));
-            told.push(call.caller);
+            if let Ok(caller) = self.peer_mut(call.caller) {
+                caller.orphaned.push((pid, gone.gid, call.id));
+                told.push(call.caller);
+            }
         }
         for peer in &mut self.peers {
             peer.known.retain(|known| *known != pid);
             // What it asked of others, nobody waits for now.
             peer.unanswered.retain(|call| call.caller != pid);
-            if let Some(at) = peer.watching.iter().position(|watched| *watched == pid) {
-                peer.watching.swap_remove(at);
-                let message = Message {
-                    from: SYSTEM,
-                    gid: SYSTEM,
-                    kind: TERMINATED,
-                    payload: ended.clone(),
-                };
-                peer.mailbox.push_back((message, false));
+            let watches =
+                |watch: &&mut (u32, Option<(u32, u8)>)| watch.0 == pid && watch.1.is_none();
+            if let Some(watch) = peer.watching.iter_mut().find(watches) {
+                watch.1 = Some((gone.gid, code));
                 told.push(peer.pid);
             }
         }
@@ -309,11 +350,12 @@ impl Exchange {
         told
     }
 
-    /// Requests `pid` has sent and not had answered at `now`.
-    fn pending(&self, now: u64, pid: u32) -> usize {
-        let waits = |call: &&Call| call.caller == pid && call.until.is_none_or(|until| until > now);
+    /// Requests `pid` has sent and not had answered: those an instance
+    /// still owes it, and those the host answers for one that ended.
+    fn pending(&self, pid: u32) -> usize {
         let calls = self.peers.iter().flat_map(|peer| &peer.unanswered);
-        calls.filter(waits).count()
+        let owed = calls.filter(|call| call.caller == pid).count();
+        owed + self.peer(pid).map_or(0, |peer| peer.orphaned.len())
     }
 
     /// `edge:ipc@1.send` at `now` (C3 §3.2): `payload` of type `kind` from
@@ -330,6 +372,13 @@ impl Exchange {
             kind,
             TRACE | RPC_REQUEST | RPC_REPLY | RPC_CANCEL | RPC_NOTIFY_RESOURCE
         ) || kind >= APPLICATION;
+        if kind == RPC_REQUEST {
+            // A call past its deadline is nobody's: it is not kept.
+            for peer in &mut self.peers {
+                peer.unanswered
+                    .retain(|call| call.until.is_none_or(|until| until > now));
+            }
+        }
         let sender = self.peer(from)?;
         if !guest || payload.len() > sender.member.message_bytes {
             return Err(Errno::InvalidArgument);
@@ -360,7 +409,7 @@ impl Exchange {
                             return Err(Errno::PermissionDenied);
                         }
                     }
-                    if self.pending(now, from) >= sender.member.pending_calls {
+                    if self.pending(from) >= sender.member.pending_calls {
                         return Err(Errno::QuotaExceeded);
                     }
                     // The deadline is the fourth element, after the
@@ -382,8 +431,7 @@ impl Exchange {
             }
             _ => {}
         }
-        let counted = receiver.mailbox.iter().filter(|(_, counted)| *counted);
-        if counted.count() >= receiver.member.mailbox_count
+        if receiver.mailbox.len() >= receiver.member.mailbox_count
             || receiver.queued + payload.len() > receiver.member.mailbox_bytes
         {
             return Err(Errno::Busy);
@@ -410,7 +458,7 @@ impl Exchange {
             kind,
             payload: payload.to_vec(),
         };
-        receiver.mailbox.push_back((message, true));
+        receiver.mailbox.push_back(message);
         // Who sent to it, it may answer (C3 §3.6).
         if !receiver.known.contains(&from) {
             receiver.known.push(from);
@@ -423,29 +471,50 @@ impl Exchange {
     /// message that comes to the head of the mailbox.
     pub fn announce(&mut self, pid: u32) -> Option<(usize, u32)> {
         let peer = self.peer_mut(pid).ok()?;
-        let (message, _) = peer.mailbox.front().filter(|_| !peer.announced)?;
+        if peer.announced {
+            return None;
+        }
+        let notice = peer.notice().map(Notice::message);
+        let message = notice.as_ref().or(peer.mailbox.front())?;
         peer.announced = true;
         Some((message.payload.len(), message.from))
     }
 
     /// Whether [`Exchange::announce`] has something to say for `pid`.
     pub fn unannounced(&self, pid: u32) -> bool {
-        self.peer(pid)
-            .is_ok_and(|peer| !peer.announced && !peer.mailbox.is_empty())
+        self.peer(pid).is_ok_and(|peer| {
+            !peer.announced && (!peer.mailbox.is_empty() || peer.notice().is_some())
+        })
     }
 
-    /// `edge:ipc@1.recv`: takes the message at the head of the mailbox of
-    /// `pid`, if it fits `cap` bytes.
+    /// `edge:ipc@1.recv`: takes the message `pid` reads next, if it fits
+    /// `cap` bytes. That is what the host has to say of an instance that
+    /// ended, once nothing that instance sent is left in the mailbox, and
+    /// else the head of the mailbox.
     pub fn recv(&mut self, pid: u32, cap: usize) -> Result<Message, Errno> {
         let peer = self.peer_mut(pid)?;
-        let (message, _) = peer.mailbox.front().ok_or(Errno::WouldBlock)?;
-        if message.payload.len() > cap {
-            return Err(Errno::BufferTooSmall);
-        }
-        let (message, counted) = peer.mailbox.pop_front().ok_or(Errno::WouldBlock)?;
-        if counted {
-            peer.queued -= message.payload.len();
-        }
+        let message = match peer.notice() {
+            Some(notice) => {
+                let message = notice.message();
+                if message.payload.len() > cap {
+                    return Err(Errno::BufferTooSmall);
+                }
+                match notice {
+                    Notice::Reply(at, ..) => drop(peer.orphaned.remove(at)),
+                    Notice::Ended(at, ..) => drop(peer.watching.remove(at)),
+                }
+                message
+            }
+            None => {
+                let head = peer.mailbox.front().ok_or(Errno::WouldBlock)?;
+                if head.payload.len() > cap {
+                    return Err(Errno::BufferTooSmall);
+                }
+                let message = peer.mailbox.pop_front().ok_or(Errno::WouldBlock)?;
+                peer.queued -= message.payload.len();
+                message
+            }
+        };
         peer.announced = false;
         Ok(message)
     }
@@ -566,13 +635,13 @@ impl Exchange {
     pub fn watch(&mut self, pid: u32, target: u32) -> Result<(), Errno> {
         self.peer(target)?;
         let peer = self.peer_mut(pid)?;
-        if peer.watching.contains(&target) {
+        if peer.watching.contains(&(target, None)) {
             return Ok(());
         }
         if peer.watching.len() >= peer.member.watches {
             return Err(Errno::QuotaExceeded);
         }
-        peer.watching.push(target);
+        peer.watching.push((target, None));
         Ok(())
     }
 }

@@ -301,6 +301,11 @@ impl Instance {
         self.handles.close(handle).map(|resource| resource.closed())
     }
 
+    /// Whether a stop was asked for that no `poll` has said yet.
+    pub fn stop_unsaid(&self) -> bool {
+        self.stop.is_some()
+    }
+
     /// The events pending at `now`, at most `max` of them: a stop first,
     /// then the timers that fired and the pins that changed. What is given
     /// here is not given again.

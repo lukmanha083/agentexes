@@ -458,3 +458,59 @@ fn a_frame_the_host_cannot_read_goes_through() {
     // None of them is a pending call.
     assert_eq!(exchange.leave(0, 2, 0), []);
 }
+
+#[test]
+fn what_the_host_keeps_for_an_instance_is_bounded() {
+    let mut exchange = Exchange::new();
+    exchange.join(2, 2, member(Trust::Trusted));
+    // A watch whose end was not read keeps its place among the two.
+    for pid in 3..=5 {
+        exchange.join(pid, pid, member(Trust::Trusted));
+    }
+    assert_eq!(exchange.watch(2, 3), Ok(()));
+    assert_eq!(exchange.watch(2, 4), Ok(()));
+    assert_eq!(exchange.leave(0, 3, 0), [2]);
+    assert_eq!(exchange.watch(2, 5), Err(Errno::QuotaExceeded));
+    assert_eq!(exchange.announce(2), Some((4, SYSTEM)));
+    assert_eq!(exchange.recv(2, 3), Err(Errno::BufferTooSmall));
+    assert_eq!(exchange.recv(2, 32).expect("the end").kind, TERMINATED);
+    assert_eq!(exchange.watch(2, 5), Ok(()));
+    // A call whose answer by the host was not read stays one of the two.
+    let ask = |id| request(id, 7, Value::Null, None);
+    assert_eq!(exchange.send(0, 2, 4, RPC_REQUEST, &ask(1)), Ok(()));
+    assert_eq!(exchange.send(0, 2, 5, RPC_REQUEST, &ask(2)), Ok(()));
+    assert_eq!(exchange.leave(0, 4, 0), [2]);
+    exchange.join(6, 6, member(Trust::Trusted));
+    assert_eq!(
+        exchange.send(0, 2, 6, RPC_REQUEST, &ask(3)),
+        Err(Errno::QuotaExceeded)
+    );
+    // The answer before the end, of the same instance.
+    assert!(exchange.unannounced(2));
+    assert_eq!(exchange.recv(2, 32).expect("the reply").kind, RPC_REPLY);
+    assert_eq!(exchange.recv(2, 32).expect("the end").kind, TERMINATED);
+    assert_eq!(exchange.recv(2, 32), Err(Errno::WouldBlock));
+    assert_eq!(exchange.send(0, 2, 6, RPC_REQUEST, &ask(3)), Ok(()));
+}
+
+#[test]
+fn a_call_past_its_deadline_is_not_kept() {
+    let mut exchange = Exchange::new();
+    exchange.join(2, 2, member(Trust::Trusted));
+    exchange.join(3, 3, member(Trust::Trusted));
+    // Many more than the two pending calls, each given up before the next.
+    for round in 0..50u64 {
+        let brief = request(1, 7, Value::Null, Some(1));
+        assert_eq!(
+            exchange.send(round * 2000, 3, 2, RPC_REQUEST, &brief),
+            Ok(())
+        );
+        exchange.recv(2, 32).expect("the request");
+    }
+    let kept: usize = exchange
+        .peers
+        .iter()
+        .map(|peer| peer.unanswered.len())
+        .sum();
+    assert_eq!(kept, 1);
+}

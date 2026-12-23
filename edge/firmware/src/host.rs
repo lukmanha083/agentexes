@@ -243,12 +243,15 @@ extern "C" fn poll(env: w::wasm_exec_env_t, events: u32, max: u32, timeout_ms: i
         let Some(record) = slot.record.as_mut() else {
             break Vec::new();
         };
-        let mut found = record.poll(at, max as usize);
-        // The message at the head of its mailbox, once, after a stop.
-        let head = match found.len() < max as usize {
+        // A message has a place among the events, after a stop, so that
+        // timers and pins that are always due cannot keep it unsaid.
+        let stop = usize::from(record.stop_unsaid());
+        let head = match max as usize > stop {
             true => ipc::with(|exchange| exchange.announce(context.run)),
             false => None,
         };
+        let room = max as usize - usize::from(head.is_some());
+        let mut found = record.poll(at, room);
         if let Some((len, from)) = head {
             let after_stop = usize::from(found.first().is_some_and(|event| event.kind == STOP));
             let event = Event {
@@ -681,8 +684,14 @@ extern "C" fn log_write(env: w::wasm_exec_env_t, level: u32, msg: u32, len: u32)
     // SAFETY: the bytes lie in the caller's memory, and are copied before
     // the call returns.
     let text = unsafe { core::slice::from_raw_parts(text, len as usize) };
-    // Twenty lines a second; the rest are counted, and said once the
-    // second is over.
+    line(context, level, &String::from_utf8_lossy(text));
+    0
+}
+
+/// A line of the log under the container's name, from `edge:log@1` or as
+/// a `TRACE` message: twenty a second for both together.
+fn line(context: &Context, level: u32, text: &str) {
+    // The rest are counted, and said once the second is over.
     let second = (now() / 1_000_000) as i64;
     let (last, before) = context.logged.get();
     let lines = if second == last { before + 1 } else { 1 };
@@ -695,9 +704,8 @@ extern "C" fn log_write(env: w::wasm_exec_env_t, level: u32, msg: u32, len: u32)
         );
     }
     if lines > LOG_RATE {
-        return 0;
+        return;
     }
-    let text = String::from_utf8_lossy(text);
     // The name first: a reader of the logs tells the containers apart.
     logbuf::push("log", &format!("{} {text}", context.name));
     match level {
@@ -707,7 +715,6 @@ extern "C" fn log_write(env: w::wasm_exec_env_t, level: u32, msg: u32, len: u32)
         1 => log::debug!("[{} {}] {text}", context.name, context.run),
         _ => log::trace!("[{} {}] {text}", context.name, context.run),
     }
-    0
 }
 
 /// Whether the `len` bytes at `ptr` lie in the caller's memory.
@@ -725,12 +732,24 @@ fn exchanged(env: w::wasm_exec_env_t, result: Result<u32, Errno>) -> i32 {
     }
 }
 
+/// Bytes the heap must have for a message beside its own: its place in
+/// a mailbox, and the record of a call.
+const MESSAGE_RECORD: u32 = 256;
+
 /// `send(pid, type, ptr, len)`: a copy of the bytes into the mailbox of
 /// `pid`, which is woken for it (C3 §3.2).
 extern "C" fn ipc_send(env: w::wasm_exec_env_t, to: u32, kind: u32, ptr: u32, len: u32) -> i32 {
     let _returning = Returning(env);
     // SAFETY: env is the caller's.
     let context = unsafe { context(env) };
+    // A message is kept in the heap of the firmware, which keeps its
+    // floor: there must be room for this copy, the one in the mailbox
+    // and what the mailbox needs to hold it.
+    if len as usize <= context.start.member.message_bytes
+        && crate::container::budget() < len.saturating_mul(2).saturating_add(MESSAGE_RECORD)
+    {
+        return Errno::Busy.status();
+    }
     let payload = match taken(env, ptr, len, context.start.member.message_bytes) {
         Ok(payload) => payload,
         Err(errno) => return errno.status(),
@@ -743,10 +762,6 @@ extern "C" fn ipc_send(env: w::wasm_exec_env_t, to: u32, kind: u32, ptr: u32, le
             _ => Errno::NotSupported.status(),
         };
     }
-    // A message is kept in the heap of the firmware, which keeps its floor.
-    if crate::container::budget() < len {
-        return Errno::Busy.status();
-    }
     let sent = ipc::with(|exchange| exchange.send(now(), context.run, to, kind, &payload));
     if sent.is_ok() {
         ipc::wake(to);
@@ -756,22 +771,17 @@ extern "C" fn ipc_send(env: w::wasm_exec_env_t, to: u32, kind: u32, ptr: u32, le
 
 /// A `TRACE` message, `[level, text]`: a line of the log (C3 §3.5).
 fn trace(context: &Context, payload: &[u8]) -> i32 {
-    let line = match edge_core::cbor::decode(payload, false) {
+    let traced = match edge_core::cbor::decode(payload, false) {
         Ok((Value::Array(fields), _)) => match fields.as_slice() {
             [Value::Int(level @ 0..=4), Value::Text(text)] => Some((*level, text.clone())),
             _ => None,
         },
         _ => None,
     };
-    let Some((level, text)) = line else {
+    let Some((level, text)) = traced else {
         return Errno::InvalidArgument.status();
     };
-    logbuf::push("log", &format!("{} {text}", context.name));
-    match level {
-        4 => log::error!("[{} {}] {text}", context.name, context.run),
-        3 => log::warn!("[{} {}] {text}", context.name, context.run),
-        _ => log::info!("[{} {}] {text}", context.name, context.run),
-    }
+    line(context, level as u32, &text);
     0
 }
 
