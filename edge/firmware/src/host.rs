@@ -20,7 +20,7 @@ use esp_idf_svc::sys::{self, wamr as w};
 
 use crate::container::Context;
 use crate::pins::{self, Drive};
-use crate::{ipc, kv, lock, logbuf};
+use crate::{ipc, kv, lock, logbuf, manager};
 
 /// `(major << 16) | minor` of the runtime ABI.
 const ABI: i32 = 1 << 16;
@@ -754,17 +754,14 @@ extern "C" fn ipc_send(env: w::wasm_exec_env_t, to: u32, kind: u32, ptr: u32, le
         Ok(payload) => payload,
         Err(errno) => return errno.status(),
     };
-    if to == SYSTEM {
-        // The system manager takes a line for the log, and nothing else
-        // yet.
-        return match kind {
-            TRACE => trace(context, &payload),
-            _ => Errno::NotSupported.status(),
-        };
+    if (to, kind) == (SYSTEM, TRACE) {
+        return trace(context, &payload);
     }
     let sent = ipc::with(|exchange| exchange.send(now(), context.run, to, kind, &payload));
-    if sent.is_ok() {
-        ipc::wake(to);
+    match (&sent, to) {
+        (Err(_), _) => {}
+        (Ok(()), SYSTEM) => manager::mail(),
+        (Ok(()), _) => ipc::wake(to),
     }
     exchanged(env, sent.map(|()| 0))
 }
@@ -875,10 +872,18 @@ extern "C" fn ipc_discover(
     let context = unsafe { context(env) };
     let listed = uuid_at(env, uuid).and_then(|uuid| {
         let (major, min_minor) = (u64::from(major), u64::from(min_minor));
-        ipc::with(|exchange| exchange.discover(context.run, uuid, major, min_minor))
+        let listed = ipc::with(|exchange| exchange.discover(context.run, uuid, major, min_minor));
+        listed.map(|listed| (uuid, listed))
     });
     match listed {
-        Ok(listed) => give(env, &listed, buf, cap, need),
+        Ok((uuid, listed)) => {
+            // An empty array: a stopped provider may be started for it
+            // (C3 §6.4), and a later call finds it.
+            if listed == [0x80] {
+                manager::wanted(uuid);
+            }
+            give(env, &listed, buf, cap, need)
+        }
         Err(errno) => exchanged(env, Err(errno)),
     }
 }

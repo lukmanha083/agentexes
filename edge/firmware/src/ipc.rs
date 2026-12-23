@@ -60,4 +60,5 @@ pub fn leave(pid: u32, code: u8) {
     for pid in told {
         wake(pid);
     }
+    crate::manager::gone(pid);
 }

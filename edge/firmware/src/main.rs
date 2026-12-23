@@ -12,6 +12,7 @@ mod host;
 mod ipc;
 mod kv;
 mod logbuf;
+mod manager;
 mod pins;
 mod system;
 
@@ -73,11 +74,13 @@ fn main() -> Result<(), EspError> {
         if let Err((_, why)) = system.run(hello) {
             log::error!("the boot container did not start: {why}");
         }
+        let system = Arc::new(Mutex::new(system));
+        manager::start(system.clone());
         let Some(token) = edge_proto::parse_token(TOKEN) else {
             log::warn!("no token in dev.local.toml: no development agent");
             return None;
         };
-        dev::start(Arc::new(Mutex::new(system)), token, nvs, identity())
+        dev::start(system, token, nvs, identity())
             .map_err(|e| log::error!("the development agent did not start: {e}"))
             .ok()
     });
@@ -86,15 +89,16 @@ fn main() -> Result<(), EspError> {
     loop {
         if beat % 20 == 0 {
             let up = wifi.is_connected().unwrap_or(false);
-            // SAFETY: FFI queries without arguments.
-            let (free, min_free) = unsafe {
+            // SAFETY: FFI queries; a null handle is the calling task.
+            let (free, min_free, stack) = unsafe {
                 (
                     sys::esp_get_free_heap_size(),
                     sys::esp_get_minimum_free_heap_size(),
+                    sys::uxTaskGetStackHighWaterMark(core::ptr::null_mut()),
                 )
             };
             log::info!(
-                "heartbeat {} | wifi {} | free heap {free} B | min free {min_free} B",
+                "heartbeat {} | wifi {} | free heap {free} B | min free {min_free} B | main stack never used {stack} B",
                 beat / 20,
                 if up { "up" } else { "down" },
             );

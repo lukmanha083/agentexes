@@ -1,5 +1,7 @@
-# Rust std needs more than the default 3.5 KB main task stack.
-CONFIG_ESP_MAIN_TASK_STACK_SIZE=8000
+# Rust std needs more than the default 3.5 KB main task stack. Starting
+# the system at boot takes 8.1 KB of it (measured: the heartbeat line says
+# how much was never used).
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=12000
 # Classic ESP32 DevKit with a CP2102: 4 MB flash.
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y

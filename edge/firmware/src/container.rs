@@ -422,7 +422,7 @@ fn watch(containers: &[Shared]) {
 /// leaves 176 bytes behind for good (measured, also for an empty thread
 /// that is joined), and a device starts a thread for every run of every
 /// container. A thread made by `pthread_create` leaves nothing.
-fn spawn_detached<F: FnOnce() + Send + 'static>(stack: usize, f: F) -> Result<(), i32> {
+pub fn spawn_detached<F: FnOnce() + Send + 'static>(stack: usize, f: F) -> Result<(), i32> {
     extern "C" fn enter<F: FnOnce()>(f: *mut c_void) -> *mut c_void {
         // SAFETY: `f` is the box leaked below, given to this thread alone.
         let f = unsafe { Box::from_raw(f.cast::<F>()) };
@@ -471,6 +471,7 @@ type Refused = (u8, String);
 /// free. Says in the slot whether `_start` is about to be called, and at
 /// its end that the thread is gone.
 fn container(context: Context, mut module: Vec<u8>) {
+    let size = module.len();
     let (slot, changed) = &*context.shared;
     let (run, name, limits) = (context.run, context.name.as_str(), context.start.limits);
     let mut err = [0 as c_char; 128];
@@ -485,13 +486,21 @@ fn container(context: Context, mut module: Vec<u8>) {
     // thread that calls it and is not the one that started the runtime.
     let known = unsafe { w::wasm_runtime_init_thread_env() };
     if known {
-        // SAFETY: `module` is read by WAMR until `wasm_runtime_unload`, and
-        // lives to the end of this function; `err` is a valid buffer. Every
-        // pointer is checked before it is used.
+        // SAFETY: `module` is read by WAMR until `wasm_runtime_unload`, or
+        // until WAMR says it reads it no longer, and lives until then;
+        // `err` is a valid buffer. Every pointer is checked before it is
+        // used.
         unsafe {
-            loaded = w::wasm_runtime_load(
+            // WAMR copies what it needs of the module beyond its code,
+            // which it rewrites into a form of its own: the bytes can be
+            // given back once the instance is made.
+            let mut args: w::LoadArgs = core::mem::zeroed();
+            args.name = c"".as_ptr().cast_mut();
+            args.wasm_binary_freeable = true;
+            loaded = w::wasm_runtime_load_ex(
                 module.as_mut_ptr(),
                 module.len() as u32,
+                &args,
                 err.as_mut_ptr(),
                 err.len() as u32,
             );
@@ -506,6 +515,9 @@ fn container(context: Context, mut module: Vec<u8>) {
                 );
             }
             if !inst.is_null() {
+                if w::wasm_runtime_is_underlying_binary_freeable(loaded) {
+                    module = Vec::new();
+                }
                 env = w::wasm_runtime_create_exec_env(inst, limits.stack);
                 start = w::wasm_runtime_lookup_function(inst, c"_start".as_ptr());
                 on_stop = w::wasm_runtime_lookup_function(inst, host::ON_STOP.as_ptr());
@@ -606,11 +618,11 @@ fn container(context: Context, mut module: Vec<u8>) {
         changed.notify_all();
         logbuf::push(
             "event",
-            &format!("started run={run} name={name} size={}", module.len()),
+            &format!("started run={run} name={name} size={size}"),
         );
         log::info!(
             "[{name} {run}] started, {} B, free heap {} B",
-            module.len(),
+            size,
             free_heap()
         );
 
