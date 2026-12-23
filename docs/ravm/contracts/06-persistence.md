@@ -323,7 +323,7 @@ Integers **in keys** are big-endian and of fixed width, so that the order of the
 
 `serial` is always the serial of a Pid of this shard.
 
-The names `outbox`, `inbox`, `host_call` and `module` are kept for M7 and M8 (specification §8.6) and are not defined here. A build of M5 neither reads nor writes them.
+The names `outbox`, `inbox`, `host_call` and `module` are kept for M7 and M8 (specification §8.6) and are not defined here. `outbox` and `inbox` are defined by contract 08 §7, with one more kind of row in `relation` and the format 2 of a store that holds any of them. A build of M5 or M6 neither reads nor writes them.
 
 ### 5.1 `meta`
 
@@ -381,7 +381,7 @@ The message a turn in progress has taken stays in its row until that turn commit
 | `0x04` | Nothing | The name's text | The actor's name (05 §6). Not in `volatile` |
 
 - A **durable** actor has a row for every link and monitor it has, whoever the other actor is.
-- A **volatile** actor has a row only for a link or monitor whose other actor is a durable actor of this shard. (Those with actors of other shards come with M7.)
+- A **volatile** actor has a row only for a link or monitor whose other actor is a durable actor of this shard. (Those with actors of other shards come with M7: contract 08 §7.3.)
 - So a relation between two durable actors is two rows of `relation`; between a durable and a volatile actor, one row of each table; between two volatile actors, none.
 - `name` and the rows of kind `0x04` say the same thing in both directions, and are written and deleted together.
 
@@ -644,6 +644,6 @@ This contract does not end that loop. BEAM's answer to a failure that repeats is
 | Left to | What |
 |---|---|
 | M6 | The Durable Object adapter; alarms from `due`; what an eviction looks like to the host; what a host does when activations fail one after another (§9.4) |
-| M7 | `outbox` and `inbox`; relations with actors of other shards, and telling them of a lost volatile actor (specification §8.4 step 4) |
+| M7 | `outbox` and `inbox`; relations with actors of other shards, and telling them of a lost volatile actor (specification §8.4 step 4). Written as contract 08 §7 |
 | M8 | `host_call` and `module`; capabilities and their serials beyond the reserved bound; reading a continuation of an older release (specification §11) |
 | Later | Writing only what changed of a continuation; state beyond `max_state_bytes` in R2 (specification §8.3); an engine other than SQLite under the store (§2.5); how programs reach their tables, and the engines written on them (§2.6) |

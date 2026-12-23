@@ -273,13 +273,14 @@ A timeout is measured on that clock, so it is as exact as the clock is fresh: a 
 
 ### 3.5 Mailbox limits
 
-Per-namespace parameters. The defaults were **Proposed** until M6, which measured a mailbox at its limits in a Durable Object (`platform.md` §22) and **confirmed** those of the mailbox; those of a turn and of monitors are set with them. `max_outbox_messages` stays **Proposed** until M7: nothing leaves a shard for another before distribution.
+Per-namespace parameters. The defaults were **Proposed** until M6, which measured a mailbox at its limits in a Durable Object (`platform.md` §22) and **confirmed** those of the mailbox; those of a turn and of monitors are set with them. `max_outbox_messages` and `max_outbox_bytes` stay **Proposed** until M7: nothing leaves a shard for another before distribution. What they count is contract 08 §8.
 
 | Parameter | Default |
 |---|---|
 | `max_mailbox_messages` | 10,000 |
 | `max_mailbox_bytes` (sum of encoded sizes) | 8 MiB |
 | `max_outbox_messages`, per destination shard | 10,000 |
+| `max_outbox_bytes`, per destination shard (sum of encoded sizes) | 8 MiB |
 | `max_turn_messages`: messages one turn sends | 100,000 |
 | `max_turn_message_bytes` (sum of encoded sizes of the messages one turn sends) | 8 MiB |
 | `max_monitors`: monitors one actor holds (§4.5) | 10,000 |
@@ -326,7 +327,7 @@ An actor exits exactly once, with one reason term. At that moment, as one step f
 
 Replies to its outstanding host calls are dropped when they arrive.
 
-Signals to actors in other shards travel over the shard channel and take effect when the other shard applies them. They are never lost, only delayed (specification §10.4).
+Signals to actors in other shards travel over the shard channel and take effect when the other shard applies them. They are never lost, only delayed (specification §10.4). The channel, its records and what a link or a monitor with an actor of another shard does at each end are contract 08; whether such an actor is alive is known only in its shard, so the `noproc` of §4.4 and §4.5 comes as that shard's answer, later than within one shard (contract 08 §4).
 
 **The reason as observers see it.** An exit reason is any term, but what a link or monitor carries must be deliverable. Each observer gets the reason itself, unless:
 
@@ -543,7 +544,7 @@ Contract 02 §6.3 leaves to the caller what to do when a decoder rejects somethi
 
 If the receiving shard's decoder rejects an **ordinary message** from the channel, with any error of contract 02 §8 (including `atom_limit`), that message is dropped, counted and logged. The channel's sequence number still advances, so one bad message cannot block the channel. The sender is not told.
 
-**Exit signals and `'DOWN'` notifications are not dropped.** The channel carries them as records of their own, whose fixed fields (kind, source Pid, target Pid, monitor Reference) are separate from the reason term (the channel format is M7; this is a requirement on it). If the reason is rejected by the decoder, the signal is delivered with the reason replaced by `invalid_reason` (§4.1). A record whose fixed fields are malformed is a channel-level fault, handled as corruption of the channel, not as a bad message.
+**Exit signals and `'DOWN'` notifications are not dropped.** The channel carries them as records of their own, whose fixed fields (kind, source Pid, target Pid, monitor Reference) are separate from the reason term (the channel format is contract 08 §3, which meets this requirement). If the reason is rejected by the decoder, the signal is delivered with the reason replaced by `invalid_reason` (§4.1). A record whose fixed fields are malformed is a channel-level fault, handled as corruption of the channel, not as a bad message (contract 08 §6.4).
 
 ### 8.2 A request from outside
 

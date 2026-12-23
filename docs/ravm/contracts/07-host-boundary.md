@@ -24,7 +24,7 @@ The aim is that **a host can be written from this document alone**, and that two
 | H7 | **The boundary has a number**, which the host asks for before anything else. A host and a module with different numbers do not run together | §1.2 |
 | H8 | **What leaves a shard is given only for transactions that are committed.** The module holds back what the open transaction did; a host cannot let it out by mistake | §5.5 |
 
-What is not here yet, and by which issue it comes: messages to other shards (M7), releases and host calls (M8). Each adds calls and raises the number of §1.2; none changes a call defined here.
+What is not here yet, and by which issue it comes: messages to other shards (M7, written as contract 08 §10, which raises the number to 5 when it is built), releases and host calls (M8). Each adds calls and raises the number of §1.2; none changes a call defined here.
 
 ## 1. The module
 
@@ -253,7 +253,7 @@ The host then drops the instance and everything it took from it that it has not 
 | | Comes with |
 |---|---|
 | An actor that waits for a module; a release, and a module in place of another | M8 |
-| Messages to and from other shards | M7 |
+| Messages to and from other shards | M7: the calls are contract 08 §10, what a host does with them its §11 |
 | Host calls and their results | M8 |
 | The slices of a trace (`Record::Slice`), and reading an actor's state for introspection | M9 |
 

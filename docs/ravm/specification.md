@@ -556,7 +556,7 @@ The store is an ordered key-value store with named tables: a key and a value are
 | `name` | Name | Actor |
 | `due` | Time, actor | Nothing: the actor has something to do then |
 | `quarantine` | Local id | An actor whose stored state could not be read |
-| `outbox`, `inbox` | — | Channels to other shards (M7) |
+| `outbox`, `inbox` | Peer, position; peer | Channels to other shards (M7): the records a shard holds for another, and the position up to which it applied another's (contract 08 §7) |
 | `host_call`, `module` | — | Host calls and cached modules (M8) |
 | `db_…` | — | The tables of programs (§8.7) |
 
@@ -679,6 +679,8 @@ Result: at-least-once transmission, exactly-once application, and per-pair order
 
 Volatile senders use the same channel but their outbox rows live only in memory.
 
+The exact rules are `contracts/08-shard-channels.md`: the records and the batch, byte for byte, what each end stores, and what a host carries. What it decided beyond this section: the sequence number is a position, the incarnation of the sender and a number, so nothing is reserved for it; a batch always begins with the oldest record its sender holds, so the receiver looks for no gap; one batch of a channel is under way at a time; of a volatile sender only its messages and exit signals are in memory only, and they are always the end of their channel, so what is lost with a shard's memory is a tail; and an unlink between two shards is answered, so that a link is never held by one side only.
+
 A shard keeps one stub for each shard it sends to and sends every batch of that channel through it, for as long as the stub holds; a stub that broke is replaced by one new stub. In the experiments of M6a, calls through one stub arrived in the order they were made, and calls through several stubs of one object in any order (`platform.md` §7.2; this is fact 6 of §18, which is written back with the other facts). The order of a channel does not rest on this: the sequence numbers give it, whatever arrives when. The one stub keeps batches from arriving out of order, which would cost a batch that is sent again, and it spares the first call through a new stub, which is slow. A stub is held in memory only and nothing is billed for it: it does not keep the shard it leads to in memory, and still leads to it after that shard was dropped and built again (measured, `platform.md` §7.2). A shard may drop the stub of a channel that has nothing to send.
 
 ### 10.3 Routing
@@ -776,7 +778,7 @@ Runtime upgrades (a new RAVM build) are different: continuations must be readabl
 
 M6a found how a deploy reaches the shards (§18, fact 10). The Worker is new within seconds. A Durable Object that is busy stays the old version for about five minutes and is then replaced whole, in another isolate; one that was idle, or that ends itself, has the new version at once. Its event that is running fails at its next write, and what was committed is kept; an event that does not write may go on beside the new object for a while, and cannot write. A deploy can also give two versions each a share, and each object then has one of them for as long as the shares stand. So:
 
-- **Two releases of the runtime run at the same time after every deploy**: a gateway of either with a shard of either, and shards of both that send to each other. A release reads what the release before it stores, and what it sends through a shard channel (§10.2); and it sends nothing the release before it cannot read until no shard of that release is left. How a release is told that is part of the upgrade procedure (M9); the version in a channel's messages is part of M7.
+- **Two releases of the runtime run at the same time after every deploy**: a gateway of either with a shard of either, and shards of both that send to each other. A release reads what the release before it stores, and what it sends through a shard channel (§10.2); and it sends nothing the release before it cannot read until no shard of that release is left. How a release is told that is part of the upgrade procedure (M9); the version in a channel's messages is part of M7 (contract 08 §9).
 - **A rollback is a deploy too.** A release that stores what the one before it cannot read cannot be rolled back once a shard has committed with it; so a release stores nothing new until it is kept, and a new stored form is turned on by a later deploy. The upgrade procedure (M9) says how.
 - **A shard is not upgraded in the middle of anything.** The store has one version of the runtime at a time, and the new one begins as any shard does after a loss of memory, with a recovery (§8.4).
 - **A deploy costs every shard its memory**, and its volatile actors with it. A shard need not wait five minutes for its new version: it gets it when it ends itself (§7.6).
@@ -830,7 +832,7 @@ Rules that M6a's results set for the adapter of M6 (`platform.md` has the measur
 | The Wasm instance is held by the object, not by the code of the Worker, so that an object that ends gives its memory back | §9.1 |
 | The shard guards its memory budget by the size of its own Wasm memory; no error of the platform comes before the reset | §8.2 |
 | One stub for each shard it sends to, kept for as long as it holds | §7.2 |
-| What it puts into one call to another shard stays under 32 MiB serialized (M7) | §7.3 |
+| What it puts into one call to another shard stays under 32 MiB serialized (M7): a batch is at most 4 MiB (contract 08 §5.3) | §7.3 |
 
 ---
 
