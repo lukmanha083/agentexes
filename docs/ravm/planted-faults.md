@@ -10,6 +10,7 @@ A planted fault is one change to the code that a test should notice (`engineerin
 - **Machine:** AMD Ryzen 7 PRO 5850U, 16 threads, 30 GB of memory, Linux 7.2, Rust 1.99.1.
 - **Limit:** each run in a group of its own, 8 GB for `ravm-format` and 16 GB for `ravm-core`, without swap (`engineering_setup.md` §6.5).
 - **Timeout:** set by the tool from the tests of the unchanged code for the first run of a crate: 20 seconds for `ravm-format`, 93 for `ravm-core`. The last runs of `ravm-core` and of `ravm-cf` had 300 seconds and two to four jobs (§2.1 says why).
+- **Duration:** `ravm-format` 25 minutes for all 535. `ravm-core` five hours for the first run with five jobs; the faults it left were run again three times as tests were added (`--iterate`), the last two with 300 seconds each: 79 minutes for 110 faults, then 31 minutes for the 93 at the places that still survived. `ravm-cf` 10 minutes for the last run of the 34 faults its first run left; what the first took was not kept. No run of `ravm-core` with the last settings was made over all 1,307 at once.
 - A fault is held against the tests of its own crate.
 
 ## 2. Counts

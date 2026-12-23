@@ -65,7 +65,7 @@ fn keeper(shard: &mut Shard, kept: &Term, durable: bool) -> Result<Id, SpawnErro
     shard.spawn_durable(
         module,
         function,
-        std::slice::from_ref(kept),
+        core::slice::from_ref(kept),
         Priority::Normal,
         durable,
     )
