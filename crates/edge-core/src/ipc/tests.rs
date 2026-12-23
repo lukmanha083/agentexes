@@ -514,3 +514,37 @@ fn a_call_past_its_deadline_is_not_kept() {
         .sum();
     assert_eq!(kept, 1);
 }
+
+#[test]
+fn what_an_event_said_is_what_is_read() {
+    let mut exchange = Exchange::new();
+    for pid in 2..=5 {
+        exchange.join(pid, pid, member(Trust::Trusted));
+    }
+    // A message was said; a provider ends, and its answer waits.
+    assert_eq!(
+        exchange.send(0, 2, 3, RPC_REQUEST, &request(1, 7, Value::Null, None)),
+        Ok(())
+    );
+    assert_eq!(exchange.send(0, 4, 2, 64, b"x"), Ok(()));
+    assert_eq!(exchange.announce(2), Some((1, 4)));
+    assert_eq!(exchange.leave(0, 3, 0), [2]);
+    assert_eq!(exchange.announce(2), None);
+    assert_eq!(exchange.recv(2, 1).expect("what was said").payload, b"x");
+    // The end of a watched one was said; another's answer waits.
+    assert_eq!(exchange.watch(2, 4), Ok(()));
+    assert_eq!(
+        exchange.send(0, 2, 5, RPC_REQUEST, &request(2, 7, Value::Null, None)),
+        Ok(())
+    );
+    assert_eq!(exchange.recv(2, 32).expect("the reply of 3").from, 3);
+    assert_eq!(exchange.leave(0, 4, 0), [2]);
+    assert_eq!(exchange.announce(2), Some((4, SYSTEM)));
+    assert_eq!(exchange.leave(0, 5, 0), [2]);
+    assert_eq!(exchange.recv(2, 4).expect("what was said").kind, TERMINATED);
+    assert_eq!(exchange.announce(2).map(|(_, from)| from), Some(5));
+    assert_eq!(
+        exchange.recv(2, 32).expect("the reply of 5").kind,
+        RPC_REPLY
+    );
+}

@@ -123,8 +123,10 @@ struct Peer {
     mailbox: VecDeque<Message>,
     /// Bytes of the messages in it.
     queued: usize,
-    /// Whether the message at the head was said in an event.
-    announced: bool,
+    /// What an event said it reads next, until it has read it: a word
+    /// of the host, or with `None` the head of the mailbox. What comes up
+    /// meanwhile does not take its place.
+    said: Option<Option<Notice>>,
     listens: Vec<Listen>,
     /// The pids it watches. One that ended keeps its place, with its gid
     /// and its exit code, until the `TERMINATED` for it is read: so the
@@ -221,7 +223,7 @@ fn usable(caller: &Member, provider: &Member, listen: &Listen, min_minor: u64) -
 
 /// What the host has to say to an instance of one that ended, and where
 /// the instance keeps it. The message is made when it is read (C3 §3.3).
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 enum Notice {
     /// The place among the orphaned calls; the pid, the gid, the call.
     Reply(usize, u32, u32, u64),
@@ -276,6 +278,15 @@ impl Peer {
         });
         reply.chain(ended).next()
     }
+
+    /// What it reads next: what an event said, and else a word of the
+    /// host before the head of the mailbox, which is `None`.
+    fn next(&self) -> Option<Option<Notice>> {
+        self.said.or_else(|| match self.notice() {
+            Some(notice) => Some(Some(notice)),
+            None => self.mailbox.front().map(|_| None),
+        })
+    }
 }
 
 impl Exchange {
@@ -305,7 +316,7 @@ impl Exchange {
             member,
             mailbox: VecDeque::new(),
             queued: 0,
-            announced: false,
+            said: None,
             listens: Vec::new(),
             watching: Vec::new(),
             unanswered: Vec::new(),
@@ -471,20 +482,20 @@ impl Exchange {
     /// message that comes to the head of the mailbox.
     pub fn announce(&mut self, pid: u32) -> Option<(usize, u32)> {
         let peer = self.peer_mut(pid).ok()?;
-        if peer.announced {
+        if peer.said.is_some() {
             return None;
         }
-        let notice = peer.notice().map(Notice::message);
+        let next = peer.next()?;
+        let notice = next.map(Notice::message);
         let message = notice.as_ref().or(peer.mailbox.front())?;
-        peer.announced = true;
+        peer.said = Some(next);
         Some((message.payload.len(), message.from))
     }
 
     /// Whether [`Exchange::announce`] has something to say for `pid`.
     pub fn unannounced(&self, pid: u32) -> bool {
-        self.peer(pid).is_ok_and(|peer| {
-            !peer.announced && (!peer.mailbox.is_empty() || peer.notice().is_some())
-        })
+        self.peer(pid)
+            .is_ok_and(|peer| peer.said.is_none() && peer.next().is_some())
     }
 
     /// `edge:ipc@1.recv`: takes the message `pid` reads next, if it fits
@@ -493,7 +504,7 @@ impl Exchange {
     /// else the head of the mailbox.
     pub fn recv(&mut self, pid: u32, cap: usize) -> Result<Message, Errno> {
         let peer = self.peer_mut(pid)?;
-        let message = match peer.notice() {
+        let message = match peer.next().ok_or(Errno::WouldBlock)? {
             Some(notice) => {
                 let message = notice.message();
                 if message.payload.len() > cap {
@@ -515,7 +526,7 @@ impl Exchange {
                 message
             }
         };
-        peer.announced = false;
+        peer.said = None;
         Ok(message)
     }
 
