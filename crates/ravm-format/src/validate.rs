@@ -596,6 +596,12 @@ mod tests {
         assert_eq!(reason(check_with(0, 0, 2, &code, &[(2, 4, 4)])), under);
         // The range ends just before the tail call.
         assert_eq!(check_with(0, 0, 2, &code, &[(0, 2, 4)]), Ok(()));
+        // Instructions of three bytes before it: the tail call is judged by
+        // the ranges over its own offset, not over its place in the body.
+        // 0: INT 64; 3: INT 64; 6: TAIL_CALL 1; 8: RERAISE
+        let code = [0x02, 0x80, 0x01, 0x02, 0x80, 0x01, 0x64, 0x01, 0x6B];
+        assert_eq!(check_with(0, 0, 2, &code, &[(0, 6, 8)]), Ok(()));
+        assert_eq!(reason(check_with(0, 0, 2, &code, &[(6, 8, 8)])), under);
     }
 
     #[test]

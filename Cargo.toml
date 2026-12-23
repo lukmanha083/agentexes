@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.99"
 publish = false
@@ -46,3 +46,10 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Used for the mutation run (`.cargo/mutants.toml`, `docs/engineering_setup.md` §6.5): optimized,
+# so that the simulations take seconds, with the checks of a debug build that the tests rely on.
+[profile.mutants]
+inherits = "release"
+debug-assertions = true
+overflow-checks = true

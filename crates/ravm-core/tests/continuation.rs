@@ -39,6 +39,16 @@ fn child(
     arguments: Vec<Term>,
     durable: bool,
 ) -> (Id, Vec<Record>) {
+    try_child(shard, function, arguments, durable).expect("a child")
+}
+
+/// As [`child`], where the shard may not let the spawner get so far.
+fn try_child(
+    shard: &mut Shard,
+    function: &str,
+    arguments: Vec<Term>,
+    durable: bool,
+) -> Option<(Id, Vec<Record>)> {
     let options = Term::map(vec![(
         atom("durable"),
         atom(if durable { "true" } else { "false" }),
@@ -55,22 +65,19 @@ fn child(
         )
         .expect("spawns");
     let records = settle(shard);
-    let pid = records
-        .iter()
-        .find_map(|record| match record {
-            Record::Spawned {
-                pid,
-                parent: Some(parent),
-                durable: stored,
-                ..
-            } if *parent == boss => {
-                assert_eq!(*stored, durable);
-                Some(*pid)
-            }
-            _ => None,
-        })
-        .expect("a child");
-    (pid, records)
+    let pid = records.iter().find_map(|record| match record {
+        Record::Spawned {
+            pid,
+            parent: Some(parent),
+            durable: stored,
+            ..
+        } if *parent == boss => {
+            assert_eq!(*stored, durable);
+            Some(*pid)
+        }
+        _ => None,
+    })?;
+    Some((pid, records))
 }
 
 /// How `pid` ended, if it has: the reason of its `exit`, or the exit.
@@ -433,12 +440,17 @@ fn a_durable_turn_that_spends_exactly_its_ceiling_commits() {
         list(vec![list(long), binary(&[7; 900])]),
         binary(&[9; 4_000]),
     ];
-    for message in &large {
+    // In one slice, and cut into slices: what is left of the work when a
+    // slice ends at the ceiling may cost nothing more.
+    for (message, actor_slice) in large
+        .iter()
+        .flat_map(|message| [u64::MAX, 1, 2, 3, 7, 50].map(|slice| (message, slice)))
+    {
         // What the turn costs, with nothing in its way.
         let turn = |ceiling: u64| {
             let mut shard = shard_with(Config {
                 max_turn_reductions: ceiling,
-                actor_slice: u64::MAX,
+                actor_slice,
                 shard_slice: u64::MAX,
                 ..Config::default()
             });
@@ -452,7 +464,84 @@ fn a_durable_turn_that_spends_exactly_its_ceiling_commits() {
         assert_eq!(end, None);
         assert!(cost > 200, "{cost}");
         // With exactly that, it commits; with one less, it does not.
-        assert_eq!(turn(cost), (cost, None), "{message:?}");
-        assert_eq!(turn(cost - 1).1, Some(Err(Exit::TurnLimit)), "{message:?}");
+        let case = format!("{message:?} in slices of {actor_slice}");
+        assert_eq!(turn(cost), (cost, None), "{case}");
+        assert_eq!(turn(cost - 1).1, Some(Err(Exit::TurnLimit)), "{case}");
+    }
+}
+
+#[test]
+fn a_durable_turn_under_any_lower_ceiling_ends_there_and_as_turn_limit() {
+    // States whose last pieces of work differ: a list, a map (whose last
+    // key is held against the one before it, and then only put in), a
+    // binary, and one that is over the limit of 500 bytes it is given.
+    let long: Vec<Term> = (0..60).map(int).collect();
+    let pairs = (0..40).map(|n| (int(n), binary(&[7; 20]))).collect();
+    let map = Term::map(pairs).expect("a map");
+    let states = [
+        (list(long.clone()), None),
+        (map.clone(), None),
+        (tuple(vec![map, list(long.clone())]), None),
+        (binary(&[9; 900]), None),
+        // Found too large at its last term, when the others are paid for.
+        (
+            tuple(vec![list(long), binary(&[9; 900])]),
+            Some(Exit::SystemLimit),
+        ),
+    ];
+    for ((message, over), actor_slice) in states
+        .iter()
+        .flat_map(|state| [u64::MAX, 1, 3].map(|slice| (state, slice)))
+    {
+        let config = |ceiling: u64| Config {
+            max_turn_reductions: ceiling,
+            actor_slice,
+            shard_slice: u64::MAX,
+            max_state_bytes: if over.is_some() {
+                500
+            } else {
+                Config::default().max_state_bytes
+            },
+            ..Config::default()
+        };
+        let turn = |ceiling: u64| {
+            let mut shard = shard_with(config(ceiling));
+            let (server, _) = child(&mut shard, "holder", vec![list(vec![])], true);
+            shard.trace_slices(true);
+            shard.send(server, message).expect("sent");
+            let records = settle(&mut shard);
+            (spent(&records, server), ended(&shard, &records, server))
+        };
+        let (cost, end) = turn(Config::default().max_turn_reductions);
+        assert_eq!(end, over.clone().map(Err));
+        // The slice in which the actor found its message is of the turn
+        // and was not recorded. Where the turn commits, the slice in
+        // which it looks for the next one was, in its place.
+        let cost = cost + u64::from(over.is_some());
+        assert_eq!(turn(cost).1, over.clone().map(Err));
+        // From what the turns before it need: that of the spawner and
+        // that of the actor up to its receive.
+        let first = (1..cost)
+            .find(|ceiling| {
+                let mut shard = shard_with(config(*ceiling));
+                try_child(&mut shard, "holder", vec![list(vec![])], true)
+                    .is_some_and(|(server, records)| ended(&shard, &records, server).is_none())
+            })
+            .expect("turns that cost less");
+        assert!(first < cost, "{first} {cost}");
+        for ceiling in first..cost {
+            let case = format!("{message:?}, slices of {actor_slice}, ceiling {ceiling}");
+            let (spent, end) = turn(ceiling);
+            // Whatever the turn would have come to, it did not in time.
+            assert_eq!(end, Some(Err(Exit::TurnLimit)), "{case}");
+            // It is stopped where it passes its ceiling: by no more than
+            // its last piece of work, of which the dearest is the writing
+            // of the continuation, 98 reductions at once (`calibration.md`
+            // §11).
+            assert!(
+                (ceiling - 1..ceiling + 98).contains(&spent),
+                "{spent}: {case}"
+            );
+        }
     }
 }

@@ -879,6 +879,18 @@ mod tests {
         assert_eq!(atoms(&[2, 1, b'a', 2, b'a', b'b']), None);
         assert_eq!(atoms(&[0x80, 0x80, 0x04]), Some(ModuleError::OutOfRange));
         assert_eq!(atoms(&[0x81, 0x00]), Some(ModuleError::NonCanonical));
+        // A count that the payload cannot hold is refused before an entry is read.
+        assert_eq!(
+            atoms(&[3, 1, b'b', 1, b'a']),
+            Some(ModuleError::BadSectionLength)
+        );
+        // 65,535 entries is the most a table has.
+        let mut most = alloc::vec![0xFF, 0xFF, 0x03];
+        for index in 0..MAX_COUNT {
+            most.push(5);
+            most.extend_from_slice(alloc::format!("{index:05}").as_bytes());
+        }
+        assert_eq!(atoms(&most), None);
     }
 
     #[test]
@@ -965,6 +977,8 @@ mod tests {
             Module::from_parts(&parts, LIMIT).err(),
             Some(ModuleError::OutOfRange)
         );
+        parts.functions[0].max_stack = 65_535;
+        assert!(Module::from_parts(&parts, LIMIT).is_ok());
 
         let mut parts = sample();
         parts.functions[1].code.clear();
@@ -1070,6 +1084,31 @@ mod tests {
         parts.debug = Some(alloc::vec![0; 64]);
         assert_eq!(
             Module::from_parts(&parts, 64).err(),
+            Some(ModuleError::TooLarge)
+        );
+    }
+
+    #[test]
+    fn constants_past_the_limit_end_the_encoding_where_they_pass_it() {
+        // A large constant, then one that a module may not hold: which of
+        // the two is reported says where the encoding ended.
+        let large = Term::list(alloc::vec![Term::Nil; 100]);
+        let mut encoded = Vec::new();
+        rtf::encode_term(&large, Context::Constant, LIMIT, &mut encoded).expect("constant");
+        // The count of two, the length of the first constant and its bytes.
+        let payload = 1 + wire::uleb(encoded.len() as u64).1 + encoded.len();
+        let mut parts = sample();
+        parts.constants = alloc::vec![
+            large,
+            Term::Pid(crate::term::Id::new(1, 1).expect("serial"))
+        ];
+        // Exactly at the limit is not past it, so the second one is reached.
+        assert_eq!(
+            encode_parts(&parts, payload).err(),
+            Some(ModuleError::BadConstant)
+        );
+        assert_eq!(
+            encode_parts(&parts, payload - 1).err(),
             Some(ModuleError::TooLarge)
         );
     }

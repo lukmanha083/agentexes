@@ -46,6 +46,34 @@ func same/1 export locals 1 stack 1
     LOAD_LOCAL 0
     RETURN
 end
+
+; Each ends with a closure in the reason of an error: the reason itself,
+; and in a tuple, a list and a map.
+func closure/0 export locals 0 stack 1
+    MAKE_CLOSURE same/1 0
+    RAISE error
+end
+
+func in_tuple/0 export locals 0 stack 2
+    ATOM a
+    MAKE_CLOSURE same/1 0
+    MAKE_TUPLE 2
+    RAISE error
+end
+
+func in_list/0 export locals 0 stack 2
+    MAKE_CLOSURE same/1 0
+    NIL
+    CONS
+    RAISE error
+end
+
+func in_map/0 export locals 0 stack 2
+    ATOM a
+    MAKE_CLOSURE same/1 0
+    MAKE_MAP 1
+    RAISE error
+end
 ";
 
 /// A host whose store is in memory: the imports of contract 07 §4.
@@ -312,6 +340,7 @@ fn the_store_behind_the_imports_does_what_every_store_must() {
     host.fails.set(true);
     let said = Runtime::new(host).check_store().expect("checks");
     assert!(!said.is_empty());
+    assert_ne!(said, b"a check does not hold");
 }
 
 #[test]
@@ -502,6 +531,90 @@ fn a_reason_leaves_as_a_term() {
             reason: Some(pid),
         })
     );
+}
+
+#[test]
+fn a_reason_that_cannot_leave_the_shard_leaves_as_undefined() {
+    let host = Fake::default();
+    let (mut runtime, _) = opened(&host, &[]);
+    for function in ["closure", "in_tuple", "in_list", "in_map"] {
+        let serial = spawn(&mut runtime, "t", function, &[]);
+        rest(&mut runtime);
+        assert_eq!(
+            news(&mut runtime).pop(),
+            Some(News::Ended {
+                serial,
+                how: 1,
+                reason: Some(atom("undefined")),
+            }),
+            "{function}"
+        );
+    }
+}
+
+#[test]
+fn the_numbers_of_the_boundary_are_those_of_the_contract() {
+    // Contract 07 §4.1: what a read gives when no row is there, and when
+    // it failed.
+    assert_eq!((NONE, FAILED), (-1, -2));
+    // §3.7: what an export returns when it refuses.
+    let codes = [
+        (Refusal::Stopped, -1),
+        (Refusal::BadState, -2),
+        (Refusal::BadInput, -3),
+        (Refusal::Undef, -4),
+        (Refusal::SystemLimit, -5),
+        (Refusal::NoProc, -6),
+        (Refusal::MailboxFull, -7),
+        (Refusal::BadTerm, -8),
+        (Refusal::BadModule, -9),
+        (Refusal::Format, -16),
+        (Refusal::Shard, -17),
+        (Refusal::Meta, -18),
+        (Refusal::Atom, -19),
+        (Refusal::Atoms, -20),
+    ];
+    for (refusal, code) in codes {
+        assert_eq!(refusal.code(), code, "{refusal:?}");
+    }
+}
+
+#[test]
+fn an_actor_from_outside_has_the_priority_it_is_given_and_255_arguments_at_most() {
+    let host = Fake::default();
+    let (mut runtime, _) = opened(&host, &[]);
+    let input = |priority: u8, arguments: usize| {
+        let mut input = Vec::new();
+        bytes(&mut input, b"t");
+        bytes(&mut input, b"same");
+        input.push(priority);
+        input.push(0);
+        write_uleb(&mut input, arguments as u64);
+        for _ in 0..arguments {
+            bytes(&mut input, &document(&Term::Nil));
+        }
+        input
+    };
+    // Each priority of contract 07 §3.4, and no other.
+    for priority in 0..3 {
+        let output = runtime.spawn(&input(priority, 1)).expect("spawns");
+        let serial = u64::from_le_bytes(output.try_into().expect("a serial"));
+        rest(&mut runtime);
+        let began = news(&mut runtime).into_iter().find_map(|news| match news {
+            News::Began {
+                serial: began,
+                priority,
+                ..
+            } if began == serial => Some(priority),
+            _ => None,
+        });
+        assert_eq!(began, Some(priority));
+    }
+    assert_eq!(runtime.spawn(&input(3, 1)), Err(Refusal::BadInput));
+    // A function can have 255 arguments: this one has not. More are no
+    // call at all.
+    assert_eq!(runtime.spawn(&input(2, 255)), Err(Refusal::Undef));
+    assert_eq!(runtime.spawn(&input(2, 256)), Err(Refusal::BadInput));
 }
 
 #[test]
@@ -782,6 +895,84 @@ fn a_read_that_fails_ends_the_instance() {
     let mut runtime = Runtime::new(host.clone());
     assert_eq!(runtime.open(&opening(1, 0, &[])), Err(Refusal::Stopped));
     assert_eq!(runtime.run(), Err(Refusal::Stopped));
+}
+
+#[test]
+fn no_timeout_is_told_of_a_shard_whose_store_cannot_be_read() {
+    let host = Fake::default();
+    let (mut runtime, _) = opened(&host, &[(13, 0)]);
+    spawn(&mut runtime, "durable_counter", "main", &[]);
+    rest(&mut runtime);
+    rest(&mut runtime);
+    host.fails.set(true);
+    // The first that could be earlier is read from the store.
+    assert_eq!(runtime.next_timer(), -1);
+    assert_eq!(runtime.run(), Err(Refusal::Stopped));
+}
+
+/// A host that answers every search with the same lengths, and fills
+/// what is taken with one byte. It counts what was taken of it.
+#[derive(Debug)]
+struct Says(i64, Rc<Cell<u32>>);
+
+impl Host for Says {
+    fn get(&self, _: &str, _: &[u8]) -> i64 {
+        NONE
+    }
+
+    fn next(&self, _: &str, _: &[u8]) -> i64 {
+        self.0
+    }
+
+    fn prev(&self, _: &str, _: Option<&[u8]>) -> i64 {
+        self.0
+    }
+
+    fn take(&self, into: &mut [u8]) -> i32 {
+        into.fill(7);
+        self.1.set(self.1.get() + 1);
+        0
+    }
+
+    fn commit(&self, _: &[u8]) -> i32 {
+        0
+    }
+}
+
+#[test]
+fn a_row_with_lengths_no_row_has_is_a_read_that_failed() {
+    use ravm_core::store::{MAX_KEY_BYTES, MAX_VALUE_BYTES, StoreError};
+    let lengths = |key: usize, value: usize| (key as i64) << 32 | value as i64;
+    let searches = |answer: i64| {
+        let takes = Rc::new(Cell::new(0));
+        let store = HostStore::new(Says(answer, takes.clone()));
+        let next = store.next("t", b"a");
+        assert_eq!(store.prev("t", Some(b"a")), next);
+        assert_eq!(store.prev("t", None), next);
+        // A row is taken once, and what is no row is not taken at all.
+        let taken = if matches!(next, Ok(Some(_))) { 3 } else { 0 };
+        assert_eq!(takes.get(), taken);
+        next
+    };
+    // A key has at least one byte (contract 06 §2.1): the answer 0 is
+    // no row, and neither is a value alone.
+    assert_eq!(searches(0), Err(StoreError::Failed));
+    assert_eq!(searches(lengths(0, 3)), Err(StoreError::Failed));
+    assert_eq!(searches(lengths(1, 0)), Ok(Some((vec![7], vec![]))));
+    assert_eq!(searches(lengths(2, 1)), Ok(Some((vec![7, 7], vec![7]))));
+    // And at most 512, with a value of at most 1,049,600.
+    let most = searches(lengths(MAX_KEY_BYTES, MAX_VALUE_BYTES)).expect("a row");
+    let (key, value) = most.expect("a row");
+    assert_eq!((key.len(), value.len()), (MAX_KEY_BYTES, MAX_VALUE_BYTES));
+    for beyond in [
+        lengths(MAX_KEY_BYTES + 1, 0),
+        lengths(1, MAX_VALUE_BYTES + 1),
+    ] {
+        assert_eq!(searches(beyond), Err(StoreError::Failed));
+    }
+    assert_eq!(searches(NONE), Ok(None));
+    assert_eq!(searches(FAILED), Err(StoreError::Failed));
+    assert_eq!(searches(i64::MIN), Err(StoreError::Failed));
 }
 
 #[test]

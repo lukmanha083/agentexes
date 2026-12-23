@@ -120,3 +120,12 @@ func unnamer/1 export locals 1 stack 1
     NIL
     RETURN
 end
+
+; Gives Pid the name Name.
+func namer/2 export locals 2 stack 2
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    REGISTER
+    NIL
+    RETURN
+end
