@@ -1653,47 +1653,59 @@ fn a_timeout_that_expires_during_the_search_fires_when_the_search_ends() {
 
 #[test]
 fn a_search_that_ends_after_its_timeout_goes_on_in_the_same_slice() {
-    // Two that search side by side: the timeout of the first expires
-    // while it searches, and the other is still at it when the first is
-    // through. The first does not wait behind it to be told.
-    let foreign = Term::Reference(Id::new(9, 5).expect("serial"));
-    for time in [10, 20] {
+    // Two that search side by side, in slices of eight reductions. The
+    // other is still at it when the first is through. The slices each
+    // had when the first ended, of which it is told `timeout` `late`
+    // after its time, if it has a time at all.
+    let slices = |messages: i64, timeout: i64, late: Option<u64>| {
+        let foreign = Term::Reference(Id::new(9, 5).expect("serial"));
         let mut shard = shard_with(Config {
-            actor_slice: 4,
-            shard_slice: 4,
+            actor_slice: 8,
+            shard_slice: 8,
             ..Config::default()
         });
         shard.trace_slices(true);
-        let waiter = spawn(&mut shard, "wait_ref_for", &[foreign.clone(), int(10)]);
-        let other = spawn(&mut shard, "wait_ref_for", &[foreign.clone(), int(1_000)]);
-        for n in 0..2_000 {
+        let waiter = spawn(&mut shard, "wait_ref_for", &[foreign.clone(), int(timeout)]);
+        let other = spawn(&mut shard, "wait_ref_for", &[foreign, int(1_000)]);
+        for n in 0..messages {
             assert_eq!(shard.send(waiter, &int(n)), Ok(()));
         }
         for n in 0..4_000 {
             assert_eq!(shard.send(other, &int(n)), Ok(()));
         }
+        let mut records = Vec::new();
         for _ in 0..10 {
             assert_eq!(shard.run(), Progress::More);
+            records.extend(shard.take_records());
         }
-        // At its time, and after it.
-        assert_eq!(shard.advance(time), 0);
-        shard.take_records();
-        let records = settle(&mut shard);
+        if let Some(late) = late {
+            assert_eq!(shard.advance(10 + late), 0);
+        }
+        records.extend(settle(&mut shard));
         assert_eq!(end_of(&shard, &records, waiter), timed_out());
         let at = records
             .iter()
             .position(|record| matches!(record, Record::Exited { pid, .. } if *pid == waiter))
             .expect("it ended");
-        // They ran in turns until then: the other had no slice more
-        // than the first, which a wait behind it would have given it.
-        let slices = |records: &[Record], of: Id| {
-            records
-                .iter()
-                .filter(|record| matches!(record, Record::Slice { pid, .. } if *pid == of))
-                .count()
-        };
-        assert_eq!(slices(&records[..at], other) + 1, slices(&records, waiter));
-        assert_eq!(shard.next_timer(), Some(1_000));
+        records[..at]
+            .iter()
+            .filter_map(|record| match record {
+                Record::Slice {
+                    pid, reductions, ..
+                } => Some((*pid == other, *reductions)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    // An actor that does not wait at all goes on when its search ends, in
+    // the slice that ended it if something is left of that. So does one
+    // whose time came while it searched, at that time or after it: it
+    // does not wait behind the other to be told. The searches end at
+    // every place of a slice.
+    for messages in 2_000..2_128 {
+        let at_once = slices(messages, 0, None);
+        assert_eq!(slices(messages, 10, Some(0)), at_once, "{messages}");
+        assert_eq!(slices(messages, 10, Some(5)), at_once, "{messages}");
     }
 }
 
