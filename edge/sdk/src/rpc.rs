@@ -98,7 +98,12 @@ fn call<'b>(
     let found = 'wait: loop {
         // What is in the mailbox, whether an event said so or an earlier
         // one did and nobody read it.
-        while let Ok((stamp, payload)) = ipc::recv(buf) {
+        // Not all of a mailbox that fills as fast: the deadline and a stop
+        // have their turn.
+        for _ in 0..8 {
+            let Ok((stamp, payload)) = ipc::recv(buf) else {
+                break;
+            };
             let mut reply = Reader::new(payload);
             let ours = stamp.kind == REPLY
                 && stamp.from == pid
@@ -136,7 +141,8 @@ fn call<'b>(
 impl Client {
     /// Opens the service with the provider that discovery gives. The
     /// manifest must name it under `services.consumes`. `buf` holds the
-    /// frames meanwhile, 64 bytes are enough.
+    /// frames and each message that arrives meanwhile: give it the
+    /// manifest's `limits.message_bytes`, and 64 bytes at least.
     pub fn open(
         uuid: &[u8; 16],
         major: u32,
@@ -251,6 +257,10 @@ impl<const N: usize> Provider<N> {
             }
             return true;
         }
+        if stamp.kind == CANCEL {
+            // Each request is answered at once: none is left to cancel.
+            return true;
+        }
         if stamp.kind != REQUEST {
             return false;
         }
@@ -315,7 +325,12 @@ impl<const N: usize> Provider<N> {
                 // One place for a client, also if it opens again without
                 // having closed.
                 let again = self.clients.iter().position(|pid| *pid == from);
-                let free = || self.clients.iter().position(|pid| *pid == 0);
+                // Free, or of a client whose end was told while a call of
+                // this container waited, and so was dropped there.
+                let free = || {
+                    let ended = |pid| ipc::watch(pid) == Err(Errno::NO_SUCH_PROCESS);
+                    self.clients.iter().position(|pid| *pid == 0 || ended(*pid))
+                };
                 let place = again.or_else(free).ok_or(Errno::BUSY.0)?;
                 // To be told when it ends, and to free its place then.
                 ipc::watch(from).map_err(|errno| errno.0)?;
@@ -337,8 +352,10 @@ impl<const N: usize> Provider<N> {
                 Ok(())
             }
             INVOKE => {
-                let client = args.array().and_then(|_| args.uint());
-                self.owned(from, client)?;
+                if args.array() != Some(3) {
+                    return Err(invalid);
+                }
+                self.owned(from, args.uint())?;
                 match args.uint().ok_or(invalid)? {
                     DESCRIBE => {
                         reply

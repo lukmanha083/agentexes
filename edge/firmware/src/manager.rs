@@ -234,8 +234,8 @@ fn answer(
             }
             None => Err(not_owned),
         },
-        (302, Value::Array(args)) => match (args.first(), args.get(1)) {
-            (Some(client), Some(Value::Int(method))) => match owned(clients, client) {
+        (302, Value::Array(args)) => match (args.len(), args.first(), args.get(1)) {
+            (3, Some(client), Some(Value::Int(method))) => match owned(clients, client) {
                 Some(service) => invoke(system, service, *method),
                 None => Err(not_owned),
             },
