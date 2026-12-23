@@ -88,13 +88,20 @@
 //! shard ([`Shard::deliver`]), which applies each record once: it
 //! stores, in `inbox`, the position up to which it has applied the
 //! sender's, and passes over what is not above it. A batch is applied
-//! as the shard's own work, before any actor runs, and the answer is
-//! recorded when its last record is committed ([`Record::Applied`]).
+//! as the shard's own work, before any actor runs
+//! ([`RECORD_REDUCTIONS`], [`PASSED_REDUCTIONS`]), and the answer is
+//! recorded when its last record is applied ([`Record::Applied`]): like
+//! every record it is a host's to pass on once the shard has committed
+//! ([`Shard::persist`]).
 //!
 //! What does not exist yet: a signal to another shard is dropped, and a
 //! link or a monitor with an actor of another shard is kept and tells
-//! nothing; a batch's records of those kinds are passed over. A channel
-//! has no limit of its own yet.
+//! nothing; a batch with a record of those kinds is refused. A channel
+//! has no limit of its own yet, and what it holds is not held against
+//! the shard's budget: neither the records in memory nor the batch that
+//! is being applied. And a recovery reads every row of `outbox` when it
+//! is finished, where contract 08 §7.4 has the records of a channel read
+//! when a batch of it is asked for.
 //!
 //! # Children and names
 //!
@@ -1396,7 +1403,13 @@ impl Storage {
         records: usize,
         reserve: bool,
     ) {
-        if self.store.is_none() || self.stopped.get().is_some() {
+        if self.store.is_none() {
+            // Without a store the shard that is settled has committed:
+            // what it made for other shards may leave it.
+            self.made.1 = self.made.0;
+            return;
+        }
+        if self.stopped.get().is_some() {
             return;
         }
         // A counter that is low is reason enough: so one is reserved
@@ -4679,6 +4692,13 @@ impl Shard {
     /// row, and so have the records of its channel that were in memory
     /// only until now (§2.3). Without a store nothing is written.
     fn post(&mut self, peer: u32, body: Vec<u8>, stored: bool) {
+        // A record that no batch can hold is not made: it would stand
+        // at the head of its channel for ever. A message within what a
+        // row holds (contract 06 §2.1) is never one (contract 08 §5.3).
+        let most = channel::record_bytes((u64::MAX, u64::MAX), &body);
+        if channel::MAX_HEAD_BYTES.saturating_add(most) > channel::MAX_BATCH_BYTES {
+            return;
+        }
         self.storage.made.0 += 1;
         let position = (self.storage.incarnation.max(1), self.storage.made.0);
         let channel = self.channels.entry(peer).or_default();
@@ -4696,9 +4716,7 @@ impl Shard {
     /// Whether the record at `position` may leave the shard: the
     /// transaction it was made in is committed (contract 06 §6.1).
     fn is_released(&self, position: Position) -> bool {
-        self.storage.store.is_none()
-            || position.0 < self.storage.incarnation
-            || position.1 <= self.storage.made.1
+        position.0 < self.storage.incarnation.max(1) || position.1 <= self.storage.made.1
     }
 
     /// The shards this shard holds a record for that may leave it
@@ -4765,11 +4783,7 @@ impl Shard {
             return Err(AckError::Stopped);
         }
         // Nothing is answered that has not left the shard.
-        let made = if self.storage.store.is_some() {
-            self.storage.made.1
-        } else {
-            self.storage.made.0
-        };
+        let made = self.storage.made.1;
         let own = self.storage.incarnation.max(1);
         if peer == self.id || mark.0 > own || (mark.0 == own && mark.1 > made) {
             return Err(AckError::BadInput);
@@ -4816,6 +4830,18 @@ impl Shard {
             BatchError::Malformed => DeliverError::BadBatch,
         })?;
         if read.to != self.id {
+            return Err(DeliverError::BadBatch);
+        }
+        // A signal, a link or a monitor of another shard is not applied
+        // yet. A batch with one is refused whole, so that its sender
+        // keeps it: passed over, the record would be answered for and
+        // lost.
+        let messages = read.records.iter().all(|(_, range)| {
+            batch
+                .get(range.clone())
+                .is_some_and(|body| channel::read_message(body).is_some())
+        });
+        if !messages {
             return Err(DeliverError::BadBatch);
         }
         if self.recovering || self.incoming.is_some() {
@@ -4884,8 +4910,7 @@ impl Shard {
             {
                 self.take_in(to, document);
             }
-            // The other kinds come with links and monitors across
-            // shards: until then nobody makes one.
+            // No other kind is taken yet ([`Shard::deliver`]).
             RECORD_REDUCTIONS.saturating_add(
                 u64::try_from(body.len() / RECORD_BYTES_PER_REDUCTION).unwrap_or(u64::MAX),
             )
@@ -5451,9 +5476,8 @@ impl Shard {
     fn check_channels(&self, store: &dyn Store) -> Result<(), String> {
         use alloc::format;
         let failed = |error: StoreError| format!("a read failed: {error}");
-        let behind = self.storage.is_behind(&self.atoms, self.now);
         let (format, stored) = self.storage.format;
-        if stored > format || (!behind && stored != format) {
+        if stored > format {
             return Err(format!("the format is stored as {stored} and is {format}"));
         }
         for (&peer, mark) in &self.storage.marks {
@@ -6520,13 +6544,16 @@ end
     /// A shard over a store with two records for shard 2, the first with
     /// a row and the second in memory only, and a mark of shard 3.
     fn with_channels() -> Shard {
-        let store = Box::new(MemoryStore::new());
+        channels_over(&MemoryStore::new())
+    }
+
+    fn channels_over(store: &MemoryStore) -> Shard {
         let mut shard = Shard::open(
             SHARD,
             Config::default(),
             AtomTable::default(),
             Release::new(),
-            store,
+            Box::new(store.clone()),
         )
         .expect("activates");
         shard.post(2, channel::message(1, &[1, 0]), true);
@@ -6545,7 +6572,8 @@ end
         fn channel(shard: &mut Shard) -> &mut Channel {
             shard.channels.get_mut(&2).expect("a channel")
         }
-        let damages: [(Damage, &str); 10] = [
+        let damages: [(Damage, &str); 11] = [
+            (|shard| channel(shard).records[0].0 = (0, 1), "has not made"),
             (|shard| channel(shard).records.clear(), "a channel is empty"),
             (
                 |shard| {
@@ -6658,7 +6686,19 @@ end
         shard.storage.unwritten.insert(3);
         assert_eq!(shard.check_stored(), Ok(()));
         shard.storage.marks.insert(3, (0, 5));
-        assert!(shard.check_stored().is_err());
+        let found = shard.check_stored().expect_err("a mark that went back");
+        assert!(found.contains("stored beyond"), "{found}");
+        // Rows of a channel under the format of a store without one:
+        // in memory and in the row alike.
+        let mut store = MemoryStore::new();
+        let mut shard = channels_over(&store);
+        shard.storage.format = (1, 1);
+        store
+            .put(rows::META, rows::FORMAT.as_bytes(), &rows::number(1))
+            .expect("put");
+        store.commit().expect("commit");
+        let found = shard.check_stored().expect_err("the format of no channel");
+        assert!(found.contains("not that of channels"), "{found}");
         // The format may be behind while a transaction is open, never
         // ahead.
         let mut shard = with_channels();

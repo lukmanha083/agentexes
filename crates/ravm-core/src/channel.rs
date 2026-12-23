@@ -126,6 +126,9 @@ pub fn read(bytes: &[u8]) -> Result<Batch, BatchError> {
     parse(&mut reader).ok_or(BatchError::Malformed)
 }
 
+/// For how many records room is made before one is read.
+const RESERVED: usize = 256;
+
 fn parse(reader: &mut Reader) -> Option<Batch> {
     let from = reader.uleb32().ok()?;
     let to = reader.uleb32().ok()?;
@@ -133,9 +136,9 @@ fn parse(reader: &mut Reader) -> Option<Batch> {
     if from == to || count == 0 {
         return None;
     }
-    // A record is five bytes at least: a count that the input cannot
-    // hold reserves nothing.
-    let mut records = Vec::with_capacity(usize::try_from(count).ok()?.min(reader.remaining() / 5));
+    // Little is reserved on the word of a count: the records that are
+    // there make room for themselves.
+    let mut records = Vec::with_capacity(usize::try_from(count).ok()?.min(RESERVED));
     let mut last = (0, 0);
     for _ in 0..count {
         let position = (reader.uleb64().ok()?, reader.uleb64().ok()?);

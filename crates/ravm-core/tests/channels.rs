@@ -8,7 +8,10 @@ use ravm_core::atoms::AtomTable;
 use ravm_core::channel::{self, MAX_BATCH_BYTES};
 use ravm_core::code::{LoadedModule, Release};
 use ravm_core::interp::Class;
-use ravm_core::shard::{AckError, Config, DeliverError, Exit, Priority, Progress, Record, Shard};
+use ravm_core::shard::{
+    AckError, Config, DeliverError, Exit, PASSED_REDUCTIONS, Priority, Progress, RECORD_REDUCTIONS,
+    Record, Shard,
+};
 use ravm_core::store::{MemoryStore, Store, rows};
 use ravm_format::module::DEFAULT_MAX_MODULE_BYTES;
 use ravm_format::rasm::assemble;
@@ -544,6 +547,14 @@ fn a_batch_that_is_not_one_for_this_shard_is_refused() {
         b.deliver(&vec![1; MAX_BATCH_BYTES + 1]),
         Err(DeliverError::BadBatch)
     );
+    // With a record that is not a message, which this build does not
+    // apply: refused whole, so that its sender keeps it.
+    let mut mixed = channel::head(A, B, 2);
+    channel::push(&mut mixed, (1, 1), &body);
+    // An unlink: the kind and two serials.
+    channel::push(&mut mixed, (1, 2), &[0x06, 1, 1]);
+    assert!(channel::read(&mixed).is_ok());
+    assert_eq!(b.deliver(&mixed), Err(DeliverError::BadBatch));
     assert!(!b.is_runnable());
     assert_eq!((store.rows(), b.mailbox(holder)), (rows, Some(0)));
 
@@ -751,4 +762,72 @@ fn a_shard_lost_at_any_write_sends_and_applies_each_message_once() {
         }
         assert!(fuse > 5, "the store failed at {fuse} writes only");
     }
+}
+
+#[test]
+fn a_batch_is_applied_in_pieces_of_the_shard_slice() {
+    // What a record costs the shard slice (specification §9.3).
+    assert_eq!((RECORD_REDUCTIONS, PASSED_REDUCTIONS), (12, 1));
+    let store = MemoryStore::new();
+    let config = Config {
+        shard_slice: RECORD_REDUCTIONS,
+        ..Config::default()
+    };
+    let (atoms, release) = parts(B);
+    let mut b = Shard::open(B, config, atoms, release, Box::new(store.clone())).expect("activates");
+    let holder = spawn(&mut b, "hold", &[], true);
+    settle(&mut b);
+    let mut batch = channel::head(A, B, 4);
+    for number in 1..=4 {
+        let body = channel::message(holder.serial.get(), &document(&int(number)));
+        channel::push(&mut batch, (1, number.unsigned_abs()), &body);
+    }
+    b.deliver(&batch).expect("is taken");
+    // A record in each slice, each in a transaction of its own with its
+    // mark; and no answer before the last.
+    for applied in 1..=3 {
+        assert_eq!(b.run(), Progress::More);
+        assert!(answers(&b.take_records()).is_empty());
+        b.check_stored().expect("is what the store holds");
+        assert_eq!(b.mailbox(holder), Some(applied));
+        assert_eq!(b.deliver(&batch), Err(DeliverError::Busy));
+    }
+    assert_eq!(answers(&settle(&mut b)), [(A, (1, 4))]);
+    assert_eq!(table(&store, "inbox"), [(vec![0, 0, 0, 1], vec![1, 4])]);
+    // The same again is passed over, many records to a slice.
+    let commits = store.commits();
+    b.deliver(&batch).expect("is taken");
+    assert_eq!(b.run(), Progress::Idle);
+    assert_eq!(answers(&b.take_records()), [(A, (1, 4))]);
+    assert_eq!((b.mailbox(holder), store.commits()), (Some(4), commits));
+}
+
+#[test]
+fn a_message_that_no_batch_can_hold_is_not_held() {
+    // Only a shard that is given more than a row holds can make one.
+    let config = Config {
+        actor_words: 1 << 21,
+        max_message_bytes: 8 << 20,
+        max_turn_message_bytes: 16 << 20,
+        ..Config::default()
+    };
+    let (atoms, release) = parts(A);
+    let mut a = Shard::new(A, config, atoms, release);
+    let relay = spawn(
+        &mut a,
+        "relay",
+        &[Term::Pid(Id::new(B, 1).expect("a pid"))],
+        false,
+    );
+    settle(&mut a);
+    let fits = Term::binary(vec![7u8; MAX_BATCH_BYTES - 64]).expect("a binary");
+    let over = Term::binary(vec![7u8; MAX_BATCH_BYTES]).expect("a binary");
+    a.send(relay, &over).expect("is taken");
+    settle(&mut a);
+    assert_eq!(a.channels(), [] as [u32; 0]);
+    a.send(relay, &fits).expect("is taken");
+    settle(&mut a);
+    let batch = a.batch(B).expect("a batch");
+    assert!(batch.len() <= MAX_BATCH_BYTES);
+    assert_eq!(channel::read(&batch).expect("a batch").records.len(), 1);
 }

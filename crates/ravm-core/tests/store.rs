@@ -1068,8 +1068,11 @@ fn a_channel_is_stored_record_by_record() {
         channel::push(&mut batch, (3, number.unsigned_abs()), &body);
     }
     assert_eq!(table(&store, "inbox"), []);
+    let before = table(&store, "state");
     shard.deliver(&batch).expect("is taken");
     settle(&mut shard);
+    // The keeper has what was sent: its continuation is another.
+    assert_ne!(table(&store, "state"), before);
     assert_eq!(
         table(&store, "inbox"),
         [(PEER.to_be_bytes().to_vec(), vec![3, 6])]

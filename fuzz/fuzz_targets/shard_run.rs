@@ -26,7 +26,7 @@ use libfuzzer_sys::fuzz_target;
 use ravm_core::atoms::AtomTable;
 use ravm_core::channel;
 use ravm_core::code::{LoadedModule, Release};
-use ravm_core::shard::{Config, Exit, Priority, Progress, Record, Shard};
+use ravm_core::shard::{AckError, Config, Exit, Priority, Progress, Record, Shard};
 use ravm_core::store::MemoryStore;
 use ravm_format::module::Module;
 use ravm_format::rtf::{Context, encode_document};
@@ -260,7 +260,8 @@ impl World<'_> {
                             let batch = channel::read(&batch).expect("a batch of this build");
                             assert_eq!((batch.from, batch.to), (SHARD, PEER));
                             let (mark, _) = batch.records[usize::from(*to) % batch.records.len()];
-                            shard.acked(PEER, mark).expect("a position the shard made");
+                            // The store may fail under the answer.
+                            assert_ne!(shard.acked(PEER, mark), Err(AckError::BadInput));
                             batch.records.len() as u64
                         }
                         None => 0,
