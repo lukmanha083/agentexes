@@ -9,9 +9,12 @@ use std::process::Command;
 
 /// The most the module may weigh. The runtime without the boundary was
 /// 562,441 bytes (`docs/ravm/platform.md` §8.1); with it, it was 576,108
-/// bytes when this bound was set. It is raised by hand, with the
-/// reason, and `platform.md` §8.1 with it.
-const MAX_BYTES: usize = 640_000;
+/// bytes when this bound was first set, at 640,000. It is raised by
+/// hand, with the reason, and `platform.md` §8.1 with it: to 720,000
+/// with the channels of M7, where the module was 609,199 bytes with
+/// messages between shards and 646,982 with links, monitors and exits
+/// between them (contract 08 §4).
+const MAX_BYTES: usize = 720_000;
 
 /// The functions the module exports (contract 07 §2.1, §3, §5).
 const EXPORTS: [&str; 15] = [

@@ -1138,6 +1138,184 @@ fn a_channel_is_stored_record_by_record() {
     );
 }
 
+/// The rows of what an actor has with actors of another shard (contract
+/// 08 §7.3): its links and monitors as those within the shard, the
+/// monitors that are held on it under their references of the other
+/// shard, and the unlinks that are not answered yet. A volatile actor
+/// has a row for each, since the other shard must be told when it is
+/// lost.
+#[test]
+fn the_ties_with_actors_of_another_shard_are_stored_row_by_row() {
+    use ravm_core::channel::{self, Body};
+    const PEER: u32 = SHARD + 1;
+    let store = MemoryStore::new();
+    let mut shard = shard_over(&store, Config::default());
+    let id = |serial| Id::new(PEER, serial).expect("an id");
+    let far = id(9);
+    let batch = |first: u64, bodies: &[Body]| {
+        let mut batch = channel::head(PEER, SHARD, bodies.len());
+        for (number, body) in (first..).zip(bodies) {
+            channel::push(&mut batch, (1, number), &body.encode());
+        }
+        batch
+    };
+    // A row is put in place of the one that is there, or where none is,
+    // found, and taken back.
+    let wrong = |shard: &Shard, table: &str, key: &[u8], value: Option<&[u8]>| {
+        let mut handle = store.clone();
+        let good = store.get(table, key).expect("reads");
+        match value {
+            Some(value) => handle.put(table, key, value).expect("put"),
+            None => handle.delete(table, key).expect("delete"),
+        }
+        handle.commit().expect("commit");
+        let found = shard.check_stored();
+        match &good {
+            Some(good) => handle.put(table, key, good).expect("put"),
+            None => handle.delete(table, key).expect("delete"),
+        }
+        handle.commit().expect("commit");
+        assert!(found.is_err(), "{table} {key:?}");
+        assert_eq!(shard.check_stored(), Ok(()));
+    };
+
+    let tied = child(
+        &mut shard,
+        "ties",
+        vec![Term::Pid(far), atom("infinity")],
+        true,
+    );
+    let own = tied.serial.get();
+    let tail = [&PEER.to_be_bytes()[..], &9u64.to_be_bytes()].concat();
+    let key = |kind: u8| [&own.to_be_bytes()[..], &[kind], &tail].concat();
+    assert_eq!(rows::link(own, far), key(0x01));
+    let relation = table(&store, "relation");
+    assert_eq!(relation.len(), 3, "a link, a monitor and a name");
+    assert!(relation.contains(&(key(0x01), vec![])));
+    let monitor = relation
+        .iter()
+        .find(|(key, _)| key.starts_with(&rows::relation(own, rows::MONITOR)))
+        .expect("the monitor it holds");
+    assert_eq!(monitor.1, rows::id(far));
+
+    // A link and a monitor of actors of the other shard: the monitor is
+    // under the reference of its holder, which is one of that shard.
+    let asked = [
+        Body::Monitor {
+            reference: 77,
+            from: 9,
+            to: own,
+        },
+        Body::Link { from: 4, to: own },
+    ];
+    shard.deliver(&batch(1, &asked)).expect("is taken");
+    settle(&mut shard);
+    let watcher = [
+        &own.to_be_bytes()[..],
+        &[0x03],
+        &PEER.to_be_bytes(),
+        &77u64.to_be_bytes(),
+    ]
+    .concat();
+    assert_eq!(rows::watcher(own, id(77)), watcher);
+    assert_eq!(store.get("relation", &watcher), Ok(Some(rows::id(far))));
+    assert_eq!(
+        store.get("relation", &rows::link(own, id(4))),
+        Ok(Some(vec![]))
+    );
+    assert_eq!(table(&store, "relation").len(), 5);
+    // A reference holds one monitor: a second under it changes nothing.
+    let again = Body::Monitor {
+        reference: 77,
+        from: 8,
+        to: own,
+    };
+    shard.deliver(&batch(3, &[again])).expect("is taken");
+    settle(&mut shard);
+    assert_eq!(store.get("relation", &watcher), Ok(Some(rows::id(far))));
+    wrong(&shard, "relation", &watcher, None);
+    wrong(&shard, "relation", &watcher, Some(&rows::id(id(8))));
+    wrong(
+        &shard,
+        "relation",
+        &rows::watcher(own, id(78)),
+        Some(&rows::id(far)),
+    );
+    wrong(&shard, "relation", &rows::link(own, id(4)), None);
+    wrong(&shard, "relation", &rows::link(own, id(5)), Some(&[]));
+
+    // It removes its link and its monitor: what is left of them is that
+    // the other shard has an unlink to answer, and how many.
+    shard.send(tied, &atom("undo")).expect("is taken");
+    settle(&mut shard);
+    assert_eq!(rows::unlinks(own, far), key(0x05));
+    let relation = table(&store, "relation");
+    assert_eq!(relation.len(), 3);
+    assert!(relation.contains(&(key(0x05), vec![1])));
+    assert!(!relation.contains(&(key(0x01), vec![])));
+    wrong(&shard, "relation", &key(0x05), None);
+    wrong(&shard, "relation", &key(0x05), Some(&[2]));
+    wrong(&shard, "relation", &rows::unlinks(own, id(4)), Some(&[1]));
+    // The answer.
+    shard
+        .deliver(&batch(4, &[Body::Unlinked { from: 9, to: own }]))
+        .expect("is taken");
+    settle(&mut shard);
+    assert_eq!(store.get("relation", &key(0x05)), Ok(None));
+    assert_eq!(table(&store, "volatile"), []);
+
+    // A volatile actor has the same rows in the table of its own, also
+    // for what an actor of the other shard has with it; and no count of
+    // unlinks, which nobody needs after it is lost.
+    let loose = child(
+        &mut shard,
+        "ties",
+        vec![Term::Pid(far), atom("infinity")],
+        false,
+    );
+    let own = loose.serial.get();
+    let asked = [
+        Body::Monitor {
+            reference: 78,
+            from: 9,
+            to: own,
+        },
+        Body::Link { from: 4, to: own },
+    ];
+    shard.deliver(&batch(5, &asked)).expect("is taken");
+    settle(&mut shard);
+    let volatile = table(&store, "volatile");
+    assert_eq!(volatile.len(), 4);
+    assert!(volatile.contains(&(rows::link(own, far), vec![])));
+    assert!(volatile.contains(&(rows::link(own, id(4)), vec![])));
+    assert!(volatile.contains(&(rows::watcher(own, id(78)), rows::id(far))));
+    assert!(volatile.iter().any(|(key, value)| {
+        key.starts_with(&rows::relation(own, rows::MONITOR)) && *value == rows::id(far)
+    }));
+    wrong(&shard, "volatile", &rows::watcher(own, id(78)), None);
+    wrong(&shard, "volatile", &rows::link(own, far), None);
+    wrong(&shard, "volatile", &rows::link(own, id(5)), Some(&[]));
+    shard.send(loose, &atom("undo")).expect("is taken");
+    settle(&mut shard);
+    let volatile = keys(&store, "volatile");
+    assert_eq!(
+        volatile,
+        [rows::link(own, id(4)), rows::watcher(own, id(78))]
+    );
+    wrong(&shard, "volatile", &rows::unlinks(own, far), Some(&[1]));
+
+    // An exit takes the rows with it, and tells the other shard.
+    let before = table(&store, "outbox").len();
+    assert!(shard.kill(loose));
+    settle(&mut shard);
+    assert_eq!(table(&store, "volatile"), []);
+    assert_eq!(table(&store, "outbox").len(), before + 2);
+    assert!(shard.kill(tied));
+    settle(&mut shard);
+    assert_eq!(table(&store, "relation"), []);
+    assert_eq!(table(&store, "outbox").len(), before + 4);
+}
+
 #[test]
 fn the_pieces_of_an_actor_in_its_turn_are_held_to_their_sizes() {
     // One reduction in a slice, so that a turn can be looked at.

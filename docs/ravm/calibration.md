@@ -201,7 +201,7 @@ The values were set so that a reduction of this work costs what a reduction of o
 | of an actor that 10,000 others monitor | 160,000 | 3.38 ms, 21.2 ns per reduction | 3.68 ms, 23.0 ns per reduction |
 | of an actor linked with 10,000, which end with it | 160,000 | 5.10 ms, 31.9 ns per reduction | 4.00 ms, 25.0 ns per reduction |
 
-A record of another shard that is applied (contract 08 §6.2) is the same kind of work, a message put in a mailbox behind a decoding, and is charged as a signal handled: **12**, and 1 per 32 bytes of the record for its decoding; **1** for a record that is passed over. These are set by that likeness and are not measured: no workload has a second shard yet (M7).
+A record of another shard that is applied (contract 08 §6.2) is the same kind of work, a message put in a mailbox behind a decoding, and is charged as a signal handled: **12**, and 1 per 32 bytes of the record for its decoding; **1** for a record that is passed over. A record of any other kind (a link, a monitor, an exit) is charged the same. An exit that actors of another shard are told of makes one record for each in the pieces of this section: 4 for each as for an actor of its own shard, and 1 per 32 bytes of the reason, which is copied into each record where the actors of one shard share it. These are set by that likeness and are not measured: no workload has a second shard yet (M7).
 
 In Wasm that is 23.0 to 25.0 ns, inside the 14.7 to 31.6 ns of all other work. Natively the second case is dearer than other native work (an actor's memory is given back when it ends), which does not matter for the target. The piece is not split further: an actor that ends costs more time than a message put in a mailbox, but both stay within the band.
 

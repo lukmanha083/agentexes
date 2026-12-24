@@ -63,6 +63,199 @@ pub fn read_message(body: &[u8]) -> Option<(u64, &[u8])> {
     (to != 0 && reader.remaining() == 0).then_some((to, document))
 }
 
+/// A record (§3) as its fields: serials of actors and of references, and
+/// the document of a term, version byte included. `from` is an actor of
+/// the shard that made the record, `to` one of the shard it is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Body<'a> {
+    /// A message for `to`.
+    Message {
+        /// The serial of an actor of the shard the record is for.
+        to: u64,
+        /// The document of the message.
+        document: &'a [u8],
+    },
+    /// An `EXIT_SIGNAL` of `from` at `to`.
+    Signal {
+        /// The serial of an actor of the shard that made the record.
+        from: u64,
+        /// The serial of an actor of the shard the record is for.
+        to: u64,
+        /// The document of the reason.
+        reason: &'a [u8],
+    },
+    /// The exit of `from`, which was linked with `to`; or the answer to
+    /// a link whose target is not there.
+    Exit {
+        /// The serial of an actor of the shard that made the record.
+        from: u64,
+        /// The serial of an actor of the shard the record is for.
+        to: u64,
+        /// The document of the reason.
+        reason: &'a [u8],
+    },
+    /// The exit of `from`, which `to` monitored; or the answer to a
+    /// monitor whose target is not there.
+    Down {
+        /// The serial of a reference of the receiver: the monitor.
+        reference: u64,
+        /// The serial of an actor of the shard that made the record.
+        from: u64,
+        /// The serial of an actor of the shard the record is for.
+        to: u64,
+        /// The document of the reason.
+        reason: &'a [u8],
+    },
+    /// `from` has linked `to`.
+    Link {
+        /// The serial of an actor of the shard that made the record.
+        from: u64,
+        /// The serial of an actor of the shard the record is for.
+        to: u64,
+    },
+    /// `from` has unlinked `to`.
+    Unlink {
+        /// The serial of an actor of the shard that made the record.
+        from: u64,
+        /// The serial of an actor of the shard the record is for.
+        to: u64,
+    },
+    /// The answer of `from` to an unlink of `to`.
+    Unlinked {
+        /// The serial of an actor of the shard that made the record.
+        from: u64,
+        /// The serial of an actor of the shard the record is for.
+        to: u64,
+    },
+    /// `from` monitors `to`.
+    Monitor {
+        /// The serial of a reference of the sender: the monitor.
+        reference: u64,
+        /// The serial of an actor of the shard that made the record.
+        from: u64,
+        /// The serial of an actor of the shard the record is for.
+        to: u64,
+    },
+    /// `from` holds its monitor on `to` no more.
+    Demonitor {
+        /// The serial of a reference of the sender: the monitor.
+        reference: u64,
+        /// The serial of an actor of the shard that made the record.
+        from: u64,
+        /// The serial of an actor of the shard the record is for.
+        to: u64,
+    },
+}
+
+impl<'a> Body<'a> {
+    /// The body as it is stored and sent.
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let (kind, serials, term): (u8, &[u64], Option<&[u8]>) = match self {
+            Self::Message { to, document } => (0x01, &[*to], Some(document)),
+            Self::Signal { from, to, reason } => (0x02, &[*from, *to], Some(reason)),
+            Self::Exit { from, to, reason } => (0x03, &[*from, *to], Some(reason)),
+            Self::Down {
+                reference,
+                from,
+                to,
+                reason,
+            } => (0x04, &[*reference, *from, *to], Some(reason)),
+            Self::Link { from, to } => (0x05, &[*from, *to], None),
+            Self::Unlink { from, to } => (0x06, &[*from, *to], None),
+            Self::Unlinked { from, to } => (0x07, &[*from, *to], None),
+            Self::Monitor {
+                reference,
+                from,
+                to,
+            } => (0x08, &[*reference, *from, *to], None),
+            Self::Demonitor {
+                reference,
+                from,
+                to,
+            } => (LAST_KIND, &[*reference, *from, *to], None),
+        };
+        let mut body = Vec::with_capacity(term.map_or(0, <[u8]>::len) + 32);
+        body.push(kind);
+        for serial in serials {
+            write_uleb(&mut body, *serial);
+        }
+        if let Some(term) = term {
+            write_uleb(&mut body, term.len() as u64);
+            body.extend_from_slice(term);
+        }
+        body
+    }
+
+    /// Reads a body that is exactly one of §3.
+    #[must_use]
+    pub fn read(body: &'a [u8]) -> Option<Self> {
+        let mut reader = Reader::new(body);
+        let kind = reader.u8().ok()?;
+        let mut serial = || reader.uleb64().ok().filter(|serial| *serial != 0);
+        let (first, second) = (serial()?, if kind == 0x01 { 1 } else { serial()? });
+        let third = match kind {
+            0x04 | 0x08 | LAST_KIND => serial()?,
+            _ => 1,
+        };
+        let term = match kind {
+            0x01..=0x04 => {
+                let length = usize::try_from(reader.uleb64().ok()?).ok()?;
+                reader.bytes(length).ok()?
+            }
+            _ => &[],
+        };
+        if reader.remaining() != 0 {
+            return None;
+        }
+        Some(match kind {
+            0x01 => Self::Message {
+                to: first,
+                document: term,
+            },
+            0x02 => Self::Signal {
+                from: first,
+                to: second,
+                reason: term,
+            },
+            0x03 => Self::Exit {
+                from: first,
+                to: second,
+                reason: term,
+            },
+            0x04 => Self::Down {
+                reference: first,
+                from: second,
+                to: third,
+                reason: term,
+            },
+            0x05 => Self::Link {
+                from: first,
+                to: second,
+            },
+            0x06 => Self::Unlink {
+                from: first,
+                to: second,
+            },
+            0x07 => Self::Unlinked {
+                from: first,
+                to: second,
+            },
+            0x08 => Self::Monitor {
+                reference: first,
+                from: second,
+                to: third,
+            },
+            LAST_KIND => Self::Demonitor {
+                reference: first,
+                from: second,
+                to: third,
+            },
+            _ => return None,
+        })
+    }
+}
+
 /// Reads one body from `reader`, and says whether it is one of §3: its
 /// kind is known, no serial of it is 0, and its term is all there.
 fn skip_body(reader: &mut Reader) -> Option<()> {
@@ -220,17 +413,53 @@ mod tests {
                 body.extend([2, 0xAA, 0xBB]);
             }
             assert_eq!(is_body(&body), (1..=9).contains(&kind), "kind {kind}");
+            // What is read is what was written.
+            let read = Body::read(&body);
+            assert_eq!(read.is_some(), is_body(&body), "kind {kind}");
+            if let Some(read) = read {
+                assert_eq!(read.encode(), body, "kind {kind}");
+            }
             // One byte more is no body, nor one fewer.
             body.push(0);
             assert!(!is_body(&body), "kind {kind} with a byte more");
+            assert_eq!(Body::read(&body), None, "kind {kind} with a byte more");
             body.truncate(body.len() - 2);
             assert!(!is_body(&body), "kind {kind} with a byte fewer");
+            assert_eq!(Body::read(&body), None, "kind {kind} with a byte fewer");
         }
         // A serial is never 0.
         assert!(!is_body(&[MESSAGE, 0, 0]));
         assert!(!is_body(&[0x05, 1, 0]));
         assert_eq!(read_message(&[MESSAGE, 0, 0]), None);
         assert_eq!(read_message(&[0x02, 1, 1, 0]), None);
+        assert_eq!(Body::read(&[0x05, 1, 0]), None);
+        assert_eq!(Body::read(&[0x08, 1, 0, 1]), None);
+        // Each field where the contract has it.
+        assert_eq!(
+            Body::read(&[0x04, 7, 8, 9, 1, 0xCC]),
+            Some(Body::Down {
+                reference: 7,
+                from: 8,
+                to: 9,
+                reason: &[0xCC]
+            })
+        );
+        assert_eq!(
+            Body::read(&[0x09, 7, 8, 9]),
+            Some(Body::Demonitor {
+                reference: 7,
+                from: 8,
+                to: 9
+            })
+        );
+        assert_eq!(
+            Body::read(&[0x03, 8, 9, 0]),
+            Some(Body::Exit {
+                from: 8,
+                to: 9,
+                reason: &[]
+            })
+        );
     }
 
     #[test]

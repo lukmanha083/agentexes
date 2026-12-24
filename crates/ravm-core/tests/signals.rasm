@@ -1,0 +1,724 @@
+module s abi 1
+const #{}
+
+; Monitors Pid twice and sends To the integers 1 and 2, in one turn;
+; then it is as idle/0.
+func busy/2 export locals 2 stack 2
+    LOAD_LOCAL 0
+    MONITOR
+    POP
+    LOAD_LOCAL 0
+    MONITOR
+    POP
+    LOAD_LOCAL 1
+    INT 1
+    SEND
+    LOAD_LOCAL 1
+    INT 2
+    SEND
+    TAIL_CALL idle/0
+end
+
+; Monitors Pid, spawns an actor that waits, and returns.
+func heir/1 export locals 1 stack 4
+    LOAD_LOCAL 0
+    MONITOR
+    POP
+    ATOM s
+    ATOM idle
+    NIL
+    CONST 0
+    SPAWN
+    RETURN
+end
+
+; Monitors five actors and returns.
+func monitors/5 export locals 5 stack 1
+    LOAD_LOCAL 0
+    MONITOR
+    POP
+    LOAD_LOCAL 1
+    MONITOR
+    POP
+    LOAD_LOCAL 2
+    MONITOR
+    POP
+    LOAD_LOCAL 3
+    MONITOR
+    POP
+    LOAD_LOCAL 4
+    MONITOR
+    POP
+    NIL
+    RETURN
+end
+
+; Ends with the first message it gets as the reason.
+func idle/0 export locals 0 stack 1
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; Waits for a message for a long time.
+func timed/0 export locals 0 stack 1
+    INT 100000
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; Sends Pid the exit signal Reason twice.
+func signal_twice/2 export locals 2 stack 2
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    EXIT_SIGNAL
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    EXIT_SIGNAL
+    NIL
+    RETURN
+end
+
+; Traps exits, and ends with the first message it gets.
+func trap/0 export locals 0 stack 1
+    ATOM true
+    SET_TRAP_EXIT
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; Traps exits, takes one message, and ends with it when a second comes.
+func trap_hold/0 export locals 1 stack 1
+    ATOM true
+    SET_TRAP_EXIT
+    ATOM infinity
+    RECEIVE @none
+    STORE_LOCAL 0
+    ATOM infinity
+    RECEIVE @none
+    POP
+    LOAD_LOCAL 0
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; Traps exits, and ends with {Second, First} of its first two messages.
+func trap_two/0 export locals 1 stack 2
+    ATOM true
+    SET_TRAP_EXIT
+    ATOM infinity
+    RECEIVE @none
+    STORE_LOCAL 0
+    ATOM infinity
+    RECEIVE @none
+    LOAD_LOCAL 0
+    MAKE_TUPLE 2
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; One instruction on its arguments, and a return.
+func op_link/1 export locals 1 stack 1
+    LOAD_LOCAL 0
+    LINK
+    NIL
+    RETURN
+end
+
+func op_unlink/1 export locals 1 stack 1
+    LOAD_LOCAL 0
+    UNLINK
+    NIL
+    RETURN
+end
+
+func op_monitor/1 export locals 1 stack 1
+    LOAD_LOCAL 0
+    MONITOR
+    RETURN
+end
+
+func op_demonitor/1 export locals 1 stack 1
+    LOAD_LOCAL 0
+    DEMONITOR
+    NIL
+    RETURN
+end
+
+func op_trap/1 export locals 1 stack 1
+    LOAD_LOCAL 0
+    SET_TRAP_EXIT
+    NIL
+    RETURN
+end
+
+func op_signal/2 export locals 2 stack 2
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    EXIT_SIGNAL
+    NIL
+    RETURN
+end
+
+; Links with Pid and waits for a message.
+func link_wait/1 export locals 1 stack 1
+    LOAD_LOCAL 0
+    LINK
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; The same, trapping exits.
+func trap_link_wait/1 export locals 1 stack 1
+    ATOM true
+    SET_TRAP_EXIT
+    LOAD_LOCAL 0
+    LINK
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; Links with Pid twice and ends with Reason, all in its last turn.
+func link_exit/2 export locals 2 stack 1
+    LOAD_LOCAL 0
+    LINK
+    LOAD_LOCAL 0
+    LINK
+    LOAD_LOCAL 1
+    RAISE exit
+end
+
+; Links with Pid and returns.
+func link_return/1 export locals 1 stack 1
+    LOAD_LOCAL 0
+    LINK
+    NIL
+    RETURN
+end
+
+; Links with Pid in a turn that fails with the error Reason.
+func link_error/2 export locals 2 stack 1
+    LOAD_LOCAL 0
+    LINK
+    LOAD_LOCAL 1
+    RAISE error
+end
+
+; Links with Pid, commits, and fails with the error Reason.
+func linked_error/2 export locals 2 stack 1
+    LOAD_LOCAL 0
+    LINK
+    INT 0
+    RECEIVE @on
+    POP
+on:
+    LOAD_LOCAL 1
+    RAISE error
+end
+
+; Links with Pid, commits, and throws Value.
+func linked_throw/2 export locals 2 stack 1
+    LOAD_LOCAL 0
+    LINK
+    INT 0
+    RECEIVE @on
+    POP
+on:
+    LOAD_LOCAL 1
+    RAISE throw
+end
+
+; Links with Pid, commits, and never ends its next turn.
+func linked_spin/1 export locals 1 stack 1
+    LOAD_LOCAL 0
+    LINK
+    INT 0
+    RECEIVE @on
+    POP
+on:
+    JUMP @on
+end
+
+; Links with Pid, commits, unlinks, and waits.
+func link_unlink_wait/1 export locals 1 stack 1
+    LOAD_LOCAL 0
+    LINK
+    INT 0
+    RECEIVE @on
+    POP
+on:
+    LOAD_LOCAL 0
+    UNLINK
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; Links with itself, commits, and ends with `ok`.
+func link_self/0 export locals 0 stack 1
+    SELF
+    LINK
+    INT 0
+    RECEIVE @on
+    POP
+on:
+    ATOM ok
+    RAISE exit
+end
+
+; Sends itself the exit signal Reason, commits, and ends with `survived`.
+func signal_self/1 export locals 1 stack 2
+    SELF
+    LOAD_LOCAL 0
+    EXIT_SIGNAL
+    INT 0
+    RECEIVE @on
+    RAISE exit
+on:
+    ATOM survived
+    RAISE exit
+end
+
+; Tells Collector `sent`, sends itself the exit signal Reason and tells
+; Collector `after`, in one turn; then ends with `survived`.
+func signal_self_between/2 export locals 2 stack 2
+    LOAD_LOCAL 1
+    ATOM sent
+    SEND
+    SELF
+    LOAD_LOCAL 0
+    EXIT_SIGNAL
+    LOAD_LOCAL 1
+    ATOM after
+    SEND
+    INT 0
+    RECEIVE @on
+    RAISE exit
+on:
+    ATOM survived
+    RAISE exit
+end
+
+; Begins to trap exits and sends itself the exit signal Reason in one turn.
+func trap_signal_self/1 export locals 1 stack 2
+    ATOM true
+    SET_TRAP_EXIT
+    SELF
+    LOAD_LOCAL 0
+    EXIT_SIGNAL
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; Sends itself the exit signal Reason in its last turn.
+func signal_self_last/1 export locals 1 stack 2
+    SELF
+    LOAD_LOCAL 0
+    EXIT_SIGNAL
+    ATOM done
+    RAISE exit
+end
+
+; Sends Pid the exit signal Reason and then the message `after`.
+func signal_then_send/2 export locals 2 stack 2
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    EXIT_SIGNAL
+    LOAD_LOCAL 0
+    ATOM after
+    SEND
+    NIL
+    RETURN
+end
+
+; Links with Pid and commits; then, in one turn, sends Pid the exit signal
+; `boom` and tells Collector `sent`; then waits.
+func kill_partner/2 export locals 2 stack 2
+    LOAD_LOCAL 0
+    LINK
+    INT 0
+    RECEIVE @on
+    POP
+on:
+    LOAD_LOCAL 0
+    ATOM boom
+    EXIT_SIGNAL
+    LOAD_LOCAL 1
+    ATOM sent
+    SEND
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; Never ends its first turn.
+func spin/0 export locals 0 stack 1
+on:
+    JUMP @on
+end
+
+; Tells Collector `early`, then never ends that turn.
+func send_spin/1 export locals 1 stack 2
+    LOAD_LOCAL 0
+    ATOM early
+    SEND
+on:
+    JUMP @on
+end
+
+; Begins to trap exits, then never ends that turn.
+func trap_spin/0 export locals 0 stack 1
+    ATOM true
+    SET_TRAP_EXIT
+on:
+    JUMP @on
+end
+
+; Traps exits and commits; then stops trapping and never ends that turn.
+func untrap_spin/0 export locals 0 stack 1
+    ATOM true
+    SET_TRAP_EXIT
+    INT 0
+    RECEIVE @on
+    POP
+on:
+    ATOM false
+    SET_TRAP_EXIT
+spin:
+    JUMP @spin
+end
+
+; Monitors Pid and ends with {Ref, Message} for its first message.
+func monitor/1 export locals 2 stack 2
+    LOAD_LOCAL 0
+    MONITOR
+    STORE_LOCAL 1
+    LOAD_LOCAL 1
+    ATOM infinity
+    RECEIVE @none
+    MAKE_TUPLE 2
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; Monitors Pid, takes one message, and ends with {Ref, Message} when a
+; second comes.
+func monitor_hold/1 export locals 3 stack 2
+    LOAD_LOCAL 0
+    MONITOR
+    STORE_LOCAL 1
+    ATOM infinity
+    RECEIVE @none
+    STORE_LOCAL 2
+    ATOM infinity
+    RECEIVE @none
+    POP
+    LOAD_LOCAL 1
+    LOAD_LOCAL 2
+    MAKE_TUPLE 2
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; Monitors Pid twice and ends with {Ref1, Ref2, Message1, Message2}.
+func monitor_twice/1 export locals 5 stack 4
+    LOAD_LOCAL 0
+    MONITOR
+    STORE_LOCAL 1
+    LOAD_LOCAL 0
+    MONITOR
+    STORE_LOCAL 2
+    ATOM infinity
+    RECEIVE @none
+    STORE_LOCAL 3
+    ATOM infinity
+    RECEIVE @none
+    STORE_LOCAL 4
+    LOAD_LOCAL 1
+    LOAD_LOCAL 2
+    LOAD_LOCAL 3
+    LOAD_LOCAL 4
+    MAKE_TUPLE 4
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; Monitors Pid N times in one turn, then N times more in a second.
+func monitor_many/2 export locals 3 stack 2
+    INT 0
+    STORE_LOCAL 2
+again:
+    LOAD_LOCAL 1
+    STORE_LOCAL 2
+loop:
+    LOAD_LOCAL 2
+    INT 0
+    EQ
+    JUMP_IF_TRUE @turn
+    LOAD_LOCAL 0
+    MONITOR
+    POP
+    LOAD_LOCAL 2
+    INT 1
+    SUB
+    STORE_LOCAL 2
+    JUMP @loop
+turn:
+    INT 0
+    RECEIVE @second
+    RAISE exit
+second:
+    LOAD_LOCAL 1
+    STORE_LOCAL 2
+last:
+    LOAD_LOCAL 2
+    INT 0
+    EQ
+    JUMP_IF_TRUE @done
+    LOAD_LOCAL 0
+    MONITOR
+    POP
+    LOAD_LOCAL 2
+    INT 1
+    SUB
+    STORE_LOCAL 2
+    JUMP @last
+done:
+    NIL
+    RETURN
+end
+
+; Monitors Pid, sends itself a message, and returns.
+func monitor_send_self/1 export locals 1 stack 2
+    LOAD_LOCAL 0
+    MONITOR
+    POP
+    SELF
+    ATOM later
+    SEND
+    NIL
+    RETURN
+end
+
+; Monitors Pid and takes the message with the monitor's reference.
+func monitor_ref/1 export locals 2 stack 2
+    LOAD_LOCAL 0
+    MONITOR
+    ATOM infinity
+    RECEIVE_REF @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; Monitors Pid, commits, removes the monitor, and waits.
+func demonitor/1 export locals 2 stack 2
+    LOAD_LOCAL 0
+    MONITOR
+    STORE_LOCAL 1
+    INT 0
+    RECEIVE @on
+    POP
+on:
+    LOAD_LOCAL 1
+    DEMONITOR
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; Monitors Pid, waits for the message with Go, removes the monitor, and
+; ends with what is in its mailbox then.
+func demonitor_late/2 export locals 3 stack 2
+    LOAD_LOCAL 0
+    MONITOR
+    STORE_LOCAL 2
+    LOAD_LOCAL 1
+    ATOM infinity
+    RECEIVE_REF @none
+    POP
+    LOAD_LOCAL 2
+    DEMONITOR
+    INT 0
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; Traps exits; then, in one turn, sends Pid the exit signal Reason and
+; links with Pid; and ends with the first message it gets.
+func signal_then_link/2 export locals 2 stack 2
+    ATOM true
+    SET_TRAP_EXIT
+    INT 0
+    RECEIVE @on
+    POP
+on:
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    EXIT_SIGNAL
+    LOAD_LOCAL 0
+    LINK
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; Traps exits, links with Pid, and ends with the first message it gets
+; within 50 milliseconds, or with `none`.
+func trap_link_timed/1 export locals 1 stack 1
+    ATOM true
+    SET_TRAP_EXIT
+    LOAD_LOCAL 0
+    LINK
+    INT 50
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; In one turn, sends Pid the exit signal `boom` and To the message `after`.
+func signal_then_tell/2 export locals 2 stack 2
+    INT 0
+    RECEIVE @on
+    POP
+on:
+    LOAD_LOCAL 0
+    ATOM boom
+    EXIT_SIGNAL
+    LOAD_LOCAL 1
+    ATOM after
+    SEND
+    NIL
+    RETURN
+end
+
+; In one turn, sends Pid the exit signal `boom`, monitors Nobody and sends
+; itself `after`; and ends with the second message it then gets.
+func signal_monitor_tell_self/2 export locals 2 stack 2
+    INT 0
+    RECEIVE @on
+    POP
+on:
+    LOAD_LOCAL 0
+    ATOM boom
+    EXIT_SIGNAL
+    LOAD_LOCAL 1
+    MONITOR
+    POP
+    SELF
+    ATOM after
+    SEND
+    ATOM infinity
+    RECEIVE @none
+    POP
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; Links with Parent, spawns the next of N more like itself, and waits.
+func chain/2 export locals 2 stack 5
+    LOAD_LOCAL 0
+    LINK
+    LOAD_LOCAL 1
+    INT 0
+    EQ
+    JUMP_IF_TRUE @wait
+    ATOM s
+    ATOM chain
+    SELF
+    LOAD_LOCAL 1
+    INT 1
+    SUB
+    NIL
+    CONS
+    CONS
+    CONST 0
+    SPAWN
+    POP
+wait:
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; Traps exits and links with Pid; takes one message, and ends with
+; {First, Second} when a second comes within 50 milliseconds, or with
+; {First, none}.
+func trap_link_two/1 export locals 2 stack 2
+    ATOM true
+    SET_TRAP_EXIT
+    LOAD_LOCAL 0
+    LINK
+    ATOM infinity
+    RECEIVE @none
+    STORE_LOCAL 1
+    LOAD_LOCAL 1
+    INT 50
+    RECEIVE @once
+    MAKE_TUPLE 2
+    RAISE exit
+once:
+    ATOM none
+    MAKE_TUPLE 2
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end

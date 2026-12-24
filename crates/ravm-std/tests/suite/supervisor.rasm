@@ -1866,6 +1866,62 @@ func an_exit_signal_of_a_child_that_lives_is_dropped/0 export locals 2 stack 4  
     MAKE_TUPLE 3
     RETURN
 end
+; b sends the supervisor two exit signals, and then Action is done to it:
+; {what the case was told, the children after}. The supervisor holds a
+; monitor on b from the first signal on, which tells it of b's end.
+func signals_then/2 locals 2 stack 4
+    slots restart action sup pid
+    ATOM one_for_one
+    INT 5
+    LOAD_LOCAL restart
+    CALL tree/3
+    STORE_LOCAL sup
+    LOAD_LOCAL sup
+    ATOM b
+    CALL pid_of/2
+    STORE_LOCAL pid
+    LOAD_LOCAL pid
+    ATOM signal
+    LOAD_LOCAL sup
+    MAKE_TUPLE 2
+    SEND
+    LOAD_LOCAL pid
+    ATOM signal
+    LOAD_LOCAL sup
+    MAKE_TUPLE 2
+    SEND
+    CALL drain/0
+    POP
+    LOAD_LOCAL sup
+    ATOM b
+    LOAD_LOCAL action
+    CALL hit/3
+    POP
+    CALL drain/0
+    LOAD_LOCAL sup
+    CALL ids/1
+    MAKE_TUPLE 2
+    RETURN
+end
+func a_child_that_sent_an_exit_signal_and_fails_later_is_started_again_once/0 export locals 0 stack 2    ; = {[{up, b}], [a, b, c]}
+    ATOM permanent
+    ATOM crash
+    CALL signals_then/2
+    RETURN
+end
+func a_child_that_sent_an_exit_signal_and_is_killed_later_is_started_again_once/0 export locals 0 stack 2    ; = {[{up, b}], [a, b, c]}
+    ATOM permanent
+    ATOM kill
+    CALL signals_then/2
+    RETURN
+end
+; The reason is that of its end, not that of the signal it sent before.
+func a_transient_child_that_sent_an_exit_signal_and_ends_normally_rests/0 export locals 0 stack 2    ; = {[{down, b, normal}], [a, {none, b}, c]}
+    ATOM transient
+    ATOM normal
+    CALL signals_then/2
+    RETURN
+end
 func a_transient_child_that_ends_with_shutdown_rests/0 export locals 0 stack 3      ; = {[{down, b, shutdown}], [a, {none, b}, c]}
     ATOM one_for_one
     ATOM transient

@@ -24,7 +24,7 @@
 
 use libfuzzer_sys::fuzz_target;
 use ravm_core::atoms::AtomTable;
-use ravm_core::channel;
+use ravm_core::channel::{self, Body};
 use ravm_core::code::{LoadedModule, Release};
 use ravm_core::shard::{AckError, Config, Exit, Priority, Progress, Record, Shard};
 use ravm_core::store::MemoryStore;
@@ -236,7 +236,9 @@ impl World<'_> {
                     // A batch of the other shard: up to three records
                     // from a position the log gives, so that some are
                     // above the mark and some are not; one in eight
-                    // with a body that is no record.
+                    // with a body that is no record. The records are of
+                    // every kind (contract 08 §3), about an actor of
+                    // each shard and a reference that may be one.
                     let count = 1 + usize::from(to % 3);
                     let mut batch = channel::head(PEER, SHARD, count);
                     let document = encode_document(&message(*to), Context::Channel, usize::MAX)
@@ -246,7 +248,23 @@ impl World<'_> {
                         if to % 8 == 7 {
                             channel::push(&mut batch, position, &[0x0A]);
                         } else {
-                            channel::push(&mut batch, position, &channel::message(serial, &document));
+                            let from = 1 + u64::from(*to) % SERIALS;
+                            // A reference two holders may share.
+                            let reference = 1 + u64::from(to % 4) % (1 + n);
+                            let reason = &document[..];
+                            let to = serial;
+                            let body = match (from + n) % 11 {
+                                3 => Body::Signal { from, to, reason },
+                                4 => Body::Exit { from, to, reason },
+                                5 => Body::Down { reference, from, to, reason },
+                                6 => Body::Link { from, to },
+                                7 => Body::Unlink { from, to },
+                                8 => Body::Unlinked { from, to },
+                                9 => Body::Monitor { reference, from, to },
+                                10 => Body::Demonitor { reference, from, to },
+                                _ => Body::Message { to, document: reason },
+                            };
+                            channel::push(&mut batch, position, &body.encode());
                         }
                     }
                     u64::from(shard.deliver(&batch).is_ok())
