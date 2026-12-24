@@ -12,7 +12,8 @@ use ravm_core::code::{LoadedModule, Release};
 use ravm_core::interp::Class;
 use ravm_core::pending::Pending;
 use ravm_core::shard::{
-    Config, Exit, OpenError, Priority, Progress, Record, SendError, Shard, SpawnError,
+    AckError, Config, DeliverError, Exit, OpenError, Priority, Progress, Record, SendError, Shard,
+    SpawnError,
 };
 use ravm_core::store::{Store, StoreError};
 use ravm_format::module::{DEFAULT_MAX_MODULE_BYTES, Module};
@@ -30,6 +31,9 @@ const MAX_MESSAGE_BYTES: usize = 1 << 20;
 pub const BEGAN: u8 = 0x01;
 /// The tag of the record of an actor that ended.
 pub const ENDED: u8 = 0x02;
+/// The tag of the record of a batch that was applied (contract 08
+/// §10.2).
+pub const APPLIED: u8 = 0x03;
 
 /// Why an export did not do what it was called for (contract 07 §3.7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +57,12 @@ pub enum Refusal {
     /// The bytes are not a valid module, one with its name is loaded, or
     /// the shard cannot take it.
     BadModule,
+    /// Another batch is not yet applied, or the shard recovers.
+    Busy,
+    /// The bytes are not a batch.
+    BadBatch,
+    /// The batch is of a version the build does not read.
+    BadVersion,
     /// The store has a format the build does not read.
     Format,
     /// The store is another shard's.
@@ -79,6 +89,9 @@ impl Refusal {
             Self::MailboxFull => -7,
             Self::BadTerm => -8,
             Self::BadModule => -9,
+            Self::Busy => -10,
+            Self::BadBatch => -11,
+            Self::BadVersion => -12,
             Self::Format => -16,
             Self::Shard => -17,
             Self::Meta => -18,
@@ -280,9 +293,13 @@ fn record(out: &mut Vec<u8>, record: Record, atoms: &AtomTable) {
                 Exit::OutboxFull => out.push(11),
             }
         }
-        // The answer to a batch leaves with the calls for channels
-        // (contract 08 §10.2), which this boundary does not have yet.
-        Record::Slice { .. } | Record::Applied { .. } => {}
+        Record::Applied { peer, mark } => {
+            out.push(APPLIED);
+            out.extend_from_slice(&peer.to_le_bytes());
+            write_uleb(out, mark.0);
+            write_uleb(out, mark.1);
+        }
+        Record::Slice { .. } => {}
     }
 }
 
@@ -616,6 +633,80 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
         // the size of the memory (specification §7.6).
         write_uleb(&mut output, shard.memory().1);
         Ok(output)
+    }
+
+    /// `ravm_channels`: how many messages of other shards were dropped,
+    /// and the shards the shard has a batch for (contract 08 §10.1).
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::BadState`] before `ravm_open`, and
+    /// [`Refusal::Stopped`].
+    pub fn channels(&mut self) -> Result<Vec<u8>, Refusal> {
+        let (shard, _) = self.shard()?;
+        let mut output = Vec::new();
+        let (dropped, rejected) = shard.dropped();
+        write_uleb(&mut output, dropped);
+        write_uleb(&mut output, rejected);
+        for peer in shard.channels() {
+            output.extend_from_slice(&peer.to_le_bytes());
+        }
+        Ok(output)
+    }
+
+    /// `ravm_batch`: the batch of the channel to the shard `peer`, or
+    /// nothing (contract 08 §10.1).
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::BadState`] before `ravm_open`, and
+    /// [`Refusal::Stopped`].
+    pub fn batch(&mut self, peer: u32) -> Result<Vec<u8>, Refusal> {
+        let (shard, _) = self.shard()?;
+        Ok(shard.batch(peer).unwrap_or_default())
+    }
+
+    /// `ravm_acked`: an answer of another shard, up to which the records
+    /// of its channel are dropped (contract 08 §10.1).
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::BadInput`], also for a position the shard cannot have
+    /// made, and those of every call after `ravm_open`.
+    pub fn acked(&mut self, input: &[u8]) -> Result<Vec<u8>, Refusal> {
+        let (shard, _) = self.shard()?;
+        let mut input = Reader::new(input);
+        let peer = read(input.array()).map(u32::from_le_bytes)?;
+        let mark = (read(input.uleb64())?, read(input.uleb64())?);
+        ended(&input)?;
+        let taken = shard.acked(peer, mark);
+        self.stopped()?;
+        match taken {
+            Ok(()) => Ok(Vec::new()),
+            Err(AckError::BadInput) => Err(Refusal::BadInput),
+            Err(AckError::Stopped) => Err(Refusal::Stopped),
+        }
+    }
+
+    /// `ravm_deliver`: takes a batch of another shard, which the
+    /// `ravm_run` that follow apply (contract 08 §10.2).
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::Busy`], [`Refusal::BadBatch`],
+    /// [`Refusal::BadVersion`], and those of every call after
+    /// `ravm_open`.
+    pub fn deliver(&mut self, input: &[u8]) -> Result<Vec<u8>, Refusal> {
+        let (shard, _) = self.shard()?;
+        let taken = shard.deliver(input);
+        self.stopped()?;
+        match taken {
+            Ok(()) => Ok(Vec::new()),
+            Err(DeliverError::Busy) => Err(Refusal::Busy),
+            Err(DeliverError::BadBatch) => Err(Refusal::BadBatch),
+            Err(DeliverError::BadVersion) => Err(Refusal::BadVersion),
+            Err(DeliverError::Stopped) => Err(Refusal::Stopped),
+        }
     }
 
     /// `ravm_take`: what has happened in committed transactions since

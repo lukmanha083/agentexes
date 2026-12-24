@@ -244,6 +244,31 @@ pub extern "C" fn ravm_status() -> i32 {
     gives(Runtime::status)
 }
 
+/// What the shard has for others (contract 08 §10.1).
+#[unsafe(no_mangle)]
+pub extern "C" fn ravm_channels() -> i32 {
+    gives(Runtime::channels)
+}
+
+/// The batch of the channel to a shard (contract 08 §10.1).
+#[unsafe(no_mangle)]
+pub extern "C" fn ravm_batch(peer: i32) -> i32 {
+    // The index of a shard is unsigned.
+    gives(|runtime| runtime.batch(peer.cast_unsigned()))
+}
+
+/// An answer of another shard (contract 08 §10.1).
+#[unsafe(no_mangle)]
+pub extern "C" fn ravm_acked(len: i32) -> i32 {
+    takes(len, Runtime::acked)
+}
+
+/// A batch of another shard (contract 08 §10.2).
+#[unsafe(no_mangle)]
+pub extern "C" fn ravm_deliver(len: i32) -> i32 {
+    takes(len, Runtime::deliver)
+}
+
 /// What has happened in committed transactions (contract 07 §3.6).
 #[unsafe(no_mangle)]
 pub extern "C" fn ravm_take() -> i32 {

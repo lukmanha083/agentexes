@@ -24,7 +24,7 @@ The aim is that **a host can be written from this document alone**, and that two
 | H7 | **The boundary has a number**, which the host asks for before anything else. A host and a module with different numbers do not run together | §1.2 |
 | H8 | **What leaves a shard is given only for transactions that are committed.** The module holds back what the open transaction did; a host cannot let it out by mistake | §5.5 |
 
-What is not here yet, and by which issue it comes: messages to other shards (M7, written as contract 08 §10, which raises the number to 5 when it is built), releases and host calls (M8). Each adds calls and raises the number of §1.2; none changes a call defined here.
+What is not here yet, and by which issue it comes: releases and host calls (M8). Messages to and from other shards came with M7: their calls are contract 08 §10 and are named in §3.8 here, and they raised the number to 6. Each adds calls and raises the number of §1.2; none changes a call defined here.
 
 ## 1. The module
 
@@ -36,7 +36,7 @@ All arguments and results of the functions are `i32` or `i64`. An `i32` that is 
 
 ### 1.2 The number of the boundary
 
-`ravm_abi() → i32` gives the number of this contract's boundary: **5**. A host calls it first and runs the module only if the number is the one the host was written for. The number is raised when a call is added, removed or changed; the host and the module of one build always agree, so a mismatch is a build that was put together wrongly, and is not something a deploy with two versions brings about (specification §11): each object has the module of its own version.
+`ravm_abi() → i32` gives the number of this contract's boundary: **6**. A host calls it first and runs the module only if the number is the one the host was written for. The number is raised when a call is added, removed or changed; the host and the module of one build always agree, so a mismatch is a build that was put together wrongly, and is not something a deploy with two versions brings about (specification §11): each object has the module of its own version.
 
 ## 2. How bytes cross
 
@@ -77,7 +77,7 @@ Inside the buffers, as in the other contracts: fixed integers are little-endian;
 | `ravm_load(len: i32) → i32` | The bytes of a module file (contract 03) | Its identity, 32 bytes (contract 03 §3) | Decodes and validates the module and adds it to the release the shard will run, or to that of the shard that runs. The modules of the standard library are in the runtime and are not loaded |
 | `ravm_open(len: i32) → i32` | `shard: u32`, `now: u64`, `config` (§3.2) | `incarnation: uleb`, `recovering: u8` | Activates the shard over the store (contract 06 §7.1), at the time `now`. Once, after every `ravm_load` |
 
-Every export of §3.3 to §3.6 before `ravm_open` has succeeded is refused (`bad_state`).
+Every export of §3.3 to §3.6 and of §3.8 before `ravm_open` has succeeded is refused (`bad_state`).
 
 `ravm_load` after `ravm_open` adds the module to the release of the shard that runs. A module is only added: what an actor runs does not change, and one of a name the release has is refused (`bad_module`), whatever its bytes. Its atoms that the shard's table does not hold are added to it and written with the next commit (contract 06 §5.2). Nothing in the shard waits for a module: a host gives a module before it gives what needs it, and a spawn of a function of a module that is not there is `undef`, as is a `CALL_EXT` to one (contract 05 §8.3). Which module a name means, and a module in place of another, are a release's (specification §11), which comes with M8.
 
@@ -108,7 +108,7 @@ A host loads, before every `ravm_open`, every module it gave the shard in an ear
 | Export | Gives | |
 |---|---|---|
 | `ravm_advance(now: i64) → i32` | How many timeouts fired; negative as §3.7 | Tells the shard the time, in milliseconds (contract 05 §3.4). A time before the one it has is taken as the one it has |
-| `ravm_run() → i32` | 0: no actor is runnable. 1: actors are still runnable. Negative: §3.7 | One shard slice. If it leaves the shard settled, the open transaction is committed before the call returns (contract 06 §6.1) |
+| `ravm_run() → i32` | 0: no actor is runnable. 1: actors are still runnable, or a batch of another shard is not yet applied (§3.8). Negative: §3.7 | One shard slice. If it leaves the shard settled, the open transaction is committed before the call returns (contract 06 §6.1) |
 | `ravm_persist() → i32` | 1: nothing is left open. 0: the shard is not settled, and its transaction stays open. Negative: §3.7 | Ends the open transaction if the shard is settled. A host calls it after an input it gave between two runs, before it tells anybody that the input was taken |
 | `ravm_next_timer() → i64` | The time at which the first timeout expires; −1 if no actor waits with one, and also when there is no shard that runs (before `ravm_open`, or after the end of the instance) | What the host sets its alarm by (specification §9.6) |
 
@@ -138,6 +138,7 @@ An input is part of the open transaction and is durable when that is committed: 
 |---|---|
 | An actor began | `0x01`, `serial: u64`, `parent: u64` (0 if it was spawned from outside), `priority: u8`, `durable: u8` |
 | An actor ended | `0x02`, `serial: u64`, `how: u8`, and for `how` 1 to 3 and 8 the reason as a `term` |
+| A batch was applied | `0x03`, `peer: u32`, `incarnation: uleb`, `number: uleb`: the answer to a batch of that shard (§3.8; contract 08 §6.5, §10.2) |
 
 `how` is: 0 its function returned (`normal`); 1, 2, 3 an exception of class `error`, `exit`, `throw` that was not caught; 4 `heap_limit`; 5 `turn_limit`; 6 `mailbox_full`; 7 `name_conflict`; 8 an exit signal; 9 `system_limit`; 10 a defect of the runtime (an instruction it does not run, or a fault), which a host reports and does not hide; 11 `outbox_full` (contract 08 §8).
 
@@ -160,9 +161,25 @@ A negative result is one of:
 | −7 | `mailbox_full` | `ravm_send`: the mailbox is full. The message is dropped (contract 05 §3.5) |
 | −8 | `bad_term` | A `term` of the input does not decode as input from outside (contract 02 §8) |
 | −9 | `bad_module` | `ravm_load`: the bytes are not a valid module (contract 03 §6), or one with its name is loaded or is in the standard library, or, after `ravm_open`, its atoms do not fit the shard's table. `ravm_open`: a module that was loaded cannot be made ready for the shard (its atoms do not fit the atom table) |
+| −10 | `busy` | `ravm_deliver`: another batch is not yet applied, or the shard recovers (contract 08 §10.3) |
+| −11 | `bad_batch` | `ravm_deliver`: the bytes are not a batch |
+| −12 | `bad_version` | `ravm_deliver`: the batch is of a version the build does not read |
 | −16 to −31 | | `ravm_open` did not activate the shard (contract 06 §9.2): −16 the store has a format the build does not read, −17 it is another shard's, −18 a row of the shard itself is missing or cannot be read, −19 a stored atom is not one, −20 there are more stored atoms than the table takes |
 
 Only `stopped` and a failed `ravm_open` end the life of the instance (§6.4). A second `ravm_open` is not one: it is refused, and the shard that runs is as it was. After any other error the shard is as it was before the call.
+
+### 3.8 Other shards
+
+What a shard has for other shards and what they have for it crosses in four exports, which contract 08 §10 defines with their layouts, and a host does with them what its §11 says:
+
+| Export | |
+|---|---|
+| `ravm_channels() → i32` | How many messages of other shards were dropped, and the shards this one has a batch for |
+| `ravm_batch(peer: i32) → i32` | The batch for that shard, or nothing. `peer` is the index of a shard, unsigned |
+| `ravm_acked(len: i32) → i32` | An answer of another shard: the records up to it are dropped |
+| `ravm_deliver(len: i32) → i32` | A batch of another shard, which the `ravm_run` that follow apply |
+
+The answer to a batch is a record of `ravm_take` (§3.6). `ravm_acked` and `ravm_deliver` are inputs: they are part of the open transaction (§3.4), and a host follows them with `ravm_run` or `ravm_persist` (§6.2).
 
 ## 4. What the module imports
 
@@ -254,8 +271,7 @@ The host then drops the instance and everything it took from it that it has not 
 | | Comes with |
 |---|---|
 | An actor that waits for a module; a release, and a module in place of another | M8 |
-| Messages to and from other shards | M7: the calls are contract 08 §10, what a host does with them its §11 |
 | Host calls and their results | M8 |
 | The slices of a trace (`Record::Slice`), and reading an actor's state for introspection | M9 |
 
-Each is an addition: new exports, new records of `ravm_take` with tags above `0x02`, new writes of `commit` never. A host of version 1 that meets a record it does not know has met a module of another number, which §1.2 rules out.
+Each is an addition: new exports, new records of `ravm_take` with tags above `0x03`, new writes of `commit` never. A host of version 1 that meets a record it does not know has met a module of another number, which §1.2 rules out.

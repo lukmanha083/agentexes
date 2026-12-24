@@ -24,4 +24,4 @@ pub mod host;
 pub mod runtime;
 
 /// The number of the boundary (contract 07 §1.2).
-pub const ABI: i32 = 5;
+pub const ABI: i32 = 6;

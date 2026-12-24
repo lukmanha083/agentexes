@@ -8,7 +8,11 @@
 //! of its log with durable actors, as a host can give it
 //! (`tests/common/mod.rs`); and the same of that log with the loss of
 //! the process and a store that fails among its events, with how many
-//! instances it took.
+//! instances it took; and then, for one seed in so many, the same of
+//! three plans of several shards with a network between them that
+//! loses, repeats and delays (`tests/common/across.rs`): a tied plan of
+//! two shards and of five, and a wild one of three. For the other seeds
+//! there are dashes.
 //!
 //! ```sh
 //! cargo run --release -p ravm-wasmtime --example boundary -- native 0 2000
@@ -17,20 +21,22 @@
 //!     target/wasm32-unknown-unknown/wasm-release/ravm_cf.wasm 0 2000
 //! ```
 //!
-//! The arguments are `native` or the file of the module, the first seed
-//! and how many seeds; without the last two, 0 and 100.
+//! The arguments are `native` or the file of the module, the first seed,
+//! how many seeds, and of how many seeds one has the plans of several
+//! shards; without the last three, 0, 100 and 1.
 
 #[path = "../tests/common/mod.rs"]
 mod common;
 
 use std::process::ExitCode;
 
-use common::{Replay, Side, sim};
+use common::{Replay, Side, across, net, sim};
 use ravm_core::store::MemoryStore;
 use ravm_wasmtime::wasm::Module;
 
-/// What to run, the first seed and how many.
-fn arguments() -> Result<(Option<Module>, u64, u64), String> {
+/// What to run, the first seed, how many, and of how many one has the
+/// plans.
+fn arguments() -> Result<(Option<Module>, u64, u64, u64), String> {
     let mut arguments = std::env::args().skip(1);
     let module = match arguments.next().as_deref() {
         None => return Err(String::from("say `native`, or the file of the module")),
@@ -53,11 +59,15 @@ fn arguments() -> Result<(Option<Module>, u64, u64), String> {
             "there are no seeds beyond 18446744073709551615",
         ));
     }
-    Ok((module, first, count))
+    let every = numbers.next().transpose()?.unwrap_or(1);
+    if every == 0 {
+        return Err(String::from("one seed in 0 is none"));
+    }
+    Ok((module, first, count, every))
 }
 
 fn main() -> ExitCode {
-    let (module, first, count) = match arguments() {
+    let (module, first, count, every) = match arguments() {
         Ok(arguments) => arguments,
         Err(what) => {
             eprintln!("boundary: {what}");
@@ -82,7 +92,20 @@ fn main() -> ExitCode {
                 replay.sequence.len()
             );
         }
-        println!("{line} {lives}");
+        line += &format!(" {lives}");
+        let plans = [net::tied, net::tied, net::wild];
+        for (plan, shards) in plans.into_iter().zip([2, 5, 3]) {
+            if seed % every == 0 {
+                let plan = plan(seed, shards);
+                let stores: Vec<MemoryStore> =
+                    (0..plan.shards).map(|_| MemoryStore::new()).collect();
+                let sequence = across::run(side, &plan, &stores).sequence();
+                line += &format!(" {:016x} {}", sim::digest(&sequence), sequence.len());
+            } else {
+                line += " - -";
+            }
+        }
+        println!("{line}");
     }
     ExitCode::SUCCESS
 }

@@ -38,6 +38,10 @@ struct Exports {
     whereis: Takes,
     status: Gives,
     take: Gives,
+    channels: Gives,
+    batch: Takes,
+    acked: Takes,
+    deliver: Takes,
     check_store: Gives,
 }
 
@@ -230,6 +234,10 @@ impl Module {
             whereis: export!("ravm_whereis"),
             status: export!("ravm_status"),
             take: export!("ravm_take"),
+            channels: export!("ravm_channels"),
+            batch: export!("ravm_batch"),
+            acked: export!("ravm_acked"),
+            deliver: export!("ravm_deliver"),
             check_store: export!("ravm_check_store"),
         };
         Ok(Instance {
@@ -364,6 +372,24 @@ impl Boundary for Instance {
 
     fn take(&mut self) -> Result<Vec<u8>> {
         self.gives(|exports| &exports.take)
+    }
+
+    fn channels(&mut self) -> Result<Vec<u8>> {
+        self.gives(|exports| &exports.channels)
+    }
+
+    fn batch(&mut self, peer: u32) -> Result<Vec<u8>> {
+        // The index of a shard is unsigned (contract 08 §10).
+        let length = self.call(|exports| &exports.batch, peer.cast_signed())?;
+        self.output(length)
+    }
+
+    fn acked(&mut self, input: &[u8]) -> Result<Vec<u8>> {
+        self.takes(|exports| &exports.acked, input)
+    }
+
+    fn deliver(&mut self, input: &[u8]) -> Result<Vec<u8>> {
+        self.takes(|exports| &exports.deliver, input)
     }
 
     fn check_store(&mut self) -> Result<Vec<u8>> {
