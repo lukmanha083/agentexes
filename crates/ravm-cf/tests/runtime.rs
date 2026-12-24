@@ -645,7 +645,13 @@ fn what_is_not_the_call_is_refused_and_changes_nothing() {
         runtime.open(&input)
     };
     assert_eq!(refused(vec![1, 0, 0]), Err(Refusal::BadInput));
-    assert_eq!(refused(opening(1, 0, &[(16, 1)])), Err(Refusal::BadInput));
+    assert_eq!(refused(opening(1, 0, &[(18, 1)])), Err(Refusal::BadInput));
+    // The limits of a channel are parameters (contract 08 §8).
+    assert!(refused(opening(1, 0, &[(16, 1), (17, 1)])).is_ok());
+    assert_eq!(
+        refused(opening(1, 0, &[(17, 1 << 32)])),
+        Err(Refusal::BadInput)
+    );
     assert_eq!(
         refused(opening(1, 0, &[(15, 1 << 32)])),
         Err(Refusal::BadInput)

@@ -184,6 +184,8 @@ fn config(input: &mut Reader<'_>) -> Result<Config, Refusal> {
             13 => config.max_loaded = size?,
             14 => config.passivate_after = value,
             15 => config.shard_bytes = size?,
+            16 => config.max_outbox_messages = size?,
+            17 => config.max_outbox_bytes = size?,
             _ => return Err(Refusal::BadInput),
         }
     }
@@ -275,6 +277,7 @@ fn record(out: &mut Vec<u8>, record: Record, atoms: &AtomTable) {
                 }
                 Exit::SystemLimit => out.push(9),
                 Exit::Unsupported(_) | Exit::Fault(_) => out.push(10),
+                Exit::OutboxFull => out.push(11),
             }
         }
         // The answer to a batch leaves with the calls for channels

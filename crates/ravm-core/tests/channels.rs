@@ -823,3 +823,186 @@ fn a_message_that_no_batch_can_hold_is_not_held() {
     assert!(batch.len() <= MAX_BATCH_BYTES);
     assert_eq!(channel::read(&batch).expect("a batch").records.len(), 1);
 }
+
+// The limits of a channel (contract 08 §8).
+
+/// A shard with `config` over `store`, or without a store.
+fn shard_with(id: u32, store: Option<&MemoryStore>, config: Config) -> Shard {
+    let (atoms, release) = parts(id);
+    match store {
+        Some(store) => {
+            Shard::open(id, config, atoms, release, Box::new(store.clone())).expect("activates")
+        }
+        None => Shard::new(id, config, atoms, release),
+    }
+}
+
+/// How `pid` ended, if it has.
+fn exit_of(records: &[Record], pid: Id) -> Option<&Exit> {
+    records.iter().find_map(|record| match record {
+        Record::Exited {
+            pid: exited, exit, ..
+        } if *exited == pid => Some(exit),
+        _ => None,
+    })
+}
+
+/// How many records the shard holds for `peer` that may leave it.
+fn depth(shard: &Shard, peer: u32) -> usize {
+    shard.batch(peer).map_or(0, |batch| {
+        channel::read(&batch).expect("a batch").records.len()
+    })
+}
+
+#[test]
+fn a_sender_that_floods_a_shard_that_does_not_take_ends_with_outbox_full() {
+    let limited = Config {
+        max_outbox_messages: 5,
+        ..Config::default()
+    };
+    for (stored, durable) in [(false, false), (true, false), (true, true)] {
+        let (store, other) = (MemoryStore::new(), MemoryStore::new());
+        let mut a = shard_with(A, stored.then_some(&store), limited);
+        // The receiver takes two messages in its mailbox.
+        let narrow = Config {
+            max_mailbox_messages: 2,
+            ..Config::default()
+        };
+        let mut b = shard_with(B, Some(&other), narrow);
+        let holder = spawn(&mut b, "hold", &[], true);
+        settle(&mut b);
+
+        // Eight messages, each in a turn of its own, and nobody carries
+        // them: the turn of the sixth is aborted.
+        let feeder = spawn(&mut a, "feed", &[Term::Pid(holder), int(8)], durable);
+        let records = settle(&mut a);
+        assert_eq!(exit_of(&records, feeder), Some(&Exit::OutboxFull));
+        assert_eq!(depth(&a, B), 5);
+        // The channel is still full: another's first send ends it too,
+        // and a turn that sends several leaves none of them.
+        for function in ["feed", "burst"] {
+            let late = spawn(&mut a, function, &[Term::Pid(holder), int(3)], durable);
+            let records = settle(&mut a);
+            assert_eq!(exit_of(&records, late), Some(&Exit::OutboxFull));
+            assert_eq!(depth(&a, B), 5);
+        }
+        assert_eq!(a.actors(), 0);
+
+        // The receiver's limit holds: what does not fit its mailbox is
+        // dropped and counted, and the channel is empty again.
+        carry(&mut a, &mut b);
+        assert_eq!(b.mailbox(holder), Some(2));
+        assert_eq!(b.dropped(), (3, 0));
+        assert_eq!(depth(&a, B), 0);
+        let again = spawn(&mut a, "burst", &[Term::Pid(holder), int(5)], durable);
+        let records = settle(&mut a);
+        assert_eq!(reason(&a, &records, again), Some(atom("done")));
+        assert_eq!(depth(&a, B), 5);
+    }
+}
+
+#[test]
+fn a_channel_holds_no_more_bytes_than_its_limit_when_a_turn_sends() {
+    // A binary of 30 bytes encodes to 32 (contract 02 §6.1).
+    let message = Term::binary(vec![7u8; 30]).expect("a binary");
+    assert_eq!(document(&message).len() - 1, 32);
+    let limited = Config {
+        max_outbox_bytes: 100,
+        ..Config::default()
+    };
+    let mut a = shard_with(A, None, limited);
+    let far = Term::Pid(Id::new(B, 1).expect("a pid"));
+    let relay = spawn(&mut a, "relay", std::slice::from_ref(&far), false);
+    settle(&mut a);
+    // Three are 96 bytes; the fourth would be 128.
+    let mut records = Vec::new();
+    for _ in 0..4 {
+        a.send(relay, &message).expect("is taken");
+        records.extend(settle(&mut a));
+    }
+    assert_eq!(exit_of(&records, relay), Some(&Exit::OutboxFull));
+    assert_eq!(depth(&a, B), 3);
+    // Each shard has its channel: one that is full keeps nothing from
+    // another.
+    let elsewhere = Term::Pid(Id::new(B + 1, 1).expect("a pid"));
+    let other = spawn(&mut a, "relay", &[elsewhere], false);
+    settle(&mut a);
+    a.send(other, &message).expect("is taken");
+    assert_eq!(exit_of(&settle(&mut a), other), None);
+    assert_eq!(depth(&a, B + 1), 1);
+}
+
+/// What a channel holds counts for the memory of its shard
+/// (specification §7.6): all of it, and for what spawning and sending
+/// are held against the records that are in memory only. Those with a
+/// row do not: whether the shard has read them cannot be seen (X15).
+#[test]
+fn what_a_channel_holds_is_part_of_what_the_shard_counts_of_its_memory() {
+    let far = Term::Pid(Id::new(B, 1).expect("a pid"));
+    // What a small integer counts as.
+    let one = u64::try_from(document(&int(1)).len() - 1).expect("small");
+    let mut counted = Vec::new();
+    for stored in [false, true] {
+        let store = MemoryStore::new();
+        let mut a = shard_with(A, stored.then_some(&store), Config::default());
+        assert_eq!(a.memory(), (0, 0));
+        // Actors that send in one turn and end: nothing of them is left
+        // to count.
+        let send = |a: &mut Shard, count: i64, durable: bool| {
+            spawn(a, "burst", &[far.clone(), int(count)], durable);
+            settle(a);
+            assert_eq!(a.actors(), 0);
+            a.memory()
+        };
+        let mut seen = Vec::new();
+        // Two of a volatile actor: in memory only.
+        seen.push(send(&mut a, 2, false));
+        // One of a durable actor, which has a row, and with it those
+        // before it.
+        seen.push(send(&mut a, 1, true));
+        // And one more that has none.
+        seen.push(send(&mut a, 1, false));
+        // An answer for the first two, and for all.
+        let batch = channel::read(&a.batch(B).expect("a batch")).expect("a batch");
+        a.acked(B, batch.records[1].0).expect("an answer");
+        assert!(a.persist());
+        seen.push(a.memory());
+        a.acked(B, batch.records[3].0).expect("an answer");
+        assert!(a.persist());
+        seen.push(a.memory());
+        a.check().expect("agrees with itself");
+        let expected = [(2, 2), (0, 3), (1, 4), (1, 2), (0, 0)];
+        assert_eq!(seen, expected.map(|(loose, all)| (loose * one, all * one)));
+        counted.push(seen);
+    }
+    // With a store and without one it is the same.
+    assert_eq!(counted[0], counted[1]);
+}
+
+/// A shard that is built again counts the records it stored, and none
+/// of them against its budget.
+#[test]
+fn a_shard_that_is_built_again_counts_the_records_it_stored() {
+    let store = MemoryStore::new();
+    let limited = Config {
+        max_outbox_messages: 4,
+        ..Config::default()
+    };
+    let mut a = shard_with(A, Some(&store), limited);
+    let far = Term::Pid(Id::new(B, 1).expect("a pid"));
+    let feeder = spawn(&mut a, "feed", &[far.clone(), int(3)], true);
+    let records = settle(&mut a);
+    assert_eq!(reason(&a, &records, feeder), Some(atom("done")));
+    let before = a.memory();
+    drop(a);
+    store.lose();
+    let mut a = shard_with(A, Some(&store), limited);
+    settle(&mut a);
+    assert_eq!(a.memory(), before);
+    assert_eq!(depth(&a, B), 3);
+    // The limit is held against them: one more fits, and no second.
+    let late = spawn(&mut a, "feed", &[far, int(2)], true);
+    let records = settle(&mut a);
+    assert_eq!(exit_of(&records, late), Some(&Exit::OutboxFull));
+    assert_eq!(depth(&a, B), 4);
+}

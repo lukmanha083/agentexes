@@ -40,6 +40,8 @@ const ACTORS: &str = "actors";
 
 struct Case {
     module: &'static str,
+    /// Whether the case takes the Pid of an actor of another shard.
+    far: bool,
     function: String,
     expected: Res,
 }
@@ -64,8 +66,10 @@ fn expectation(comment: &str) -> Res {
     if raised == "heap_limit" {
         return Res::HeapLimit;
     }
-    if raised == "mailbox_full" {
-        return Res::Ended("mailbox_full");
+    for ended in ["mailbox_full", "outbox_full"] {
+        if raised == ended {
+            return Res::Ended(ended);
+        }
     }
     if let Some(reason) = raised.strip_prefix("signal ") {
         return Res::Signal(term(reason.trim()));
@@ -98,13 +102,19 @@ fn cases() -> Vec<Case> {
                 .next()
                 .and_then(|word| word.split_once('/'))
                 .expect("name/arity");
-            if arity != "0" || words.next() != Some("export") {
+            // An actor of arity 1 that says what it does is a case that
+            // is given the Pid of an actor of another shard.
+            let far = arity == "1"
+                && *module == ACTORS
+                && comment.is_some_and(|comment| comment.starts_with(['=', '!']));
+            if !(arity == "0" || far) || words.next() != Some("export") {
                 continue;
             }
             let comment =
                 comment.unwrap_or_else(|| panic!("{module}:{name} does not say what it does"));
             cases.push(Case {
                 module,
+                far,
                 function: name.to_string(),
                 expected: expectation(comment),
             });
@@ -125,7 +135,7 @@ fn suite() -> &'static (Vm, Vec<Case>) {
 /// How the actor that runs `function` of the actors' module ends, in a
 /// shard of its own with slices of `actor_slice` reductions. With
 /// `collect`, every actor is asked to collect before every shard slice.
-fn actor(vm: &Vm, function: &str, actor_slice: u64, collect: bool) -> Res {
+fn actor(vm: &Vm, function: &str, far: bool, actor_slice: u64, collect: bool) -> Res {
     let config = Config {
         actor_slice,
         // One actor slice in a shard slice, so that what is asked between
@@ -137,8 +147,13 @@ fn actor(vm: &Vm, function: &str, actor_slice: u64, collect: bool) -> Res {
     let mut shard = Shard::new(SHARD, config, vm.atoms.clone(), vm.release.clone());
     let module = shard.atoms().lookup(ACTORS).expect("module atom");
     let name = shard.atoms().lookup(function).expect("function atom");
+    // An actor of another shard, which no host carries anything to.
+    let far: Vec<Term> = far
+        .then(|| Term::Pid(Id::new(SHARD + 1, 1).expect("a serial")))
+        .into_iter()
+        .collect();
     let root = shard
-        .spawn(module, name, &[], Priority::Normal)
+        .spawn(module, name, &far, Priority::Normal)
         .expect("spawns");
     let mut records = Vec::new();
     // Until nothing is runnable and no timeout is left.
@@ -183,6 +198,7 @@ fn actor(vm: &Vm, function: &str, actor_slice: u64, collect: bool) -> Res {
         Exit::Normal => Res::Ended("normal"),
         Exit::TurnLimit => Res::Ended("turn_limit"),
         Exit::MailboxFull => Res::Ended("mailbox_full"),
+        Exit::OutboxFull => Res::Ended("outbox_full"),
         Exit::SystemLimit => Res::Ended("system_limit"),
         Exit::NameConflict => Res::Ended("name_conflict"),
         Exit::Unsupported(opcode) => Res::Unsupported(*opcode),
@@ -201,7 +217,7 @@ fn every_case_does_what_its_line_says() {
             for (actor_slice, collect) in
                 [(2_000, false), (1, false), (7, false), (1, true), (3, true)]
             {
-                let result = actor(vm, &case.function, actor_slice, collect);
+                let result = actor(vm, &case.function, case.far, actor_slice, collect);
                 assert_eq!(
                     result, case.expected,
                     "{}:{} in slices of {actor_slice}, collecting: {collect}",
@@ -267,11 +283,9 @@ fn the_suite_has_every_instruction_and_every_error() {
             .iter()
             .any(|case| matches!(case.expected, Res::Signal(_)))
     );
-    assert!(
-        cases
-            .iter()
-            .any(|case| case.expected == Res::Ended("mailbox_full"))
-    );
+    for ended in ["mailbox_full", "outbox_full"] {
+        assert!(cases.iter().any(|case| case.expected == Res::Ended(ended)));
+    }
 }
 
 proptest! {

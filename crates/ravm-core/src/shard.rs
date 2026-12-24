@@ -112,13 +112,20 @@
 //! another shard has not answered: while there is one, a link of that
 //! actor is passed over.
 //!
+//! A channel has limits (contract 08 §8, [`Config::max_outbox_messages`],
+//! [`Config::max_outbox_bytes`]): a turn whose messages or exit signals
+//! for one other shard would take the channel past one is aborted when
+//! it is to commit, and its actor exits with `outbox_full`. Every other
+//! record is never refused. What the channels hold is part of
+//! [`Shard::memory`]: all of it, and the records in memory only in the
+//! part that admission is held against.
+//!
 //! What does not exist yet: nothing bounds the links and monitors the
 //! actors of another shard have with one actor of this one (a row for
-//! each; `max_monitors` is of the monitors an actor holds). A channel
-//! has no limit of its own, and what it holds is not held against
-//! the shard's budget: neither the records in memory nor the batch that
-//! is being applied. And a recovery reads every row of `outbox` when it
-//! is finished, where contract 08 §7.4 has the records of a channel read
+//! each; `max_monitors` is of the monitors an actor holds), nor the
+//! records that are never refused. The batch that is being applied is
+//! not held against the shard's budget. And a recovery reads every row
+//! of `outbox` when it is finished, where contract 08 §7.4 has the records of a channel read
 //! when a batch of it is asked for.
 //!
 //! # Children and names
@@ -296,6 +303,11 @@ pub struct Config {
     pub max_turn_messages: usize,
     /// The most bytes the messages one turn sends encode to together.
     pub max_turn_message_bytes: usize,
+    /// The most records the channel to one other shard holds when a
+    /// turn's message or exit signal is added to it (contract 08 §8).
+    pub max_outbox_messages: usize,
+    /// The most bytes the terms of those records encode to together.
+    pub max_outbox_bytes: usize,
     /// The most monitors one actor holds (contract 05 §4.5).
     pub max_monitors: usize,
     /// The most bytes a durable actor's continuation encodes to (contract
@@ -329,6 +341,8 @@ impl Default for Config {
             max_mailbox_bytes: 8 << 20,
             max_turn_messages: 100_000,
             max_turn_message_bytes: 8 << 20,
+            max_outbox_messages: 10_000,
+            max_outbox_bytes: 8 << 20,
             max_monitors: 10_000,
             max_state_bytes: 8 << 20,
             max_loaded: 1 << 12,
@@ -683,7 +697,12 @@ struct Channel {
     records: VecDeque<(Position, Vec<u8>)>,
     /// How many of them, from the oldest on, have a row of `outbox`. The
     /// rest are in memory only, and are the end of the channel (§2.3).
+    /// A shard without a store counts the same, and has no rows.
     stored: usize,
+    /// What the terms of the records count together (§8,
+    /// [`channel::term_bytes`]): of those that are in memory only, which
+    /// is held against the shard's budget, and of all.
+    bytes: (usize, usize),
 }
 
 /// A batch that was taken and is not yet applied (contract 08 §6).
@@ -1618,6 +1637,10 @@ pub enum Exit {
     /// turn was to commit (contract 05 §3.5). The exit reason is
     /// `mailbox_full`.
     MailboxFull,
+    /// A message or an exit signal of the turn for an actor of another
+    /// shard did not fit the channel to that shard when the turn was to
+    /// commit (contract 08 §8). The exit reason is `outbox_full`.
+    OutboxFull,
     /// A name the turn gave could not be given when the turn was to
     /// commit (contract 05 §6). The exit reason is `name_conflict`.
     NameConflict,
@@ -1874,7 +1897,8 @@ pub struct Shard {
     /// was loaded because it was needed.
     moved: (u64, u64),
     /// What the actors in memory hold, in bytes, as [`Actor::figures`]
-    /// counts it: the part that admission counts, and all of it.
+    /// counts it, and the channels ([`Channel::bytes`]): the part that
+    /// admission counts, and all of it.
     memory: (u64, u64),
     /// Slices given to `high` in a row while `normal` waited.
     high_run: u32,
@@ -2192,11 +2216,13 @@ impl Shard {
         self.actors.len()
     }
 
-    /// What the actors in memory hold, in bytes (specification §7.6):
-    /// the part that spawning and sending are held against
-    /// ([`Config::shard_bytes`]), which leaves out the durable actors that
-    /// are as their continuations have them, and all of it. Words count
-    /// eight bytes, and messages and continuations what they encode to.
+    /// What the actors in memory and the channels hold, in bytes
+    /// (specification §7.6): the part that spawning and sending are held
+    /// against ([`Config::shard_bytes`]), which leaves out the durable
+    /// actors that are as their continuations have them and the records
+    /// of channels that have rows, and all of it. Words count eight
+    /// bytes, and messages, continuations and the terms of records what
+    /// they encode to.
     #[must_use]
     pub fn memory(&self) -> (u64, u64) {
         self.memory
@@ -2853,9 +2879,16 @@ impl Shard {
     /// past seven eighths of it. Then the durable actors that have waited
     /// longest are dropped from memory (contract 06 §8.1); when is the
     /// shard's choice, which nothing can see (P11).
+    ///
+    /// What the channels hold is left out: no actor that is dropped
+    /// gives any of it back, so a channel that nobody answers would
+    /// have every actor dropped as soon as it waits.
     fn pressed(&self) -> bool {
         let budget = self.budget();
-        self.memory.1 > budget - budget / 8
+        let channels = self.channels.values().fold(0u64, |sum, channel| {
+            sum.saturating_add(u64::try_from(channel.bytes.1).unwrap_or(u64::MAX))
+        });
+        self.memory.1.saturating_sub(channels) > budget - budget / 8
     }
 
     /// [`Config::shard_bytes`], as the count is kept.
@@ -3858,6 +3891,8 @@ impl Shard {
     /// signals will do is not foreseen (§2.4).
     fn refused(&self, serial: NonZeroU64, effects: &[Effect]) -> Option<Exit> {
         let mut added: BTreeMap<NonZeroU64, (usize, usize)> = BTreeMap::new();
+        // What the turn sends to each other shard, in the same way.
+        let mut posted: BTreeMap<u32, (usize, usize)> = BTreeMap::new();
         let mut changes = Changes::default();
         for effect in effects {
             match effect {
@@ -3910,8 +3945,22 @@ impl Shard {
                         changes.take(*name, holder);
                     }
                 }
-                // Other shards are reached over channels, whose records
-                // are held against nothing yet.
+                // A message or an exit signal for an actor of another
+                // shard must fit the channel to that shard with those
+                // the turn sent there before it (contract 08 §8). What
+                // else the turn does to an actor of another shard is
+                // never refused. Each is counted where it is asked.
+                Effect::Send { to, bytes, .. }
+                    if self.overfills(&mut posted, to.shard, size(bytes)) =>
+                {
+                    return Some(Exit::OutboxFull);
+                }
+                Effect::Signal { to, reason }
+                    if to.shard != self.id
+                        && self.overfills(&mut posted, to.shard, reason.0.len()) =>
+                {
+                    return Some(Exit::OutboxFull);
+                }
                 _ => {}
             }
         }
@@ -4062,6 +4111,7 @@ impl Shard {
             Exit::HeapLimit => return Reason::atom("heap_limit"),
             Exit::TurnLimit => return Reason::atom("turn_limit"),
             Exit::MailboxFull => return Reason::atom("mailbox_full"),
+            Exit::OutboxFull => return Reason::atom("outbox_full"),
             Exit::NameConflict => return Reason::atom("name_conflict"),
             Exit::SystemLimit => return Reason::atom("system_limit"),
             Exit::Signal(reason) => return reason.clone(),
@@ -4901,6 +4951,39 @@ impl Shard {
         }
     }
 
+    /// Whether one record more for the shard `peer`, whose term counts
+    /// `bytes`, takes the channel to that shard past a limit (contract
+    /// 08 §8), with what `posted` says a turn has sent there before it,
+    /// which it is added to.
+    fn overfills(
+        &self,
+        posted: &mut BTreeMap<u32, (usize, usize)>,
+        peer: u32,
+        bytes: usize,
+    ) -> bool {
+        let (records, held) = self
+            .channels
+            .get(&peer)
+            .map_or((0, 0), |channel| (channel.records.len(), channel.bytes.1));
+        let (more, larger) = posted.entry(peer).or_default();
+        *more += 1;
+        *larger = larger.saturating_add(bytes);
+        records.saturating_add(*more) > self.config.max_outbox_messages
+            || held.saturating_add(*larger) > self.config.max_outbox_bytes
+    }
+
+    /// Counts `loose` and `all` bytes more, or less, of what the
+    /// channels hold ([`Shard::memory`]).
+    fn weigh(&mut self, loose: usize, all: usize, more: bool) {
+        let bytes = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
+        if more {
+            self.memory.0 = self.memory.0.wrapping_add(bytes(loose));
+            self.memory.1 = self.memory.1.wrapping_add(bytes(all));
+        } else {
+            self.uncount((bytes(loose), bytes(all)));
+        }
+    }
+
     /// Makes a record for the shard `peer` with the body `body`, at the
     /// next position (contract 08 §2.1). One that is `stored` has its
     /// row, and so have the records of its channel that were in memory
@@ -4915,15 +4998,26 @@ impl Shard {
         }
         self.storage.made.0 += 1;
         let position = (self.storage.incarnation.max(1), self.storage.made.0);
+        let bytes = channel::term_bytes(&body);
         let channel = self.channels.entry(peer).or_default();
         channel.records.push_back((position, body));
-        if stored && self.storage.store.is_some() {
-            self.storage.format.0 = rows::FORMAT_CHANNELS;
-            for (position, body) in channel.records.iter().skip(channel.stored) {
-                self.storage
-                    .put(rows::OUTBOX, &rows::outbox(peer, *position), body);
+        channel.bytes.1 = channel.bytes.1.saturating_add(bytes);
+        if stored {
+            if self.storage.store.is_some() {
+                self.storage.format.0 = rows::FORMAT_CHANNELS;
+                for (position, body) in channel.records.iter().skip(channel.stored) {
+                    self.storage
+                        .put(rows::OUTBOX, &rows::outbox(peer, *position), body);
+                }
             }
             channel.stored = channel.records.len();
+            // What was in memory only is so no longer.
+            let loose = core::mem::take(&mut channel.bytes.0);
+            self.weigh(loose, 0, false);
+            self.weigh(0, bytes, true);
+        } else {
+            channel.bytes.0 = channel.bytes.0.saturating_add(bytes);
+            self.weigh(bytes, bytes, true);
         }
     }
 
@@ -5009,13 +5103,27 @@ impl Shard {
             let covered = channel
                 .records
                 .partition_point(|(position, _)| *position <= mark);
-            channel.records.drain(..covered);
             let removed = covered.min(channel.stored);
+            // What the records that go counted: all of them, and those
+            // of them that were in memory only.
+            let (mut all, mut loose) = (0usize, 0usize);
+            for (index, (_, body)) in channel.records.drain(..covered).enumerate() {
+                let bytes = channel::term_bytes(&body);
+                all = all.saturating_add(bytes);
+                if index >= removed {
+                    loose = loose.saturating_add(bytes);
+                }
+            }
+            channel.bytes = (
+                channel.bytes.0.saturating_sub(loose),
+                channel.bytes.1.saturating_sub(all),
+            );
             channel.stored -= removed;
             stored |= removed > 0;
             if channel.records.is_empty() {
                 self.channels.remove(&peer);
             }
+            self.weigh(loose, all, false);
         }
         if stored && self.storage.store.is_some() {
             let from = rows::peer(peer);
@@ -5360,10 +5468,16 @@ impl Shard {
             }
         }
         for (peer, mut records) in found {
+            let bytes = records
+                .iter()
+                .map(|(_, body)| channel::term_bytes(body))
+                .fold(0usize, usize::saturating_add);
             let channel = self.channels.entry(peer).or_default();
             channel.stored += records.len();
+            channel.bytes.1 = channel.bytes.1.saturating_add(bytes);
             records.append(&mut channel.records);
             channel.records = records;
+            self.weigh(0, bytes, true);
         }
     }
 
@@ -5646,6 +5760,18 @@ impl Shard {
                     .all(|(_, body)| channel::is_body(body)),
                 "a channel holds what is no record",
             )?;
+            let sizes = |skip: usize| {
+                channel
+                    .records
+                    .iter()
+                    .skip(skip)
+                    .map(|(_, body)| channel::term_bytes(body))
+                    .fold(0usize, usize::saturating_add)
+            };
+            holds(
+                channel.bytes == (sizes(channel.stored), sizes(0)),
+                "what a channel holds is counted wrong",
+            )?;
         }
         holds(
             self.storage.made.1 <= self.storage.made.0,
@@ -5869,9 +5995,16 @@ impl Shard {
             memory.0 = memory.0.wrapping_add(unborn);
             memory.1 = memory.1.wrapping_add(unborn);
         }
+        // And what the channels hold: all of it, and the part that is
+        // in memory only.
+        let bytes = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
+        for channel in self.channels.values() {
+            memory.0 = memory.0.wrapping_add(bytes(channel.bytes.0));
+            memory.1 = memory.1.wrapping_add(bytes(channel.bytes.1));
+        }
         holds(
             memory == self.memory,
-            "what the actors hold is counted wrong",
+            "what the actors and the channels hold is counted wrong",
         )
     }
 
@@ -7033,7 +7166,7 @@ end
         fn channel(shard: &mut Shard) -> &mut Channel {
             shard.channels.get_mut(&2).expect("a channel")
         }
-        let damages: [(Damage, &str); 11] = [
+        let damages: [(Damage, &str); 14] = [
             (|shard| channel(shard).records[0].0 = (0, 1), "has not made"),
             (|shard| channel(shard).records.clear(), "a channel is empty"),
             (
@@ -7066,6 +7199,19 @@ end
             (
                 |shard| shard.storage.made.1 = 3,
                 "more records count as committed",
+            ),
+            (
+                |shard| channel(shard).bytes.1 += 1,
+                "what a channel holds is counted wrong",
+            ),
+            (
+                // The record with a row, counted as one without.
+                |shard| channel(shard).bytes.0 += 1,
+                "what a channel holds is counted wrong",
+            ),
+            (
+                |shard| shard.memory.1 += 1,
+                "the channels hold is counted wrong",
             ),
         ];
         for (damage, what) in damages {

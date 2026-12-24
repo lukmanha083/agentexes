@@ -910,3 +910,49 @@ fn an_exit_that_many_actors_of_another_shard_are_told_of_is_cut_into_slices() {
         assert_eq!(*message, down(reference.clone(), target, atom("boom")));
     }
 }
+
+// Contract 08 §8: what a limit of a channel refuses, and what it does
+// not.
+
+#[test]
+fn an_exit_signal_counts_for_the_channel_and_no_other_record_is_refused() {
+    let config = Config {
+        max_outbox_messages: 1,
+        ..Config::default()
+    };
+    let mut pair = Pair::with(false, config);
+    let target = pair.spawn(B, "trap_two", &[]);
+    // A signal and a message in one turn are one more than the channel
+    // holds: nothing of the turn leaves.
+    let sender = pair.spawn(A, "signal_then_send", &[pid(target), atom("boom")]);
+    settle(&mut pair.a, &mut pair.records.0);
+    assert_eq!(pair.end_of(sender), End::Other(Exit::OutboxFull));
+    assert!(pair.a.batch(B).is_none());
+    // One signal fits; and a second, of another actor, does not.
+    pair.spawn(A, "op_signal", &[pid(target), atom("first")]);
+    let second = pair.spawn(A, "op_signal", &[pid(target), atom("second")]);
+    settle(&mut pair.a, &mut pair.records.0);
+    assert_eq!(pair.end_of(second), End::Other(Exit::OutboxFull));
+    // A link, a monitor and what an exit tells are never refused: the
+    // channel holds more than its limit by them.
+    let linked = pair.spawn(A, "link_wait", &[pid(target)]);
+    let watcher = pair.spawn(A, "monitor", &[pid(target)]);
+    settle(&mut pair.a, &mut pair.records.0);
+    assert!(pair.waits(linked) && pair.waits(watcher));
+    assert!(pair.a.kill(linked));
+    settle(&mut pair.a, &mut pair.records.0);
+    let batch = channel::read(&pair.a.batch(B).expect("a batch")).expect("a batch");
+    assert_eq!(batch.records.len(), 4);
+    // And all of it arrives.
+    pair.rest();
+    assert_eq!(
+        elements(pair.end_of(target)),
+        [
+            exit_message(linked, atom("killed")),
+            exit_message(
+                Id::new(A, sender.serial.get() + 1).expect("a serial"),
+                atom("first")
+            )
+        ]
+    );
+}

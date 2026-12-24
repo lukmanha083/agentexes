@@ -36,7 +36,7 @@ All arguments and results of the functions are `i32` or `i64`. An `i32` that is 
 
 ### 1.2 The number of the boundary
 
-`ravm_abi() → i32` gives the number of this contract's boundary: **4**. A host calls it first and runs the module only if the number is the one the host was written for. The number is raised when a call is added, removed or changed; the host and the module of one build always agree, so a mismatch is a build that was put together wrongly, and is not something a deploy with two versions brings about (specification §11): each object has the module of its own version.
+`ravm_abi() → i32` gives the number of this contract's boundary: **5**. A host calls it first and runs the module only if the number is the one the host was written for. The number is raised when a call is added, removed or changed; the host and the module of one build always agree, so a mismatch is a build that was put together wrongly, and is not something a deploy with two versions brings about (specification §11): each object has the module of its own version.
 
 ## 2. How bytes cross
 
@@ -98,7 +98,8 @@ A host loads, before every `ravm_open`, every module it gave the shard in an ear
 | 5 | `max_turn_reductions` | | 13 | `max_loaded` |
 | 6 | `max_message_bytes` | | 14 | `passivate_after` |
 | 7 | `max_mailbox_messages` | | 15 | `shard_bytes` |
-| 8 | `max_mailbox_bytes` | | | |
+| 8 | `max_mailbox_bytes` | | 16 | `max_outbox_messages` |
+| | | | 17 | `max_outbox_bytes` |
 
 `max_message_bytes` above 1 MiB is refused: a row holds a message (contract 06 §2.1). So is a value above 2³² − 1 for a parameter that counts actors, words, messages, monitors or bytes (every one but `actor_slice`, `shard_slice`, `max_turn_reductions` and `passivate_after`): the module's memory is addressed with 32 bits, and a host that wants no limit gives 2³² − 1.
 
@@ -138,7 +139,7 @@ An input is part of the open transaction and is durable when that is committed: 
 | An actor began | `0x01`, `serial: u64`, `parent: u64` (0 if it was spawned from outside), `priority: u8`, `durable: u8` |
 | An actor ended | `0x02`, `serial: u64`, `how: u8`, and for `how` 1 to 3 and 8 the reason as a `term` |
 
-`how` is: 0 its function returned (`normal`); 1, 2, 3 an exception of class `error`, `exit`, `throw` that was not caught; 4 `heap_limit`; 5 `turn_limit`; 6 `mailbox_full`; 7 `name_conflict`; 8 an exit signal; 9 `system_limit`; 10 a defect of the runtime (an instruction it does not run, or a fault), which a host reports and does not hide.
+`how` is: 0 its function returned (`normal`); 1, 2, 3 an exception of class `error`, `exit`, `throw` that was not caught; 4 `heap_limit`; 5 `turn_limit`; 6 `mailbox_full`; 7 `name_conflict`; 8 an exit signal; 9 `system_limit`; 10 a defect of the runtime (an instruction it does not run, or a fault), which a host reports and does not hide; 11 `outbox_full` (contract 08 §8).
 
 A reason that cannot leave the shard as a term (it holds a closure or a capability) is given as the atom `undefined`.
 

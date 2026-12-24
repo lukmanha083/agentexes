@@ -7,8 +7,8 @@
 //! cargo run --release -p ravm-core --example calibrate --target wasm32-wasip1
 //! ```
 //!
-//! With `exits`, `library`, `from_list` or `durable` as its argument it
-//! measures that part only.
+//! With `exits`, `library`, `from_list`, `durable` or `channel` as its
+//! argument it measures that part only.
 
 #[path = "../benches/workloads/mod.rs"]
 mod workloads;
@@ -18,10 +18,14 @@ use std::time::{Duration, Instant};
 use ravm_core::arena::Arena;
 use ravm_core::atoms::AtomTable;
 use ravm_core::budget::{Budget, Step};
+use ravm_core::code::{LoadedModule, Release};
 use ravm_core::rtf::{Decode, Encode};
 use ravm_core::shard::{
     Config, Priority, Progress, Record, SIGNAL_REDUCTIONS, Shard, TOLD_REDUCTIONS,
 };
+use ravm_core::store::MemoryStore;
+use ravm_format::module::DEFAULT_MAX_MODULE_BYTES;
+use ravm_format::rasm::assemble;
 use ravm_format::rtf::{Context, encode_document};
 use ravm_format::term::Term;
 use workloads::actors::{ACTOR_WORKLOADS, ActorWorkload, LIBRARY_WORKLOADS, World};
@@ -64,6 +68,16 @@ fn main() {
             machine.run(&WORKLOADS[0], SLICE);
         }
         persistence();
+        return;
+    }
+    // `calibrate channel` measures only a channel at its limits.
+    if std::env::args().nth(1).as_deref() == Some("channel") {
+        channel_at_its_limits();
+        return;
+    }
+    // `calibrate channel` measures only a channel at its limits.
+    if std::env::args().nth(1).as_deref() == Some("channel") {
+        channel_at_its_limits();
         return;
     }
     let machine = Machine::new();
@@ -432,5 +446,156 @@ fn rtf() {
         };
         measure("encode", &encode);
         measure("decode", &decode);
+    }
+}
+
+/// What a channel at its limits is to the two shards (contract 08 §8):
+/// a durable actor fills the channel to another shard in one turn, the
+/// shard is built again from its rows, and the batches are carried and
+/// answered. The best of five runs of each step.
+fn channel_at_its_limits() {
+    const WORLD: &str = "
+module m abi 1
+; Sends Message to To, N times in one turn.
+func fill/3 export locals 0 stack 2
+loop:
+    LOAD_LOCAL 1
+    INT 0
+    EQ
+    JUMP_IF_TRUE @done
+    LOAD_LOCAL 0
+    LOAD_LOCAL 2
+    SEND
+    LOAD_LOCAL 1
+    INT 1
+    SUB
+    STORE_LOCAL 1
+    JUMP @loop
+done:
+    NIL
+    RETURN
+end
+; Keeps what it is sent in its mailbox.
+func hold/0 export locals 0 stack 2
+    MAKE_REF
+    ATOM infinity
+    RECEIVE_REF @none
+    RETURN
+none:
+    NIL
+    RETURN
+end
+";
+    const RUNS: usize = 5;
+    let config = Config {
+        // Room for a message of a megabyte in an actor.
+        actor_words: 1 << 21,
+        ..Config::default()
+    };
+    let open = |id: u32, store: &MemoryStore| {
+        let mut atoms = AtomTable::default();
+        let module = assemble(WORLD, DEFAULT_MAX_MODULE_BYTES).expect("assembles");
+        let loaded = LoadedModule::load(&module, id, &mut atoms).expect("loads");
+        let mut release = Release::new();
+        release.add(loaded).expect("a new name");
+        Shard::open(id, config, atoms, release, Box::new(store.clone())).expect("activates")
+    };
+    let spawn = |shard: &mut Shard, function: &str, arguments: &[Term]| {
+        let module = shard.atoms().lookup("m").expect("an atom");
+        let function = shard.atoms().lookup(function).expect("an atom");
+        shard
+            .spawn_durable(module, function, arguments, Priority::Normal, true)
+            .expect("spawns")
+    };
+    // Runs the shard until nothing is runnable: how many shard slices
+    // that took, and the answer to a batch if one was recorded.
+    let rest = |shard: &mut Shard| {
+        let (mut slices, mut mark) = (0u64, None);
+        loop {
+            let progress = shard.run();
+            slices += 1;
+            for record in shard.take_records() {
+                if let Record::Applied { mark: applied, .. } = record {
+                    mark = Some(applied);
+                }
+            }
+            if progress != Progress::More {
+                return (slices, mark);
+            }
+        }
+    };
+    let binary = |bytes: usize| Term::binary(vec![7u8; bytes]).expect("a binary");
+    let fills = [
+        ("10,000 messages of 2 bytes", 10_000i64, Term::Integer(7)),
+        ("127 messages of 64 KiB", 127, binary(1 << 16)),
+        ("8 messages of 1 MiB", 8, binary((1 << 20) - 16)),
+    ];
+    println!("A channel at its limits (contract 08 §8), best of {RUNS}:");
+    for (what, count, message) in fills {
+        let mut best = [Duration::MAX; 5];
+        let mut note = |step: usize, took: Duration| best[step] = best[step].min(took);
+        let mut figures = String::new();
+        for _ in 0..RUNS {
+            let (near, far) = (MemoryStore::new(), MemoryStore::new());
+            let mut b = open(2, &far);
+            let holder = spawn(&mut b, "hold", &[]);
+            rest(&mut b);
+            let mut a = open(1, &near);
+            let begun = Instant::now();
+            let arguments = [Term::Pid(holder), Term::Integer(count), message.clone()];
+            spawn(&mut a, "fill", &arguments);
+            rest(&mut a);
+            note(0, begun.elapsed());
+            let held = a.memory();
+            // The next life of the sender: it reads the rows again.
+            drop(a);
+            near.lose();
+            let begun = Instant::now();
+            let mut a = open(1, &near);
+            rest(&mut a);
+            note(1, begun.elapsed());
+            assert_eq!(a.memory(), held);
+            let (mut batches, mut bytes, mut slices) = (0u64, 0usize, 0u64);
+            let (mut made, mut applied, mut answered) =
+                (Duration::ZERO, Duration::ZERO, Duration::ZERO);
+            loop {
+                let begun = Instant::now();
+                let Some(batch) = a.batch(2) else { break };
+                made += begun.elapsed();
+                batches += 1;
+                bytes += batch.len();
+                let begun = Instant::now();
+                b.deliver(&batch).expect("is taken");
+                let (ran, mark) = rest(&mut b);
+                applied += begun.elapsed();
+                slices += ran;
+                let begun = Instant::now();
+                a.acked(2, mark.expect("an answer")).expect("is taken");
+                assert!(a.persist());
+                answered += begun.elapsed();
+            }
+            note(2, made);
+            note(3, applied);
+            note(4, answered);
+            assert_eq!((a.memory(), b.dropped()), ((0, 0), (0, 0)));
+            figures = format!(
+                "{} bytes counted by the sender (0 against its budget: all have rows), \
+                 {batches} batches of {bytes} bytes together, applied in {slices} shard slices; \
+                 the receiver counts {} bytes",
+                held.1,
+                b.memory().1
+            );
+        }
+        println!("  {what}: {figures}");
+        let steps = [
+            "filled",
+            "built again",
+            "batches made",
+            "applied",
+            "answered",
+        ];
+        for (step, took) in steps.iter().zip(best) {
+            println!("    {step:<14} {:>9.3} ms", took.as_secs_f64() * 1e3);
+        }
     }
 }
