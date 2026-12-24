@@ -1196,6 +1196,11 @@ Under `npx wrangler dev` the database is a file of the state: `npm run dev` appl
 
 Under `npx wrangler dev` (workerd on a laptop, 2026-12-24): the registry had the two shards, the one range and the two modules of the file; each of ten deployments that are none was refused and changed nothing; the same again, and one without a table, were the same table and release; and the gateway chose the second shard for the name after the new table, and the first again after the table was put back. Locally one isolate answers, and the write forgets its copy: the 30 seconds are a matter of the platform, where several do.
 
+In the preview of this change, a Worker on the platform, the same day: the release made the database `ravm-registry-pr-N`, applied the migration and deployed; the bootstrap wrote the registry and opened both shards; the check passed, and the remote suite after it.
+
+- **A new slot table was used 29.8 s after it was written**: the gateway chose the second shard for the name twenty times in a row from then on, which is the age of its copy.
+- **The table that was put back was used 0.13 s after**: the isolate that takes the write forgets its copy, and it answered the requests that followed.
+
 ### 24.3 What is not there yet
 
 - Nobody is told of a new slot table: the gateway finds it within the age of its copy. A request in that time is sent by the table before. While every slot is on one shard and a name is never moved, that is no fault; when slots move (#151, specification §10.6) it is to be decided what a shard does with a request for a slot it no longer holds.
