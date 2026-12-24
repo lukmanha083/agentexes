@@ -634,3 +634,24 @@ fn the_conformance_suites_are_the_same_through_the_module_as_without_wasm() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     assert!(cases >= 430, "{cases} cases");
 }
+
+/// The cases across shards end as their lines say, and every answer of
+/// every call of both shards is the same through the module.
+#[test]
+fn the_cases_across_shards_are_the_same_through_the_module_as_without_wasm() {
+    let suite = conformance::across();
+    let mut wrong = Vec::new();
+    for case in &suite.cases {
+        let native = conformance::run_across(Side::Native, &suite, case);
+        if native.ended.as_ref() != Some(&case.expected) {
+            wrong.push(format!(
+                "{}: {:?}, and not {:?}",
+                case.name, native.ended, case.expected
+            ));
+        }
+        let wasm = conformance::run_across(Side::Wasm(module()), &suite, case);
+        assert!(wasm == native, "{} differs in Wasm", case.name);
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(suite.cases.len() >= 25, "{} cases", suite.cases.len());
+}

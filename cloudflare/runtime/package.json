@@ -19,6 +19,7 @@
     "replay": "node scripts/replay.mjs",
     "moved": "node scripts/moved.mjs",
     "sim": "node scripts/sim.mjs",
+    "plans": "node scripts/plans.mjs",
     "pump": "node scripts/pump.mjs",
     "timers": "node scripts/timers.mjs",
     "memory": "node scripts/memory.mjs",

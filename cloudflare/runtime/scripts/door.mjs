@@ -110,7 +110,6 @@ export async function about() {
  *  step `end`. The replay ends with the first life that differs. `input` gives the bytes of a step, in hexadecimal, if
  *  they are not on it. */
 export async function replayed(shard, steps, input = (step) => step.input) {
-  const SAME = ["result", "output", "reads", "commits", "given", "count", "sha256"];
   const differences = [];
   let lives = 0;
   for (let at = 0; at < steps.length; ) {
@@ -122,28 +121,7 @@ export async function replayed(shard, steps, input = (step) => step.input) {
       JSON.stringify(life.map((step) => ({ call: step.call, input: input(step), now: step.now, writes: step.writes }))),
     );
     lives += 1;
-    for (const [nth, step] of life.entries()) {
-      if (step.call === "fuse") continue;
-      const answer = answers[nth];
-      if (answer === undefined || answer.error !== undefined) {
-        differences.push(`step ${at + nth}: ${step.call} ${answer?.error ?? "was not reached"}`);
-        break;
-      }
-      for (const field of SAME) {
-        // A call that gave bytes is held by them, and its result is
-        // their length.
-        if (field === "result" && step.output !== undefined) {
-          const length = step.output.length / 2;
-          if (answer.result !== length) {
-            differences.push(`step ${at + nth}: ${step.call} result ${answer.result}, and not ${length} bytes`);
-          }
-          continue;
-        }
-        if (step[field] !== undefined && step[field] !== answer[field]) {
-          differences.push(`step ${at + nth}: ${step.call} ${field} ${answer[field]}, and not ${step[field]}`);
-        }
-      }
-    }
+    differences.push(...differing(life, answers, at));
     // A life that differed is the last: what comes after a difference says
     // nothing, and no request after it may fail and have it forgotten.
     if (differences.length > 0) break;
@@ -151,6 +129,88 @@ export async function replayed(shard, steps, input = (step) => step.input) {
     at = to + 1;
   }
   return { differences, lives };
+}
+
+/** Where the answers to the steps `steps` of a tape, which begin at its
+ *  step `at`, are not what the tape has. */
+function differing(steps, answers, at) {
+  const SAME = ["result", "output", "reads", "commits", "given", "count", "sha256"];
+  const differences = [];
+  for (const [nth, step] of steps.entries()) {
+    if (step.call === "fuse") continue;
+    const answer = answers[nth];
+    if (answer === undefined || answer.error !== undefined) {
+      differences.push(`step ${at + nth}: ${step.call} ${answer?.error ?? "was not reached"}`);
+      break;
+    }
+    for (const field of SAME) {
+      // A call that gave bytes is held by them, and its result is
+      // their length.
+      if (field === "result" && step.output !== undefined) {
+        const length = step.output.length / 2;
+        if (answer.result !== length) {
+          differences.push(`step ${at + nth}: ${step.call} result ${answer.result}, and not ${length} bytes`);
+        }
+        continue;
+      }
+      if (step[field] !== undefined && step[field] !== answer[field]) {
+        differences.push(`step ${at + nth}: ${step.call} ${field} ${answer[field]}, and not ${step[field]}`);
+      }
+    }
+  }
+  return differences;
+}
+
+/** Replays the tape of several shards (`transcript -- plan`), whose
+ *  steps each name their shard, in an object for each, named for `of`
+ *  and cleared afterwards: where the answers differ, how many lives
+ *  there were, and how many requests. The steps of a shard up to those
+ *  of another are one request, and the instance is kept between the
+ *  requests of one life (`?life=` of `script`); the object is ended at a
+ *  step `end`. A request that fails, or an object that lost the life of
+ *  a tape, is no answer of the runtime: the tape is replayed again from
+ *  its beginning in other objects, as [`held`] does. `input` gives the
+ *  bytes of a step, in hexadecimal, if they are not on it. */
+export async function heldAcross(of, steps, input = (step) => step.input) {
+  for (let tries = 0; ; tries += 1) {
+    const base = shard(of);
+    const at = (number) => `${base}-${number}`;
+    const numbers = [...new Set(steps.map((step) => step.shard))];
+    try {
+      const differences = [];
+      /** The shards whose life has begun. */
+      const living = new Set();
+      let lives = 0;
+      let requests = 0;
+      for (let from = 0; from < steps.length && differences.length === 0; ) {
+        const number = steps[from].shard;
+        if (steps[from].call === "end") {
+          await ask(`${at(number)}/end`);
+          living.delete(number);
+          from += 1;
+          continue;
+        }
+        let to = from;
+        while (to < steps.length && steps[to].shard === number && steps[to].call !== "end") to += 1;
+        const life = living.has(number) ? "next" : "first";
+        if (life === "first") lives += 1;
+        living.add(number);
+        const part = steps.slice(from, to);
+        const answers = await ask(
+          `${at(number)}/script?life=${life}`,
+          JSON.stringify(part.map((step) => ({ call: step.call, input: input(step), now: step.now, writes: step.writes }))),
+        );
+        requests += 1;
+        differences.push(...differing(part, answers, from));
+        from = to;
+      }
+      return { differences, lives, requests };
+    } catch (error) {
+      if (tries === AGAIN) return { differences: [error.brief ?? `a request failed: ${error.name}`], lives: 0, requests: 0 };
+    } finally {
+      await Promise.all(numbers.map((number) => ask(`${at(number)}/clear`).catch(() => {})));
+    }
+  }
 }
 
 /** How often a tape is replayed again, in a new object, after a request

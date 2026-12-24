@@ -9,6 +9,10 @@
 //                 counter with what each cost
 //   sim           event logs of the simulation, with instances that are
 //                 lost and a store that fails
+//   plans         plans of the simulation of several shards, each shard
+//                 an object and this script the network between them:
+//                 batches lost, twice, late and into a cut, and shards
+//                 lost meanwhile (the exit criterion of M7)
 //   pump          the object ended at every write and commit of a request:
 //                 no answer for a transaction that was lost
 //   clients       eight clients at once through the gateway, each a
@@ -25,8 +29,13 @@
 //   channels      three shards that send to each other, with calls that
 //                 fail, lose their answer, come twice and bring a batch
 //                 late, and objects that are ended meanwhile; an object
-//                 ended with an outbox that is not empty; and what a
-//                 message between two shards costs
+//                 ended with an outbox that is not empty; shards moved,
+//                 left idle and reset with records for each other; a
+//                 channel at its limit; and what a message between two
+//                 shards costs, and an exit told across them
+//   deploy        with RUNTIME_WORKER, beside the losses: two shards
+//                 that send to each other while the deploy of the losses
+//                 replaces them, each in its own time
 //   losses        the shard loses its memory in each way that was found,
 //                 an abort, a move, a reset, being left idle and, with
 //                 RUNTIME_WORKER, a deploy, and counts on from its last
@@ -37,9 +46,9 @@
 // Every part is run, also after one that failed. With --save the result
 // is kept as results/remote.json, and those of the conformance run, of
 // the clients and of the losses as results/conformance.json,
-// clients.json, clients-lose.json, names.json, place.json, channels.json and losses.json. The clients need the
+// clients.json, clients-lose.json, plans.json, names.json, place.json, channels.json, channels-deploy.json and losses.json. The clients need the
 // deployment's shard open with its modules (`npm run bootstrap`).
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -61,6 +70,7 @@ const PARTS = [
   ["conformance", ["conformance.mjs", ...(save ? ["--save"] : [])]],
   ["replay", ["replay.mjs", "--check"]],
   ["sim", ["sim.mjs", ...SEEDS]],
+  ["plans", ["plans.mjs", "0", "3", ...(save ? ["--save"] : [])]],
   ["pump", ["pump.mjs", "lost"]],
   ["clients", ["clients.mjs", ...(save ? ["--save"] : [])]],
   ["clients-lose", ["clients.mjs", "--lose", ...(save ? ["--save"] : [])]],
@@ -74,8 +84,21 @@ const result = { ...(await about()), parts: {} };
 for (const [name, [script, ...words]] of PARTS) {
   const began = Date.now();
   console.log(`\n== ${name}`);
+  // Beside the losses, whose deploy replaces every object of the Worker:
+  // shards that send to each other from before it until after.
+  const beside =
+    name === "losses" && LOSSES.includes("deploy")
+      ? spawn(process.execPath, [join(here, "channels.mjs"), "deploy", ...(save ? ["--save=channels-deploy"] : [])], { cwd: join(here, ".."), stdio: "inherit" })
+      : null;
+  const besides = beside === null ? null : new Promise((done) => beside.on("error", () => done(1)).on("close", done));
   const ran = spawnSync(process.execPath, [join(here, script), ...words], { cwd: join(here, ".."), stdio: "inherit" });
   result.parts[name] = { passed: ran.status === 0, seconds: Math.round((Date.now() - began) / 1000) };
+  if (beside !== null) {
+    // Losses that failed may have deployed nothing: it is not waited
+    // for a new version that does not come.
+    if (ran.status !== 0) beside.kill();
+    result.parts.deploy = { passed: (await besides) === 0, seconds: Math.round((Date.now() - began) / 1000) };
+  }
 }
 result.passed = Object.values(result.parts).every((part) => part.passed);
 console.log(`\n${JSON.stringify(result, null, 2)}`);

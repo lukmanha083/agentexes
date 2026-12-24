@@ -63,7 +63,8 @@ mod common;
 mod durable;
 
 use common::{
-    News, Replay, Side, Tape, asking, hex, news, opening, sending, sim, spawning, spawning_as,
+    News, Replay, Side, Tape, across, asking, hex, net, news, opening, sending, sim, spawning,
+    spawning_as,
 };
 use ravm_core::channel;
 use ravm_core::store::MemoryStore;
@@ -197,6 +198,26 @@ const TIMEOUTS: [i64; 11] = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 60_000];
 fn assembled(source: &str) -> Vec<u8> {
     let module = assemble(source, DEFAULT_MAX_MODULE_BYTES).expect("assembles");
     module.as_bytes().to_vec()
+}
+
+/// The plan of `seed` for `shards` shards, replayed through the boundary
+/// with every shard an instance, and written down: each step with its
+/// shard, and at the end the rows of each.
+fn planned(wild: bool, seed: u64, shards: usize) {
+    let plan = if wild {
+        net::wild(seed, shards)
+    } else {
+        net::tied(seed, shards)
+    };
+    let tape = Tape::default();
+    let stores: Vec<MemoryStore> = (0..plan.shards).map(|_| MemoryStore::new()).collect();
+    across::run(Side::Taped(&tape), &plan, &stores);
+    let mut steps = tape.steps();
+    for (place, store) in stores.iter().enumerate() {
+        let rows = rows(store);
+        steps.push(format!(r#"{{"shard": {}, {}"#, place + 1, &rows[1..]));
+    }
+    println!("[\n  {}\n]", steps.join(",\n  "));
 }
 
 /// The rows of a store as the step `rows`.
@@ -673,6 +694,40 @@ fn conformance() {
             cases.join(",\n  ")
         ));
     }
+    // The cases across shards: the steps of two shards, each with its
+    // shard, and a module wherever a life of either loads it.
+    let suite = common::conformance::across();
+    let first = files.len();
+    files.extend(suite.modules.iter().map(|module| hex(module)));
+    let mut cases = Vec::new();
+    for case in &suite.cases {
+        let tape = Tape::default();
+        let run = common::conformance::run_across(Side::Taped(&tape), &suite, case);
+        assert!(
+            run.ended.as_ref() == Some(&case.expected),
+            "across {}: {:?}, and not {:?}",
+            case.name,
+            run.ended,
+            case.expected
+        );
+        let mut steps = tape.steps();
+        for step in steps
+            .iter_mut()
+            .filter(|step| step.contains(r#""call": "load""#))
+        {
+            for (nth, file) in files[first..].iter().enumerate() {
+                let input = format!(r#""input": "{file}""#);
+                *step = step.replace(&input, &format!(r#""module": {}"#, first + nth));
+            }
+        }
+        cases.push(format!(
+            r#"{{"name": "{}", "how": {}, "steps": [{}]}}"#,
+            case.name,
+            case.expected.how,
+            steps.join(", ")
+        ));
+    }
+    let across = cases.join(",\n  ");
     let files: Vec<String> = files.iter().map(|file| format!(r#""{file}""#)).collect();
     let examples = [
         ("durable_counter", counter()),
@@ -685,7 +740,7 @@ fn conformance() {
         )
     });
     println!(
-        "{{\"modules\": [{}],\n\"suites\": [{}],\n\"examples\": [{}]}}",
+        "{{\"modules\": [{}],\n\"suites\": [{}],\n\"across\": [\n  {across}\n],\n\"examples\": [{}]}}",
         files.join(", "),
         suites.join(",\n"),
         examples.join(",\n")
@@ -818,6 +873,13 @@ fn channels(count: i64) {
     let field = |name: &str, input: &[u8]| format!(r#""{name}": "{}""#, hex(input));
     let feed = spawning_as("far", "feed", &[Term::Integer(count)], true);
     let burst = spawning_as("far", "burst", &[Term::Integer(count)], true);
+    // A number every quarter of a second: for a sender that goes on.
+    let drip = spawning_as(
+        "far",
+        "drip",
+        &[Term::Integer(count), Term::Integer(250)],
+        true,
+    );
     let prey = spawning_as("far", "prey", &[], true);
     let stop = sending(0, &Term::Integer(1));
     let mut actors = Vec::new();
@@ -859,11 +921,13 @@ fn channels(count: i64) {
         .map(|shard| format!(r#""{}""#, hex(&opening(shard, 0, &[]))))
         .collect();
     println!(
-        r#"{{"load": ["{}"], "open": [{}], "herald": {HERALD}, {}, {}, {}, {}, "actors": [{}], "expected": {{{}}}}}"#,
+        r#"{{"load": ["{}"], "open": [{}], "herald": {HERALD}, {}, {}, {}, {}, {}, {}, "actors": [{}], "expected": {{{}}}}}"#,
         hex(&assembled(FAR)),
         opens.join(", "),
         field("feed", &feed),
         field("burst", &burst),
+        field("drip", &drip),
+        field("spin", &spawning("far", "spin", &[Term::Integer(40)])),
         field("prey", &prey),
         field("stop", &stop[8..]),
         actors.join(", "),
@@ -886,6 +950,17 @@ fn main() {
             };
             let seed = arguments.next().and_then(|text| text.parse().ok());
             return simulated(crashing, seed.expect("a seed"));
+        }
+        Some("plan") => {
+            let wild = match arguments.next().as_deref() {
+                Some("tied") => false,
+                Some("wild") => true,
+                _ => panic!("plan tied SEED SHARDS, or plan wild SEED SHARDS"),
+            };
+            let seed = arguments.next().and_then(|word| word.parse().ok());
+            let shards = arguments.next().map_or(Some(2), |word| word.parse().ok());
+            let (seed, shards) = seed.zip(shards).expect("a seed, and how many shards");
+            return planned(wild, seed, shards);
         }
         Some("pump") => return pump(),
         Some("timers") => return timers(),

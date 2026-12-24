@@ -52,7 +52,8 @@ use super::sim::{self, Arg, Event, FUNCTIONS, NAMES, Replay, Rng};
 pub const TIED: &str = r"
 module w abi 1
 
-; Sends To the numbers 1 to N, each in a turn of its own.
+; Sends To the numbers 1 to N, each in a turn of its own: a turn ends
+; at a receive, and not at a yield (contract 05 §2.1).
 func feed/2 export locals 3 stack 3
     INT 1
     STORE_LOCAL 2
@@ -68,7 +69,9 @@ loop:
     INT 1
     ADD
     STORE_LOCAL 2
-    YIELD
+    INT 0
+    RECEIVE @loop
+    POP
     JUMP @loop
 done:
     NIL
@@ -185,8 +188,8 @@ func watcher/1 export locals 1 stack 1
     TAIL_CALL count/1
 end
 
-; Traps exits; links with Prey, unlinks and links again, each in a turn
-; of its own; and counts.
+; Traps exits; links with Prey, unlinks and links again, in one turn (a
+; yield ends none: the three are one commit); and counts.
 func fickle/1 export locals 1 stack 1
     ATOM true
     SET_TRAP_EXIT
@@ -202,8 +205,8 @@ func fickle/1 export locals 1 stack 1
     TAIL_CALL count/1
 end
 
-; Monitors Prey, takes the monitor away and monitors again, each in a
-; turn of its own; and counts.
+; Monitors Prey, takes the monitor away and monitors again, in one turn
+; as above; and counts.
 func peeker/1 export locals 1 stack 1
     LOAD_LOCAL 0
     MONITOR

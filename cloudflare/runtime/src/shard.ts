@@ -428,6 +428,8 @@ export class Shard extends DurableObject<Env> {
   readonly #unknown = new Set<number>();
   /** For a test: what the next calls of a channel do. */
   #faults: Fault[] = [];
+  /** For a test: the instance of a script that goes on in the next. */
+  #scripted: Runtime | null = null;
   /** When the object ends itself, and whether it is to. */
   #mark: Mark = MARK;
   #restart = false;
@@ -1430,12 +1432,23 @@ export class Shard extends DurableObject<Env> {
   /** For a test: the steps of a tape (`ravm-wasmtime`'s
    *  `tests/common/mod.rs`) made of an instance of their own, which is
    *  dropped afterwards, and what each came to. The pump does not run
-   *  it: the calls are those of the tape and no others. */
-  async script(steps: Step[]): Promise<Stepped[]> {
+   *  it: the calls are those of the tape and no others.
+   *
+   *  The tape of several shards has the steps of one life of a shard
+   *  among those of the others (`npm run plans`): with `life` the
+   *  instance is kept for the next script, `"first"` beginning one and
+   *  `"next"` going on with the one that is kept. `null` is answered if
+   *  there is none: the object lost its memory since, and the life with
+   *  it. */
+  async script(steps: Step[], life?: "first" | "next"): Promise<Stepped[] | null> {
     this.#drop("a script takes the place of the instance");
-    const runtime = new Runtime(module, this.ctx.storage);
+    const kept = life === "next" ? this.#scripted : null;
+    this.#scripted = null;
+    if (life === "next" && kept === null) return null;
+    const runtime = kept ?? new Runtime(module, this.ctx.storage);
     const store = runtime.store;
-    const tested = (store.probe = probe());
+    const tested = (store.probe ??= probe());
+    if (life !== undefined) this.#scripted = runtime;
     const all: Stepped[] = [];
     for (const step of steps) {
       const call = step.call;
@@ -1460,6 +1473,7 @@ export class Shard extends DurableObject<Env> {
         if (called === null) throw new TypeError(`no step ${call}`);
         [result, output] = called;
       } catch (error) {
+        this.#scripted = null;
         if (error instanceof TypeError) throw error;
         all.push({ error: trapped(error) });
         break;
@@ -1626,6 +1640,7 @@ export class Shard extends DurableObject<Env> {
   /** Deletes everything the object has stored, and drops the instance. */
   async clear(): Promise<void> {
     this.#drop("the storage of the shard is deleted");
+    this.#scripted = null;
     this.#ballast.length = 0;
     this.#peers = null;
     this.#channels.clear();

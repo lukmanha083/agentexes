@@ -886,7 +886,7 @@ Run on 2026-12-21 against a Worker that a release had just deployed (version `18
 
 ### 19.3 What is not there yet
 
-- Several clients at once through the gateway, also with a shard that is lost and a deploy in the middle.
+- Several clients at once through the gateway, also with a shard that is lost and a deploy in the middle, are §21. Several shards are §27.
 - A case runs through `script` of the door, which makes the calls of a host one after another with the time the tape says. The pump (§13) is not what runs it: that is held by `npm run pump` and by the gateway check.
 
 ## 20. The losses of a shard (issue #133)
@@ -1101,7 +1101,7 @@ At the documented prices beyond what the paid plan includes: 1 USD for a million
 - What an actor takes beyond the count is not counted by the shard (above): issue #166.
 - `max_actors` counts actors that wait, which cost no memory when they are not loaded: whether it should is the same issue.
 - Nothing bounds what a shard stores: a store that is full fails, and the shard stops (contract 06 §9.1). Placement is to count it (specification §10.6, M7).
-- The limits of a turn's messages and of monitors were not driven to; the outbox was driven to its limits natively only (`calibration.md` §13).
+- The limits of a turn's messages and of monitors were not driven to. The outbox was driven to its limit of records in an object with issue #190 (§27), and to its limit of bytes natively only (`calibration.md` §13).
 - Throughput from outside, with many clients, is what §21 has (some 100 requests a second of eight clients in turn); how many requests a second one shard answers was not driven to its limit.
 
 ## 23. Shards that send to each other (issue #187)
@@ -1122,7 +1122,7 @@ A channel between two shards (contract 08) is, in Durable Objects, a call from o
 
 ### 23.1 How to run it
 
-`npm run channels -- [carry] [outbox] [cut] [cost] [SEED] [--save]`. It makes three shards of its own, with the actors of `cloudflare/runtime/modules/far.rasm`: four gathers, each fed 400 numbers and then `done` from another shard and ending at a number that is not the next; and an actor that monitors a prey of another shard and one that is linked with one, which count what they are told when the prey is ended. All are durable. What each says at the end is held against what the runtime without Wasm gave for the same (`transcript -- channels 400`).
+`npm run channels -- [carry] [outbox] [cut] [lost] [limit] [cost] [deploy] [SEED] [--save]` (`lost`, `limit` and `deploy` are §27). It makes three shards of its own, with the actors of `cloudflare/runtime/modules/far.rasm`: four gathers, each fed 400 numbers and then `done` from another shard and ending at a number that is not the next; and an actor that monitors a prey of another shard and one that is linked with one, which count what they are told when the prey is ended. All are durable. What each says at the end is held against what the runtime without Wasm gave for the same (`transcript -- channels 400`).
 
 An actor learns the Pid of an actor of another shard in a message, and a host has none to give (contract 07 §3.4). So the script sends the first in a batch of a shard of its own, which has no object: through `POST /shard/NAME/deliver`, which is the call another object makes.
 
@@ -1143,7 +1143,7 @@ Under `npx wrangler dev` (workerd on a laptop, 2026-12-24), seeds 7, 8 and 9:
 - **An object that is ended with an outbox sends it in its next life**: nothing had arrived when it was ended, nothing was asked of it, and everything had arrived a second later, which is the time its alarm was armed for.
 - **A shard that is not in memory takes a batch as the first event of its life**, with an actor to recover first: the sender was answered 0.15 s after the message that began it, and the shard was asked nothing. Before the pump looked for an input that came while it armed the alarm, that batch was taken and not run, and the sender gave the call up after 30 s; the part of the script for it was found to fail then.
 - **A channel that is cut and mended loses nothing** (the part `cut`, added with issue #169, seed 7): seven calls failed in the 4.1 s of the cut, nothing had arrived, and the sender named the shard as not reached since the first of them. Everything arrived 2.6 s after the cut was mended, once, with no record left and none dropped: the sender calls again by itself, after the wait its failures had come to, which is 30 seconds at most.
-- **A batch carries what the commits before it left.** 401 messages of a feed left in one call, a batch of 3.8 KB: a pump slice runs many turns before it commits (specification §9.5), so a turn for each message is not a call for each.
+- **A batch carries what the commits before it left.** (The feed of these figures and of the table below sent its numbers in one turn, as the burst did: §27.) 401 messages of a feed left in one call, a batch of 3.8 KB: a pump slice runs many turns before it commits (specification §9.5), so a turn for each message is not a call for each.
 
 In the preview of this change, a Worker on the platform, the same day, as a part of the remote suite (26 s of it; seed from the clock, 86 faults, eight objects ended, everything arrived):
 
@@ -1284,4 +1284,77 @@ Issue #201 has these.
 - **A placement that is asked for again may be made twice.** When the call to a shard fails after the actor was spawned, the gateway asks no other shard and answers `503`; a client that sends the request again starts a second actor, and nobody has the address of the first. A durable one stays and counts in the fill. A request has nothing yet that says it is the same as one before.
 - **A report is written once whether the registry took it or not.** A shard the registry does not have under the name it was told says its fill to nobody and takes it as said; it says it again when the fill has moved by a step.
 - The fallback to shards that said they are full, and `no_room`, are not in the test: they need every shard of the deployment full.
+
+## 27. Several shards in Durable Objects (issue #190)
+
+The exit criterion of M7 (specification §15) is two-shard and many-shard tests with injected RPC failures and duplicates, in which ordering and exactly-once application hold. It is held natively by the simulation of several shards (`engineering_setup.md` §6.3), and here in Durable Objects, in three ways that complete each other:
+
+| What | How | The network | Held against |
+|---|---|---|---|
+| The cases across shards | `npm run conformance` | The script: every batch and answer is carried when both shards rest | What the line of each case says, and every answer of every call of the runtime without Wasm (`transcript -- conformance`) |
+| The plans of the simulation | `npm run plans` | The script: it gives a shard the batches and answers of the others as the plan has them | Every answer of every call, and the rows of every shard, of the runtime without Wasm (`transcript -- plan`) |
+| Shards whose objects call each other | `npm run channels` (§23) | The platform, with faults the sender makes | What each actor says at the end, of the runtime without Wasm (`transcript -- channels`) |
+
+**The cases across shards.** `crates/ravm-wasmtime/tests/suite/` is a suite in the manner of the semantic suite: a case is a function that is given the Pid of a partner of another shard and whose line says how it must end. `across.rasm` has what contract 08 §4 and contract 05 §4 say of two actors in two shards: a message, a monitor, a link and an exit signal, each with a partner that is there, that has ended (`noproc`) and that is lost with the memory of its shard (`shard_restart`), a relation that was removed, and an exit told from either side. `library.rasm` has the standard library across shards: `call:call/3` answered, to an actor that has ended, that ends first, that does not answer in time and that is lost; and a supervisor whose child is an actor of another shard. The runtime without Wasm and the module in Wasmtime run them in `ravm-wasmtime`'s `tests/wasm.rs`, held against each other by every call of both shards; `npm run conformance` replays the tape of each in two objects, after the suites of one shard (§19).
+
+**The plans.** A plan (`crates/ravm-core/tests/common/net.rs`) is what is done to each of several shards and what the network does with their batches and answers: lost, twice, late, into a cut that is mended, and with shards that lose their memory between two steps or at a write. Its tape is the calls of the boundary each shard was given, each with its shard, in the one order they were made. The script gives each shard an object and replays the tape: the steps of a shard up to those of another are one request. A life of a shard is many requests, so `POST /shard/NAME/script` takes `?life=first` and `?life=next`: the instance of a script is kept for the next, and `409 no_life` says that the object lost it meanwhile, after which the tape is replayed from its beginning in other objects. Where the plan loses a shard its object is ended. A tied plan, of two shards and of three, has actors that say what reached them and how often, messages, monitors and links; a wild one, of three, has the world of the simulation of one shard with Pids of every shard.
+
+**The parts of `npm run channels` that are new with this** (§23.1 has the others):
+
+- `lost`: every channel holds records that no call carried (`cut`), with monitors and links that have not arrived, and then a shard computes until the platform moves it, or takes memory until it is reset; left idle for 170 s the shards have only their links and monitors, since an object with a call to make is brought back by its alarm. Then the calls go through and the preys are ended.
+- `limit`: a sender of 12,000 messages, each in a turn of its own, and one that sends them in one turn, with every call cut: contract 08 §8 in an object.
+- `cost` also sends 10,000 messages, the most a channel holds, for how many a second it carries, and times an exit that is told an actor of another shard, five times for a monitor and for a link.
+- `deploy`: two shards send each other a number every quarter of a second while the Worker is deployed anew by the losses of the remote suite (§20), beside which it runs. Each object is replaced by the new version in its own time, so for a while a shard of one release sends to one of the other (specification §11.4).
+
+The clients of §21 use tallies on two shards since §25, by the slots of their names, and the losses of `clients -- --lose` end both objects.
+
+A `feed` of `far.rasm` and of the simulation's world sent its numbers in one turn until this: `YIELD` does not end a turn (contract 05 §2.1), and both said it did. Each now ends its turn at a receive that waits for nothing, so that a batch is cut between the commits of one sender, and a loss between them.
+
+### 27.1 How to run it
+
+`npm run conformance -- across` for the cases across shards alone; `npm run plans -- [FIRST [COUNT]] [--save]`, the seeds 0 to 9 without numbers; `npm run channels -- [lost] [limit] [cost] [deploy]`. The remote suite of a release (`npm run remote`) runs the plans of three seeds and every part of the channels, `deploy` beside the losses.
+
+### 27.2 What was found
+
+Under `npx wrangler dev` (workerd on a laptop, 2026-12-25):
+
+- **Every case across shards ended as its line says, the same in two objects as natively**: 25 cases, 19 of the semantics and 6 of the library, 6,285 calls.
+- **Every plan was the same as the native run**: ten seeds, thirty plans, 135,064 calls in 4,156 requests, 219 lives of shards and 1,023 batches, in 22 s. Every answer and the rows of every shard at the end were those of the runtime without Wasm.
+- **A channel at its limit ends the sender that passes it, and keeps what was committed.** With every call cut, a sender of 12,000 messages in turns of its own ended at the 10,001st and the 10,000 before it arrived when the cut was mended, in 0.36 s and nine calls; one that sent 12,001 in one turn ended with none sent. Both as the runtime without Wasm.
+- **10,000 messages from one shard to another took 0.45 s** sent in turns of their own, in 11 calls, and 0.23 s sent in one turn, in one call of 102 KB: 22,000 and 44,000 a second, with the script's own requests in the time.
+- **An exit was told an actor of another shard in 9 ms** (the median of five; 8 to 10 ms), by a monitor and by a link alike: from the message that ended the one until the other said so, asked every 5 ms.
+- **Shards left idle for 170 s lost their memory, all three, and their monitors and links held**: the preys were ended after, and each watcher was told once.
+- workerd moved no object and reset none.
+
+In the preview of this change, a Worker on the platform, 2026-12-24, as parts of the remote suite (12 parts, 13 minutes; the conformance run 27 s, the plans of three seeds 76 s, the channels 234 s, of which 170 s are the idle wait):
+
+- **The cases across shards and the plans were the same as the native run**: 25 cases in two objects each, 6,285 calls, and nine plans.
+- **A shard that was moved, left idle or reset with records for another lost nothing.** The shard that computed for 3.5 s was moved, with every channel cut and holding records; all three lost their memory in 170 s left alone; the one that took 320 MiB was reset. Each time everything arrived once when the calls went through, each watcher was told once, and no record was left or dropped.
+- **Two releases sent to each other.** The deploy of the losses replaced the two objects 187 s after the part began, and for 11 s one was of the old version and one of the new while a number crossed every quarter of a second, each way. Each gather had every number, the next each time, and went on after: 772 and 771.
+
+| One shard to another, on the platform | In turns of their own | In one turn |
+|---|---|---|
+| 10,000 messages: time, and a second | 0.84 s, 11,900 | 0.89 s, 11,200 |
+| Calls between the objects, bytes of the batches | 2, 101,633 | 1, 101,627 |
+| 12,001 messages with every call cut | 10,000 kept, the sender ended with `outbox_full` | None sent, the sender ended |
+| The 10,000 kept, after the cut was mended | 1.6 s, 11 calls, 207 KB | |
+
+| An exit told an actor of another shard (five times, ms) | Median | All |
+|---|---|---|
+| By a monitor | 146 | 139, 139, 146, 148, 196 |
+| By a link | 129 | 125, 125, 129, 133, 152 |
+
+- **The times are the script's**, from a runner of the pipeline: a request to end the one, the call between the objects, and a request every 5 ms to ask the other. On a laptop, where a request takes a millisecond, the same was 9 ms; what the platform adds is mostly the script's own two requests.
+- **A channel carries some 11,000 messages a second** with one sender and one receiver, each message a row written and deleted by a durable sender (§23.2). 401 messages took 0.34 s: a batch is one call whatever it holds, so the time is that of the calls and commits, not of the messages.
+- **The limit of a channel is kept in an object as natively**: at the 10,001st record the turn is refused and its sender ends, the records before it stay, and nothing is dropped.
+
+### 27.3 What is not there yet
+
+- The cases across shards are those two actors can show from inside. What needs a hand on the shard is native only (`ravm-core`'s `tests/far.rs`): a record for what is not there, a reason that does not decode, an exit cut into slices, a link that crosses an unlink. The trees of `ravm-std`'s `tests/supervision.rs` with faults injected are native only too; one supervisor with a child of another shard is a case.
+- A case that waits for a time is told that it has passed before anything was carried (`tests/suite/README.md`): the cases wait for messages, and what a timeout does beside a channel is not in them.
+- The network of a plan is the script. A call that the platform itself loses or repeats between two objects was not made to happen; the faults of `npm run channels` are the sender's.
+- A plan's shard that is lost at a write is, in an object, one whose store fails at that write and whose object is then ended (`fuse`): the platform losing an object in the middle of a transaction is §13's.
+- Two releases that differ in what they send were not there to deploy: the deploy of the test is the same code under another version. What a release may send the one before it is specification §11.4 and contract 08 §9.
+- How many messages a second a channel carries was measured with one sender and one receiver, on one day. Many channels of one shard at once, and a receiver that is busy, were not.
+- `max_turn_messages` and `max_monitors` were not driven to in an object (§22.5).
 

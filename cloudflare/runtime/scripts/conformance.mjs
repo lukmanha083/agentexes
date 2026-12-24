@@ -4,7 +4,8 @@
 // run -p ravm-wasmtime --example transcript -- conformance`). Every
 // call of a case must answer as the runtime without Wasm did, whose
 // answers the tape holds: there the case ended as its line says, or no
-// tape was printed. After them the examples of durable actors of
+// tape was printed. Then the cases across shards, each in two objects
+// with this script carrying their batches. After them the examples of durable actors of
 // `ravm-host`, the counter and the actors that wait: the lives of one
 // shard each, with its object ended between them, and its rows. This
 // is the exit criterion of M6 (specification §15), with the same cases
@@ -16,7 +17,7 @@
 // The calls of one instance are one request: a case of a suite has one,
 // an example one for each life. The object of a case is cleared after,
 // and a case whose request failed is run again in another (`held`).
-import { about, held, keep, saving, transcript } from "./door.mjs";
+import { about, held, heldAcross, keep, saving, transcript } from "./door.mjs";
 
 /** How many cases are run at once. */
 const AT_ONCE = 8;
@@ -25,7 +26,10 @@ const given = process.argv.slice(2);
 const as = saving(given, "conformance");
 const filter = given.find((word) => !word.startsWith("--")) ?? "";
 
-const { modules, suites, examples } = transcript("conformance");
+const { modules, suites, across, examples } = transcript("conformance");
+// The cases across shards are a suite too, each a tape of two shards
+// with a Durable Object for each (`crates/ravm-wasmtime/tests/suite/`).
+suites.push({ name: "across", cases: across, shards: 2 });
 // The examples of durable actors, each a tape of the lives of one shard
 // with its rows, are cases of a suite of their own.
 suites.push({ name: "examples", cases: examples });
@@ -51,7 +55,7 @@ for (const suite of suites) {
         const one = cases[next];
         next += 1;
         calls += one.steps.length;
-        const { differences } = await held("conformance", one.steps, input);
+        const { differences } = await (suite.shards === undefined ? held : heldAcross)("conformance", one.steps, input);
         if (differences.length > 0) differ.push(`${suite.name} ${one.name}: ${differences[0]}`);
       }
     }),

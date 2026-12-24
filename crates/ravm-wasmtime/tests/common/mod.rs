@@ -124,21 +124,42 @@ pub enum Side<'a> {
     Wasm(&'a Module),
     /// The runtime without Wasm, with every call written on a tape.
     Taped(&'a Tape),
+    /// The same as one shard of several, whose steps say which.
+    TapedAs(&'a Tape, u32),
 }
 
 impl Side<'_> {
+    /// This side for the shard `shard` of several: a tape says which
+    /// shard a step is of.
+    pub fn of(self, shard: u32) -> Self {
+        match self {
+            Self::Taped(tape) => Self::TapedAs(tape, shard),
+            other => other,
+        }
+    }
+
+    /// The tape of this side, as its steps are written.
+    fn tape(&self) -> Option<Tape> {
+        match self {
+            Self::Taped(tape) => Some((*tape).clone()),
+            Self::TapedAs(tape, shard) => Some(Tape(tape.0.clone(), Some(*shard))),
+            Self::Native | Self::Wasm(_) => None,
+        }
+    }
+
     /// An instance over `store`.
     pub fn instance(&self, store: Box<dyn Store>) -> Box<dyn Boundary> {
         match self {
             Self::Native => Box::new(Native::new(store)),
             Self::Wasm(module) => Box::new(module.instantiate(store).expect("instantiates")),
-            Self::Taped(tape) => {
-                if !tape.0.borrow().is_empty() {
+            Self::Taped(_) | Self::TapedAs(..) => {
+                let tape = self.tape().expect("taped");
+                if tape.begun() {
                     tape.note(String::from(r#"{"call": "end"}"#));
                 }
                 Box::new(Taped {
                     inner: Native::new(store),
-                    tape: (*tape).clone(),
+                    tape,
                 })
             }
         }
@@ -147,8 +168,15 @@ impl Side<'_> {
     /// The store of the instance fails after `writes` more writes and
     /// commits.
     fn fused(&self, writes: u64) {
-        if let Self::Taped(tape) = self {
+        if let Some(tape) = self.tape() {
             tape.note(format!(r#"{{"call": "fuse", "writes": {writes}}}"#));
+        }
+    }
+
+    /// The store of the instance fails no more.
+    fn mended(&self) {
+        if let Some(tape) = self.tape() {
+            tape.note(String::from(r#"{"call": "fuse"}"#));
         }
     }
 }
@@ -165,13 +193,32 @@ impl Side<'_> {
 /// what the imports of the instance were asked for until then. Two
 /// steps are no call of the boundary: `end`, after which the instance
 /// is another, and `fuse`, after which the store of the instance fails
-/// once it has taken `writes` more writes and commits.
+/// once it has taken `writes` more writes and commits, and without
+/// `writes` no more.
+///
+/// The tape of several shards has `"shard": NUMBER` first in every
+/// step: the instance the step is of, and `end` ends that one.
 #[derive(Debug, Clone, Default)]
-pub struct Tape(Rc<RefCell<Vec<String>>>);
+pub struct Tape(Rc<RefCell<Vec<String>>>, Option<u32>);
 
 impl Tape {
+    /// What every step of this tape's shard begins with.
+    fn prefix(&self) -> String {
+        self.1.map_or_else(
+            || String::from("{"),
+            |shard| format!(r#"{{"shard": {shard}, "#),
+        )
+    }
+
     pub fn note(&self, step: String) {
+        let step = format!("{}{}", self.prefix(), &step[1..]);
         self.0.borrow_mut().push(step);
+    }
+
+    /// Whether a step of this tape's shard is written.
+    fn begun(&self) -> bool {
+        let prefix = self.prefix();
+        self.0.borrow().iter().any(|step| step.starts_with(&prefix))
     }
 
     /// The steps so far.
@@ -541,6 +588,8 @@ pub struct Replay<'a> {
     /// reasons actors ended with.
     pub applied: Vec<(u32, (u64, u64))>,
     pub reasons: Vec<Vec<u8>>,
+    /// Each actor that ended: its serial, how, and the reason.
+    pub ended: Vec<(u64, u8, Option<Vec<u8>>)>,
 }
 
 impl<'a> Replay<'a> {
@@ -632,6 +681,7 @@ impl<'a> Replay<'a> {
             ends: [0; 12],
             applied: Vec::new(),
             reasons: Vec::new(),
+            ended: Vec::new(),
         };
         replay.activate();
         replay
@@ -726,6 +776,7 @@ impl<'a> Replay<'a> {
                 } => {
                     self.alive.remove(&serial);
                     self.ends[usize::from(how)] += 1;
+                    self.ended.push((serial, how, reason.clone()));
                     self.reasons.extend(reason);
                 }
                 News::Applied { peer, mark } => self.applied.push((peer, mark)),
