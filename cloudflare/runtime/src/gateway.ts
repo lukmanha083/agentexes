@@ -59,9 +59,9 @@ function failure(error: unknown): Response {
  *  the least full first: one whose actors were lost with its memory has
  *  not said so. No shard is added here.
  *
- *  A call to a shard that fails is not known to have placed nothing:
- *  the next shard is asked all the same, so a placement is made at
- *  least once, as a request that is sent again is. */
+ *  A call to a shard that fails is not known to have placed nothing,
+ *  so no other shard is asked after it. A request that is sent again
+ *  after such an answer may still start a second actor. */
 export async function place(request: Request, shards: DurableObjectNamespace<Shard>, registry: D1Database): Promise<Response> {
   const fields = await fieldsIn(request);
   if (fields instanceof Response) return fields;
@@ -88,9 +88,10 @@ export async function place(request: Request, shards: DurableObjectNamespace<Sha
     let given: Given;
     try {
       given = await shards.get(shards.idFromName(shard.object)).place(input);
-    } catch {
-      // An object that fails is not placed on, and not noted as full.
-      continue;
+    } catch (error) {
+      // The object may have spawned the actor before it failed: no
+      // other shard is asked, which would start a second.
+      return answer(503, { error: "unknown", message: `the shard ${shard.number} failed, and may have started the actor: ${said(error)}` }, { "Retry-After": "1" });
     }
     // At its mark: the next is asked, and this one not again from here
     // until its fill is read again. A shard below its mark that has no

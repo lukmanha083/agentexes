@@ -19,6 +19,11 @@ top:
     LOAD_LOCAL 0
     TEST_ARITY 2 @stop
     LOAD_LOCAL 0
+    GET_ELEMENT 0
+    ATOM say
+    EQ
+    JUMP_IF_FALSE @stop
+    LOAD_LOCAL 0
     GET_ELEMENT 1
     ATOM here
     SEND

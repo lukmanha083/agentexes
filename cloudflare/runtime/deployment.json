@@ -15,7 +15,8 @@
       "number": 3,
       "config": {
         "3": 40
-      }
+      },
+      "test": true
     }
   ],
   "slots": [

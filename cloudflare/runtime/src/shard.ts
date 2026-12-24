@@ -433,6 +433,8 @@ export class Shard extends DurableObject<Env> {
    *  time before which none is made: after one that failed. */
   #said = 0;
   #silent = 0;
+  /** The time of the report that the object's database has the fill of. */
+  #kept = 0;
   /** The mark of this memory. */
   readonly memory = crypto.randomUUID();
 
@@ -699,6 +701,7 @@ export class Shard extends DurableObject<Env> {
     this.#reported = fill;
     // No two reports of one life have the same time.
     this.#said = Math.max(Date.now(), this.#said + 1);
+    const at = this.#said;
     // A report that arrives after a later one is not written over it.
     const written = this.env.REGISTRY.prepare(
       "INSERT INTO fill (namespace, shard, fill, actors, bytes, stored, at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 " +
@@ -706,12 +709,13 @@ export class Shard extends DurableObject<Env> {
         "ON CONFLICT (namespace, shard) DO UPDATE SET fill = excluded.fill, actors = excluded.actors, bytes = excluded.bytes, stored = excluded.stored, at = excluded.at " +
         "WHERE excluded.at >= fill.at",
     )
-      .bind(NAMESPACE, shard, fill, actors, bytes, stored, this.#said, name)
+      .bind(NAMESPACE, shard, fill, actors, bytes, stored, at, name)
       .run()
       .then(
         () => {
-          // Not after a later report, or after the storage was deleted.
-          if (this.#reported !== fill) return;
+          // Not over what a later report came through with.
+          if (at < this.#kept) return;
+          this.#kept = at;
           sql.exec(`CREATE TABLE IF NOT EXISTS ${FILL} (n INTEGER PRIMARY KEY, fill INTEGER NOT NULL)`);
           sql.exec(`INSERT OR REPLACE INTO ${FILL} (n, fill) VALUES (0, ?1)`, fill);
         },
@@ -1195,7 +1199,15 @@ export class Shard extends DurableObject<Env> {
    *  actor that is spawned by another, or started under a name, is not
    *  asked this. */
   async place(input: Uint8Array): Promise<Given> {
-    const runtime = this.#activate() && this.#opened ? this.#runtime : null;
+    // An activation that fails has spawned nothing, and says so: a call
+    // that fails at the gateway is one that may have.
+    let active: boolean;
+    try {
+      active = this.#activate() && this.#opened;
+    } catch {
+      return { result: BAD_STATE, output: new Uint8Array() };
+    }
+    const runtime = active ? this.#runtime : null;
     if (runtime !== null) {
       let fill: Fill | null = null;
       try {

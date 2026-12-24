@@ -186,7 +186,9 @@ const against = { cwd: root, stdio: "inherit", env: { ...process.env, RUNTIME_UR
 // would move a slot, and the release fails: that is done by hand, when
 // it is known that nobody holds a name of the slots that move
 // (`npm run bootstrap -- --move-slots`).
-const bootstrap = spawnSync("node", ["scripts/bootstrap.mjs", ...(suite ? ["--move-slots"] : [])], against);
+// The shards of the file that are for a test are theirs too, and not
+// production's.
+const bootstrap = spawnSync("node", ["scripts/bootstrap.mjs", ...(suite ? ["--move-slots", "--test-shards"] : [])], against);
 if (bootstrap.status !== 0) {
   rollback("the bootstrap failed", before);
   fail("the bootstrap failed");

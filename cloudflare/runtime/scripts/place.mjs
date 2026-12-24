@@ -18,7 +18,8 @@
 //   RUNTIME_URL=… RUNTIME_TOKEN=… npm run place -- [--save[=AS]]
 //
 // It needs a deployment whose shards are open and have the module
-// `modules/room.rasm` (`npm run bootstrap`). The actors it starts are
+// `modules/room.rasm`, the small shard among them
+// (`npm run bootstrap -- --test-shards`). The actors it starts are
 // durable, since an object that is left idle loses what is in its
 // memory only; they are stopped at its end, and one that is not ends by
 // itself after two minutes.
@@ -83,7 +84,7 @@ const { registry } = await ask("/registry");
 // The small shard: the one whose parameter 3, `max_actors`, is given.
 const small = registry?.shards.find(({ config }) => config["3"] !== undefined && config["3"] <= 64);
 if (small === undefined) {
-  console.error("the deployment has no shard with few actors (`max_actors`, the parameter 3): npm run bootstrap first");
+  console.error("the deployment has no shard with few actors (`max_actors`, the parameter 3): npm run bootstrap -- --test-shards first");
   process.exit(1);
 }
 const door = `/shard/${small.name}`;
