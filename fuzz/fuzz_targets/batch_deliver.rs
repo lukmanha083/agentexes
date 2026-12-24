@@ -17,7 +17,7 @@ use libfuzzer_sys::fuzz_target;
 use ravm_core::atoms::AtomTable;
 use ravm_core::channel::{self, Body};
 use ravm_core::code::{LoadedModule, Release};
-use ravm_core::shard::{Config, Priority, Progress, Shard};
+use ravm_core::shard::{Config, Priority, Progress, Record, Shard};
 use ravm_core::store::MemoryStore;
 use ravm_format::module::DEFAULT_MAX_MODULE_BYTES;
 use ravm_format::rasm::assemble;
@@ -79,11 +79,17 @@ fn open(config: Config, store: Option<&MemoryStore>) -> Shard {
 }
 
 /// Runs the shard until it has nothing to do, under its checks: a
-/// batch of so many records is applied by then.
-fn rest(shard: &mut Shard, records: usize) {
+/// batch of so many records is applied by then. How many actor slices
+/// were run.
+fn rest(shard: &mut Shard, records: usize) -> usize {
+    let mut slices = 0;
     for _ in 0..SLICES + 2 * records {
         let progress = shard.run();
-        shard.take_records();
+        slices += shard
+            .take_records()
+            .iter()
+            .filter(|record| matches!(record, Record::Slice { .. }))
+            .count();
         if let Err(what) = shard.check() {
             panic!("the shard does not agree with itself: {what}");
         }
@@ -91,7 +97,7 @@ fn rest(shard: &mut Shard, records: usize) {
             panic!("the store does not hold the shard: {what}");
         }
         if progress != Progress::More {
-            return;
+            return slices;
         }
     }
     panic!("a batch of {records} records is not applied");
@@ -142,6 +148,7 @@ fuzz_target!(|data: &[u8]| {
     };
     let store = (choice & 4 != 0).then(MemoryStore::new);
     let mut shard = open(config, store.as_ref());
+    shard.trace_slices(true);
     for (function, durable) in [("sink", false), ("trapper", true), ("prey", true)] {
         let module = shard.atoms().lookup("w").expect("an atom");
         let function = shard.atoms().lookup(function).expect("an atom");
@@ -162,7 +169,9 @@ fuzz_target!(|data: &[u8]| {
     // The same again: every record is at or below the mark.
     let before = held(&shard, from);
     shard.deliver(batch).expect("is taken as before");
-    rest(&mut shard, records);
+    // No actor runs: one that took a message again and waits as before
+    // would hold what it held.
+    assert_eq!(rest(&mut shard, records), 0, "an actor ran again");
     assert_eq!(held(&shard, from), before, "a record was applied twice");
     // And the next life, from the rows.
     if let Some(store) = &store {
