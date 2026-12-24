@@ -1,0 +1,222 @@
+; Actors of shards that send to each other: what the remote test of the
+; channels runs (`scripts/channels.mjs`), in Durable Objects and, for
+; what must come of it, by the runtime without Wasm (`transcript --
+; channels`).
+;
+; An actor learns the Pid of an actor of another shard in a message, and
+; a host has none to give (contract 07 §3.4). So a `feed`, a `watcher`
+; and a `hunter` wait for one first, which the test sends them in a
+; batch of a shard of its own.
+module far abi 1
+; The names an actor may be given from outside: a request holds no atom
+; that the shard does not know (contract 02 §5).
+const [g0, g1, g2, g3, g4, g5, g6, g7, w0, w1, w2, w3]
+
+; Under Name, takes the numbers from 1 on, each the next, and then
+; `done`. It ends with {gap, Last, Number} at a number that is not the
+; next: one that came twice, was left out or came out of its order.
+func gather/1 export locals 1 stack 3
+    LOAD_LOCAL 0
+    SELF
+    REGISTER
+    INT 0
+    ATOM false
+    TAIL_CALL took/2
+end
+
+; A gather that took the numbers up to Last, and `done` if Done. A Pid
+; that comes is sent {got, Last, Done}.
+func took/2 locals 3 stack 4
+    ATOM infinity
+    RECEIVE @again
+    STORE_LOCAL 2
+    LOAD_LOCAL 2
+    IS_INT @other
+    LOAD_LOCAL 2
+    LOAD_LOCAL 0
+    INT 1
+    ADD
+    EQ
+    JUMP_IF_FALSE @gap
+    LOAD_LOCAL 2
+    LOAD_LOCAL 1
+    TAIL_CALL took/2
+other:
+    LOAD_LOCAL 2
+    IS_PID @word
+    LOAD_LOCAL 2
+    ATOM got
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    MAKE_TUPLE 3
+    SEND
+again:
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    TAIL_CALL took/2
+word:
+    LOAD_LOCAL 2
+    ATOM done
+    EQ
+    JUMP_IF_FALSE @again
+    LOAD_LOCAL 0
+    ATOM true
+    TAIL_CALL took/2
+gap:
+    ATOM gap
+    LOAD_LOCAL 0
+    LOAD_LOCAL 2
+    MAKE_TUPLE 3
+    RAISE exit
+end
+
+; Sends the Pid that comes first the numbers 1 to N, each in a turn of
+; its own, and then `done`.
+func feed/1 export locals 3 stack 3
+    ATOM infinity
+    RECEIVE @none
+    STORE_LOCAL 1
+    INT 1
+    STORE_LOCAL 2
+loop:
+    LOAD_LOCAL 2
+    LOAD_LOCAL 0
+    GT
+    JUMP_IF_TRUE @done
+    LOAD_LOCAL 1
+    LOAD_LOCAL 2
+    SEND
+    LOAD_LOCAL 2
+    INT 1
+    ADD
+    STORE_LOCAL 2
+    YIELD
+    JUMP @loop
+done:
+    LOAD_LOCAL 1
+    ATOM done
+    SEND
+none:
+    NIL
+    RETURN
+end
+
+; The same in one turn.
+func burst/1 export locals 3 stack 3
+    ATOM infinity
+    RECEIVE @none
+    STORE_LOCAL 1
+    INT 1
+    STORE_LOCAL 2
+loop:
+    LOAD_LOCAL 2
+    LOAD_LOCAL 0
+    GT
+    JUMP_IF_TRUE @done
+    LOAD_LOCAL 1
+    LOAD_LOCAL 2
+    SEND
+    LOAD_LOCAL 2
+    INT 1
+    ADD
+    STORE_LOCAL 2
+    JUMP @loop
+done:
+    LOAD_LOCAL 1
+    ATOM done
+    SEND
+none:
+    NIL
+    RETURN
+end
+
+; Ends with the message that comes.
+func prey/0 export locals 0 stack 1
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    NIL
+    RETURN
+end
+
+; Under Name, monitors the Pid that comes first, and counts what it is
+; sent after.
+func watcher/1 export locals 1 stack 2
+    LOAD_LOCAL 0
+    SELF
+    REGISTER
+    ATOM infinity
+    RECEIVE @none
+    MONITOR
+    POP
+    INT 0
+    TAIL_CALL saw/1
+none:
+    NIL
+    RETURN
+end
+
+; Under Name, traps exits, links with the Pid that comes first, and
+; counts what it is sent after.
+func hunter/1 export locals 1 stack 2
+    LOAD_LOCAL 0
+    SELF
+    REGISTER
+    ATOM true
+    SET_TRAP_EXIT
+    ATOM infinity
+    RECEIVE @none
+    LINK
+    INT 0
+    TAIL_CALL saw/1
+none:
+    NIL
+    RETURN
+end
+
+; Counted Count messages that are no Pid. A Pid that comes is sent
+; {got, Count, Told}, Told being whether Count is more than 0.
+func saw/1 locals 2 stack 5
+    ATOM infinity
+    RECEIVE @again
+    STORE_LOCAL 1
+    LOAD_LOCAL 1
+    IS_PID @down
+    LOAD_LOCAL 1
+    ATOM got
+    LOAD_LOCAL 0
+    LOAD_LOCAL 0
+    INT 0
+    GT
+    MAKE_TUPLE 3
+    SEND
+again:
+    LOAD_LOCAL 0
+    TAIL_CALL saw/1
+down:
+    LOAD_LOCAL 0
+    INT 1
+    ADD
+    TAIL_CALL saw/1
+end
+
+; A request: asks the actor under Name what it has, and ends with the
+; answer; with `late` if none comes in five seconds, and with
+; `undefined` if no actor has the name.
+func said/1 export locals 1 stack 2
+    LOAD_LOCAL 0
+    WHEREIS
+    DUP
+    IS_PID @gone
+    SELF
+    SEND
+    INT 5000
+    RECEIVE @late
+    RAISE exit
+late:
+    ATOM late
+    RAISE exit
+gone:
+    RAISE exit
+end

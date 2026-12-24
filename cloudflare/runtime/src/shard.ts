@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import module from "./built/ravm_cf.wasm";
-import { BAD_INPUT, BAD_MODULE, BAD_STATE, Failed, GIVES, Runtime, STOPPED, TAKES } from "./module";
+import { BAD_BATCH, BAD_INPUT, BAD_MODULE, BAD_STATE, BUSY, Failed, GIVES, Runtime, STOPPED, TAKES } from "./module";
 import { probe } from "./store";
 
 /** The most a module file is (contract 03 §4: 1 MiB). */
@@ -124,8 +124,103 @@ interface Waiter<T> {
 /** The first byte of the record of an actor that began (contract 07 §3.6). */
 const BEGAN = 0x01;
 /** The tag of the record of a batch that was applied (contract 08
- *  §10.2): the pump carries no channel yet, and passes it over. */
+ *  §10.2): the answer to its sender. */
 const APPLIED = 0x03;
+
+/** How long a call that carries a batch may take before it is given up
+ *  and made again (contract 08 §11.1). */
+const CALL_MS = 30_000;
+/** How long a batch is held for one that is not yet applied, before
+ *  its caller is told to come again (contract 08 §11.2). */
+const HOLD_MS = 5_000;
+/** How long a channel waits after a call that failed or was refused:
+ *  this long after the first, twice as long after each more, and at
+ *  most the second. A wait shorter than the third is not worth an
+ *  alarm of its own: the one that was armed for the call is near. */
+const AGAIN_MS = 50;
+const AGAIN_MOST_MS = 30_000;
+const AGAIN_ALARM_MS = 1_000;
+
+/** The table of the host's own that says which object is which shard
+ *  of the namespace: the index of a shard, and the name of its object.
+ *  A channel finds its stub by it (specification §10.2). */
+const PEERS = "h_peers";
+
+/** What a call that carries a batch is answered with: the result of
+ *  `ravm_deliver`, and for a batch that was taken the mark of the
+ *  channel, as two numbers in decimal (contract 08 §6.5). */
+export interface Delivered {
+  result: number;
+  incarnation?: string;
+  number?: string;
+}
+
+/** What a test has a channel do with its next calls (`Shard.network`):
+ *  `lose` the call is not made, `forget` its answer is dropped, `twice`
+ *  it is made twice, `late` its batch is given once more after the next
+ *  that is taken, and `hold` no call is made until the object ends. */
+export type Fault = "lose" | "forget" | "twice" | "late" | "hold";
+export const FAULTS: readonly Fault[] = ["lose", "forget", "twice", "late", "hold"];
+
+/** A channel to another shard, as its host has it (contract 08 §11.1). */
+interface Channel {
+  /** Whether a call of it is under way, or waited for. */
+  busy: boolean;
+  /** The one stub everything of it goes through, until it breaks. */
+  stub: DurableObjectStub<Shard> | null;
+  /** How many calls failed or were refused since the last that was
+   *  answered. */
+  failures: number;
+  /** For a test: a batch that is given once more, late. */
+  late?: Uint8Array;
+}
+
+/** What the channels of this memory did, for a test to read. */
+export interface Carried {
+  /** Calls that were made, those that failed, those that were refused,
+   *  and answers that were given to the shard. */
+  calls: number;
+  failed: number;
+  refused: number;
+  answered: number;
+  /** The bytes of the batches that were answered. */
+  bytes: number;
+  /** Batches of other shards that were taken, and those refused. */
+  taken: number;
+  turned_away: number;
+}
+
+/** A `uleb` at `at` of `bytes`: its value, and where the next thing is. */
+function uleb(bytes: Uint8Array, at: number): [bigint, number] {
+  let value = 0n;
+  for (let shift = 0n; at < bytes.length; shift += 7n) {
+    const byte = bytes[at]!;
+    at += 1;
+    value |= BigInt(byte & 0x7f) << shift;
+    if (byte < 0x80) break;
+  }
+  return [value, at];
+}
+
+/** `n` as a `uleb`. */
+function ulebOf(n: bigint): number[] {
+  const out: number[] = [];
+  do {
+    let group = Number(n & 0x7fn);
+    n >>= 7n;
+    if (n > 0n) group |= 0x80;
+    out.push(group);
+  } while (n > 0n);
+  return out;
+}
+
+/** `promise`, or a failure if it does not come within `ms`. */
+async function within<T>(promise: Promise<T>, ms: number): Promise<T> {
+  const late = Symbol("late");
+  const first = await Promise.race([promise, scheduler.wait(ms).then(() => late)]);
+  if (first === late) throw new Failed(`no answer within ${ms} ms`);
+  return first as T;
+}
 
 /** How long an event runs slices before it ends and leaves the rest to
  *  an alarm: by the clock, which is read after a yield, and by a count
@@ -256,6 +351,26 @@ export class Shard extends DurableObject<Env> {
   readonly #ballast: Uint8Array[] = [];
   /** The identities of the modules the instance has, in hex. */
   #loaded = new Set<string>();
+  /** The channels to other shards, by the index of the shard. */
+  readonly #channels = new Map<number, Channel>();
+  /** By when each channel that has something to send needs the object
+   *  awake again: the alarm is armed for the first of them, so that an
+   *  object that ends with a call under way sends in its next life. */
+  readonly #guards = new Map<number, number>();
+  /** The object of each shard of the namespace, once it was read. */
+  #peers: Map<number, string> | null = null;
+  /** Who waits for the answer to a batch, by its sender, and who waits
+   *  for a batch to be applied before another is given. */
+  readonly #answers = new Map<number, Waiter<[bigint, bigint]>[]>();
+  #applied: Waiter<void>[] = [];
+  /** What the channels did, and the messages of other shards the shard
+   *  said it dropped (contract 08 §6.3). */
+  readonly carried: Carried = { calls: 0, failed: 0, refused: 0, answered: 0, bytes: 0, taken: 0, turned_away: 0 };
+  #dropped: [bigint, bigint] = [0n, 0n];
+  /** The shards that have no object, which were said once. */
+  readonly #unknown = new Set<number>();
+  /** For a test: what the next calls of a channel do. */
+  #faults: Fault[] = [];
   /** When the object ends itself, and whether it is to. */
   #mark: Mark = MARK;
   #restart = false;
@@ -447,6 +562,229 @@ export class Shard extends DurableObject<Env> {
     }
   }
 
+  /** The object of the shard `index`, by the table of the namespace. */
+  #peer(index: number): string | undefined {
+    if (this.#peers === null) {
+      const sql = this.ctx.storage.sql;
+      this.#peers = new Map();
+      if (sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", PEERS).toArray().length > 0) {
+        for (const { shard, name } of sql.exec<{ shard: number; name: string }>(`SELECT shard, name FROM ${PEERS}`)) {
+          this.#peers.set(shard, name);
+        }
+      }
+    }
+    return this.#peers.get(index);
+  }
+
+  /** Says which object is which shard of the namespace, this one among
+   *  them: what a channel finds its stub by, and what a batch is taken
+   *  from (contract 08 §11.2). A table in place of the one before. */
+  async peers(table: Record<string, string>): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    this.ctx.storage.transactionSync(() => {
+      sql.exec(`CREATE TABLE IF NOT EXISTS ${PEERS} (shard INTEGER PRIMARY KEY, name TEXT NOT NULL)`);
+      sql.exec(`DELETE FROM ${PEERS}`);
+      for (const [shard, name] of Object.entries(table)) sql.exec(`INSERT INTO ${PEERS} (shard, name) VALUES (?1, ?2)`, Number(shard), name);
+    });
+    this.#peers = null;
+    this.#unknown.clear();
+    for (const channel of this.#channels.values()) channel.stub = null;
+    if (this.#runtime !== null && this.#opened) this.#carry(this.#runtime);
+  }
+
+  /** What the alarm is to be armed for: the first timeout of the shard,
+   *  `timer`, which is −1 for none, or the time a channel needs the
+   *  object by, whichever is first; null for neither. */
+  #due(timer: number): number | null {
+    let at = timer < 0 ? Infinity : timer;
+    for (const guard of this.#guards.values()) at = Math.min(at, guard);
+    return at === Infinity ? null : at;
+  }
+
+  /** The channel to `peer` needs the object awake by `at`: the alarm is
+   *  armed for it unless one is armed for no later. */
+  async #guard(peer: number, at: number): Promise<void> {
+    this.#guards.set(peer, at);
+    if (this.#armed == null || this.#armed > at) await this.#arm(at);
+  }
+
+  /** After a commit and after an activation (contract 08 §11.1): asks
+   *  the shard which channels hold records, and for each that has no
+   *  call under way begins one. It also writes out what the shard
+   *  dropped of other shards' messages since the last time, which is
+   *  the log of contract 05 §8.1. */
+  #carry(runtime: Runtime): void {
+    let listed: Uint8Array;
+    try {
+      const [result, output] = runtime.gives("channels");
+      if (result < 0) return;
+      listed = output;
+    } catch (error) {
+      this.#drop(trapped(error));
+      return;
+    }
+    const [dropped, after] = uleb(listed, 0);
+    const [rejected, peers] = uleb(listed, after);
+    if (dropped > this.#dropped[0] || rejected > this.#dropped[1]) {
+      console.warn(`messages of other shards dropped: ${dropped} at a full mailbox or budget, ${rejected} that did not decode`);
+    }
+    this.#dropped = [dropped, rejected];
+    const view = new DataView(listed.buffer, listed.byteOffset, listed.byteLength);
+    const named = new Set<number>();
+    for (let at = peers; at + 4 <= listed.length; at += 4) named.add(view.getUint32(at, true));
+    for (const peer of this.#guards.keys()) {
+      if (!named.has(peer) && this.#channels.get(peer)?.busy !== true) this.#guards.delete(peer);
+    }
+    for (const peer of named) {
+      let channel = this.#channels.get(peer);
+      if (channel === undefined) {
+        channel = { busy: false, stub: null, failures: 0 };
+        this.#channels.set(peer, channel);
+      }
+      if (channel.busy) continue;
+      channel.busy = true;
+      this.ctx.waitUntil(this.#send(peer, channel));
+    }
+  }
+
+  /** Carries the channel to `peer` (contract 08 §11.1): one call at a
+   *  time, each with a batch that is asked for anew, and the answer
+   *  given to the shard, whose commit of it is waited for. A call that
+   *  fails, is not answered in time or is refused is made again later,
+   *  through a new stub if the old one broke, for as long as the
+   *  channel holds records. It ends when the channel holds none, or
+   *  when the instance is gone: the next activation begins it again. */
+  async #send(peer: number, channel: Channel): Promise<void> {
+    try {
+      for (;;) {
+        const runtime = this.#opened ? this.#runtime : null;
+        if (runtime === null) return;
+        const [length, batch] = runtime.batch(peer);
+        if (length <= 0) {
+          this.#guards.delete(peer);
+          return;
+        }
+        const name = this.#peer(peer);
+        if (name === undefined) {
+          // The records stay, and the channel fills (contract 08 §6.4).
+          if (!this.#unknown.has(peer)) console.error(`no object is known for the shard ${peer}: its channel is not carried`);
+          this.#unknown.add(peer);
+          this.#guards.delete(peer);
+          return;
+        }
+        if (this.#faults[0] === "hold") {
+          // For a test: nothing leaves this memory, and nothing brings
+          // the object back but its alarm.
+          await this.#guard(peer, Date.now() + AGAIN_ALARM_MS);
+          return;
+        }
+        // The alarm before the call: an object that ends with the call
+        // under way is brought back, and sends again.
+        await this.#guard(peer, Date.now() + CALL_MS + AGAIN_ALARM_MS);
+        const fault = this.#faults.shift();
+        let answer: Delivered | null = null;
+        try {
+          this.carried.calls += 1;
+          if (fault === "lose") throw new Failed("the call was lost by a test");
+          channel.stub ??= this.env.SHARD.get(this.env.SHARD.idFromName(name));
+          answer = await within(channel.stub.deliver(batch), CALL_MS);
+          if (fault === "twice") answer = await within(channel.stub.deliver(batch), CALL_MS);
+          if (fault === "forget") throw new Failed("the answer was lost by a test");
+          if (fault === "late") channel.late = batch;
+          else if (channel.late !== undefined && answer.result === 0) {
+            const late = channel.late;
+            channel.late = undefined;
+            await within(channel.stub.deliver(late), CALL_MS);
+          }
+        } catch (error) {
+          // A stub that failed may be broken for good: the next call
+          // has a new one (specification §10.2).
+          channel.stub = null;
+          answer = null;
+          this.carried.failed += 1;
+          if (fault === undefined) console.warn(`a call to the shard ${peer} failed: ${trapped(error)}`);
+        }
+        if (answer !== null && answer.result === 0) {
+          // The answer is an input of the shard, and its commit is
+          // waited for as that of any input (contract 08 §10.1).
+          const input = Uint8Array.from([
+            ...new Uint8Array(Uint32Array.of(peer).buffer),
+            ...ulebOf(BigInt(answer.incarnation ?? "0")),
+            ...ulebOf(BigInt(answer.number ?? "0")),
+          ]);
+          let refusal: Given | undefined;
+          if (this.#input("acked", input, (refused) => (refusal = refused)) !== null) {
+            await this.#wait<void>((waiter) => this.#committed.push(waiter));
+            channel.failures = 0;
+            this.carried.answered += 1;
+            this.carried.bytes += batch.length;
+            continue;
+          }
+          if (this.#runtime === null) return;
+          console.error(`the answer of the shard ${peer} was refused: ${refusal?.result}`);
+        } else if (answer !== null) {
+          this.carried.refused += 1;
+          // A batch that is no batch is reported by both hosts, and the
+          // channel goes on as after a call that failed (contract 08
+          // §6.4). `busy` and a version that is not read are not news.
+          if (answer.result === BAD_BATCH) console.error(`the shard ${peer} takes a batch of ${batch.length} bytes for none`);
+        }
+        channel.failures += 1;
+        const wait = Math.min(AGAIN_MS * 2 ** (channel.failures - 1), AGAIN_MOST_MS);
+        if (wait >= AGAIN_ALARM_MS) await this.#guard(peer, Date.now() + wait);
+        await scheduler.wait(wait);
+      }
+    } catch (error) {
+      // The instance was dropped under the call: its next life sends.
+      if (!(error instanceof Failed)) this.#drop(trapped(error));
+    } finally {
+      channel.busy = false;
+    }
+  }
+
+  /** A batch of another shard (contract 08 §11.2): given to the shard
+   *  with the time before it, and answered with the mark when the shard
+   *  has applied it and the transaction that holds the mark is
+   *  committed, which the gate of the object holds the answer for
+   *  (`platform.md` §7.1). A batch that meets one that is not yet
+   *  applied is held for it; one that is held too long, and one that
+   *  is refused, is answered with the refusal. A batch whose sender is
+   *  no shard of the namespace is not given to the shard. */
+  async deliver(batch: Uint8Array): Promise<Delivered> {
+    // The head of a batch: two versions, and the sender (contract 08 §5.1).
+    const from = Number(uleb(batch, 2)[0]);
+    if (this.#peer(from) === undefined && this.#peers!.size > 0) {
+      console.error(`a batch of the shard ${from}, which is none of the namespace`);
+      this.carried.turned_away += 1;
+      return { result: BAD_BATCH };
+    }
+    const until = Date.now() + HOLD_MS;
+    for (;;) {
+      let refusal: Given | undefined;
+      if (this.#input("deliver", batch, (refused) => (refusal = refused)) !== null) break;
+      const result = refusal?.result ?? STOPPED;
+      if (result !== BUSY || Date.now() >= until) {
+        this.carried.turned_away += 1;
+        if (result === BAD_BATCH) console.error(`a batch of the shard ${from} of ${batch.length} bytes is none`);
+        return { result };
+      }
+      await this.#wait<void>((waiter) => this.#applied.push(waiter));
+    }
+    this.carried.taken += 1;
+    const [incarnation, number] = await this.#wait<[bigint, bigint]>((waiter) => {
+      const waiters = this.#answers.get(from);
+      if (waiters === undefined) this.#answers.set(from, [waiter]);
+      else waiters.push(waiter);
+    });
+    return { result: 0, incarnation: incarnation.toString(), number: number.toString() };
+  }
+
+  /** For a test: what the next calls of the channels of this memory
+   *  do, one fault for each call in their order. */
+  async network(faults: Fault[]): Promise<void> {
+    this.#faults = [...faults];
+  }
+
   /** Whether the memory of the instance is past the mark. */
   #grown(runtime: Runtime): boolean {
     const memory = runtime.memory_bytes();
@@ -462,7 +800,9 @@ export class Shard extends DurableObject<Env> {
       this.#pumping === null &&
       this.#committed.length === 0 &&
       this.#idle.length === 0 &&
-      this.#asked.size === 0
+      this.#asked.size === 0 &&
+      this.#applied.length === 0 &&
+      this.#answers.size === 0
     );
   }
 
@@ -519,6 +859,13 @@ export class Shard extends DurableObject<Env> {
         return;
       }
       const committed = store.commits > commits;
+      // What the commit left for other shards is asked for and sent
+      // (contract 08 §11.1), before the alarm is armed: a channel that
+      // has something to send needs the object by a time of its own.
+      if (committed || result === 0) {
+        this.#carry(runtime);
+        if (this.#runtime !== runtime) return;
+      }
       // The alarm is armed before anybody is told of a commit, so that
       // it outlives an object that ends right after the answer
       // (contract 07 §6.2): for the first timeout, in memory or in
@@ -526,11 +873,11 @@ export class Shard extends DurableObject<Env> {
       // when something is, so that a later life goes on with it
       // (specification §9.5). An alarm due by now is enough for that.
       let arming: Promise<void> | null = null;
-      if (result === 0) arming = this.#arm(timer < 0 ? null : timer);
+      if (result === 0) arming = this.#arm(this.#due(timer));
       else if (committed && !(this.#armed != null && this.#armed <= Date.now())) arming = this.#arm(Date.now());
       if (committed || result === 0) for (const waiter of this.#committed.splice(0)) waiter.resolve();
       if (result === 0) {
-        for (const waiter of this.#idle.splice(0)) waiter.resolve();
+        for (const waiter of [...this.#idle.splice(0), ...this.#applied.splice(0)]) waiter.resolve();
         await arming;
         if (this.#runtime !== runtime) return;
         // A memory that has grown far past what is alive is given back:
@@ -575,9 +922,15 @@ export class Shard extends DurableObject<Env> {
     const view = new DataView(records.buffer, records.byteOffset, records.byteLength);
     for (let at = 0; at < records.length; ) {
       if (records[at] === APPLIED) {
-        // The tag, the peer, and two numbers that end at a byte below 0x80.
-        at += 5;
-        for (let numbers = 0; numbers < 2 && at < records.length; at += 1) if (records[at]! < 0x80) numbers += 1;
+        // The answer to a batch: its sender, and the mark.
+        const peer = view.getUint32(at + 1, true);
+        const [incarnation, then] = uleb(records, at + 5);
+        const [number, next] = uleb(records, then);
+        at = next;
+        const waiters = this.#answers.get(peer);
+        waiters?.shift()?.resolve([incarnation, number]);
+        if (waiters?.length === 0) this.#answers.delete(peer);
+        for (const waiter of this.#applied.splice(0)) waiter.resolve();
         continue;
       }
       const serial = view.getBigUint64(at + 1, true);
@@ -614,10 +967,12 @@ export class Shard extends DurableObject<Env> {
     this.#loaded.clear();
     this.#wake?.();
     const lost = new Failed(why);
-    for (const waiter of [...this.#committed.splice(0), ...this.#idle.splice(0), ...this.#asked.values()]) {
+    const answers = [...this.#answers.values()].flat();
+    for (const waiter of [...this.#committed.splice(0), ...this.#idle.splice(0), ...this.#applied.splice(0), ...this.#asked.values(), ...answers]) {
       waiter.reject(lost);
     }
     this.#asked.clear();
+    this.#answers.clear();
   }
 
   /** Waits for `wanted` as an event that the pump runs for. */
@@ -751,6 +1106,11 @@ export class Shard extends DurableObject<Env> {
       this.ctx.abort("the object ends itself to give its memory back");
       return;
     }
+    // A channel whose call is under way has its own time to give it up
+    // by: its alarm is not rung again at once.
+    for (const [peer, guard] of this.#guards) {
+      if (guard <= rung.fired && this.#channels.get(peer)?.busy === true) this.#guards.set(peer, rung.fired + AGAIN_ALARM_MS);
+    }
     const { slices, ended } = this;
     try {
       if (!this.#activate()) return;
@@ -789,6 +1149,9 @@ export class Shard extends DurableObject<Env> {
     base: number;
     held: number | null;
     restart: boolean;
+    carried: Carried;
+    channels: { dropped: string; rejected: string; peers: number[]; guards: number };
+    written: { rows_written: number; rows_read: number; commits: number } | null;
   }> {
     const runtime = this.#opened ? this.#runtime : null;
     return {
@@ -802,6 +1165,17 @@ export class Shard extends DurableObject<Env> {
       base: this.#base,
       held: runtime?.held() ?? null,
       restart: this.#restart,
+      carried: this.carried,
+      channels: {
+        dropped: this.#dropped[0].toString(),
+        rejected: this.#dropped[1].toString(),
+        peers: [...this.#guards.keys()],
+        guards: this.#guards.size,
+      },
+      written:
+        this.#runtime === null
+          ? null
+          : { rows_written: this.#runtime.store.rows_written, rows_read: this.#runtime.store.rows_read, commits: this.#runtime.store.commits },
     };
   }
 

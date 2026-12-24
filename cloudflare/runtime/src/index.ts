@@ -2,9 +2,12 @@ import { COUNTS, GIVES, TAKES } from "./module";
 
 import { answer, body, said } from "./http";
 import { gateway } from "./gateway";
-import { hex, MODULE_BYTES, moduleKey, type Step } from "./shard";
+import { FAULTS, hex, MODULE_BYTES, moduleKey, type Fault, type Step } from "./shard";
 
 export { Shard } from "./shard";
+
+/** The name of the object of a shard. */
+const SHARD_NAME = /^[a-z0-9_-]{1,64}$/;
 
 const CALLS: readonly string[] = [...TAKES, ...GIVES, ...COUNTS, "batch"];
 
@@ -31,6 +34,9 @@ const CALLS: readonly string[] = [...TAKES, ...GIVES, ...COUNTS, "batch"];
  *    POST /shard/NAME/ring           `?in=`: arms the alarm by hand, for a test
  *    POST /shard/NAME/mark           `?floor=&ratio=`: when the object ends itself to give its memory back, for a test
  *    POST /shard/NAME/bloat          `?mib=`: has the object take memory until the platform resets it, for a test
+ *    POST /shard/NAME/peers          `{"INDEX": "NAME", …}`: which object is which shard of the namespace
+ *    POST /shard/NAME/deliver        a batch of another shard, answered with the mark when it is applied (contract 08 §11.2)
+ *    POST /shard/NAME/network        `["lose", "twice", …]`: what its next calls to other shards do, for a test
  *    POST /shard/NAME/rows           the rows of its store
  *    POST /shard/NAME/end            ends the object
  *    POST /shard/NAME/clear          deletes its storage
@@ -75,7 +81,7 @@ export default {
       }
     }
 
-    const asked = /^\/shard\/([a-z0-9_-]{1,64})\/((?:call|give)\/([a-z_]+)|request|settle|script|measure|fuse|watch|ring|mark|bloat|module|rows|end|clear)$/.exec(url.pathname);
+    const asked = /^\/shard\/([a-z0-9_-]{1,64})\/((?:call|give)\/([a-z_]+)|request|settle|script|measure|fuse|watch|ring|mark|bloat|module|peers|deliver|network|rows|end|clear)$/.exec(url.pathname);
     if (asked === null) return answer(404, { error: "POST /shard/NAME/call/EXPORT" });
     const [, name, what, call] = asked;
     const shard = env.SHARD.get(env.SHARD.idFromName(name!));
@@ -102,6 +108,29 @@ export default {
         return answer(200, { ...fetched, identity });
       }
       if (what === "watch") return answer(200, await shard.watch());
+      if (what === "peers") {
+        const table: unknown = await request.json().catch(() => null);
+        const entries = typeof table === "object" && table !== null && !Array.isArray(table) ? Object.entries(table) : null;
+        if (entries === null || !entries.every(([index, name]) => /^[1-9][0-9]{0,9}$/.test(index) && Number(index) < 2 ** 32 && typeof name === "string" && SHARD_NAME.test(name))) {
+          return answer(400, { error: "peers are an object of the index of a shard and the name of its object" });
+        }
+        await shard.peers(table as Record<string, string>);
+        return answer(200, { peers: entries.length });
+      }
+      if (what === "deliver") {
+        // No batch is larger (contract 08 §5.3).
+        const batch = await body(request, 4 << 20);
+        if (batch === null) return answer(413, { error: "a batch is at most 4 MiB" });
+        return answer(200, await shard.deliver(batch));
+      }
+      if (what === "network") {
+        const faults: unknown = await request.json().catch(() => null);
+        if (!Array.isArray(faults) || faults.length > 10_000 || !faults.every((fault) => (FAULTS as readonly unknown[]).includes(fault))) {
+          return answer(400, { error: `faults are a list of ${FAULTS.join(", ")}` });
+        }
+        await shard.network(faults as Fault[]);
+        return answer(200, { faults: faults.length });
+      }
       if (what === "ring") {
         const text = url.searchParams.get("in");
         const ms = Number(text);

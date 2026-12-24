@@ -6,7 +6,7 @@ A Worker with a Durable Object over SQLite that runs one shard: the runtime as a
 |---|---|
 | `src/store.ts` | The imports of contract 07 §4 over the object's SQLite: the tables of contract 06 §2.4, and a commit in one `transactionSync` |
 | `src/module.ts` | One instance of the module, and its exports as a host calls them |
-| `src/shard.ts` | The Durable Object: it holds the instance, runs it in slices with room for other events between them (the pump, specification §9.5), arms the alarm for its timers, activates it again in a later life, and drops it when it has failed |
+| `src/shard.ts` | The Durable Object: it holds the instance, runs it in slices with room for other events between them (the pump, specification §9.5), arms the alarm for its timers, activates it again in a later life, and drops it when it has failed. It carries the channels to other shards (contract 08 §11): after a commit it gives each channel's batch to the object of its shard through one stub, and gives the answer back to the module; a batch of another shard is answered when it is applied and committed |
 | `src/index.ts` | The door, for the scripts: an input, a request or one call of the boundary for each request |
 | `src/gateway.ts` | The gateway (specification §10.7): a request from outside by a name, to the shard its slot is on |
 | `src/terms.ts` | The JSON form of terms (contract 02 §10) |
@@ -27,12 +27,13 @@ A Worker with a Durable Object over SQLite that runs one shard: the runtime as a
 | `scripts/conformance.mjs` | Runs the semantic suite, the suite of the standard library and the examples of durable actors in objects, each case held against the runtime without Wasm by every call |
 | `scripts/losses.mjs` | Has a shard lose its memory by an abort, a move, a reset, being left idle and a deploy, while a client counts a counter up, and holds what was answered against what the next life has |
 | `scripts/clients.mjs` | Has eight clients use durable tallies at once through the gateway, each by a scenario from a seed, also with the shard lost and a deploy in the middle, and holds what they saw against each other and the tallies at the end |
-| `modules/` | Modules of the deployment that are no example of a crate: `tally.rasm`, which the clients count on |
+| `scripts/channels.mjs` | Has three shards send to each other, with the calls between them made to fail, lose their answer, come twice and late and their objects ended, and holds what arrived against the runtime without Wasm; ends an object with an outbox that is not empty; and measures what a message between two shards costs |
+| `modules/` | Modules of the deployment that are no example of a crate: `tally.rasm`, which the clients count on, and `far.rasm`, the actors of the test of the channels |
 | `scripts/measure.mjs` | Measures what a shard holds and costs in an object: turns of actors that hold little and much, messages between actors, the bytes of an actor in memory and in the store, how many actors a shard takes, and a mailbox at its limits |
 | `scripts/remote.mjs` | The remote suite of the pipeline: the conformance run, the replay with the checks of a store, logs of the simulation, the object ended at every step of a request, the clients and the losses, with one result |
 | `scripts/door.mjs` | What the scripts share: the door, the transcript, the replay of a tape, a result kept |
 | `results/` | Results that `docs/ravm/platform.md` relies on |
 
-How to deploy and run it, and what was found, are in [`docs/ravm/platform.md`](../../docs/ravm/platform.md) §12 to §22.
+How to deploy and run it, and what was found, are in [`docs/ravm/platform.md`](../../docs/ravm/platform.md) §12 to §23.
 
 It is not part of the Cargo workspace or of CI, and the deploy workflow releases it (`docs/engineering_setup.md` §7). No account id, token or address of a deployment belongs in this folder: `.runtime.env` and `.dev.vars` are ignored by git.

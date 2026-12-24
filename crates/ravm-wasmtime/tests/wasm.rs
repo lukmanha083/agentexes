@@ -471,6 +471,17 @@ fn an_instance_lost_at_any_write_recovers_as_the_runtime_does_without_wasm() {
     assert!(losses > 100 && cut > losses / 2, "{losses} {cut}");
 }
 
+/// The module the remote test of the channels gives its shards
+/// (`cloudflare/runtime/scripts/channels.mjs`) is one the runtime takes.
+#[test]
+fn the_actors_of_the_remote_test_of_the_channels_are_a_module() {
+    let source = include_str!("../../../cloudflare/runtime/modules/far.rasm");
+    let module = assemble(source, DEFAULT_MAX_MODULE_BYTES)
+        .unwrap_or_else(|error| panic!("{error} ({:?})", error.kind));
+    let mut instance = Native::new(Box::new(MemoryStore::new()));
+    assert!(instance.load(module.as_bytes()).is_ok());
+}
+
 /// The plans of a seed: tied and wild, of two shards and of more.
 fn plans(seed: u64) -> [net::Plan; 4] {
     [

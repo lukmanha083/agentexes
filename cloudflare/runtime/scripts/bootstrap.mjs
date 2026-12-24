@@ -12,7 +12,10 @@
 //
 // `deployment.json`:
 //   shards   the name of each object (the gateway's slot table names "0"),
-//            its number, and its parameters by their id (contract 07 §3.2)
+//            its number, and its parameters by their id (contract 07 §3.2).
+//            Each is told which object is which shard, so that they find
+//            each other (contract 08 §11.1): again at every run, since a
+//            deployment may have gained a shard
 //   modules  RASM sources, from the root of the repository
 import { readFileSync } from "node:fs";
 
@@ -95,6 +98,17 @@ for (const { name, number, config } of deployment.shards) {
   const opened = await ask(`/shard/${name}/call/open`, opening(number, config ?? {}));
   if (opened.result < 0) wrong.push(`shard ${name} did not open: ${opened.result}`);
   result.shards[name] = opened.result < 0 ? "failed" : "opened";
+}
+
+// Which object is which shard of the namespace: what a channel finds its
+// stub by. Told to a shard that did not open too; it is no harm there.
+const peers = JSON.stringify(Object.fromEntries(deployment.shards.map(({ name, number }) => [number, name])));
+for (const { name } of deployment.shards) {
+  try {
+    await ask(`/shard/${name}/peers`, peers);
+  } catch (error) {
+    wrong.push(`shard ${name} was not told its peers: ${error.brief ?? error.message}`);
+  }
 }
 
 result.wrong = wrong;

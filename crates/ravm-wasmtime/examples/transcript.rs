@@ -41,6 +41,14 @@
 //! Object (`npm run measure`): those of `ravm-core`'s
 //! `benches/workloads/durable.rs`, and the actor examples.
 //!
+//! With `-- channels COUNT` it prints the inputs of shards that send to
+//! each other (`cloudflare/runtime/modules/far.rasm`), and what their
+//! actors say when everything has arrived, as the runtime without Wasm
+//! gives it; and with `-- herald TO NUMBER SERIAL SHARD OF` the batch in
+//! which the shard of the test tells the actor `SERIAL` of the shard `TO`
+//! the Pid of the actor `OF` of `SHARD`, as its record `NUMBER` (`npm
+//! run channels`).
+//!
 //! A step is `{"call": NAME, ...}`. With `"input"` and `"output"` the
 //! bytes in hexadecimal; with `"result"` the number an export without
 //! bytes gave. `rows` is no call of the boundary: it has how many rows
@@ -57,15 +65,20 @@ mod durable;
 use common::{
     News, Replay, Side, Tape, asking, hex, news, opening, sending, sim, spawning, spawning_as,
 };
+use ravm_core::channel;
 use ravm_core::store::MemoryStore;
 use ravm_format::module::{DEFAULT_MAX_MODULE_BYTES, hash};
 use ravm_format::rasm::assemble;
 use ravm_format::rtf::{Context, encode_document};
-use ravm_format::term::Term;
+use ravm_format::term::{Id, Term};
 use ravm_format::wire::Reader;
 use ravm_wasmtime::native::Native;
 use ravm_wasmtime::{Boundary, Error};
 
+const FAR: &str = include_str!("../../../cloudflare/runtime/modules/far.rasm");
+/// The index of the shard of a test that tells actors the Pids of
+/// other shards.
+const HERALD: u32 = 9;
 const COUNTER: &str = include_str!("../../ravm-host/examples/durable_counter.rasm");
 const IDLE: &str = include_str!("../../ravm-host/examples/idle_actors.rasm");
 
@@ -679,6 +692,185 @@ fn conformance() {
     );
 }
 
+/// The batch in which the herald tells the actor `serial` of the shard
+/// `to` this Pid, as its record `number`.
+fn heralding(to: u32, number: u64, serial: u64, pid: (u32, u64)) -> Vec<u8> {
+    let pid = Term::Pid(Id::new(pid.0, pid.1).expect("a serial"));
+    let document = encode_document(&pid, Context::Channel, usize::MAX).expect("encodes");
+    let mut batch = channel::head(HERALD, to, 1);
+    channel::push(
+        &mut batch,
+        (1, number),
+        &channel::message(serial, &document),
+    );
+    batch
+}
+
+/// Shards without Wasm that send to each other, with everything
+/// carried at once.
+struct Far {
+    shards: Vec<Native>,
+    /// The number of the herald's last record for each.
+    told: Vec<u64>,
+}
+
+impl Far {
+    fn new(count: u32) -> Self {
+        let shards = (1..=count)
+            .map(|index| {
+                let mut shard = Native::new(Box::new(MemoryStore::new()));
+                shard.load(&assembled(FAR)).expect("loads");
+                shard.open(&opening(index, 0, &[])).expect("opens");
+                shard
+            })
+            .collect();
+        Self {
+            shards,
+            told: vec![0; count as usize],
+        }
+    }
+
+    fn spawn(&mut self, at: usize, input: &[u8]) -> u64 {
+        let output = self.shards[at].spawn(input).expect("spawns");
+        u64::from_le_bytes(output[..].try_into().expect("a serial"))
+    }
+
+    /// Tells the actor `serial` of the shard at `at` the Pid of the
+    /// actor `of` of the shard at `shard`.
+    fn tell(&mut self, at: usize, serial: u64, shard: usize, of: u64) {
+        self.told[at] += 1;
+        let batch = heralding(index(at), self.told[at], serial, (index(shard), of));
+        self.shards[at].deliver(&batch).expect("is taken");
+        self.rest();
+    }
+
+    /// Runs every shard and carries every batch and answer, until none
+    /// has anything for another.
+    fn rest(&mut self) {
+        loop {
+            let mut moved = false;
+            for at in 0..self.shards.len() {
+                while self.shards[at].run().expect("runs") == 1 {}
+                let taken = self.shards[at].take().expect("gives");
+                for record in news(&taken) {
+                    let News::Applied { peer, mark } = record else {
+                        continue;
+                    };
+                    if peer != HERALD {
+                        let answer = common::answering(index(at), mark);
+                        self.shards[peer as usize - 1]
+                            .acked(&answer)
+                            .expect("is taken");
+                        self.shards[peer as usize - 1].persist().expect("commits");
+                        moved = true;
+                    }
+                }
+                let named = self.shards[at].channels().expect("gives");
+                for peer in common::peers(&named) {
+                    let batch = self.shards[at].batch(peer).expect("gives");
+                    // One that has a batch not yet applied takes it in
+                    // the next round.
+                    let _ = self.shards[peer as usize - 1].deliver(&batch);
+                    moved = true;
+                }
+            }
+            if !moved {
+                return;
+            }
+        }
+    }
+
+    /// What a request that asks the actor under `name` ends with.
+    fn said(&mut self, at: usize, name: &str) -> Vec<u8> {
+        let asker = self.spawn(at, &spawning("far", "said", &[atom(name)]));
+        while self.shards[at].run().expect("runs") == 1 {}
+        let taken = self.shards[at].take().expect("gives");
+        news(&taken)
+            .into_iter()
+            .find_map(|record| match record {
+                News::Ended { serial, reason, .. } if serial == asker => reason,
+                _ => None,
+            })
+            .expect("the request ended with a reason")
+    }
+}
+
+fn index(at: usize) -> u32 {
+    u32::try_from(at + 1).expect("few")
+}
+
+fn atom(name: &str) -> Term {
+    Term::atom(name).expect("an atom")
+}
+
+/// The names of the gathers and of those that count: for each, the
+/// shard it is in and the one its feed or its prey is in, from 0.
+const GATHERS: [(&str, usize, usize); 4] = [("g0", 1, 0), ("g1", 0, 1), ("g2", 2, 0), ("g3", 0, 2)];
+const COUNTERS: [(&str, &str, usize, usize); 2] = [("w0", "watcher", 0, 2), ("w1", "hunter", 1, 2)];
+
+/// The inputs of three shards that send to each other, and what their
+/// actors say at the end, by the runtime without Wasm: a gather for
+/// each of [`GATHERS`], fed `count` numbers from another shard, and
+/// for each of [`COUNTERS`] an actor that monitors a prey of another
+/// shard or is linked with it, which is then ended.
+fn channels(count: i64) {
+    let mut far = Far::new(3);
+    let field = |name: &str, input: &[u8]| format!(r#""{name}": "{}""#, hex(input));
+    let feed = spawning_as("far", "feed", &[Term::Integer(count)], true);
+    let burst = spawning_as("far", "burst", &[Term::Integer(count)], true);
+    let prey = spawning_as("far", "prey", &[], true);
+    let stop = sending(0, &Term::Integer(1));
+    let mut actors = Vec::new();
+    let mut expected = Vec::new();
+    for (nth, (name, at, from)) in GATHERS.into_iter().enumerate() {
+        let input = spawning_as("far", "gather", &[atom(name)], true);
+        let gather = far.spawn(at, &input);
+        let feeder = far.spawn(from, if nth % 2 == 0 { &feed } else { &burst });
+        far.tell(from, feeder, at, gather);
+        actors.push(format!(
+            r#"{{"name": "{name}", "at": {at}, "from": {from}, "spawn": "{}", "said": "{}"}}"#,
+            hex(&input),
+            hex(&spawning("far", "said", &[atom(name)]))
+        ));
+    }
+    for (name, function, at, from) in COUNTERS {
+        let input = spawning_as("far", function, &[atom(name)], true);
+        let counter = far.spawn(at, &input);
+        let victim = far.spawn(from, &prey);
+        far.tell(at, counter, from, victim);
+        let mut end = stop.clone();
+        end[..8].copy_from_slice(&victim.to_le_bytes());
+        far.shards[from].send(&end).expect("is sent");
+        actors.push(format!(
+            r#"{{"name": "{name}", "at": {at}, "from": {from}, "spawn": "{}", "said": "{}"}}"#,
+            hex(&input),
+            hex(&spawning("far", "said", &[atom(name)]))
+        ));
+    }
+    far.rest();
+    for (name, at) in GATHERS
+        .iter()
+        .map(|(name, at, _)| (*name, *at))
+        .chain(COUNTERS.iter().map(|(name, _, at, _)| (*name, *at)))
+    {
+        expected.push(field(name, &far.said(at, name)));
+    }
+    let opens: Vec<String> = (1..=3)
+        .map(|shard| format!(r#""{}""#, hex(&opening(shard, 0, &[]))))
+        .collect();
+    println!(
+        r#"{{"load": ["{}"], "open": [{}], "herald": {HERALD}, {}, {}, {}, {}, "actors": [{}], "expected": {{{}}}}}"#,
+        hex(&assembled(FAR)),
+        opens.join(", "),
+        field("feed", &feed),
+        field("burst", &burst),
+        field("prey", &prey),
+        field("stop", &stop[8..]),
+        actors.join(", "),
+        expected.join(", ")
+    );
+}
+
 fn main() {
     let mut arguments = std::env::args().skip(1);
     match arguments.next().as_deref() {
@@ -701,8 +893,23 @@ fn main() {
         Some("assemble") => return assembling(arguments),
         Some("measure") => return measure(),
         Some("conformance") => return conformance(),
+        Some("channels") => {
+            let count = arguments.next().and_then(|text| text.parse().ok());
+            return channels(count.expect("channels COUNT"));
+        }
+        Some("herald") => {
+            let mut numbers = arguments.map(|text| text.parse::<u64>().expect("a number"));
+            let mut next = || numbers.next().expect("herald TO NUMBER SERIAL SHARD OF");
+            let (to, number, serial, shard, of) = (next(), next(), next(), next(), next());
+            let narrow = |index: u64| u32::try_from(index).expect("the index of a shard");
+            let batch = heralding(narrow(to), number, serial, (narrow(shard), of));
+            return println!(r#"{{"batch": "{}"}}"#, hex(&batch));
+        }
         Some(other) => {
-            panic!("no {other}: spin, sim, pump, timers, memory, assemble, measure or conformance")
+            panic!(
+                "no {other}: spin, sim, pump, timers, memory, assemble, measure, conformance, \
+                 channels or herald"
+            )
         }
         None => {}
     }
