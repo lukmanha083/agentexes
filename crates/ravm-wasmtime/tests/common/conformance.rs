@@ -206,7 +206,9 @@ fn module_name(source: &str) -> &str {
 }
 
 /// Every exported function of arity 0 of `source`, with the comment of
-/// its line.
+/// its line. The cases of arity 1 of the actors, which take the Pid of
+/// an actor of another shard, are left out: no call of the boundary
+/// gives an actor one.
 fn functions(source: &str) -> Vec<(&str, &str)> {
     let mut all = Vec::new();
     for line in source.lines() {

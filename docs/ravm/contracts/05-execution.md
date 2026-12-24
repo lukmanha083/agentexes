@@ -273,7 +273,7 @@ A timeout is measured on that clock, so it is as exact as the clock is fresh: a 
 
 ### 3.5 Mailbox limits
 
-Per-namespace parameters. The defaults were **Proposed** until M6, which measured a mailbox at its limits in a Durable Object (`platform.md` §22) and **confirmed** those of the mailbox; those of a turn and of monitors are set with them. `max_outbox_messages` and `max_outbox_bytes` stay **Proposed** until M7: nothing leaves a shard for another before distribution. What they count is contract 08 §8.
+Per-namespace parameters. The defaults were **Proposed** until M6, which measured a mailbox at its limits in a Durable Object (`platform.md` §22) and **confirmed** those of the mailbox; those of a turn and of monitors are set with them. `max_outbox_messages` and `max_outbox_bytes` were **Proposed** until M7, which **confirmed** them with a channel at its limits, measured natively (`calibration.md` §13); they are held against channels in Durable Objects again when shards send to each other there. What they count is contract 08 §8.
 
 | Parameter | Default |
 |---|---|
@@ -292,7 +292,7 @@ What happens at a limit (decision D10, made precise):
 | A `SEND` would take the messages its turn has sent beyond `max_turn_messages` or `max_turn_message_bytes`, wherever they are addressed | `SEND` raises `system_limit`. A turn holds what it sends until it commits (§2.2), so this is what bounds the memory one turn can hold in messages; the mailbox limits below are checked only at commit, and not at all for a destination that does not exist |
 | A `SEND` would take what the shard holds past its budget, `shard_bytes` (specification §7.6) | `SEND` raises `system_limit`, as for the turn's own limits. What the budget counts is the same whatever the shard keeps in memory, so the same `SEND` raises it in every run |
 | A turn's `SEND` to an actor **in the same shard** would exceed that actor's limits when the effect is applied (§2.4) | The sending turn is aborted; the sender exits with `mailbox_full` (§2.4). Nothing is raised at `SEND` |
-| A turn's messages to **another shard** would exceed that shard's outbox limit at commit | The sending turn is aborted; the sender exits with `outbox_full` |
+| A turn's messages or exit signals to **another shard** would exceed that shard's outbox limit at commit | The sending turn is aborted; the sender exits with `outbox_full` |
 | A message from another shard arrives and the receiver's mailbox is full, or the message would take the receiving shard past its budget (contract 08 §6.3) | The message is dropped and counted. The sender, whose turn committed long ago, is not told |
 | An `'EXIT'` or `'DOWN'` message or a host reply arrives at a full mailbox | Delivered regardless. These are never refused. Once in the mailbox they count for its limits like any message |
 

@@ -29,7 +29,7 @@ The specification left these open. They are binding like the rest of the contrac
 | X8 | **A batch is applied record by record, as the shard's work in pieces, before any actor runs.** The mark moves with each record, so a batch need not be one transaction. The answer is given when its last record is applied and committed | §6 |
 | X9 | **The shard takes one batch at a time**, from whichever sender. One that is given while another is not yet applied is refused and changes nothing; the host holds it | §6.1 |
 | X10 | **A batch is at most 4 MiB**, and holds at least one record. **v1** | §5.3 |
-| X11 | **A channel holds at most `max_outbox_messages` records and `max_outbox_bytes` of their terms** (10,000 and 8 MiB, **Proposed**). Only the messages and exit signals that a turn sends are held against it; what the shard itself must tell is never refused, and counts | §8 |
+| X11 | **A channel holds at most `max_outbox_messages` records and `max_outbox_bytes` of their terms** (10,000 and 8 MiB, confirmed natively, and held against Durable Objects again when shards send to each other there). Only the messages and exit signals that a turn sends are held against it; what the shard itself must tell is never refused, and counts | §8 |
 | X12 | **The store has format 2 once it holds a row that this contract adds**, and not before: a shard that has sent nothing to another shard, and was sent nothing, has the rows of contract 06 and no other | §7.5 |
 | X13 | **A batch states its version.** A shard refuses a batch of a version it does not read and keeps its mark; the sender keeps the records and sends them again. Nothing is lost between two releases, and nothing is passed over that was not understood | §9 |
 | X14 | **A batch whose fixed parts are wrong is refused whole** and nothing of it is applied; it is reported and given again, and a channel that is refused so every time needs an operator. A message whose term does not decode is dropped and the channel goes on (05 §8.1) | §6.4 |
@@ -358,7 +358,7 @@ Specification §11 asks that a release stores nothing new until it is kept. Here
 
 ## 8. Limits
 
-Per-namespace parameters, as those of 05 §3.5. Both are **Proposed** until M7 has measured channels in Durable Objects.
+Per-namespace parameters, as those of 05 §3.5. Both were **Proposed** until M7 and are **confirmed** by what the runtime does with a channel at each of them (`calibration.md` §13): 10,000 records are applied within one shard slice, 8 MiB leave in three batches, and a full channel is a sixth of a shard's budget, as a full mailbox is. That was measured natively. What a carried batch costs in a Durable Object is measured when shards send to each other there (specification §15, M7), and may change them.
 
 | Parameter | Default |
 |---|---|
@@ -369,11 +369,11 @@ A channel's count is of every record it holds, stored and in memory only, whatev
 
 | Situation | Outcome |
 |---|---|
-| A turn's `SEND` or `EXIT_SIGNAL` to another shard would take that channel past a limit when the effect is applied (05 §2.4) | The turn is aborted; the sender exits with `outbox_full`. Nothing is raised at the instruction. The check counts what the same turn sent earlier to the same shard |
+| A turn's `SEND` or `EXIT_SIGNAL` to another shard would take that channel past a limit when the effect is applied (05 §2.4) | The turn is aborted; the sender exits with `outbox_full`. Nothing is raised at the instruction. The check is made before any effect of the turn is applied (05 §2.4), against the channel as it stands then, and counts the messages and exit signals the same turn sent earlier to the same shard. The records the same turn makes otherwise (a link, a monitor) are not counted by it: they are never refused, and the channel holds more than its limits by them in any case (next line) |
 | A record that is not a `message` or a `signal` of a turn: one of a link or a monitor, and every one an exit or an answer makes | Never refused. It counts for the channel, which can hold more than its limits by such records, as a mailbox can by `'EXIT'` and `'DOWN'` (05 C23) |
 | A `message` arrives at a full mailbox, or at a shard whose budget it would pass | Dropped and counted (§6.3) |
 
-**The budget.** Of what a channel holds, the records in memory only count for the budget of the shard (specification §7.6), by the bytes of their terms, and are part of what admission holds against it. The stored records are not, as a durable actor that is as its continuation has it is not (06 §8.1): whether the shard has read them cannot be observed, and admission must be the same before and after (X15). What a turn has sent is held against the budget until its commit, wherever it is addressed (05 C15).
+**The budget.** Of what a channel holds, the records in memory only count for the budget of the shard (specification §7.6), by the bytes of their terms as the limit counts them, and are part of what admission holds against it. A record that gets its row with a later one (§2.3) counts no longer. A shard without a store counts as one with a store does: by whether a record would have a row. The stored records are not, as a durable actor that is as its continuation has it is not (06 §8.1): whether the shard has read them cannot be observed, and admission must be the same before and after (X15). What a turn has sent is held against the budget until its commit, wherever it is addressed (05 C15).
 
 A channel empties as its receiver answers. One whose receiver does not answer fills, and the actors that send into it exit with `outbox_full`: that is how a shard that cannot be reached is felt by those that send to it. What is done about a shard that never answers again is not decided here (§12).
 

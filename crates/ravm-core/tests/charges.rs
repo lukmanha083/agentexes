@@ -7,7 +7,7 @@ use ravm_core::shard::{Config, Priority, Progress, Record, Shard};
 use ravm_core::store::MemoryStore;
 use ravm_format::module::DEFAULT_MAX_MODULE_BYTES;
 use ravm_format::rasm::assemble;
-use ravm_format::term::Term;
+use ravm_format::term::{Id, Term};
 
 const SHARD: u32 = 1;
 
@@ -54,6 +54,26 @@ loop:
     INT 1
     SUB
     STORE_LOCAL 0
+    JUMP @loop
+done:
+    NIL
+    RETURN
+end
+
+; N times: an integer sent to To.
+func sends_to/2 export locals 0 stack 3
+loop:
+    LOAD_LOCAL 1
+    INT 0
+    EQ
+    JUMP_IF_TRUE @done
+    LOAD_LOCAL 0
+    INT 7
+    SEND
+    LOAD_LOCAL 1
+    INT 1
+    SUB
+    STORE_LOCAL 1
     JUMP @loop
 done:
     NIL
@@ -343,13 +363,18 @@ fn shard(config: Config) -> Shard {
 /// The reductions charged to the actor that runs `function`, and whether
 /// it ended as a turn that commits does.
 fn cost_with(config: Config, function: &str, arguments: &[i64]) -> (u64, bool) {
+    let arguments: Vec<Term> = arguments.iter().map(|n| Term::Integer(*n)).collect();
+    cost_of(config, function, &arguments)
+}
+
+/// The same, of a function whose arguments are any terms.
+fn cost_of(config: Config, function: &str, arguments: &[Term]) -> (u64, bool) {
     let mut shard = shard(config);
     shard.trace_slices(true);
     let module = shard.atoms().lookup("c").expect("module atom");
     let function = shard.atoms().lookup(function).expect("function atom");
-    let arguments: Vec<Term> = arguments.iter().map(|n| Term::Integer(*n)).collect();
     let actor = shard
-        .spawn(module, function, &arguments, Priority::Normal)
+        .spawn(module, function, arguments, Priority::Normal)
         .expect("spawns");
     let mut charged = 0;
     let mut committed = false;
@@ -390,6 +415,28 @@ fn a_send_costs_its_encoding_and_ten() {
     // `SEND` in place of two `POP`s: one instruction less, the integer's
     // encoding as RTF (2 for the term), and 10 for the message itself.
     assert_eq!(each("sends") + 1, each("pops") + 2 + 10);
+}
+
+#[test]
+fn a_send_to_another_shard_costs_what_a_send_costs() {
+    // The record it becomes at the commit is the shard's work, as a
+    // message put in a mailbox is: nothing of it is charged to the
+    // sender, which pays for the encoding and the 10 as for any send.
+    let each = |to: Id| {
+        let cost = |count: i64| {
+            let arguments = [Term::Pid(to), Term::Integer(count)];
+            let (charged, committed) = cost_of(Config::default(), "sends_to", &arguments);
+            assert!(committed);
+            charged
+        };
+        let more = cost(300) - cost(100);
+        assert_eq!(more % 200, 0, "a send to {to:?} is not linear");
+        more / 200
+    };
+    let nobody = Id::new(SHARD, 900).expect("a serial");
+    let far = Id::new(SHARD + 1, 1).expect("a serial");
+    assert_eq!(each(far), each(nobody));
+    assert_eq!(each(far), self::each("sends"));
 }
 
 #[test]

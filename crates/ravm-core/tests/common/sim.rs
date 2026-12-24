@@ -1163,6 +1163,9 @@ fn log(seed: u64, durable: bool) -> Log {
         max_turn_messages: rng.pick(&[3, 100_000]),
         max_turn_message_bytes: rng.pick(&[128, 8 << 20]),
         max_monitors: rng.pick(&[1, 4, 10_000]),
+        // Not drawn either: a log sends to no other shard.
+        max_outbox_messages: 10_000,
+        max_outbox_bytes: 8 << 20,
         max_state_bytes: rng.pick(&[96, 8 << 20]),
         // What is dropped from memory and when cannot be seen (contract
         // 06 §8.3), so these are not drawn: a log is what it was before
@@ -1211,8 +1214,9 @@ pub struct Replay {
     pub sequence: Vec<u8>,
     /// How many actors ended in each way: `normal`, the three classes of
     /// an exception, `heap_limit`, `turn_limit`, `mailbox_full`,
-    /// `name_conflict`, and by a signal.
-    pub ends: [u64; 10],
+    /// `name_conflict`, by a signal, `system_limit`, a fault of the
+    /// program, and `outbox_full`.
+    pub ends: [u64; 11],
     /// The actors that ended, in order, with the reason of an exception
     /// or a signal. Whoever reads them may take them away.
     pub exits: Vec<(Id, Option<Term>)>,
@@ -1375,7 +1379,7 @@ impl Replay {
             eager: false,
             again: false,
             sequence: Vec::new(),
-            ends: [0; 10],
+            ends: [0; 11],
             exits: Vec::new(),
             spawned: BTreeSet::new(),
             exited: BTreeSet::new(),
@@ -1427,6 +1431,7 @@ impl Replay {
                         Exit::NameConflict => 7,
                         Exit::Signal(_) => 8,
                         Exit::SystemLimit => 9,
+                        Exit::OutboxFull => 10,
                         // The world is valid code that uses what exists.
                         Exit::Unsupported(_) | Exit::Fault(_) => {
                             panic!("{pid:?} ended with {exit:?}")

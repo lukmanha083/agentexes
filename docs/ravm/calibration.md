@@ -368,3 +368,28 @@ What a reduction costs where production runs: the module of `ravm-cf` in a Durab
 - **The store's time is not in a reduction, and here it shows**: the durable turn of an actor that holds nothing is 25.5 µs, of which some 20 µs are the commit of the object's SQLite. That is the transaction of §11.4, 50 µs over the file natively. The volatile turn is far above the range for the reason of §11.2: each message is a call of the boundary, which is charged to no actor, and here a call from JavaScript into the module.
 - **A shard slice of 150,000 reductions is 3 to 6 ms in an object** (at the 19 and 41 ns of the calls), and an actor slice of 2,000 some 40 to 80 µs.
 - The turn ceiling of 20,000,000 reductions (§8.5) is 0.2 to 1 s there.
+
+## 13. A channel at its limits (M7)
+
+`cargo run --release -p ravm-core --example calibrate -- channel` fills the channel of one shard to another to each of its limits (contract 08 §8: 10,000 records, 8 MiB), in one turn of a durable actor, over the store in memory. It then builds the sender again from its rows, carries the batches to the receiver, whose actor keeps them in its mailbox, and answers them. Natively, on the machine of §1, the best of five runs:
+
+| | 10,000 messages of 2 bytes | 127 messages of 64 KiB | 8 messages of 1 MiB |
+|---|---|---|---|
+| Bytes the sender counts ([`Shard::memory`]) | 20,000 | 8,323,580 | 8,388,512 |
+| Batches, and their bytes together | 1, 89,879 | 3, 8,324,611 | 3, 8,388,591 |
+| Shard slices in which the receiver applied them | 1 | 3 | 3 |
+| The turn that fills, with its commit | 5.4 ms | 7.4 ms | 10.5 ms |
+| The sender built again | 1.5 ms | 0.7 ms | 0.8 ms |
+| The batches made | 0.3 ms | 2.3 ms | 1.5 ms |
+| The batches applied | 5.2 ms | 9.0 ms | 7.1 ms |
+| The answers taken | 1.4 ms | 0.05 ms | 0.01 ms |
+
+What this says of the two limits:
+
+- **10,000 records are one shard slice of the receiver.** A record that is applied is charged 12 and 1 per 32 bytes (§8.4), so 10,000 small ones are 120,000 of the 150,000 reductions of a slice: a channel that is full of them keeps the actors of the receiver waiting for one slice, some 5 ms here. A higher limit would be more than a slice.
+- **8 MiB are three batches.** A batch is at most 4 MiB (contract 08 §5.3), and a record is never cut, so a full channel of large messages leaves in three calls, each an eighth of the 32 MiB a call between objects carries. A slice for each: the charge by bytes cuts a batch of 4 MiB at about one slice.
+- **A full channel is a sixth of the budget**, 8 MiB of the 48 MiB of `shard_bytes`, as a full mailbox is (`platform.md` §22). The records of durable actors have rows and are not held against the budget; the shard still holds them in memory, which is what the limit bounds for each shard it sends to.
+- **A recovery reads every record again**: 1.5 ms for 10,000 rows from the store in memory. That is the read contract 08 §7.4 has done when a batch is asked for, and which is still done at the end of the recovery.
+
+These are native times over a store in memory. No Durable Object carries a batch yet; what the calls and the rows cost there is measured with the shards that send to each other in objects, and the limits are held against that again then.
+

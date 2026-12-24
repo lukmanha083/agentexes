@@ -2,7 +2,9 @@
 
 RASM programs with their expected results, run by `tests/semantic.rs`.
 
-Every exported function of arity 0 is one case. The comment on its `func`
+Every exported function of arity 0 is one case; and in `actors.rasm` an
+exported function of arity 1 whose comment says what it must do, which is
+given the Pid of an actor of another shard that nothing is carried to. The comment on its `func`
 line says what it must do:
 
 | Comment | The function must |
@@ -12,6 +14,7 @@ line says what it must do:
 | `; ! heap_limit` | run out of memory (the suite gives a process 4,096 words) |
 | `; ! signal TERM` | be ended by an exit signal with that reason (actors only) |
 | `; ! mailbox_full` | end because a message of its turn does not fit a mailbox (actors only) |
+| `; ! outbox_full` | end because a message of its turn does not fit the channel to another shard (actors only) |
 
 Each case is run in one piece, one reduction at a time, seven at a time, and
 with a collection before every slice; all must agree. All modules are loaded
@@ -26,6 +29,10 @@ collecting before every shard slice; all must agree.
 
 The suite must contain every instruction of contract 04 except `HOST_CALL`
 (there is no host to call until M8), every error an instruction raises, and
-an actor ended by a signal and by a full mailbox; a test checks that. The
+an actor ended by a signal, by a full mailbox and by a full channel to
+another shard; a test checks that. The cases that take a Pid of another
+shard are not among those a host of the boundary runs
+(`crates/ravm-wasmtime/tests/common/conformance.rs`): no call of the
+boundary gives an actor such a Pid. The
 ends that need a second actor at the right moment or millions of reductions
 (`name_conflict`, `turn_limit`) are in `tests/names.rs` and `tests/shard.rs`.

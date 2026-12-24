@@ -332,6 +332,8 @@ pub fn parameters(config: &Config) -> Vec<(u8, u64)> {
         (13, size(config.max_loaded)),
         (14, config.passivate_after),
         (15, size(config.shard_bytes)),
+        (16, size(config.max_outbox_messages)),
+        (17, size(config.max_outbox_bytes)),
     ]
 }
 

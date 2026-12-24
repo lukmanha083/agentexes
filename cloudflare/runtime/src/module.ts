@@ -1,7 +1,7 @@
 import { Store } from "./store";
 
 /** The number of the boundary this host is written for (contract 07 §1.2). */
-export const ABI = 4;
+export const ABI = 5;
 
 /** A result that ends the life of an instance: an operation of the store
  *  failed (contract 07 §3.7). */

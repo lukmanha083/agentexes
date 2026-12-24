@@ -282,6 +282,23 @@ fn skip_body(reader: &mut Reader) -> Option<()> {
     Some(())
 }
 
+/// The size the term of `body` counts as for the limits of its channel
+/// (§8): the encoded size (contract 02 §6.1) of the document of a
+/// message and of the reason of a signal, an exit and a down, and 0 for
+/// a record that has no term, or is none.
+#[must_use]
+pub fn term_bytes(body: &[u8]) -> usize {
+    match Body::read(body) {
+        Some(
+            Body::Message { document: term, .. }
+            | Body::Signal { reason: term, .. }
+            | Body::Exit { reason: term, .. }
+            | Body::Down { reason: term, .. },
+        ) => term.len().saturating_sub(1),
+        _ => 0,
+    }
+}
+
 /// Whether `body` is exactly one body of §3.
 #[must_use]
 pub fn is_body(body: &[u8]) -> bool {

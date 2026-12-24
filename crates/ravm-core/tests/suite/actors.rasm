@@ -218,6 +218,49 @@ done:
     ATOM sent
     RAISE exit
 end
+; Far is an actor of another shard, to which nothing is carried.
+func a_full_outbox_ends_the_turn/1 export locals 1 stack 2 ; ! outbox_full
+    INT 10001
+    STORE_LOCAL 1
+loop:
+    LOAD_LOCAL 1
+    INT 0
+    EQ
+    JUMP_IF_TRUE @done
+    LOAD_LOCAL 0
+    ATOM x
+    SEND
+    LOAD_LOCAL 1
+    INT 1
+    SUB
+    STORE_LOCAL 1
+    JUMP @loop
+done:
+    ATOM sent
+    RAISE exit
+end
+; As many as the channel holds are sent, in turns of their own.
+func an_outbox_that_is_not_full_takes_what_is_sent/1 export locals 1 stack 2 ; ! exit sent
+    INT 10000
+    STORE_LOCAL 1
+loop:
+    LOAD_LOCAL 1
+    INT 0
+    EQ
+    JUMP_IF_TRUE @done
+    LOAD_LOCAL 0
+    ATOM x
+    SEND
+    YIELD
+    LOAD_LOCAL 1
+    INT 1
+    SUB
+    STORE_LOCAL 1
+    JUMP @loop
+done:
+    ATOM sent
+    RAISE exit
+end
 
 func link_ends_with_the_partner/0 export locals 0 stack 5   ; ! signal boom
     ATOM actors
