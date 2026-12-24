@@ -339,6 +339,7 @@ mod two_shards {
     use ravm_core::code::{LoadedModule, Release};
     use ravm_core::interp::Class;
     use ravm_core::shard::{Config, Exit, Priority, Progress, Record, Shard};
+    use ravm_core::store::MemoryStore;
     use ravm_format::module::{DEFAULT_MAX_MODULE_BYTES, Module};
     use ravm_format::rasm::assemble;
     use ravm_format::term::{Id, Term};
@@ -350,7 +351,7 @@ mod two_shards {
     const HERE: u32 = 1;
     const THERE: u32 = 2;
 
-    fn shard(id: u32) -> Shard {
+    fn shard(id: u32, store: &MemoryStore) -> Shard {
         let mut atoms = AtomTable::default();
         let mut release = Release::new();
         let mut add = |module: &Module| {
@@ -361,7 +362,14 @@ mod two_shards {
             add(&Module::decode(module.bytes, DEFAULT_MAX_MODULE_BYTES).expect("a valid module"));
         }
         add(&assemble(FAR, DEFAULT_MAX_MODULE_BYTES).expect("assembles"));
-        Shard::new(id, Config::default(), atoms, release)
+        Shard::open(
+            id,
+            Config::default(),
+            atoms,
+            release,
+            Box::new(store.clone()),
+        )
+        .expect("activates")
     }
 
     /// How an actor ended: what it raised as its exit, or the reason of
@@ -374,15 +382,26 @@ mod two_shards {
 
     struct World {
         shards: [Shard; 2],
+        /// The store of the supervisor's shard.
+        store: MemoryStore,
         ends: Vec<(Id, End)>,
     }
 
     impl World {
         fn new() -> Self {
+            let store = MemoryStore::new();
             Self {
-                shards: [shard(HERE), shard(THERE)],
+                shards: [shard(HERE, &store), shard(THERE, &MemoryStore::new())],
+                store,
                 ends: Vec::new(),
             }
+        }
+
+        /// The supervisor's shard loses its memory, and is activated
+        /// again.
+        fn lose(&mut self) {
+            self.store.lose();
+            self.shards[0] = shard(HERE, &self.store);
         }
 
         fn of(&mut self, id: u32) -> &mut Shard {
@@ -546,6 +565,30 @@ mod two_shards {
     }
 
     #[test]
+    fn a_child_of_another_shard_that_signals_and_ends_has_the_reason_of_its_end() {
+        let mut world = World::new();
+        let child = world.spawn(THERE, "noisy", &[]);
+        let arguments = [Term::Pid(child), atom("transient"), Term::Integer(0)];
+        let boot = world.spawn(HERE, "boot", &arguments);
+        world.rest();
+        let root = world.of(HERE).whereis("root").expect("the supervisor");
+        // It sends its supervisor an exit signal and ends normally
+        // before the supervisor's monitor has reached its shard: both
+        // 'EXIT' are there when the monitor is answered with `noproc`.
+        let there = world.of(THERE);
+        there.send(child, &Term::Pid(root)).expect("is taken");
+        there.send(child, &atom("normal")).expect("is taken");
+        world.settle(THERE);
+        assert_eq!(world.end(child), Some(&End::Exit(atom("normal"))));
+        world.rest();
+        assert_eq!(
+            world.children(),
+            ok(list(vec![tuple(vec![atom("far"), atom("none")])]))
+        );
+        assert_eq!(world.end(boot), None);
+    }
+
+    #[test]
     fn a_supervisor_that_stops_stops_its_child_of_another_shard() {
         let mut world = World::new();
         let child = world.spawn(THERE, "worker", &[]);
@@ -562,6 +605,27 @@ mod two_shards {
         assert_eq!(world.of(HERE).actors(), before - 2);
         assert_eq!(world.of(THERE).actors(), 0);
         assert_eq!(world.of(HERE).next_timer(), None);
+    }
+
+    #[test]
+    fn a_supervisor_that_is_lost_while_it_stops_a_child_of_another_shard_takes_it_along() {
+        let mut world = World::new();
+        let child = world.spawn(THERE, "worker", &[]);
+        let arguments = [Term::Pid(child), atom("permanent"), Term::Integer(1)];
+        let boot = world.spawn(HERE, "boot", &arguments);
+        world.rest();
+        // The supervisor has sent the child `shutdown` and waits; the
+        // signal of a volatile actor has no row, and is lost with the
+        // memory of its shard before the other shard was given it.
+        world.of(HERE).send(boot, &atom("stop")).expect("is taken");
+        world.settle(HERE);
+        assert_eq!(world.end(child), None);
+        world.lose();
+        world.rest();
+        // The link was not given up: the child ends as every actor that
+        // was linked with one that is lost.
+        assert_eq!(world.end(child), Some(&End::Signal(atom("shard_restart"))));
+        assert_eq!(world.of(THERE).actors(), 0);
     }
 
     #[test]

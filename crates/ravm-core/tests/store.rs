@@ -1224,6 +1224,15 @@ fn the_ties_with_actors_of_another_shard_are_stored_row_by_row() {
         Ok(Some(vec![]))
     );
     assert_eq!(table(&store, "relation").len(), 5);
+    // A reference holds one monitor: a second under it changes nothing.
+    let again = Body::Monitor {
+        reference: 77,
+        from: 8,
+        to: own,
+    };
+    shard.deliver(&batch(3, &[again])).expect("is taken");
+    settle(&mut shard);
+    assert_eq!(store.get("relation", &watcher), Ok(Some(rows::id(far))));
     wrong(&shard, "relation", &watcher, None);
     wrong(&shard, "relation", &watcher, Some(&rows::id(id(8))));
     wrong(
@@ -1249,7 +1258,7 @@ fn the_ties_with_actors_of_another_shard_are_stored_row_by_row() {
     wrong(&shard, "relation", &rows::unlinks(own, id(4)), Some(&[1]));
     // The answer.
     shard
-        .deliver(&batch(3, &[Body::Unlinked { from: 9, to: own }]))
+        .deliver(&batch(4, &[Body::Unlinked { from: 9, to: own }]))
         .expect("is taken");
     settle(&mut shard);
     assert_eq!(store.get("relation", &key(0x05)), Ok(None));
@@ -1273,7 +1282,7 @@ fn the_ties_with_actors_of_another_shard_are_stored_row_by_row() {
         },
         Body::Link { from: 4, to: own },
     ];
-    shard.deliver(&batch(4, &asked)).expect("is taken");
+    shard.deliver(&batch(5, &asked)).expect("is taken");
     settle(&mut shard);
     let volatile = table(&store, "volatile");
     assert_eq!(volatile.len(), 4);

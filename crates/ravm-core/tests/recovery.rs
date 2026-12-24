@@ -1079,9 +1079,14 @@ fn a_relation_row_that_is_none_of_the_contract_is_corrupt() {
             (rows::watcher(own, elsewhere), rows::id(nobody)),
             // No kind of row.
             (rows::relation(own, 0x09), Vec::new()),
+            // Unlinks that are not answered (contract 08 §7.3): none,
+            // more than can be counted, and of an actor of this shard.
+            (rows::unlinks(own, elsewhere), rows::number(0)),
+            (rows::unlinks(own, elsewhere), rows::number(1 << 32)),
+            (rows::unlinks(own, nobody), rows::number(1)),
         ]
     };
-    for index in 0..6 {
+    for index in 0..9 {
         let (store, keeper) = keeper_in_store(&[]);
         let (key, value) = cases(keeper.serial.get(), keeper)[index].clone();
         damage(&store, &[("relation", key, value)], &[]);
@@ -1091,6 +1096,68 @@ fn a_relation_row_that_is_none_of_the_contract_is_corrupt() {
             "case {index}"
         );
     }
+}
+
+/// An actor whose rows cannot be read is told of to the actors of other
+/// shards too, from the rows of its relations (contract 08 §7.4): those
+/// it was linked with, those that monitored it, and those it monitored.
+#[test]
+fn an_actor_that_cannot_be_read_tells_the_actors_of_another_shard() {
+    use ravm_core::channel::Body;
+    let far = |serial| Id::new(SHARD + 1, serial).expect("an id");
+    let (store, keeper) = keeper_in_store(&[]);
+    let own = keeper.serial.get();
+    damage(
+        &store,
+        &[
+            ("relation", rows::link(own, far(3)), Vec::new()),
+            ("relation", rows::watcher(own, far(77)), rows::id(far(4))),
+            ("relation", rows::monitor(own, 9), rows::id(far(5))),
+            ("relation", rows::unlinks(own, far(6)), rows::number(2)),
+            // And what makes it one that cannot be read.
+            ("relation", rows::relation(own, 0x09), Vec::new()),
+        ],
+        &[],
+    );
+    assert_eq!(
+        ends_when_stopped(&store, keeper),
+        [(keeper, atom("state_corrupt"))]
+    );
+    let reason = ravm_format::rtf::encode_document(
+        &atom("state_corrupt"),
+        ravm_format::rtf::Context::Channel,
+        usize::MAX,
+    )
+    .expect("encodes");
+    let outbox: Vec<Vec<u8>> = store
+        .rows()
+        .into_iter()
+        .filter(|(table, _, _)| table == "outbox")
+        .map(|(_, _, body)| body)
+        .collect();
+    let expected = [
+        Body::Exit {
+            from: own,
+            to: 3,
+            reason: &reason,
+        }
+        .encode(),
+        Body::Down {
+            reference: 77,
+            from: own,
+            to: 4,
+            reason: &reason,
+        }
+        .encode(),
+        Body::Demonitor {
+            reference: 9,
+            from: own,
+            to: 5,
+        }
+        .encode(),
+    ];
+    assert_eq!(outbox, expected);
+    assert!(store.rows().iter().all(|(table, _, _)| table != "relation"));
 }
 
 #[test]

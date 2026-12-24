@@ -438,7 +438,11 @@ more:
 end
 
 ; Stops the actor of an entry and waits until it has ended. The link is
-; given up first, so that no 'EXIT' comes for it.
+; kept until then: a supervisor that is lost with its shard while it
+; waits takes the child with it over the link, also a child of another
+; shard, which the signal may not have reached. The 'EXIT' that comes
+; with the child's end is of an actor the supervisor no longer knows
+; when it is taken, and is dropped (exited/3).
 func stop_one/1 locals 1 stack 2
     slots entry ref
     LOAD_LOCAL entry
@@ -450,9 +454,6 @@ func stop_one/1 locals 1 stack 2
     GET_ELEMENT 1
     MONITOR
     STORE_LOCAL ref
-    LOAD_LOCAL entry
-    GET_ELEMENT 1
-    UNLINK
     LOAD_LOCAL entry
     GET_ELEMENT 0
     GET_ELEMENT 4
@@ -715,7 +716,9 @@ func exited/3 locals 2 stack 6
 alive:
     ; It lives, or it is an actor of another shard, whose 'DOWN' takes
     ; the way there and back. The monitor is kept, and its 'DOWN' says
-    ; when the child has ended (downed/2). One is enough for a child.
+    ; when the child has ended (downed/2). One is enough for a child:
+    ; it then has the reason of the last 'EXIT', which is that of the
+    ; child's end if it has ended.
     LOAD_LOCAL state
     GET_ELEMENT 8
     LOAD_LOCAL pid
@@ -723,6 +726,17 @@ alive:
     JUMP_IF_FALSE @doubt
     LOAD_LOCAL ref
     DEMONITOR
+    ATOM continue
+    LOAD_LOCAL state
+    LOAD_LOCAL state
+    GET_ELEMENT 8
+    LOAD_LOCAL pid
+    LOAD_LOCAL reason
+    NIL
+    CALL renewed/4
+    SET_ELEMENT 8
+    MAKE_TUPLE 2
+    RETURN
 go:
     ATOM continue
     LOAD_LOCAL state
@@ -824,6 +838,44 @@ next:
     TAIL
     LOAD_LOCAL pid
     TAIL_CALL doubted/2
+end
+
+; Doubts with Reason in the doubt of Pid, behind Acc; their order is
+; not kept.
+func renewed/4 locals 0 stack 5
+    slots doubts pid reason acc
+    LOAD_LOCAL doubts
+    IS_NIL @more
+    LOAD_LOCAL acc
+    RETURN
+more:
+    LOAD_LOCAL doubts
+    HEAD
+    GET_ELEMENT 1
+    LOAD_LOCAL pid
+    EQ
+    JUMP_IF_TRUE @this
+    LOAD_LOCAL doubts
+    TAIL
+    LOAD_LOCAL pid
+    LOAD_LOCAL reason
+    LOAD_LOCAL doubts
+    HEAD
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL renewed/4
+this:
+    LOAD_LOCAL doubts
+    TAIL
+    LOAD_LOCAL pid
+    LOAD_LOCAL reason
+    LOAD_LOCAL doubts
+    HEAD
+    LOAD_LOCAL reason
+    SET_ELEMENT 2
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL renewed/4
 end
 
 ; {Doubt, Rest} for the doubt of Doubts whose monitor is Ref, or {none,

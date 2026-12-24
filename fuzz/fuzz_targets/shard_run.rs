@@ -249,7 +249,8 @@ impl World<'_> {
                             channel::push(&mut batch, position, &[0x0A]);
                         } else {
                             let from = 1 + u64::from(*to) % SERIALS;
-                            let reference = 1 + u64::from(to % 4);
+                            // A reference two holders may share.
+                            let reference = 1 + u64::from(to % 4) % (1 + n);
                             let reason = &document[..];
                             let to = serial;
                             let body = match (from + n) % 11 {

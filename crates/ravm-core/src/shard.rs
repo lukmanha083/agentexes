@@ -112,7 +112,10 @@
 //! another shard has not answered: while there is one, a link of that
 //! actor is passed over.
 //!
-//! What does not exist yet: a channel has no limit of its own, and what it holds is not held against
+//! What does not exist yet: nothing bounds the links and monitors the
+//! actors of another shard have with one actor of this one (a row for
+//! each; `max_monitors` is of the monitors an actor holds). A channel
+//! has no limit of its own, and what it holds is not held against
 //! the shard's budget: neither the records in memory nor the batch that
 //! is being applied. And a recovery reads every row of `outbox` when it
 //! is finished, where contract 08 §7.4 has the records of a channel read
@@ -194,6 +197,7 @@
 //! are told from what the rows of the others say.
 
 use alloc::boxed::Box;
+use alloc::collections::btree_map::Entry;
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -5136,7 +5140,8 @@ impl Shard {
                 }
             }
             Body::Signal { from, to, reason } => {
-                if let (Some(from), Some(to)) = (far(from), NonZeroU64::new(to)) {
+                // Nobody's reason is not decoded: its atoms would stay.
+                if let (Some(from), Some(to)) = (far(from), near(self, to)) {
                     let reason = self.reason_of(reason);
                     self.signals.push_back(Signal::Exit {
                         to,
@@ -5246,9 +5251,12 @@ impl Shard {
                 };
                 match near(self, to) {
                     Some(to) => {
+                        // A reference that holds a monitor already keeps
+                        // its holder.
                         if let Some(actor) = self.actors.get_mut(&to)
-                            && actor.far.insert(reference, holder.serial).is_none()
+                            && let Entry::Vacant(place) = actor.far.entry(reference)
                         {
+                            place.insert(holder.serial);
                             let key = rows::watcher(to.get(), reference);
                             self.relate(to, holder, &key, Some(&rows::id(holder)));
                         }

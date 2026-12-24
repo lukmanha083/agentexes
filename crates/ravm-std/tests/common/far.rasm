@@ -100,6 +100,27 @@ func probe/0 export locals 0 stack 2
     RAISE exit
 end
 
+; A child that sends Pid the exit signal `boom` at the message `signal`,
+; and ends with any other message.
+func noisy/0 export locals 1 stack 2
+    slots message
+    ATOM infinity
+    RECEIVE @none
+    STORE_LOCAL message
+    LOAD_LOCAL message
+    IS_PID @last
+    LOAD_LOCAL message
+    ATOM boom
+    EXIT_SIGNAL
+    TAIL_CALL noisy/0
+last:
+    LOAD_LOCAL message
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
 ; The child: it ends with the first message it gets.
 func worker/0 export locals 0 stack 1
     ATOM infinity

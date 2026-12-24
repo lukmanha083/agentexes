@@ -12,7 +12,7 @@ use std::process::Command;
 /// bytes when this bound was first set, at 640,000. It is raised by
 /// hand, with the reason, and `platform.md` §8.1 with it: to 720,000
 /// with the channels of M7, where the module was 609,199 bytes with
-/// messages between shards and 646,325 with links, monitors and exits
+/// messages between shards and 646,959 with links, monitors and exits
 /// between them (contract 08 §4).
 const MAX_BYTES: usize = 720_000;
 
