@@ -1,5 +1,6 @@
 // What the scripts of this folder share: the door of the Worker, the
 // example of `ravm-wasmtime` that says what to do, and a result kept.
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -45,6 +46,22 @@ export async function ask(path, body, within = 300_000) {
     throw error;
   }
   return JSON.parse(text);
+}
+
+/** The slot of a name, as the gateway takes it (specification §10.3):
+ *  the first twelve bits of its SHA-256. */
+export const slotOf = (name) => createHash("sha256").update(name).digest().readUInt16BE(0) >> 4;
+
+/** The door of the shard that holds each name, by the slot table of the
+ *  registry: a function from a name to `/shard/OBJECT`. */
+export async function homes() {
+  const { registry } = await ask("/registry");
+  if (registry === null || registry.slots.length === 0) throw new Error("the registry has no slot table: npm run bootstrap first");
+  const objects = new Map(registry.shards.map(({ number, name }) => [number, name]));
+  return (name) => {
+    const slot = slotOf(name);
+    return `/shard/${objects.get(registry.slots.find((range) => range.first <= slot && slot <= range.last).shard)}`;
+  };
 }
 
 export const bytes = (hex) => Uint8Array.from(hex.match(/../g) ?? [], (pair) => Number.parseInt(pair, 16));

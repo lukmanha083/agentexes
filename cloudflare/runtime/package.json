@@ -26,6 +26,7 @@
     "adopt": "node scripts/adopt.mjs",
     "gateway": "node scripts/gateway.mjs",
     "registry": "node scripts/registry.mjs",
+    "names": "node scripts/names.mjs",
     "terms": "node scripts/terms.mjs"
   },
   "devDependencies": {

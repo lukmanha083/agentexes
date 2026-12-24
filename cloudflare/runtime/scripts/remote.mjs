@@ -16,6 +16,9 @@
 //                 each other; then again with the shard lost meanwhile:
 //                 its object ended and, with RUNTIME_WORKER, the Worker
 //                 deployed anew in the middle
+//   names         a name started through the gateway is on the shard of
+//                 its slot and found there; one registered in another
+//                 shard is not found from outside
 //   channels      three shards that send to each other, with calls that
 //                 fail, lose their answer, come twice and bring a batch
 //                 late, and objects that are ended meanwhile; an object
@@ -58,6 +61,7 @@ const PARTS = [
   ["pump", ["pump.mjs", "lost"]],
   ["clients", ["clients.mjs", ...(save ? ["--save"] : [])]],
   ["clients-lose", ["clients.mjs", "--lose", ...(save ? ["--save"] : [])]],
+  ["names", ["names.mjs", ...(save ? ["--save"] : [])]],
   ["channels", ["channels.mjs", ...(save ? ["--save"] : [])]],
   ["losses", ["losses.mjs", ...LOSSES, ...(save ? ["--save"] : [])]],
 ];

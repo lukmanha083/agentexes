@@ -847,7 +847,7 @@ The same run sent a request whose argument is a map with keys of every type a re
 ### 18.4 What is not there yet
 
 - A reply from an actor goes to a request actor that asks in the shard, since a request from outside holds no Pid to answer to.
-- The slot table of `deployment.json` has every slot on one shard, so every name is in it: a name in another shard would not be found (specification §10.3). The table is in D1 since §24.
+- A name in a shard that does not hold its slot is not found (specification §10.3, §25). The table is in D1 since §24, and has two shards since §25.
 - An atom in a request is one the shard knows (contract 02 §5): a name that no loaded module holds is refused as `bad_term`.
 
 ## 19. Conformance on three hosts (issue #133)
@@ -973,7 +973,7 @@ Run on 2026-12-21 against a Worker that a release had just deployed (`cloudflare
 ### 21.3 What is not there yet
 
 - The clients do not hold sockets open: there are none yet (#123).
-- Every name of the gateway is on one shard (§18), so all the tallies are in one object. With more shards the clients use several without a change.
+- Since §25 the tallies are on two shards, by the slots of their names, and the losses end both objects.
 - A scenario is the same for a seed, but the order in which the requests of different clients reach the shard is the platform's: a failure that needs one order may not come again with the seed.
 - The names of the tallies are atoms of the module `tally`, since a request holds no atom the shard does not know (contract 02 §5): ten clients at most as it is written.
 - A shard that is open keeps the `tally` it has: a change to `tally.rasm` reaches a new deployment, and one that runs only when its shard's storage is cleared (§18, the bootstrap).
@@ -1159,7 +1159,7 @@ In the preview of this change, a Worker on the platform, the same day, as a part
 
 ### 23.3 What is not there yet
 
-- The slot table still has every name on the shard `0` (§18, §24): the second shard of `deployment.json` is opened and told its peers, and nothing reaches it by a name. Slots on several shards are #151.
+- No actor of the deployment's two shards sends to the other yet: names reach both since §25, and the actors of the test are in shards of its own.
 - A shard learns the Pid of an actor of another shard in a message only, and the first such message is the test's: names across shards and an actor started on another shard are #188 and #189.
 - A shard that never answers again keeps its senders trying every 30 seconds for good, each with an alarm: #169.
 - One stub for each shard an object sends to is kept for the life of its memory; an object that sends to very many shards holds as many.
@@ -1213,4 +1213,33 @@ In the preview of this change, a Worker on the platform, the same day: the relea
 - A preview has a database of its own, made at its first release and deleted with it: an account has a bound on its databases (ten without a paid plan), which open pull requests count against.
 - The check of a migration is by its words (`DROP`, `RENAME`, `DELETE`, `UPDATE`), not by what it does to the Worker before.
 - What a read of D1 costs a request of the gateway was not measured by itself: it is one row every 30 seconds for an isolate.
+
+## 25. Names and shards (issue #151)
+
+A shard has its own names, and a name that comes from outside is asked of the shard that holds its slot and of no other (specification §10.3, decided with this). So the same name may be held in two shards by two actors that do not see each other, and only the one in the shard of the slot is found from outside.
+
+`deployment.json` gives the first 2,048 slots to the first shard and the rest to the second, so the names of a deployment are on two objects. The scripts that end or ask the object of a name find it by the registry (`homes` of `scripts/door.mjs`): the gateway check its counter's, the clients those of their tallies, of which six are on the second shard and four on the first.
+
+A new table in the place of another is used by all the gateway's isolates only when their copies of the old are past their 30 seconds (§24). The bootstrap waits 31 seconds after it wrote one, so that what a release runs after it finds one table everywhere.
+
+### 25.1 How to run it
+
+`npm run names -- [--save]`, against a deployment whose shards are open (`npm run bootstrap`). It uses two names of `modules/tally.rasm` that are on different shards and that the clients leave alone, `c8` and `c9`:
+
+- `c8` is started through the gateway: the shard of its slot has the name, the other does not, and a request through the gateway finds the tally.
+- A tally is started by the slot of `c8` and registers `c9`, whose slot is on the other shard. Its shard has the name; a message to `c9` through the gateway is answered `404 no_actor`, by the shard of the slot.
+- `c9` is then started through the gateway: a second actor, on the shard of the slot, which counts by itself while the first keeps the name in its shard.
+
+It is a part of the remote suite.
+
+### 25.2 What was found
+
+Under `npx wrangler dev` (workerd on a laptop, 2026-12-24): all of it as above. `c8` was found on the first shard with what was added to it; `c9`, registered in the first shard, was not found, and the second shard was the one asked; the `c9` started through the gateway counted from nothing. The gateway check, the check of the registry and the clients, with and without the losses, held with their names on two shards.
+
+### 25.3 What is not there yet
+
+- **A slot that is given to another shard leaves its actors behind.** The table of a deployment that served before changes with this: the counter of the gateway check and six tallies of the clients were on the first shard and are now asked of the second, where they are started anew; the old ones stay in the first shard, durable and unreachable by their names. They are the tests' own. For a namespace with actors of a user, a table is only changed for slots whose names nobody holds; moving the actors of a slot is not designed (specification §10.6, #189).
+- **While a new table spreads, two isolates may ask two shards for one name** for up to 30 seconds: a `start` in that time may put an actor where the name is no longer asked. The bootstrap waits it out; a table written by hand does not.
+- **Nothing refuses a registration in the wrong shard.** An actor that registers a name whose slot is elsewhere is told nothing; it is found by Pids and by its shard's actors, and not from outside.
+- The names of a request are those the module knows as atoms (contract 02 §5), so the test has the names of `tally.rasm` and no others.
 

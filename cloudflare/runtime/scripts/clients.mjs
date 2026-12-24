@@ -29,7 +29,7 @@ import { spawn } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { about, ask, keep, saving } from "./door.mjs";
+import { about, ask, homes, keep, saving } from "./door.mjs";
 
 /** The configuration a release deployed the Worker with, which names its
  *  database of the registry (`scripts/release.mjs`): a deploy from here uses the same. */
@@ -45,8 +45,6 @@ const seed = Number(given.find((word) => /^[0-9]+$/.test(word)) ?? Date.now() % 
 const CLIENTS = 8;
 const STEPS = 60;
 const SHARED = ["s0", "s1"];
-/** The shard every name of the gateway is on (the slot table). */
-const SHARD = "/shard/0";
 /** How long a request may take: one that takes longer has failed. */
 const REQUEST_MS = 30_000;
 
@@ -242,8 +240,12 @@ async function losses() {
     }
     return {};
   };
-  const end = async () => "ended" in (await door(`${SHARD}/end`));
-  const version = async () => (await door(`${SHARD}/watch`)).version ?? null;
+  // The shards the tallies are on, by the slot table: all of them are
+  // lost, and the first says which version it is.
+  const home = await homes();
+  const shards = [...new Set([...tallies.keys()].map(home))].sort();
+  const end = async () => (await Promise.all(shards.map((shard) => door(`${shard}/end`)))).every((answer) => "ended" in answer);
+  const version = async () => (await door(`${shards[0]}/watch`)).version ?? null;
   while (done < all / 4) await sleep(20);
   if (await end()) noted.ended += 1;
   // The version of the next life: what the deploy must change.

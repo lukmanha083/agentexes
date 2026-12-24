@@ -159,8 +159,17 @@ for (const { name } of registry.shards) {
 // failed, which a name would be sent to.
 if (wrong.length === 0) {
   try {
+    const before = registry.table_version;
     ({ registry } = await ask("/registry", JSON.stringify({ shards: deployment.shards, slots: deployment.slots, modules: identities })));
     result.registry.table_version = registry.table_version;
+    // A table in the place of another is used by every place the gateway
+    // answers from only when their copies of the old one are past their
+    // time (`TABLE_AGE_MS` of `src/registry.ts`): waited for here, so
+    // that what runs after the bootstrap finds one table everywhere.
+    if (before > 0 && registry.table_version !== before) {
+      console.error("a new slot table: waiting 31 s until the gateway uses it everywhere");
+      await new Promise((done) => setTimeout(done, 31_000));
+    }
   } catch (error) {
     wrong.push(`the slot table was not written: ${error.brief ?? error.message}`);
   }
