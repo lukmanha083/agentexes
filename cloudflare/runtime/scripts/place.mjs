@@ -169,6 +169,7 @@ try {
   expect(emptied < FILL_STEP, `the small shard says that it is empty again: ${emptied} of 1000`);
   const again = await place();
   if (again.status === 200) (again.answer.shard === small.number ? placed : elsewhere).push(again.answer.address);
+  expect(again.status === 200, `an actor is placed after that: ${again.status} ${JSON.stringify(again.answer)}`);
   result.emptied = { said: emptied, placed_after: again.answer?.shard };
 } catch (error) {
   wrong.push(`the run did not end: ${error.brief ?? error.message}`);

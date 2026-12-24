@@ -151,11 +151,11 @@ let filled: { shards: Placed[]; at: number } | null = null;
 
 /** The shards of the namespace and what each last said of its fill, in
  *  the order of their numbers: a copy in memory that is read again when
- *  it is older than [`FILL_AGE_MS`], or at once when `fresh`. A database
- *  that fails leaves the copy there is in use. */
-export async function shardsOf(db: D1Database, fresh = false): Promise<Placed[]> {
+ *  it is older than `age`. A database that fails leaves the copy there
+ *  is in use. */
+export async function shardsOf(db: D1Database, age = FILL_AGE_MS): Promise<Placed[]> {
   const now = Date.now();
-  if (filled === null || fresh || now - filled.at >= FILL_AGE_MS) {
+  if (filled === null || now - filled.at >= age) {
     try {
       const { results } = await db
         .prepare(

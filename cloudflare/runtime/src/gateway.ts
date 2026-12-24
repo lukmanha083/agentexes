@@ -57,7 +57,11 @@ function failure(error: unknown): Response {
  *  next when that one says it is full by now. When none has room by
  *  what was said, those that said they are full are asked themselves,
  *  the least full first: one whose actors were lost with its memory has
- *  not said so. No shard is added here. */
+ *  not said so. No shard is added here.
+ *
+ *  A call to a shard that fails is not known to have placed nothing:
+ *  the next shard is asked all the same, so a placement is made at
+ *  least once, as a request that is sent again is. */
 export async function place(request: Request, shards: DurableObjectNamespace<Shard>, registry: D1Database): Promise<Response> {
   const fields = await fieldsIn(request);
   if (fields instanceof Response) return fields;
@@ -78,6 +82,8 @@ export async function place(request: Request, shards: DurableObjectNamespace<Sha
   const byNumber = (one: { number: number }, other: { number: number }): number => one.number - other.number;
   const roomy = known.filter(({ fill }) => fill < ROOM).sort((one, other) => other.fill - one.fill || byNumber(one, other));
   const saidFull = known.filter(({ fill }) => fill >= ROOM).sort((one, other) => one.fill - other.fill || byNumber(one, other));
+  /** Whether a shard said that it is full: the others did not answer. */
+  let refused = false;
   for (const shard of [...roomy, ...saidFull].slice(0, MOST_ASKED)) {
     let given: Given;
     try {
@@ -86,19 +92,24 @@ export async function place(request: Request, shards: DurableObjectNamespace<Sha
       // An object that fails is not placed on, and not noted as full.
       continue;
     }
-    // At its mark, or at a cap: the next is asked, and this one not
-    // again from here until its fill is read again.
-    if (given.result === FULL || given.result === -5) {
+    // At its mark: the next is asked, and this one not again from here
+    // until its fill is read again. A shard below its mark that has no
+    // room for this actor has none for it elsewhere either (`-5`,
+    // below).
+    if (given.result === FULL) {
+      refused = true;
       full(shard.number);
       continue;
     }
-    // Not opened, or stopped: not a shard to place on.
-    if (given.result === -2 || given.result === -1) continue;
+    // Not opened: not a shard to place on. One that stopped may have
+    // spawned the actor first, and ends the placement (`-1`, below).
+    if (given.result === -2) continue;
     // What every shard would refuse.
     if (given.result < 0) return refusal(given.result);
     const pid = serial(given.output);
     return answer(200, { pid, shard: shard.number, address: `${shard.number}.${pid}` }, { "Ravm-Shard": shard.object });
   }
+  if (!refused) return answer(503, { error: "no_shard", message: "no shard of the namespace took the request: none is open, or none answered" }, { "Retry-After": "1" });
   return answer(503, { error: "no_room", message: "no shard of the namespace has room for a root actor" }, { "Retry-After": "10" });
 }
 
@@ -147,9 +158,10 @@ async function addressed(
   if (pid >= 2n ** 64n) return answer(400, { error: "a serial is less than 2 to the 64" });
   let object: string | undefined;
   try {
-    // A shard this isolate does not know may have been added since.
+    // A shard this isolate does not know may have been added since: the
+    // shards are read again for it, and not more than once a second.
     object = (await shardsOf(registry)).find((shard) => shard.number === number)?.object;
-    object ??= (await shardsOf(registry, true)).find((shard) => shard.number === number)?.object;
+    object ??= (await shardsOf(registry, 1_000)).find((shard) => shard.number === number)?.object;
   } catch (error) {
     return answer(503, { error: "no_registry", message: said(error) }, { "Retry-After": "1" });
   }

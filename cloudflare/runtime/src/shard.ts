@@ -429,6 +429,10 @@ export class Shard extends DurableObject<Env> {
   /** The fill this shard last said to the registry: null for none, and
    *  undefined before it is read from the object's database. */
   #reported: number | null | undefined = undefined;
+  /** The time of the last report, which a later one is after, and the
+   *  time before which none is made: after one that failed. */
+  #said = 0;
+  #silent = 0;
   /** The mark of this memory. */
   readonly memory = crypto.randomUUID();
 
@@ -687,13 +691,14 @@ export class Shard extends DurableObject<Env> {
       this.#reported = there ? (sql.exec<{ fill: number }>(`SELECT fill FROM ${FILL}`).toArray()[0]?.fill ?? null) : null;
     }
     // A shard that never said anything is taken as empty.
-    const before = this.#reported;
-    const said = before ?? 0;
+    const said = this.#reported ?? 0;
     if (Math.abs(now.fill - said) < FILL_STEP && !(now.fill >= ROOM && said < ROOM)) return;
     const name = this.#peer(now.shard);
-    if (name === undefined) return;
+    if (name === undefined || Date.now() < this.#silent) return;
     const { shard, fill, actors, bytes, stored } = now;
     this.#reported = fill;
+    // No two reports of one life have the same time.
+    this.#said = Math.max(Date.now(), this.#said + 1);
     // A report that arrives after a later one is not written over it.
     const written = this.env.REGISTRY.prepare(
       "INSERT INTO fill (namespace, shard, fill, actors, bytes, stored, at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 " +
@@ -701,15 +706,21 @@ export class Shard extends DurableObject<Env> {
         "ON CONFLICT (namespace, shard) DO UPDATE SET fill = excluded.fill, actors = excluded.actors, bytes = excluded.bytes, stored = excluded.stored, at = excluded.at " +
         "WHERE excluded.at >= fill.at",
     )
-      .bind(NAMESPACE, shard, fill, actors, bytes, stored, Date.now(), name)
+      .bind(NAMESPACE, shard, fill, actors, bytes, stored, this.#said, name)
       .run()
       .then(
         () => {
+          // Not after a later report, or after the storage was deleted.
+          if (this.#reported !== fill) return;
           sql.exec(`CREATE TABLE IF NOT EXISTS ${FILL} (n INTEGER PRIMARY KEY, fill INTEGER NOT NULL)`);
           sql.exec(`INSERT OR REPLACE INTO ${FILL} (n, fill) VALUES (0, ?1)`, fill);
         },
         () => {
-          if (this.#reported === fill) this.#reported = before;
+          // A database that fails is not asked again at every commit,
+          // and what was last said is read again: what the object's
+          // database has is what a report came through with.
+          this.#silent = Date.now() + 1_000;
+          this.#reported = undefined;
         },
       )
       .catch(() => {});
