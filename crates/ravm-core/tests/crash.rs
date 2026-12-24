@@ -131,6 +131,38 @@ fn a_shard_with_channels_lost_at_any_write_is_as_one_lost_after_its_last_commit(
     assert!(swept.losses > 80 && swept.between > 14, "{swept:?}");
 }
 
+/// The same of links, monitors and exit signals between shards
+/// (contract 08 §4, §7.3, §7.4): the relations, the count of unlinks
+/// that are not answered, and the records an exit and a recovery make.
+#[test]
+fn a_shard_with_relations_to_another_lost_at_any_write_is_as_one_lost_after_its_last_commit() {
+    let log = sim::signals();
+    // The log does what it is there for.
+    let whole = sim::run_in_replay(Replay::with_lives(log.config), &log);
+    let rows = whole.store.as_ref().expect("a store").rows();
+    let count = |table: &str| rows.iter().filter(|(name, _, _)| name == table).count();
+    assert_eq!(
+        (count("outbox"), count("relation"), count("volatile")),
+        (7, 0, 1),
+        "{:?}",
+        whole.exits
+    );
+    // The actors that were linked with actors of the other shard, or
+    // monitored them, were told; one that was told a reason that does
+    // not decode among them.
+    let reasons: Vec<String> = whole
+        .exits
+        .iter()
+        .map(|(pid, reason)| format!("{} {reason:?}", pid.serial))
+        .collect();
+    for told in ["4 Some(invalid_reason)", "1 Some(boom)", "2 Some(boom)"] {
+        assert!(reasons.iter().any(|reason| reason == told), "{reasons:?}");
+    }
+    let swept = sim::sweep(&replay_of(&log), &sim::steps(&log), &[], 0.., true)
+        .unwrap_or_else(|what| panic!("{what}"));
+    assert!(swept.losses > 80 && swept.between > 14, "{swept:?}");
+}
+
 #[test]
 fn a_shard_lost_while_it_is_activated_or_recovers_is_lost_at_no_worse_a_place() {
     let (mut losses, mut transactions) = (0, 0);

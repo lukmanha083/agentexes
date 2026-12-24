@@ -1023,6 +1023,119 @@ pub fn channels() -> Log {
     Log { config, events }
 }
 
+/// A log with links, monitors and exit signals between shards (contract
+/// 08 §4), for the tests that lose a shard at every write: durable and
+/// volatile actors link, monitor and signal actors of another shard,
+/// whose records of every kind come in between, some of them twice.
+pub fn signals() -> Log {
+    use ravm_core::channel::{self, Body};
+    let far = |serial| Term::Pid(Id::new(SHARD + 1, serial).expect("a serial"));
+    let boom = ravm_format::rtf::encode_document(
+        &Term::atom("boom").expect("an atom"),
+        ravm_format::rtf::Context::Channel,
+        usize::MAX,
+    )
+    .expect("encodes");
+    let batch = |first: u64, bodies: &[Body]| {
+        let mut batch = channel::head(SHARD + 1, SHARD, bodies.len());
+        for (number, body) in (first..).zip(bodies) {
+            channel::push(&mut batch, (1, number), &body.encode());
+        }
+        batch
+    };
+    // What the other shard asks of the two sinks, and of nobody.
+    let asked = [
+        Body::Link { from: 5, to: 1 },
+        Body::Link { from: 5, to: 2 },
+        Body::Monitor {
+            reference: 77,
+            from: 6,
+            to: 1,
+        },
+        Body::Monitor {
+            reference: 78,
+            from: 6,
+            to: 2,
+        },
+        Body::Monitor {
+            reference: 79,
+            from: 6,
+            to: 900,
+        },
+        Body::Link { from: 7, to: 900 },
+        Body::Unlink { from: 7, to: 900 },
+        Body::Signal {
+            from: 8,
+            to: 2,
+            reason: &boom,
+        },
+    ];
+    // The ends of its actors, for those that are linked with them, and
+    // what it takes back.
+    let ended = [
+        Body::Exit {
+            from: 5,
+            to: 3,
+            reason: &boom,
+        },
+        Body::Exit {
+            from: 5,
+            to: 4,
+            reason: &[1, 0xFF],
+        },
+        Body::Exit {
+            from: 5,
+            to: 1,
+            reason: &boom,
+        },
+        Body::Demonitor {
+            reference: 77,
+            from: 6,
+            to: 1,
+        },
+        Body::Unlinked { from: 7, to: 7 },
+        Body::Down {
+            reference: 1,
+            from: 6,
+            to: 5,
+            reason: &boom,
+        },
+    ];
+    let run = |slices: usize| vec![Event::Run(1); slices];
+    let events = [
+        vec![
+            Event::Adopt("sink", vec![]),
+            Event::Spawn("sink", vec![]),
+            Event::Adopt("trapper", vec![far(5)]),
+            Event::Spawn("linker", vec![far(5)]),
+            Event::Adopt("watcher", vec![far(6)]),
+            Event::Spawn("watcher", vec![far(6)]),
+            Event::Adopt("fickle", vec![far(7)]),
+            Event::Adopt("killer", vec![far(8), Term::atom("boom").expect("an atom")]),
+            Event::Spawn("fickle", vec![far(7)]),
+        ],
+        run(6),
+        vec![Event::Deliver(batch(1, &asked))],
+        run(6),
+        vec![Event::Acked(SHARD + 1, (1, 4))],
+        run(2),
+        // The same again, with the rest behind it.
+        vec![Event::Deliver(batch(1, &[&asked[..], &ended[..]].concat()))],
+        run(8),
+        vec![Event::Acked(SHARD + 1, (1, 12))],
+        run(2),
+    ]
+    .concat();
+    let config = Config {
+        shard_slice: 40,
+        // No actor that waits is kept in memory.
+        max_loaded: 0,
+        passivate_after: 0,
+        ..Config::default()
+    };
+    Log { config, events }
+}
+
 /// The events of `log` with every run of shard slices as single slices:
 /// so that something can be done between any two.
 pub fn steps(log: &Log) -> Vec<Event> {

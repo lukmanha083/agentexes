@@ -223,13 +223,23 @@ fn a_shard_lost_at_a_write_leaves_in_the_file_what_it_leaves_in_memory() {
 /// outbox and the marks, lost at every write of the file.
 #[test]
 fn a_shard_with_channels_lost_at_a_write_leaves_in_the_file_what_it_leaves_in_memory() {
-    let log = sim::channels();
-    let events = sim::steps(&log);
+    lost_at_every_write(&sim::channels(), "channels");
+}
+
+/// And of one whose actors have links and monitors with actors of
+/// another shard (contract 08 §4, §7.3).
+#[test]
+fn a_shard_with_relations_to_another_lost_at_a_write_leaves_in_the_file_what_it_leaves_in_memory() {
+    lost_at_every_write(&sim::signals(), "signals");
+}
+
+fn lost_at_every_write(log: &sim::Log, name: &str) {
+    let events = sim::steps(log);
     let config = log.config;
-    let path = file("channels");
+    let path = file(name);
     let on_file = || {
         // A new file for each replay.
-        let _ = file("channels");
+        let _ = file(name);
         living(config, &path)
     };
     let in_memory = move || sim::Replay::with_lives(config);

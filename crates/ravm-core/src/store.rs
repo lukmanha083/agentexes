@@ -512,6 +512,9 @@ pub mod rows {
     pub const WATCHER: u8 = 0x03;
     /// The actor's name.
     pub const NAMED: u8 = 0x04;
+    /// How many unlinks of the actor the actor of another shard that the
+    /// key names has not answered (contract 08 §7.3).
+    pub const UNLINKS: u8 = 0x05;
 
     /// The key of the `outbox` row of the record at the position
     /// `(incarnation, number)` for the shard `peer` (contract 08 §7.1).
@@ -599,6 +602,16 @@ pub mod rows {
     #[must_use]
     pub fn link(serial: u64, other: Id) -> Vec<u8> {
         let mut key = relation(serial, LINK);
+        key.extend_from_slice(&other.shard.to_be_bytes());
+        key.extend_from_slice(&other.serial.get().to_be_bytes());
+        key
+    }
+
+    /// The key of the count of unlinks of `serial` that `other` has not
+    /// answered.
+    #[must_use]
+    pub fn unlinks(serial: u64, other: Id) -> Vec<u8> {
+        let mut key = relation(serial, UNLINKS);
         key.extend_from_slice(&other.shard.to_be_bytes());
         key.extend_from_slice(&other.serial.get().to_be_bytes());
         key

@@ -1,0 +1,111 @@
+; A supervisor whose child is an actor of another shard
+; (tests/supervision.rs). No actor is spawned in another shard: the
+; child is there already, and its Start takes it by a link.
+module far abi 1
+
+; The Start of the child, with its Pid captured.
+func adopt/1 locals 0 stack 2
+    slots pid
+    LOAD_LOCAL pid
+    LINK
+    ATOM ok
+    LOAD_LOCAL pid
+    MAKE_TUPLE 2
+    RETURN
+end
+
+; Starts a supervisor under the name `root` whose one child is the actor
+; Pid, of the restart type Restart, with Intensity restarts allowed in a
+; second, and waits. On the message `stop` it ends with `stopped`, and
+; the supervisor with it. When the supervisor ends first, it ends with
+; {gave_up, Reason}.
+func boot/3 export locals 1 stack 12
+    slots pid restart intensity result
+    ATOM true
+    SET_TRAP_EXIT
+    ATOM root
+    ATOM supervisor
+    ATOM one_for_one
+    LOAD_LOCAL intensity
+    INT 1000
+    ATOM child
+    ATOM far
+    LOAD_LOCAL pid
+    MAKE_CLOSURE adopt/1 1
+    LOAD_LOCAL restart
+    ATOM wait
+    INT 100
+    MAKE_TUPLE 2
+    MAKE_TUPLE 5
+    NIL
+    CONS
+    MAKE_TUPLE 5
+    INT 5000
+    CALL_EXT supervisor:start_link/3
+    STORE_LOCAL result
+    LOAD_LOCAL result
+    GET_ELEMENT 0
+    ATOM ok
+    EQ
+    JUMP_IF_TRUE @up
+    ATOM not_started
+    LOAD_LOCAL result
+    GET_ELEMENT 1
+    MAKE_TUPLE 2
+    RAISE exit
+up:
+    LOAD_LOCAL result
+    GET_ELEMENT 1
+    TAIL_CALL wait/1
+end
+func wait/1 locals 1 stack 3
+    slots root message
+    ATOM infinity
+    RECEIVE @again
+    STORE_LOCAL message
+    LOAD_LOCAL message
+    ATOM stop
+    EQ
+    JUMP_IF_FALSE @exit
+    ATOM stopped
+    RAISE exit
+exit:
+    LOAD_LOCAL message
+    TEST_ARITY 3 @again
+    LOAD_LOCAL message
+    GET_ELEMENT 0
+    ATOM 'EXIT'
+    EQ
+    JUMP_IF_FALSE @again
+    LOAD_LOCAL message
+    GET_ELEMENT 1
+    LOAD_LOCAL root
+    EQ
+    JUMP_IF_FALSE @again
+    ATOM gave_up
+    LOAD_LOCAL message
+    GET_ELEMENT 2
+    MAKE_TUPLE 2
+    RAISE exit
+again:
+    LOAD_LOCAL root
+    TAIL_CALL wait/1
+end
+
+; Ends with what the supervisor says its children are.
+func probe/0 export locals 0 stack 2
+    ATOM root
+    INT 5000
+    CALL_EXT supervisor:children/2
+    RAISE exit
+end
+
+; The child: it ends with the first message it gets.
+func worker/0 export locals 0 stack 1
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end

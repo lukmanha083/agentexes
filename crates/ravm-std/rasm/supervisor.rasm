@@ -59,7 +59,9 @@
 ; the supervisor's mailbox is full, forgets nothing.
 ;
 ; The 'EXIT' of a child counts only if the child has ended: an exit
-; signal that a living child sends its supervisor is dropped.
+; signal that a living child sends its supervisor is dropped. For a
+; child of another shard the supervisor learns which it is when that
+; shard has answered, and handles what comes meanwhile.
 ;
 ; A child is stopped with the exit signal `shutdown`, and killed if it
 ; has not ended after its {wait, Milliseconds}; with `kill` it is killed
@@ -284,14 +286,16 @@ bad:
 end
 
 ; The state is {sup, Parent, Strategy, Intensity, Period, Entries,
-; Count, Ref}. An entry is {Child, Pid}, with `undefined` for a child that
+; Count, Ref, Doubts}. An entry is {Child, Pid}, with `undefined` for a child that
 ; has no actor; Entries are in the order of the children. Count is the
 ; restarts that are not yet forgotten, and Ref is what the supervisor's
 ; messages to itself carry: {forget, Ref} from the timers, and {retry,
-; Ref, Id} for a child that did not start.
+; Ref, Id} for a child that did not start. A doubt is {Monitor, Pid,
+; Reason}: an 'EXIT' of a child with Reason, and the monitor that will
+; tell whether the child has ended (exited/3). No child has two.
 
 ; Arg is {Parent, Supervisor}.
-func init/1 locals 1 stack 9
+func init/1 locals 1 stack 10
     slots arg result
     ATOM true
     SET_TRAP_EXIT
@@ -324,7 +328,8 @@ func init/1 locals 1 stack 9
     CALL_EXT lists:reverse/1
     INT 0
     MAKE_REF
-    MAKE_TUPLE 8
+    NIL
+    MAKE_TUPLE 9
     MAKE_TUPLE 2
     RETURN
 failed:
@@ -634,7 +639,7 @@ end
 func other/2 locals 0 stack 3
     slots received state
     LOAD_LOCAL received
-    TEST_ARITY 3 @go
+    TEST_ARITY 3 @down
     LOAD_LOCAL received
     GET_ELEMENT 0
     ATOM 'EXIT'
@@ -660,6 +665,17 @@ child:
     LOAD_LOCAL received
     GET_ELEMENT 2
     TAIL_CALL exited/3
+down:
+    LOAD_LOCAL received
+    TEST_ARITY 4 @go
+    LOAD_LOCAL received
+    GET_ELEMENT 0
+    ATOM 'DOWN'
+    EQ
+    JUMP_IF_FALSE @go
+    LOAD_LOCAL state
+    LOAD_LOCAL received
+    TAIL_CALL downed/2
 go:
     ATOM continue
     LOAD_LOCAL state
@@ -667,7 +683,7 @@ go:
     RETURN
 end
 
-; The actor Pid has ended with Reason.
+; An 'EXIT' of Pid with Reason has come.
 func exited/3 locals 2 stack 6
     slots state pid reason child ref
     LOAD_LOCAL state
@@ -680,8 +696,8 @@ func exited/3 locals 2 stack 6
     EQ
     JUMP_IF_TRUE @go
     ; An 'EXIT' is also what an exit signal of a child that lives on
-    ; looks like. A monitor tells: the 'DOWN' of an actor that has ended
-    ; is there at once.
+    ; looks like. A monitor tells: the 'DOWN' of an actor of this shard
+    ; that has ended is there at once.
     LOAD_LOCAL pid
     MONITOR
     STORE_LOCAL ref
@@ -689,6 +705,217 @@ func exited/3 locals 2 stack 6
     INT 0
     RECEIVE_REF @alive
     POP
+    LOAD_LOCAL state
+    LOAD_LOCAL pid
+    CALL settled/2
+    LOAD_LOCAL pid
+    LOAD_LOCAL reason
+    LOAD_LOCAL child
+    TAIL_CALL ended/4
+alive:
+    ; It lives, or it is an actor of another shard, whose 'DOWN' takes
+    ; the way there and back. The monitor is kept, and its 'DOWN' says
+    ; when the child has ended (downed/2). One is enough for a child.
+    LOAD_LOCAL state
+    GET_ELEMENT 8
+    LOAD_LOCAL pid
+    CALL doubted/2
+    JUMP_IF_FALSE @doubt
+    LOAD_LOCAL ref
+    DEMONITOR
+go:
+    ATOM continue
+    LOAD_LOCAL state
+    MAKE_TUPLE 2
+    RETURN
+doubt:
+    ATOM continue
+    LOAD_LOCAL state
+    LOAD_LOCAL ref
+    LOAD_LOCAL pid
+    LOAD_LOCAL reason
+    MAKE_TUPLE 3
+    LOAD_LOCAL state
+    GET_ELEMENT 8
+    CONS
+    SET_ELEMENT 8
+    MAKE_TUPLE 2
+    RETURN
+end
+
+; Down is a 'DOWN'. If it is that of a doubt, the child has ended: with
+; the reason of its 'EXIT' if it had ended before the monitor was there
+; (`noproc`), and with that of the 'DOWN' if it ended later.
+func downed/2 locals 2 stack 4
+    slots state down found child
+    LOAD_LOCAL state
+    GET_ELEMENT 8
+    LOAD_LOCAL down
+    GET_ELEMENT 1
+    NIL
+    CALL taken/3
+    STORE_LOCAL found
+    LOAD_LOCAL found
+    GET_ELEMENT 0
+    ATOM none
+    EQ
+    JUMP_IF_TRUE @go
+    LOAD_LOCAL state
+    LOAD_LOCAL found
+    GET_ELEMENT 1
+    SET_ELEMENT 8
+    STORE_LOCAL state
+    LOAD_LOCAL state
+    GET_ELEMENT 5
+    LOAD_LOCAL down
+    GET_ELEMENT 2
+    CALL find/2
+    STORE_LOCAL child
+    LOAD_LOCAL child
+    ATOM none
+    EQ
+    JUMP_IF_TRUE @go
+    LOAD_LOCAL down
+    GET_ELEMENT 3
+    ATOM noproc
+    EQ
+    JUMP_IF_FALSE @later
+    LOAD_LOCAL state
+    LOAD_LOCAL down
+    GET_ELEMENT 2
+    LOAD_LOCAL found
+    GET_ELEMENT 0
+    GET_ELEMENT 2
+    LOAD_LOCAL child
+    TAIL_CALL ended/4
+later:
+    LOAD_LOCAL state
+    LOAD_LOCAL down
+    GET_ELEMENT 2
+    LOAD_LOCAL down
+    GET_ELEMENT 3
+    LOAD_LOCAL child
+    TAIL_CALL ended/4
+go:
+    ATOM continue
+    LOAD_LOCAL state
+    MAKE_TUPLE 2
+    RETURN
+end
+
+; Whether Doubts has one of Pid.
+func doubted/2 locals 0 stack 2
+    slots doubts pid
+    LOAD_LOCAL doubts
+    IS_NIL @more
+    ATOM false
+    RETURN
+more:
+    LOAD_LOCAL doubts
+    HEAD
+    GET_ELEMENT 1
+    LOAD_LOCAL pid
+    EQ
+    JUMP_IF_FALSE @next
+    ATOM true
+    RETURN
+next:
+    LOAD_LOCAL doubts
+    TAIL
+    LOAD_LOCAL pid
+    TAIL_CALL doubted/2
+end
+
+; {Doubt, Rest} for the doubt of Doubts whose monitor is Ref, or {none,
+; Doubts}; Acc is those before it.
+func taken/3 locals 0 stack 4
+    slots doubts ref acc
+    LOAD_LOCAL doubts
+    IS_NIL @more
+    ATOM none
+    LOAD_LOCAL acc
+    MAKE_TUPLE 2
+    RETURN
+more:
+    LOAD_LOCAL doubts
+    HEAD
+    GET_ELEMENT 0
+    LOAD_LOCAL ref
+    EQ
+    JUMP_IF_TRUE @this
+    LOAD_LOCAL doubts
+    TAIL
+    LOAD_LOCAL ref
+    LOAD_LOCAL doubts
+    HEAD
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL taken/3
+this:
+    LOAD_LOCAL doubts
+    HEAD
+    LOAD_LOCAL acc
+    LOAD_LOCAL doubts
+    TAIL
+    CALL_EXT lists:append/2
+    MAKE_TUPLE 2
+    RETURN
+end
+
+; State without the doubt of Pid, whose monitor is removed.
+func settled/2 locals 0 stack 4
+    slots state pid
+    LOAD_LOCAL state
+    GET_ELEMENT 8
+    IS_NIL @some
+    LOAD_LOCAL state
+    RETURN
+some:
+    LOAD_LOCAL state
+    LOAD_LOCAL state
+    GET_ELEMENT 8
+    LOAD_LOCAL pid
+    NIL
+    CALL cleared/3
+    SET_ELEMENT 8
+    RETURN
+end
+func cleared/3 locals 0 stack 4
+    slots doubts pid acc
+    LOAD_LOCAL doubts
+    IS_NIL @more
+    LOAD_LOCAL acc
+    RETURN
+more:
+    LOAD_LOCAL doubts
+    HEAD
+    GET_ELEMENT 1
+    LOAD_LOCAL pid
+    EQ
+    JUMP_IF_TRUE @this
+    LOAD_LOCAL doubts
+    TAIL
+    LOAD_LOCAL pid
+    LOAD_LOCAL doubts
+    HEAD
+    LOAD_LOCAL acc
+    CONS
+    TAIL_CALL cleared/3
+this:
+    LOAD_LOCAL doubts
+    HEAD
+    GET_ELEMENT 0
+    DEMONITOR
+    LOAD_LOCAL doubts
+    TAIL
+    LOAD_LOCAL pid
+    LOAD_LOCAL acc
+    TAIL_CALL cleared/3
+end
+
+; The actor Pid of Child has ended with Reason.
+func ended/4 locals 0 stack 6
+    slots state pid reason child
     LOAD_LOCAL child
     GET_ELEMENT 3
     SWITCH_ATOM permanent @again, transient @transient, _ @temporary
@@ -731,14 +958,6 @@ again:
     LOAD_LOCAL child
     GET_ELEMENT 1
     TAIL_CALL restart/2
-alive:
-    LOAD_LOCAL ref
-    DEMONITOR
-go:
-    ATOM continue
-    LOAD_LOCAL state
-    MAKE_TUPLE 2
-    RETURN
 end
 
 ; The child whose actor is Pid, or `none`.

@@ -547,14 +547,6 @@ fn a_batch_that_is_not_one_for_this_shard_is_refused() {
         b.deliver(&vec![1; MAX_BATCH_BYTES + 1]),
         Err(DeliverError::BadBatch)
     );
-    // With a record that is not a message, which this build does not
-    // apply: refused whole, so that its sender keeps it.
-    let mut mixed = channel::head(A, B, 2);
-    channel::push(&mut mixed, (1, 1), &body);
-    // An unlink: the kind and two serials.
-    channel::push(&mut mixed, (1, 2), &[0x06, 1, 1]);
-    assert!(channel::read(&mixed).is_ok());
-    assert_eq!(b.deliver(&mixed), Err(DeliverError::BadBatch));
     assert!(!b.is_runnable());
     assert_eq!((store.rows(), b.mailbox(holder)), (rows, Some(0)));
 

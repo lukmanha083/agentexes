@@ -330,3 +330,257 @@ fn an_actor_is_killed_at_every_point_of_a_shutdown() {
         assert!(killed_at_every_point(strategy, Life::Stopping) > 5);
     }
 }
+
+/// A supervisor in one shard whose child is an actor of another
+/// (contract 08 §4): the tree of `common/far.rasm`, and a host that
+/// carries the channels between the two shards.
+mod two_shards {
+    use ravm_core::atoms::AtomTable;
+    use ravm_core::code::{LoadedModule, Release};
+    use ravm_core::interp::Class;
+    use ravm_core::shard::{Config, Exit, Priority, Progress, Record, Shard};
+    use ravm_format::module::{DEFAULT_MAX_MODULE_BYTES, Module};
+    use ravm_format::rasm::assemble;
+    use ravm_format::term::{Id, Term};
+
+    use super::atom;
+
+    const FAR: &str = include_str!("common/far.rasm");
+    /// The shard of the supervisor, and that of its child.
+    const HERE: u32 = 1;
+    const THERE: u32 = 2;
+
+    fn shard(id: u32) -> Shard {
+        let mut atoms = AtomTable::default();
+        let mut release = Release::new();
+        let mut add = |module: &Module| {
+            let loaded = LoadedModule::load(module, id, &mut atoms).expect("loads");
+            release.add(loaded).expect("a new name");
+        };
+        for module in ravm_std::MODULES {
+            add(&Module::decode(module.bytes, DEFAULT_MAX_MODULE_BYTES).expect("a valid module"));
+        }
+        add(&assemble(FAR, DEFAULT_MAX_MODULE_BYTES).expect("assembles"));
+        Shard::new(id, Config::default(), atoms, release)
+    }
+
+    /// How an actor ended: what it raised as its exit, or the reason of
+    /// the signal that ended it.
+    #[derive(Debug, PartialEq)]
+    enum End {
+        Exit(Term),
+        Signal(Term),
+    }
+
+    struct World {
+        shards: [Shard; 2],
+        ends: Vec<(Id, End)>,
+    }
+
+    impl World {
+        fn new() -> Self {
+            Self {
+                shards: [shard(HERE), shard(THERE)],
+                ends: Vec::new(),
+            }
+        }
+
+        fn of(&mut self, id: u32) -> &mut Shard {
+            &mut self.shards[usize::from(id == THERE)]
+        }
+
+        fn spawn(&mut self, id: u32, function: &str, arguments: &[Term]) -> Id {
+            let shard = self.of(id);
+            let module = shard.atoms().lookup("far").expect("module atom");
+            let function = shard.atoms().lookup(function).expect("function atom");
+            shard
+                .spawn(module, function, arguments, Priority::Normal)
+                .expect("spawns")
+        }
+
+        /// Runs the shard `id` until nothing is runnable, and notes who
+        /// ended. Returns the marks it answered batches with.
+        fn settle(&mut self, id: u32) -> Vec<(u64, u64)> {
+            let mut marks = Vec::new();
+            for _ in 0..1_000_000 {
+                let shard = self.of(id);
+                let progress = shard.run();
+                let records = shard.take_records();
+                shard.check().expect("agrees with itself");
+                for record in records {
+                    match record {
+                        Record::Exited { pid, exit, remains } => {
+                            let end = match exit {
+                                Exit::Raised {
+                                    class: Class::Exit,
+                                    reason,
+                                } => End::Exit(
+                                    remains
+                                        .arena()
+                                        .export(reason, self.of(id).atoms())
+                                        .expect("a term"),
+                                ),
+                                Exit::Signal(reason) => {
+                                    End::Signal(reason.term().expect("a reason"))
+                                }
+                                // A timer of the supervisor.
+                                Exit::Normal => continue,
+                                other => panic!("{pid:?} ended with {other:?}"),
+                            };
+                            self.ends.push((pid, end));
+                        }
+                        Record::Applied { mark, .. } => marks.push(mark),
+                        _ => {}
+                    }
+                }
+                if progress == Progress::Idle {
+                    return marks;
+                }
+            }
+            panic!("still runnable");
+        }
+
+        /// Carries what `from` has for `to`, and the answers back.
+        fn carry(&mut self, from: u32, to: u32) -> bool {
+            let mut carried = false;
+            while let Some(batch) = self.of(from).batch(to) {
+                carried = true;
+                self.of(to).deliver(&batch).expect("is taken");
+                let [mark] = self.settle(to)[..] else {
+                    panic!("one batch has one answer");
+                };
+                self.of(from).acked(to, mark).expect("an answer");
+            }
+            carried
+        }
+
+        /// Runs both shards and carries both channels until neither has
+        /// anything to do or to give.
+        fn rest(&mut self) {
+            for _ in 0..1_000 {
+                self.settle(HERE);
+                self.settle(THERE);
+                let (there, back) = (self.carry(HERE, THERE), self.carry(THERE, HERE));
+                let runnable = self.shards.iter().any(Shard::is_runnable);
+                if !there && !back && !runnable {
+                    return;
+                }
+            }
+            panic!("the shards do not come to rest");
+        }
+
+        fn end(&self, pid: Id) -> Option<&End> {
+            self.ends
+                .iter()
+                .find_map(|(ended, end)| (*ended == pid).then_some(end))
+        }
+
+        /// What the supervisor says its children are.
+        fn children(&mut self) -> Term {
+            let probe = self.spawn(HERE, "probe", &[]);
+            self.rest();
+            match self.end(probe) {
+                Some(End::Exit(said)) => said.clone(),
+                other => panic!("the probe ended with {other:?}"),
+            }
+        }
+    }
+
+    fn tuple(elements: Vec<Term>) -> Term {
+        Term::tuple(elements).expect("a tuple")
+    }
+
+    fn list(elements: Vec<Term>) -> Term {
+        Term::list(elements)
+    }
+
+    fn ok(term: Term) -> Term {
+        tuple(vec![atom("ok"), term])
+    }
+
+    #[test]
+    fn a_supervisor_takes_a_child_of_another_shard_and_is_told_when_it_ends() {
+        let mut world = World::new();
+        let child = world.spawn(THERE, "worker", &[]);
+        let arguments = [Term::Pid(child), atom("temporary"), Term::Integer(1)];
+        let boot = world.spawn(HERE, "boot", &arguments);
+        world.rest();
+        let some = tuple(vec![atom("some"), Term::Pid(child)]);
+        assert_eq!(
+            world.children(),
+            ok(list(vec![tuple(vec![atom("far"), some])]))
+        );
+        // The child ends where it lives; its supervisor is told over
+        // the channel, and a temporary child leaves the list.
+        world
+            .of(THERE)
+            .send(child, &atom("boom"))
+            .expect("is taken");
+        world.rest();
+        assert_eq!(world.end(child), Some(&End::Exit(atom("boom"))));
+        assert_eq!(world.children(), ok(list(vec![])));
+        assert_eq!(world.end(boot), None);
+    }
+
+    #[test]
+    fn a_transient_child_of_another_shard_that_ends_normally_rests() {
+        let mut world = World::new();
+        let child = world.spawn(THERE, "worker", &[]);
+        let arguments = [Term::Pid(child), atom("transient"), Term::Integer(0)];
+        let boot = world.spawn(HERE, "boot", &arguments);
+        world.rest();
+        world
+            .of(THERE)
+            .send(child, &atom("normal"))
+            .expect("is taken");
+        world.rest();
+        // The reason is that of its 'EXIT', not the `noproc` the other
+        // shard answers the supervisor's monitor with: no restart, which
+        // an intensity of zero would not allow.
+        assert_eq!(world.end(child), Some(&End::Exit(atom("normal"))));
+        assert_eq!(
+            world.children(),
+            ok(list(vec![tuple(vec![atom("far"), atom("none")])]))
+        );
+        assert_eq!(world.end(boot), None);
+    }
+
+    #[test]
+    fn a_supervisor_that_stops_stops_its_child_of_another_shard() {
+        let mut world = World::new();
+        let child = world.spawn(THERE, "worker", &[]);
+        let arguments = [Term::Pid(child), atom("permanent"), Term::Integer(1)];
+        let boot = world.spawn(HERE, "boot", &arguments);
+        world.rest();
+        let before = world.of(HERE).actors();
+        world.of(HERE).send(boot, &atom("stop")).expect("is taken");
+        world.rest();
+        // It was told to shut down, and the supervisor waited for it:
+        // nothing of the tree is left in either shard.
+        assert_eq!(world.end(child), Some(&End::Signal(atom("shutdown"))));
+        assert_eq!(world.end(boot), Some(&End::Exit(atom("stopped"))));
+        assert_eq!(world.of(HERE).actors(), before - 2);
+        assert_eq!(world.of(THERE).actors(), 0);
+        assert_eq!(world.of(HERE).next_timer(), None);
+    }
+
+    #[test]
+    fn a_child_of_another_shard_that_cannot_be_started_again_ends_its_supervisor() {
+        let mut world = World::new();
+        let child = world.spawn(THERE, "worker", &[]);
+        let arguments = [Term::Pid(child), atom("permanent"), Term::Integer(1)];
+        let boot = world.spawn(HERE, "boot", &arguments);
+        world.rest();
+        world
+            .of(THERE)
+            .send(child, &atom("boom"))
+            .expect("is taken");
+        world.rest();
+        // Its Start takes the same actor again, which is not there: the
+        // other shard answers the link with `noproc`, and that is one
+        // restart more than the supervisor may make.
+        let gave_up = tuple(vec![atom("gave_up"), atom("too_many_restarts")]);
+        assert_eq!(world.end(boot), Some(&End::Exit(gave_up)));
+        assert_eq!(world.of(THERE).actors(), 0);
+    }
+}

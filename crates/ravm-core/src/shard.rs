@@ -94,10 +94,25 @@
 //! every record it is a host's to pass on once the shard has committed
 //! ([`Shard::persist`]).
 //!
-//! What does not exist yet: a signal to another shard is dropped, and a
-//! link or a monitor with an actor of another shard is kept and tells
-//! nothing; a batch with a record of those kinds is refused. A channel
-//! has no limit of its own yet, and what it holds is not held against
+//! Links, monitors and exit signals reach actors of other shards as
+//! records too (contract 08 §4). What an actor does to an actor of
+//! another shard is a record when its turn commits; an exit is told to
+//! the actors of other shards in the same pieces as to those of this
+//! one, a record for each; and a record that arrives is applied as the
+//! table of §4.2 says (`Shard::applied`): a link or a monitor that
+//! finds nobody is answered with `noproc`, an unlink is always answered,
+//! and a reason that does not decode becomes `invalid_reason`. Each of
+//! these records has a row, whoever sent it, but an exit signal of a
+//! volatile actor (`EXIT_SIGNAL`), which is lost as its messages are.
+//! An actor has a row for every link and monitor with an actor of
+//! another shard, a volatile actor too (§7.3): so a recovery, which
+//! ends the volatile actors that were lost, tells the other shards
+//! `shard_restart` from their rows, as it tells the durable actors of
+//! this one. A durable actor also has a row for the unlinks an actor of
+//! another shard has not answered: while there is one, a link of that
+//! actor is passed over.
+//!
+//! What does not exist yet: a channel has no limit of its own, and what it holds is not held against
 //! the shard's budget: neither the records in memory nor the batch that
 //! is being applied. And a recovery reads every row of `outbox` when it
 //! is finished, where contract 08 §7.4 has the records of a channel read
@@ -196,7 +211,7 @@ use ravm_format::term::{Id, Term, TermType};
 use crate::arena::Arena;
 use crate::atoms::{AtomError, AtomTable, known};
 use crate::budget::{Budget, Step};
-use crate::channel::{self, BatchError, Position};
+use crate::channel::{self, BatchError, Body, Position};
 use crate::code::{LoadError, LoadedModule, Release};
 use crate::interp::{
     Class, Outcome, Persist, Place, Process, Restore, RestoreError, Restored, Settle, SettleError,
@@ -730,8 +745,13 @@ struct Telling {
     links: BTreeSet<Id>,
     /// The monitors on it that have not been told.
     watchers: BTreeMap<u64, NonZeroU64>,
+    /// Those that actors of other shards hold, which have not been told.
+    far: BTreeMap<Id, NonZeroU64>,
     /// The monitors it held that their targets still know of.
     monitors: BTreeMap<u64, Id>,
+    /// The reason as a document for another shard (contract 08 §3.1),
+    /// once one was told.
+    abroad: Option<Vec<u8>>,
 }
 
 /// What the actor instructions of a running process act on.
@@ -1082,6 +1102,14 @@ struct Actor {
     /// The monitors on it: the serial of each one's reference, and the
     /// actor that holds it.
     watchers: BTreeMap<u64, NonZeroU64>,
+    /// The monitors that actors of other shards hold on it (contract 08
+    /// §4.2): the reference of each, which is one of that shard, and the
+    /// serial of the actor of that shard that holds it.
+    far: BTreeMap<Id, NonZeroU64>,
+    /// How many of its unlinks each actor of another shard has not
+    /// answered (contract 08 §4.2): until then a link of that actor is
+    /// passed over.
+    unlinks: BTreeMap<Id, u32>,
     /// Whether it traps exits, as its last commit left it (§4.6).
     trap_exit: bool,
     /// The monitors the turn in progress has made.
@@ -1131,7 +1159,8 @@ struct Stored {
     /// incarnation, what was carried, and what is unpaid.
     wait: (u64, u64, u64),
     /// How many rows a volatile actor has: one for each link and monitor
-    /// with a durable actor of the shard.
+    /// with a durable actor of the shard, or with an actor of another
+    /// shard (contract 08 §7.3).
     rows: usize,
 }
 
@@ -1152,6 +1181,8 @@ struct Relations {
     links: BTreeSet<Id>,
     monitors: BTreeMap<u64, Id>,
     watchers: BTreeMap<u64, NonZeroU64>,
+    far: BTreeMap<Id, NonZeroU64>,
+    unlinks: BTreeMap<Id, u32>,
     /// The text of its name.
     name: Option<Vec<u8>>,
     /// Whether every row was one of §5.6.
@@ -1179,19 +1210,27 @@ impl Relations {
                     .map(|(reference, target)| {
                         relations.monitors.insert(reference, target).is_none()
                     }),
-                // A monitor of this shard is held by an actor of this
-                // shard under a reference of this shard: others come
-                // with M7.
+                // A monitor is held under a reference of its holder's
+                // shard.
                 Some((&rows::WATCHER, rest)) => rows::key_id(rest)
                     .zip(rows::read_one_id(value))
-                    .filter(|(reference, holder)| {
-                        reference.shard == pid.shard && holder.shard == pid.shard
-                    })
+                    .filter(|(reference, holder)| reference.shard == holder.shard)
                     .map(|(reference, holder)| {
-                        relations
-                            .watchers
-                            .insert(reference.serial.get(), holder.serial)
-                            .is_none()
+                        if holder.shard == pid.shard {
+                            relations
+                                .watchers
+                                .insert(reference.serial.get(), holder.serial)
+                                .is_none()
+                        } else {
+                            relations.far.insert(reference, holder.serial).is_none()
+                        }
+                    }),
+                Some((&rows::UNLINKS, rest)) => rows::key_id(rest)
+                    .filter(|peer| peer.shard != pid.shard)
+                    .zip(rows::numbers::<1>(value))
+                    .and_then(|(peer, [count])| {
+                        let count = u32::try_from(count).ok().filter(|count| *count > 0)?;
+                        Some(relations.unlinks.insert(peer, count).is_none())
                     }),
                 Some((&rows::NAMED, [])) if relations.name.is_none() => {
                     relations.name = Some(value.clone());
@@ -1826,7 +1865,7 @@ pub struct Shard {
     /// The actors whose rows could not be read when they were loaded,
     /// and whose exit is still to be told, with the reason of each (06
     /// §9.3).
-    broken: VecDeque<(NonZeroU64, &'static str)>,
+    broken: VecDeque<(NonZeroU64, &'static str, Relations)>,
     /// How often an actor was dropped from memory, and how often one
     /// was loaded because it was needed.
     moved: (u64, u64),
@@ -2397,6 +2436,8 @@ impl Shard {
                 links: BTreeSet::new(),
                 monitors: BTreeMap::new(),
                 watchers: BTreeMap::new(),
+                far: BTreeMap::new(),
+                unlinks: BTreeMap::new(),
                 trap_exit: false,
                 monitored: 0,
                 spawned: 0,
@@ -2605,6 +2646,8 @@ impl Shard {
             links,
             monitors,
             watchers,
+            far,
+            unlinks,
             ..
         } = relations;
         let due = match restored.place {
@@ -2685,6 +2728,8 @@ impl Shard {
                 links,
                 monitors,
                 watchers,
+                far,
+                unlinks,
                 trap_exit,
                 monitored: 0,
                 spawned: 0,
@@ -2724,8 +2769,8 @@ impl Shard {
         if self.storage.stopped.get().is_some() {
             return false;
         }
-        let reason = self.set_aside(serial, unreadable);
-        self.broken.push_back((serial, reason));
+        let (reason, abroad) = self.set_aside(serial, unreadable);
+        self.broken.push_back((serial, reason, abroad));
         false
     }
 
@@ -2987,6 +3032,7 @@ impl Shard {
             links,
             monitors,
             watchers,
+            far,
             ..
         } = relations;
         let pid = self.pid(serial);
@@ -2996,14 +3042,16 @@ impl Shard {
             exit: Exit::Signal(reason.clone()),
             remains: Box::new(Process::new(self.id, 0)),
         });
-        if !links.is_empty() || !watchers.is_empty() || !monitors.is_empty() {
+        if !links.is_empty() || !watchers.is_empty() || !far.is_empty() || !monitors.is_empty() {
             self.telling = Some(Telling {
                 pid,
                 durable,
                 reason,
                 links,
                 watchers,
+                far,
                 monitors,
+                abroad: None,
             });
         }
     }
@@ -3090,8 +3138,13 @@ impl Shard {
     /// its `mailbox` rows go there behind it, so that no recovery finds
     /// them (§7.3), its `relation`, `name` and `due` rows are deleted,
     /// and its `state` rows stay as they are. It counts no more. Returns
-    /// its exit reason.
-    fn set_aside(&mut self, serial: NonZeroU64, unreadable: Unreadable) -> &'static str {
+    /// its exit reason, and what its own rows say of actors of other
+    /// shards, whose rows cannot be read here (contract 08 §7.4).
+    fn set_aside(
+        &mut self,
+        serial: NonZeroU64,
+        unreadable: Unreadable,
+    ) -> (&'static str, Relations) {
         let own = serial.get();
         let actor = rows::actor(own);
         let Unreadable { error, row, name } = unreadable;
@@ -3106,6 +3159,16 @@ impl Shard {
                 self.storage.put(rows::QUARANTINE, &key, &message);
             }
             self.storage.delete_actor(rows::MAILBOX, own);
+        }
+        let mut abroad = Relations::default();
+        if let Ok(related) = self.storage.rows_of(rows::RELATION, own) {
+            let id = self.id;
+            let said = Relations::read(self.pid(serial), &related);
+            abroad.links = said.links;
+            abroad.links.retain(|peer| peer.shard != id);
+            abroad.monitors = said.monitors;
+            abroad.monitors.retain(|_, target| target.shard != id);
+            abroad.far = said.far;
         }
         self.storage.delete_actor(rows::RELATION, own);
         // The name, if the registry says it is this actor's.
@@ -3129,7 +3192,7 @@ impl Shard {
         self.storage.durable = self.storage.durable.saturating_sub(1);
         self.count = self.count.saturating_sub(1);
         self.vacate();
-        error
+        (error, abroad)
     }
 
     /// The place of an actor that is gone is free again.
@@ -3843,7 +3906,8 @@ impl Shard {
                         changes.take(*name, holder);
                     }
                 }
-                // Other shards are reached over channels: M7.
+                // Other shards are reached over channels, whose records
+                // are held against nothing yet.
                 _ => {}
             }
         }
@@ -3911,6 +3975,8 @@ impl Shard {
             links,
             monitors,
             watchers,
+            far,
+            unlinks,
             durable,
             stored,
             mailbox,
@@ -3929,7 +3995,11 @@ impl Shard {
         // What an exit writes (contract 06 §6.2). The rows on the other
         // side of its links and monitors go as their actors are told.
         if self.storage.store.is_some() {
-            let related = !links.is_empty() || !monitors.is_empty() || !watchers.is_empty();
+            let related = !links.is_empty()
+                || !monitors.is_empty()
+                || !watchers.is_empty()
+                || !far.is_empty()
+                || !unlinks.is_empty();
             let own = serial.get();
             if durable {
                 self.storage.delete(rows::ACTOR, &rows::actor(own));
@@ -3953,7 +4023,7 @@ impl Shard {
         self.vacate();
         let pid = self.pid(serial);
         // The reason is worked out only if somebody is told.
-        let told = !links.is_empty() || !watchers.is_empty();
+        let told = !links.is_empty() || !watchers.is_empty() || !far.is_empty();
         if told || !monitors.is_empty() {
             let reason = if told {
                 self.reason(&exit, &process)
@@ -3966,7 +4036,9 @@ impl Shard {
                 reason,
                 links,
                 watchers,
+                far,
                 monitors,
+                abroad: None,
             });
         }
         let record = Record::Exited {
@@ -4052,8 +4124,17 @@ impl Shard {
             // actor that was dropped from memory is loaded to be told.
             let mut gone = None;
             if let Some(peer) = telling.links.pop_first() {
-                // Other shards are told over channels: M7.
-                if peer.shard == self.id {
+                if peer.shard != self.id {
+                    // An actor of another shard is told over the channel
+                    // (contract 08 §4.1).
+                    let document = self.abroad();
+                    let body = Body::Exit {
+                        from: pid.serial.get(),
+                        to: peer.serial.get(),
+                        reason: &document,
+                    };
+                    self.post(peer.shard, body.encode(), true);
+                } else {
                     self.present(peer.serial);
                     if let Some(actor) = self.actors.get_mut(&peer.serial)
                         && actor.links.remove(&pid)
@@ -4085,18 +4166,36 @@ impl Shard {
                         reason,
                     });
                 }
-            } else if let Some((reference, target)) = telling.monitors.pop_first()
-                && target.shard == self.id
-                && self.present(target.serial)
-                && let Some(actor) = self.actors.get_mut(&target.serial)
-                && actor.watchers.remove(&reference).is_some()
-                && let Some(reference) = NonZeroU64::new(reference)
-            {
-                let reference = Id {
-                    shard: self.id,
-                    serial: reference,
+            } else if let Some((reference, holder)) = telling.far.pop_first() {
+                let document = self.abroad();
+                let body = Body::Down {
+                    reference: reference.serial.get(),
+                    from: pid.serial.get(),
+                    to: holder.get(),
+                    reason: &document,
                 };
-                gone = Some((target.serial, rows::watcher(target.serial.get(), reference)));
+                self.post(reference.shard, body.encode(), true);
+            } else if let Some((reference, target)) = telling.monitors.pop_first() {
+                if target.shard != self.id {
+                    if reference != 0 {
+                        let body = Body::Demonitor {
+                            reference,
+                            from: pid.serial.get(),
+                            to: target.serial.get(),
+                        };
+                        self.post(target.shard, body.encode(), true);
+                    }
+                } else if self.present(target.serial)
+                    && let Some(actor) = self.actors.get_mut(&target.serial)
+                    && actor.watchers.remove(&reference).is_some()
+                    && let Some(reference) = NonZeroU64::new(reference)
+                {
+                    let reference = Id {
+                        shard: self.id,
+                        serial: reference,
+                    };
+                    gone = Some((target.serial, rows::watcher(target.serial.get(), reference)));
+                }
             }
             // While the exit is still being told, so that the row is found
             // where the actor that is gone was durable.
@@ -4106,16 +4205,21 @@ impl Shard {
             if let Some(telling) = &self.telling
                 && telling.links.is_empty()
                 && telling.watchers.is_empty()
+                && telling.far.is_empty()
                 && telling.monitors.is_empty()
             {
                 self.telling = None;
             }
             return TOLD_REDUCTIONS;
         }
-        if let Some((serial, reason)) = self.broken.pop_front() {
+        if let Some((serial, reason, abroad)) = self.broken.pop_front() {
             // It exits before anything else is handled: to every signal
             // it is gone already.
-            let relations = self.related(serial);
+            let mut relations = self.related(serial);
+            // The actors of other shards are told from its own rows.
+            relations.links.extend(abroad.links);
+            relations.monitors.extend(abroad.monitors);
+            relations.far = abroad.far;
             self.tell(serial, true, reason, relations);
             return SIGNAL_REDUCTIONS;
         }
@@ -4254,13 +4358,26 @@ impl Shard {
             }
             Effect::Link(peer) => self.link(serial, pid, peer),
             Effect::Unlink(peer) => {
-                if let Some(actor) = self.actors.get_mut(&serial)
-                    && actor.links.remove(&peer)
-                {
+                let had = self
+                    .actors
+                    .get_mut(&serial)
+                    .is_some_and(|actor| actor.links.remove(&peer));
+                if had {
                     self.relate(serial, peer, &rows::link(serial.get(), peer), None);
                 }
-                if peer.shard == self.id
-                    && self.present(peer.serial)
+                if peer.shard != self.id {
+                    // The other side is removed where it is, and until
+                    // that shard has said so its links are passed over
+                    // (contract 08 §4.2).
+                    if had {
+                        self.unanswered(serial, peer, true);
+                        let body = Body::Unlink {
+                            from: serial.get(),
+                            to: peer.serial.get(),
+                        };
+                        self.post(peer.shard, body.encode(), true);
+                    }
+                } else if self.present(peer.serial)
                     && let Some(actor) = self.actors.get_mut(&peer.serial)
                     && actor.links.remove(&pid)
                 {
@@ -4278,8 +4395,14 @@ impl Shard {
                 {
                     let key = rows::monitor(serial.get(), reference.serial.get());
                     self.relate(serial, target, &key, None);
-                    if target.shard == self.id
-                        && self.present(target.serial)
+                    if target.shard != self.id {
+                        let body = Body::Demonitor {
+                            reference: reference.serial.get(),
+                            from: serial.get(),
+                            to: target.serial.get(),
+                        };
+                        self.post(target.shard, body.encode(), true);
+                    } else if self.present(target.serial)
                         && let Some(actor) = self.actors.get_mut(&target.serial)
                         && actor.watchers.remove(&reference.serial.get()).is_some()
                     {
@@ -4289,7 +4412,6 @@ impl Shard {
                 }
             }
             Effect::Signal { to, reason } => {
-                // Other shards are reached over channels: M7.
                 if to.shard == self.id {
                     self.signals.push_back(Signal::Exit {
                         to: to.serial,
@@ -4297,6 +4419,16 @@ impl Shard {
                         reason,
                         sent: true,
                     });
+                } else {
+                    // Like a message: in memory only if a volatile
+                    // actor sent it (contract 08 §2.3).
+                    let durable = self.actors.get(&serial).is_some_and(|actor| actor.durable);
+                    let body = Body::Signal {
+                        from: serial.get(),
+                        to: to.serial.get(),
+                        reason: &[&[VERSION][..], &reason.0].concat(),
+                    };
+                    self.post(to.shard, body.encode(), durable);
                 }
             }
             Effect::TrapExit(traps) => {
@@ -4318,7 +4450,8 @@ impl Shard {
         if peer == pid {
             return;
         }
-        // Whether an actor of another shard is alive is known there: M7.
+        // Whether an actor of another shard is alive is known there, and
+        // said by its answer (contract 08 §4.1).
         let alive = peer.shard != self.id
             || self.present(peer.serial)
                 && match self.actors.get_mut(&peer.serial) {
@@ -4342,13 +4475,73 @@ impl Shard {
             && actor.links.insert(peer)
         {
             self.relate(serial, peer, &rows::link(serial.get(), peer), Some(&[]));
+            if peer.shard != self.id {
+                let body = Body::Link {
+                    from: serial.get(),
+                    to: peer.serial.get(),
+                };
+                self.post(peer.shard, body.encode(), true);
+            }
         }
+    }
+
+    /// The actor `serial` has one more unlink that the actor `peer` of
+    /// another shard has not answered, or one fewer (contract 08 §4.2,
+    /// §7.3). A durable actor's count has a row.
+    fn unanswered(&mut self, serial: NonZeroU64, peer: Id, more: bool) {
+        let Some(actor) = self.actors.get_mut(&serial) else {
+            return;
+        };
+        let before = actor.unlinks.get(&peer).copied().unwrap_or(0);
+        let count = if more {
+            before.saturating_add(1)
+        } else {
+            before.saturating_sub(1)
+        };
+        if count == before {
+            return;
+        }
+        if count == 0 {
+            actor.unlinks.remove(&peer);
+        } else {
+            actor.unlinks.insert(peer, count);
+        }
+        if actor.durable {
+            let key = rows::unlinks(serial.get(), peer);
+            if count == 0 {
+                self.storage.delete(rows::RELATION, &key);
+            } else {
+                self.storage
+                    .put(rows::RELATION, &key, &rows::number(u64::from(count)));
+            }
+        }
+    }
+
+    /// The reason of the exit that is being told, as a document for
+    /// another shard (contract 08 §3.1): the reason itself, or
+    /// `invalid_reason` if it is not a term that may leave the shard.
+    fn abroad(&mut self) -> Vec<u8> {
+        let Some(telling) = &mut self.telling else {
+            return Vec::new();
+        };
+        telling
+            .abroad
+            .get_or_insert_with(|| {
+                let document = [&[VERSION][..], &telling.reason.0].concat();
+                let options = DecodeOptions::new(Context::Channel, usize::MAX);
+                match decode_document(&document, &options) {
+                    Ok(_) => document,
+                    Err(_) => [&[VERSION][..], &atom_bytes("invalid_reason")].concat(),
+                }
+            })
+            .clone()
     }
 
     /// Writes the row `key` of the actor `owner` for a link or a monitor
     /// whose other actor is `other`, with `value`, or deletes it (contract
     /// 06 §5.6). A durable actor has a row for each; a volatile one only
-    /// where the other actor is a durable actor of this shard.
+    /// where the other actor is a durable actor of this shard, or an
+    /// actor of another shard (contract 08 §7.3).
     fn relate(&mut self, owner: NonZeroU64, other: Id, key: &[u8], value: Option<&[u8]>) {
         if self.storage.store.is_none() {
             return;
@@ -4364,7 +4557,7 @@ impl Shard {
         };
         let table = if durable(owner) {
             rows::RELATION
-        } else if other.shard == self.id && durable(other.serial) {
+        } else if other.shard != self.id || durable(other.serial) {
             let Some(actor) = self.actors.get_mut(&owner) else {
                 return;
             };
@@ -4446,7 +4639,8 @@ impl Shard {
 
     /// `MONITOR` at commit (contract 05 §4.5).
     fn monitor(&mut self, serial: NonZeroU64, reference: Id, target: Id) {
-        // Whether an actor of another shard is alive is known there: M7.
+        // Whether an actor of another shard is alive is known there, and
+        // said by its answer (contract 08 §4.1).
         let alive = target.shard != self.id
             || self.present(target.serial)
                 && match self.actors.get_mut(&target.serial) {
@@ -4481,6 +4675,14 @@ impl Shard {
         {
             let key = rows::monitor(serial.get(), reference.serial.get());
             self.relate(serial, target, &key, Some(&rows::id(target)));
+            if target.shard != self.id {
+                let body = Body::Monitor {
+                    reference: reference.serial.get(),
+                    from: serial.get(),
+                    to: target.serial.get(),
+                };
+                self.post(target.shard, body.encode(), true);
+            }
         }
     }
 
@@ -4832,18 +5034,6 @@ impl Shard {
         if read.to != self.id {
             return Err(DeliverError::BadBatch);
         }
-        // A signal, a link or a monitor of another shard is not applied
-        // yet. A batch with one is refused whole, so that its sender
-        // keeps it: passed over, the record would be answered for and
-        // lost.
-        let messages = read.records.iter().all(|(_, range)| {
-            batch
-                .get(range.clone())
-                .is_some_and(|body| channel::read_message(body).is_some())
-        });
-        if !messages {
-            return Err(DeliverError::BadBatch);
-        }
         if self.recovering || self.incoming.is_some() {
             return Err(DeliverError::Busy);
         }
@@ -4905,18 +5095,209 @@ impl Shard {
                 self.storage.unwritten.insert(from);
                 self.storage.format.0 = rows::FORMAT_CHANNELS;
             }
-            if let Some((to, document)) = channel::read_message(body)
-                && let Some(to) = NonZeroU64::new(to)
-            {
-                self.take_in(to, document);
+            if let Some(body) = Body::read(body) {
+                self.applied(from, body);
             }
-            // No other kind is taken yet ([`Shard::deliver`]).
             RECORD_REDUCTIONS.saturating_add(
                 u64::try_from(body.len() / RECORD_BYTES_PER_REDUCTION).unwrap_or(u64::MAX),
             )
         };
         self.incoming = Some(incoming);
         cost
+    }
+
+    /// Does what a record of the shard `from` does at its receiver
+    /// (contract 08 §4.2). What it makes in answer is a record for that
+    /// shard, stored, in the same transaction; a signal it leads to is
+    /// handled before the next record (§6.2).
+    fn applied(&mut self, from: u32, body: Body) {
+        // The Pid of an actor of the sender, and the actor of this
+        // shard that is alive, loaded for the record.
+        let far = |serial: u64| {
+            NonZeroU64::new(serial).map(|serial| Id {
+                shard: from,
+                serial,
+            })
+        };
+        let near = |shard: &mut Self, serial: u64| {
+            let serial = NonZeroU64::new(serial)?;
+            (shard.present(serial)
+                && shard
+                    .actors
+                    .get(&serial)
+                    .is_some_and(|actor| !matches!(actor.phase, Phase::Ending)))
+            .then_some(serial)
+        };
+        let noproc = || [&[VERSION][..], &atom_bytes("noproc")].concat();
+        match body {
+            Body::Message { to, document } => {
+                if let Some(to) = NonZeroU64::new(to) {
+                    self.take_in(to, document);
+                }
+            }
+            Body::Signal { from, to, reason } => {
+                if let (Some(from), Some(to)) = (far(from), NonZeroU64::new(to)) {
+                    let reason = self.reason_of(reason);
+                    self.signals.push_back(Signal::Exit {
+                        to,
+                        from,
+                        reason,
+                        sent: true,
+                    });
+                }
+            }
+            Body::Exit { from, to, reason } => {
+                // Only to an actor that has the link.
+                if let Some(from) = far(from)
+                    && let Some(to) = near(self, to)
+                    && let Some(actor) = self.actors.get_mut(&to)
+                    && actor.links.remove(&from)
+                {
+                    self.relate(to, from, &rows::link(to.get(), from), None);
+                    let reason = self.reason_of(reason);
+                    self.signals.push_back(Signal::Exit {
+                        to,
+                        from,
+                        reason,
+                        sent: false,
+                    });
+                }
+            }
+            Body::Down {
+                reference,
+                from,
+                to,
+                reason,
+            } => {
+                // Only for a monitor it still holds, on that actor.
+                if let Some(from) = far(from)
+                    && let Some(serial) = NonZeroU64::new(reference)
+                    && let Some(to) = near(self, to)
+                    && let Some(actor) = self.actors.get_mut(&to)
+                    && actor.monitors.get(&reference) == Some(&from)
+                {
+                    actor.monitors.remove(&reference);
+                    self.relate(to, from, &rows::monitor(to.get(), reference), None);
+                    let reason = self.reason_of(reason);
+                    self.signals.push_back(Signal::Down {
+                        to,
+                        reference: Id {
+                            shard: self.id,
+                            serial,
+                        },
+                        pid: from,
+                        reason,
+                    });
+                }
+            }
+            Body::Link { from: sender, to } => {
+                let Some(peer) = far(sender) else {
+                    return;
+                };
+                match near(self, to) {
+                    // A link that crossed an unlink of this actor is
+                    // passed over: the other side goes with the unlink.
+                    Some(to) => {
+                        if let Some(actor) = self.actors.get_mut(&to)
+                            && !actor.unlinks.contains_key(&peer)
+                            && actor.links.insert(peer)
+                        {
+                            self.relate(to, peer, &rows::link(to.get(), peer), Some(&[]));
+                        }
+                    }
+                    None => {
+                        let body = Body::Exit {
+                            from: to,
+                            to: sender,
+                            reason: &noproc(),
+                        };
+                        self.post(from, body.encode(), true);
+                    }
+                }
+            }
+            Body::Unlink { from: sender, to } => {
+                if let Some(peer) = far(sender)
+                    && let Some(to) = near(self, to)
+                    && let Some(actor) = self.actors.get_mut(&to)
+                    && actor.links.remove(&peer)
+                {
+                    self.relate(to, peer, &rows::link(to.get(), peer), None);
+                }
+                let body = Body::Unlinked {
+                    from: to,
+                    to: sender,
+                };
+                self.post(from, body.encode(), true);
+            }
+            Body::Unlinked { from, to } => {
+                if let Some(peer) = far(from)
+                    && let Some(to) = near(self, to)
+                {
+                    self.unanswered(to, peer, false);
+                }
+            }
+            Body::Monitor {
+                reference,
+                from: sender,
+                to,
+            } => {
+                let (Some(holder), Some(reference)) = (far(sender), far(reference)) else {
+                    return;
+                };
+                match near(self, to) {
+                    Some(to) => {
+                        if let Some(actor) = self.actors.get_mut(&to)
+                            && actor.far.insert(reference, holder.serial).is_none()
+                        {
+                            let key = rows::watcher(to.get(), reference);
+                            self.relate(to, holder, &key, Some(&rows::id(holder)));
+                        }
+                    }
+                    None => {
+                        let body = Body::Down {
+                            reference: reference.serial.get(),
+                            from: to,
+                            to: sender,
+                            reason: &noproc(),
+                        };
+                        self.post(from, body.encode(), true);
+                    }
+                }
+            }
+            Body::Demonitor {
+                reference,
+                from,
+                to,
+            } => {
+                if let (Some(holder), Some(reference)) = (far(from), far(reference))
+                    && let Some(to) = near(self, to)
+                    && let Some(actor) = self.actors.get_mut(&to)
+                    && actor.far.get(&reference) == Some(&holder.serial)
+                {
+                    actor.far.remove(&reference);
+                    let key = rows::watcher(to.get(), reference);
+                    self.relate(to, holder, &key, None);
+                }
+            }
+        }
+    }
+
+    /// The reason a record of another shard brought, from its document
+    /// (contract 08 §6.3): one that does not decode, or whose atoms the
+    /// table has no room for, is `invalid_reason`. Its atoms are the
+    /// shard's from here on.
+    fn reason_of(&mut self, document: &[u8]) -> Reason {
+        let options = DecodeOptions::new(Context::Channel, self.config.max_message_bytes);
+        let read = decode_document(document, &options).ok().filter(|term| {
+            new_atoms(term, &self.atoms) <= self.atoms.free_slots()
+                && Arena::new(self.id, usize::MAX)
+                    .import(term, &mut self.atoms)
+                    .is_ok()
+        });
+        match (read, document.split_first()) {
+            (Some(_), Some((_, term))) => Reason::encoded(term.to_vec()),
+            _ => Reason::atom("invalid_reason"),
+        }
     }
 
     /// A message of another shard for the actor `to` arrives (contract
@@ -5364,6 +5745,14 @@ impl Shard {
                 actor.monitors.len() <= self.config.max_monitors,
                 "an actor holds too many monitors",
             )?;
+            holds(
+                actor.far.keys().all(|reference| reference.shard != self.id)
+                    && actor
+                        .unlinks
+                        .iter()
+                        .all(|(peer, count)| peer.shard != self.id && *count > 0),
+                "a monitor or an unlink of another shard names this one",
+            )?;
             let bytes = actor
                 .mailbox
                 .iter()
@@ -5570,6 +5959,9 @@ impl Shard {
                     },
                 }
         };
+        // Whether a volatile actor has a row for its link or monitor with
+        // this actor.
+        let kept = |id: Id| id.shard != self.id || durable(id);
         let committing = self
             .commit
             .as_ref()
@@ -5671,13 +6063,13 @@ impl Shard {
             };
             let mut related = 0;
             for &peer in &actor.links {
-                if actor.durable || durable(peer) {
+                if actor.durable || kept(peer) {
                     related += 1;
                     expect(table, rows::link(own, peer), Vec::new());
                 }
             }
             for (&reference, &target) in &actor.monitors {
-                if actor.durable || durable(target) {
+                if actor.durable || kept(target) {
                     related += 1;
                     expect(table, rows::monitor(own, reference), rows::id(target));
                 }
@@ -5694,6 +6086,16 @@ impl Shard {
                     };
                     expect(table, rows::watcher(own, reference), rows::id(holder));
                 }
+            }
+            // Those of actors of other shards are rows of a volatile
+            // actor too (contract 08 §7.3).
+            for (&reference, &holder) in &actor.far {
+                related += 1;
+                let holder = Id {
+                    shard: reference.shard,
+                    serial: holder,
+                };
+                expect(table, rows::watcher(own, reference), rows::id(holder));
             }
             if !actor.durable {
                 if related != actor.stored.rows {
@@ -5765,6 +6167,13 @@ impl Shard {
                     rows::RELATION,
                     rows::relation(own, rows::NAMED),
                     name.as_bytes().to_vec(),
+                );
+            }
+            for (&peer, &count) in &actor.unlinks {
+                expect(
+                    rows::RELATION,
+                    rows::unlinks(own, peer),
+                    rows::number(u64::from(count)),
                 );
             }
             for message in &actor.mailbox {
@@ -6300,10 +6709,12 @@ end
                 reason: Reason::atom("gone"),
                 links: BTreeSet::new(),
                 watchers: BTreeMap::new(),
+                far: BTreeMap::new(),
                 monitors: BTreeMap::new(),
+                abroad: None,
             });
         }
-        let cases: [(&str, Damage); 26] = [
+        let cases: [(&str, Damage); 29] = [
             ("a serial without an actor", |shard, _, _| {
                 shard.live.insert(nobody());
             }),
@@ -6417,6 +6828,24 @@ end
                 },
             ),
             (
+                "a monitor of another shard under a reference of this one",
+                |shard, a, _| {
+                    let reference = shard.pid(nobody());
+                    actor(shard, a).far.insert(reference, nobody());
+                },
+            ),
+            ("an unlink of an actor of this shard", |shard, a, b| {
+                let peer = shard.pid(b);
+                actor(shard, a).unlinks.insert(peer, 1);
+            }),
+            ("no unlink that is counted as one", |shard, a, _| {
+                let peer = Id {
+                    shard: SHARD + 1,
+                    serial: nobody(),
+                };
+                actor(shard, a).unlinks.insert(peer, 0);
+            }),
+            (
                 "a signal that is held while nothing commits",
                 |shard, a, b| {
                     let from = shard.pid(b);
@@ -6439,7 +6868,9 @@ end
         // nothing is held against the shard.
         let (mut shard, a, _) = two();
         shard.live.insert(nobody());
-        shard.broken.push_back((a, "state_corrupt"));
+        shard
+            .broken
+            .push_back((a, "state_corrupt", Relations::default()));
         assert_eq!(shard.check(), Ok(()));
     }
 
@@ -6504,6 +6935,20 @@ end
         // One whose time has come, and that was to wait for ever.
         let (mut shard, serial) = waiting("wait");
         shard.actors.get_mut(&serial).expect("an actor").phase = due_now;
+        assert!(shard.check_stored().is_err());
+        // A monitor of another shard on it, and an unlink that another
+        // shard has not answered, of which it has no row.
+        let far = Id {
+            shard: SHARD + 1,
+            serial,
+        };
+        let (mut shard, serial) = waiting("wait");
+        let actor = shard.actors.get_mut(&serial).expect("an actor");
+        actor.far.insert(far, serial);
+        assert!(shard.check_stored().is_err());
+        let (mut shard, serial) = waiting("wait");
+        let actor = shard.actors.get_mut(&serial).expect("an actor");
+        actor.unlinks.insert(far, 1);
         assert!(shard.check_stored().is_err());
         // One whose time has come where its rows say: it is sound.
         let (mut shard, serial) = waiting("nap");
