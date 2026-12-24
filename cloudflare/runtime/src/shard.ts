@@ -160,8 +160,8 @@ export interface Delivered {
  *  `lose` the call is not made, `forget` its answer is dropped, `twice`
  *  it is made twice, `late` its batch is given once more after the next
  *  that is taken, and `hold` no call is made until the object ends. */
-export type Fault = "lose" | "forget" | "twice" | "late" | "hold";
-export const FAULTS: readonly Fault[] = ["lose", "forget", "twice", "late", "hold"];
+export type Fault = "lose" | "forget" | "twice" | "late" | "hold" | "cut";
+export const FAULTS: readonly Fault[] = ["lose", "forget", "twice", "late", "hold", "cut"];
 
 /** A channel to another shard, as its host has it (contract 08 §11.1). */
 interface Channel {
@@ -172,6 +172,11 @@ interface Channel {
   /** How many calls failed or were refused since the last that was
    *  answered. */
   failures: number;
+  /** When the first of those calls was made: since when the other shard
+   *  has not taken a batch, as this memory knows it. A life after an
+   *  eviction counts from its own first call, and a shard that refuses
+   *  (`busy`, not open) counts as one that is not reached. */
+  since?: number;
   /** For a test: a batch that is given once more, late. */
   late?: Uint8Array;
 }
@@ -827,7 +832,10 @@ export class Shard extends DurableObject<Env> {
         // The alarm before the call: an object that ends with the call
         // under way is brought back, and sends again.
         await this.#guard(peer, Date.now() + CALL_MS + AGAIN_ALARM_MS);
-        const fault = this.#faults.shift();
+        // For a test: `cut` loses every call until the list is another,
+        // and the others each one.
+        const fault = this.#faults[0] === "cut" ? "lose" : this.#faults.shift();
+        const made = Date.now();
         let answer: Delivered | null = null;
         try {
           this.carried.calls += 1;
@@ -865,6 +873,7 @@ export class Shard extends DurableObject<Env> {
           if (this.#input("acked", input, (refused) => (refusal = refused)) !== null) {
             await this.#wait<void>((waiter) => this.#committed.push(waiter));
             channel.failures = 0;
+            channel.since = undefined;
             this.carried.answered += 1;
             this.carried.bytes += batch.length;
             continue;
@@ -879,6 +888,7 @@ export class Shard extends DurableObject<Env> {
           if (answer.result === BAD_BATCH) console.error(`the shard ${peer} takes a batch of ${batch.length} bytes for none`);
         }
         channel.failures += 1;
+        channel.since ??= made;
         const wait = Math.min(AGAIN_MS * 2 ** (channel.failures - 1), AGAIN_MOST_MS);
         if (wait >= AGAIN_ALARM_MS) await this.#guard(peer, Date.now() + wait);
         await scheduler.wait(wait);
@@ -1344,7 +1354,7 @@ export class Shard extends DurableObject<Env> {
     reported: number | null;
     restart: boolean;
     carried: Carried;
-    channels: { dropped: string; rejected: string; peers: number[]; guards: number };
+    channels: { dropped: string; rejected: string; peers: number[]; guards: number; stalled: { peer: number; since: number; failures: number }[]; unknown: number[] };
     written: { rows_written: number; rows_read: number; commits: number } | null;
   }> {
     const runtime = this.#opened ? this.#runtime : null;
@@ -1367,6 +1377,13 @@ export class Shard extends DurableObject<Env> {
         rejected: this.#dropped[1].toString(),
         peers: [...this.#guards.keys()],
         guards: this.#guards.size,
+        // The shards that were not reached by the last call, and since
+        // when: how a disruption is seen from outside (specification
+        // §10.4). Those no object is known for are not called at all.
+        // A channel nothing is sent on is none of them: an instance
+        // that was dropped may have left it with nothing to send.
+        stalled: [...this.#channels].flatMap(([peer, { busy, since, failures }]) => (busy && since !== undefined ? [{ peer, since, failures }] : [])),
+        unknown: [...this.#unknown],
       },
       written:
         this.#runtime === null

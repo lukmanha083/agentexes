@@ -375,7 +375,16 @@ A channel's count is of every record it holds, stored and in memory only, whatev
 
 **The budget.** Of what a channel holds, the records in memory only count for the budget of the shard (specification §7.6), by the bytes of their terms as the limit counts them, and are part of what admission holds against it. A record that gets its row with a later one (§2.3) counts no longer. A shard without a store counts as one with a store does: by whether a record would have a row. The stored records are not, as a durable actor that is as its continuation has it is not (06 §8.1): whether the shard has read them cannot be observed, and admission must be the same before and after (X15). What a turn has sent is held against the budget until its commit, wherever it is addressed (05 C15).
 
-A channel empties as its receiver answers. One whose receiver does not answer fills, and the actors that send into it exit with `outbox_full`: that is how a shard that cannot be reached is felt by those that send to it. What is done about a shard that never answers again is not decided here (§12).
+A channel empties as its receiver answers. One whose receiver does not answer fills, and the actors that send into it exit with `outbox_full`: that is how a shard that cannot be reached is felt by those that send to it.
+
+### 8.1 A channel whose receiver does not answer
+
+Decided with issue #169 (specification §10.4, 05 §4.11).
+
+- **Nothing is dropped and nothing is concluded.** The records stay in their order, stored or in memory as §2.3 says, and the batch is given again for as long as the receiver does not answer. When it answers, however late, each record is applied once (§6).
+- **The limits stay as they are**, for messages and exit signals only. A sender that goes on sending into the channel exits with `outbox_full`; it is not suspended, and its messages are not dropped. Signals and messages are not held apart beyond that: a link, a monitor and what an exit tells are never refused, and they count for the channel all the same. So the limit bounds what messages and exit signals add, and not the channel: an actor that makes a monitor and removes it again in every turn, for as long as the receiver does not answer, adds two records each time, and nothing refuses them. That a shard holds records for another, and since when the other was not reached, is seen from outside (specification §10.4); how many it holds is not yet (issue #203).
+- **A record that was made while nothing was carried is applied as any other.** A `monitor` or a `link` whose target has ended meanwhile, or was lost with the receiver's memory, finds no actor and is answered `noproc` (§4.2). The receiver told nobody at that exit, since it had no row of the relation (§7.3).
+- **A receiver that was declared gone** (not built; issue #203): its channel is dropped, with the rows of its outbox; the relations with its actors are ended with the reason `shard_gone`; and a batch of it is refused from then on. No shard decides this of another.
 
 ---
 
@@ -474,7 +483,7 @@ A batch is at most 4 MiB, so a call that carries one is within what one object m
 
 | | Comes with |
 |---|---|
-| A shard that never answers again: what becomes of its channels, and of the links and monitors with its actors | Issue #169 |
+| A shard that was declared gone: decided in §8.1, and not built | Issue #203 |
 | An actor started on another shard from inside a group, moving the actors of a slot | Specification §10.6; issues #168, #201. A name is never found across shards (specification §10.3) |
 | Capabilities in a message to another shard (02 §5) | M8 |
 | Several batches of one channel under way at once; a batch that is compressed | Later, each as a new version (§9) |

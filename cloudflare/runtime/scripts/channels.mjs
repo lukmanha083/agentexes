@@ -15,10 +15,14 @@
 //   after: its alarm brings it back, and its next life sends.
 //   Then a shard that is not in memory is sent a batch as the first
 //   event of its life, and nothing is asked of it either.
+// - `cut`: a shard reaches another by none of its calls for some
+//   seconds (specification §10.4): its records stay, it says since when
+//   the other was not reached, and when the calls go through again
+//   everything arrives, once.
 // - `cost`: what a message between two shards costs, without faults: the
 //   time, the calls, and the rows each side wrote.
 //
-//   RUNTIME_URL=… RUNTIME_TOKEN=… npm run channels -- [carry] [outbox] [cost] [SEED] [--save[=AS]]
+//   RUNTIME_URL=… RUNTIME_TOKEN=… npm run channels -- [carry] [outbox] [cut] [cost] [SEED] [--save[=AS]]
 //
 // Without a part, all of them. An actor learns the Pid of an actor of
 // another shard in a message, and a host has none to give: the script
@@ -28,7 +32,7 @@ import { about, ask, bytes, keep, saving, shard as named, transcript } from "./d
 
 const given = process.argv.slice(2);
 const as = saving(given, "channels");
-const parts = ["carry", "outbox", "cost"].filter((part) => given.includes(part));
+const parts = ["carry", "outbox", "cut", "cost"].filter((part) => given.includes(part));
 const doing = (part) => parts.length === 0 || parts.includes(part);
 const seed = Number(given.find((word) => /^[0-9]+$/.test(word)) ?? Date.now() % 1_000_000);
 
@@ -36,6 +40,9 @@ const seed = Number(given.find((word) => /^[0-9]+$/.test(word)) ?? Date.now() % 
 const COUNT = 400;
 const inputs = transcript("channels", String(COUNT));
 const FAULTS = ["lose", "forget", "twice", "late"];
+
+/** How far the clock of an object may be from this one's. */
+const CLOCKS_MS = 10_000;
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -296,6 +303,54 @@ if (doing("outbox")) {
     result.asleep = { answered_after_ms: ms, differs };
     if (answered === 0 || ms > 10_000) wrong.push(`asleep: the sender was not answered in time: ${ms} ms`);
     if (Object.keys(differs).length > 0) wrong.push(`asleep: ${JSON.stringify(differs)}`);
+  } finally {
+    await clear(net);
+  }
+}
+
+// The network between two shards is cut, and mended.
+if (doing("cut")) {
+  const net = await shards();
+  try {
+    const [actor] = inputs.actors;
+    const from = net.paths[actor.from];
+    const cut = Date.now();
+    await ask(`${from}/network`, JSON.stringify(["cut"]));
+    await start(net, actor, 0);
+    await again(`${from}/settle`);
+    // Long enough for calls to fail, and to be made again.
+    await sleep(4_000);
+    const during = await again(`${from}/watch`);
+    const held = await said(net, actor);
+    const stalled = during.channels.stalled.find(({ peer }) => peer === actor.at + 1);
+    if (stalled === undefined || stalled.failures < 2 || stalled.since < cut - CLOCKS_MS || stalled.since > Date.now() + CLOCKS_MS) {
+      wrong.push(`cut: the sender does not say that the other shard is not reached: ${JSON.stringify(during.channels.stalled)}`);
+    }
+    if (during.carried.answered !== 0) wrong.push("cut: a call was answered through the cut");
+    if (held === inputs.expected[actor.name]) wrong.push("cut: everything had arrived through the cut");
+    // Mended: the sender is told nothing, and calls again by itself.
+    await ask(`${from}/network`, JSON.stringify([]));
+    const mended = Date.now();
+    const early = await arrived(net, [actor], 120_000);
+    const ms = Date.now() - mended;
+    const rest = await drained(net);
+    const differs = { ...early, ...(await settled(net, [actor])) };
+    const after = await again(`${from}/watch`);
+    result.cut = {
+      cut_ms: mended - cut,
+      calls_failed: during.carried.failed,
+      stalled,
+      said_during: held,
+      arrived_after_ms: ms,
+      stalled_after: after.channels.stalled,
+      pending: rest.pending,
+      dropped: rest.dropped,
+      differs,
+    };
+    if (Object.keys(differs).length > 0) wrong.push(`cut: ${JSON.stringify(differs)}`);
+    if (after.channels.stalled.length > 0) wrong.push(`cut: a channel is still said to be stalled: ${JSON.stringify(after.channels.stalled)}`);
+    if (rest.pending.some((count) => count > 0)) wrong.push(`cut: channels are left with records: ${rest.pending}`);
+    if (rest.dropped.some((count) => count !== "0+0")) wrong.push(`cut: messages were dropped: ${rest.dropped}`);
   } finally {
     await clear(net);
   }

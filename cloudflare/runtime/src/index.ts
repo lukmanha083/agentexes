@@ -41,7 +41,7 @@ const CALLS: readonly string[] = [...TAKES, ...GIVES, ...COUNTS, "batch"];
  *    POST /shard/NAME/bloat          `?mib=`: has the object take memory until the platform resets it, for a test
  *    POST /shard/NAME/peers          `{"INDEX": "NAME", …}`: which object is which shard of the namespace
  *    POST /shard/NAME/deliver        a batch of another shard, answered with the mark when it is applied (contract 08 §11.2)
- *    POST /shard/NAME/network        `["lose", "twice", …]`: what its next calls to other shards do, for a test
+ *    POST /shard/NAME/network        `["lose", "twice", …]`: what its next calls to other shards do, for a test; `["cut"]` loses every one until another list
  *    POST /shard/NAME/rows           the rows of its store
  *    POST /shard/NAME/end            ends the object
  *    POST /shard/NAME/clear          deletes its storage

@@ -279,6 +279,11 @@ pub enum Step {
     Answer(u64, u64, bool),
     /// Lose an answer that is under way.
     Forget(u64, u64),
+    /// Cut the network between two shards: until it is mended, every
+    /// batch and every answer that is carried between them is lost.
+    Cut(usize, usize),
+    /// Mend the n-th cut.
+    Mend(u64),
     /// A tied plan: a `gather` in the second shard and, in the first, a
     /// `feed` of this many numbers for it, or a `burst`; and whether
     /// each is durable.
@@ -327,7 +332,11 @@ fn shard_of(rng: &mut Rng, shards: usize) -> usize {
 
 /// What the network does next, of any plan.
 fn carried(rng: &mut Rng, shards: usize) -> Step {
-    match rng.below(40) {
+    match rng.below(42) {
+        // A cut holds for some forty steps of the network: what is sent
+        // meanwhile waits, and is asked for again after it.
+        40 => Step::Cut(shard_of(rng, shards), shard_of(rng, shards)),
+        41 => Step::Mend(rng.next()),
         0..18 => Step::Fetch(shard_of(rng, shards), rng.next()),
         // The newest first as often as not: an older one is late then.
         18..27 => Step::Carry(rng.next(), rng.below(2) * u64::MAX, rng.below(3) == 0),
@@ -493,6 +502,8 @@ pub struct Tally {
     /// Answers that were taken, and those lost.
     pub answered: u64,
     pub forgotten: u64,
+    /// Batches and answers that were carried into a cut.
+    pub severed: u64,
     /// Shards that were lost.
     pub losses: u64,
     /// Gathers that had to have every number, and those that had some.
@@ -535,6 +546,9 @@ pub struct Net {
     /// The batches under way, and the answers: by channel, oldest first.
     flights: BTreeMap<Channel, VecDeque<Vec<u8>>>,
     answers: BTreeMap<Channel, VecDeque<Position>>,
+    /// The pairs of shards the network is cut between, the lower place
+    /// first.
+    cut: BTreeSet<Channel>,
     /// How many losses of each shard have been seen.
     lives: Vec<usize>,
     /// The positions a sender has shown of a channel in this life and
@@ -594,6 +608,7 @@ impl Net {
         Self {
             shards,
             stores,
+            cut: BTreeSet::new(),
             flights: BTreeMap::new(),
             answers: BTreeMap::new(),
             lives: vec![0; plan.shards],
@@ -848,6 +863,11 @@ impl Net {
                 let Some((channel, at)) = under_way(&self.flights, *which, *at) else {
                     return self.note(2, u64::MAX);
                 };
+                if self.severed(channel) {
+                    self.flights.get_mut(&channel).expect("found").remove(at);
+                    self.tally.severed += 1;
+                    return self.note(6, 0);
+                }
                 let batch = self.flights.get_mut(&channel).expect("found")[at].clone();
                 let taken = self.deliver(channel, &batch);
                 // After the shard was given it: a shard that was lost
@@ -870,6 +890,11 @@ impl Net {
                 let Some((channel, at)) = under_way(&self.answers, *which, *at) else {
                     return self.note(3, u64::MAX);
                 };
+                if self.severed(channel) {
+                    self.answers.get_mut(&channel).expect("found").remove(at);
+                    self.tally.severed += 1;
+                    return self.note(6, 1);
+                }
                 let mark = self.answers[&channel][at];
                 if self.answer(channel, mark) && !keep {
                     let answers = self.answers.get_mut(&channel).expect("found");
@@ -884,6 +909,21 @@ impl Net {
                     self.tally.forgotten += 1;
                 }
                 self.note(5, 1);
+            }
+            Step::Cut(one, other) => {
+                let cut = one != other && self.cut.insert((*one.min(other), *one.max(other)));
+                self.note(7, u64::from(cut));
+            }
+            Step::Mend(which) => {
+                let mended = self
+                    .cut
+                    .iter()
+                    .nth(nth(*which, self.cut.len().max(1)))
+                    .copied();
+                if let Some(pair) = mended {
+                    self.cut.remove(&pair);
+                }
+                self.note(8, u64::from(mended.is_some()));
             }
             Step::Pair {
                 from,
@@ -968,6 +1008,7 @@ impl Net {
     /// answer is carried at once, until no shard holds a record for
     /// another. Whether it came to that.
     pub fn heal(&mut self) -> bool {
+        self.cut.clear();
         self.flights.clear();
         self.answers.clear();
         for _ in 0..ROUNDS {
@@ -996,6 +1037,11 @@ impl Net {
             }
         }
         false
+    }
+
+    /// Whether the network is cut between the two shards of `channel`.
+    fn severed(&self, (from, to): Channel) -> bool {
+        self.cut.contains(&(from.min(to), from.max(to)))
     }
 
     /// No shard holds a record for another, in memory or in a row.

@@ -1122,14 +1122,15 @@ A channel between two shards (contract 08) is, in Durable Objects, a call from o
 
 ### 23.1 How to run it
 
-`npm run channels -- [carry] [outbox] [cost] [SEED] [--save]`. It makes three shards of its own, with the actors of `cloudflare/runtime/modules/far.rasm`: four gathers, each fed 400 numbers and then `done` from another shard and ending at a number that is not the next; and an actor that monitors a prey of another shard and one that is linked with one, which count what they are told when the prey is ended. All are durable. What each says at the end is held against what the runtime without Wasm gave for the same (`transcript -- channels 400`).
+`npm run channels -- [carry] [outbox] [cut] [cost] [SEED] [--save]`. It makes three shards of its own, with the actors of `cloudflare/runtime/modules/far.rasm`: four gathers, each fed 400 numbers and then `done` from another shard and ending at a number that is not the next; and an actor that monitors a prey of another shard and one that is linked with one, which count what they are told when the prey is ended. All are durable. What each says at the end is held against what the runtime without Wasm gave for the same (`transcript -- channels 400`).
 
 An actor learns the Pid of an actor of another shard in a message, and a host has none to give (contract 07 §3.4). So the script sends the first in a batch of a shard of its own, which has no object: through `POST /shard/NAME/deliver`, which is the call another object makes.
 
-`POST /shard/NAME/network` gives the channels of one memory a list of faults, one for each of their next calls: `lose`, the call is not made; `forget`, its answer is dropped; `twice`, it is made twice; `late`, its batch is given once more after the next that was taken; `hold`, no call is made until the object ends.
+`POST /shard/NAME/network` gives the channels of one memory a list of faults, one for each of their next calls: `lose`, the call is not made; `forget`, its answer is dropped; `twice`, it is made twice; `late`, its batch is given once more after the next that was taken; `hold`, no call is made until the object ends; `cut`, every call is lost until the list is another.
 
 - `carry`: each shard is given faults from the seed, and again after each time its object is ended, which is some ten times while the actors send.
 - `outbox`: a shard that holds every call commits 401 messages for another, and its object is ended. Nothing is asked of it after that; the other shard is asked until everything has arrived. Then the other way: the object of a shard with a gather is ended, a feed of another shard is told its Pid, and only the sender is asked, until its call is answered.
+- `cut` (issue #169): a shard whose every call is lost for four seconds commits 401 messages for another. The object says which shard it did not reach and since when (`channels.stalled` of `POST /shard/NAME/watch`: the shard, the time of the first call that failed in this memory, and how many have; a shard that refuses a batch counts as one that is not reached); then the calls go through again, of which the sender is told nothing.
 - `cost`: without faults, a feed, which sends each number in a turn of its own, and a burst, which sends all in one.
 
 It is a part of the remote suite (`npm run remote`).
@@ -1141,6 +1142,7 @@ Under `npx wrangler dev` (workerd on a laptop, 2026-12-24), seeds 7, 8 and 9:
 - **Everything arrived, each number the next**, with 107 to 124 faults given and eight to eleven objects ended in a run: of 16 to 24 calls 8 to 16 failed, 19 to 29 batches were taken, no channel was left with a record, and no shard dropped a message.
 - **An object that is ended with an outbox sends it in its next life**: nothing had arrived when it was ended, nothing was asked of it, and everything had arrived a second later, which is the time its alarm was armed for.
 - **A shard that is not in memory takes a batch as the first event of its life**, with an actor to recover first: the sender was answered 0.15 s after the message that began it, and the shard was asked nothing. Before the pump looked for an input that came while it armed the alarm, that batch was taken and not run, and the sender gave the call up after 30 s; the part of the script for it was found to fail then.
+- **A channel that is cut and mended loses nothing** (the part `cut`, added with issue #169, seed 7): seven calls failed in the 4.1 s of the cut, nothing had arrived, and the sender named the shard as not reached since the first of them. Everything arrived 2.6 s after the cut was mended, once, with no record left and none dropped: the sender calls again by itself, after the wait its failures had come to, which is 30 seconds at most.
 - **A batch carries what the commits before it left.** 401 messages of a feed left in one call, a batch of 3.8 KB: a pump slice runs many turns before it commits (specification §9.5), so a turn for each message is not a call for each.
 
 In the preview of this change, a Worker on the platform, the same day, as a part of the remote suite (26 s of it; seed from the clock, 86 faults, eight objects ended, everything arrived):
@@ -1161,7 +1163,7 @@ In the preview of this change, a Worker on the platform, the same day, as a part
 
 - No actor of the deployment's two shards sends to the other yet: names reach both since §25, and the actors of the test are in shards of its own.
 - A shard learns the Pid of an actor of another shard in a message only, and the first such message is the test's: an actor started on another shard is #189, and a name is never found across shards (§25).
-- A shard that never answers again keeps its senders trying every 30 seconds for good, each with an alarm: #169.
+- A shard that never answers again keeps its senders trying every 30 seconds for good, each with an alarm, until an operator can declare it gone: decided with #169 (specification §10.4), and not built (#203).
 - One stub for each shard an object sends to is kept for the life of its memory; an object that sends to very many shards holds as many.
 - The faults are made by the sender, in its memory: a call that the platform itself loses between two objects was not made to happen.
 - The alarm is written when a call begins and no alarm is armed for no later, and again when the channel is empty: two writes for a burst of batches. A shard that sends all the time keeps one armed.

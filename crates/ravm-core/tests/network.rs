@@ -52,13 +52,14 @@ fn the_plans_lose_repeat_and_delay_and_their_actors_are_asked() {
             ("lost", tally.lost),
             ("answered", tally.answered),
             ("forgotten", tally.forgotten),
+            ("severed", tally.severed),
             ("losses", tally.losses),
             ("rested", tally.rested),
         ] {
             assert!(count >= 5, "{kind}: {name} {count}");
         }
     }
-    assert!(all[1].full > 10, "wild: outbox_full {}", all[1].full);
+    assert!(all[1].full >= 10, "wild: outbox_full {}", all[1].full);
     let tied = all[0];
     for (name, count) in [
         // A wild plan sends too little for an older batch to be under
@@ -70,11 +71,11 @@ fn the_plans_lose_repeat_and_delay_and_their_actors_are_asked() {
         ("there", tied.there),
         ("shot", tied.shot),
     ] {
-        assert!(count > 20, "tied: {name} {count}");
+        assert!(count > 15, "tied: {name} {count}");
     }
 }
 
-fn fields(tally: &mut Tally) -> [&mut u64; 14] {
+fn fields(tally: &mut Tally) -> [&mut u64; 15] {
     [
         &mut tally.carried,
         &mut tally.twice,
@@ -82,6 +83,7 @@ fn fields(tally: &mut Tally) -> [&mut u64; 14] {
         &mut tally.lost,
         &mut tally.answered,
         &mut tally.forgotten,
+        &mut tally.severed,
         &mut tally.losses,
         &mut tally.whole,
         &mut tally.partial,

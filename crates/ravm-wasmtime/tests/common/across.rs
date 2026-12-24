@@ -26,7 +26,7 @@
 //! rest no shard names a channel. The rest is the commit sequence,
 //! which the two sides of the boundary are compared by.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use ravm_cf::runtime::Refusal;
 use ravm_core::channel::{self, Position};
@@ -202,6 +202,8 @@ pub struct Tally {
     pub got: u64,
     /// Instances that were lost.
     pub losses: u64,
+    /// Batches and answers that were carried into a cut.
+    pub severed: u64,
     /// Whether everything came to rest.
     pub rested: bool,
 }
@@ -214,6 +216,9 @@ pub struct Net<'a> {
     /// The batches under way, and the answers: by channel, oldest first.
     flights: BTreeMap<Channel, VecDeque<Vec<u8>>>,
     answers: BTreeMap<Channel, VecDeque<Position>>,
+    /// The pairs of shards the network is cut between, the lower place
+    /// first.
+    cut: BTreeSet<Channel>,
     /// The mark each receiver answered last.
     marks: BTreeMap<Channel, Position>,
     gathers: Vec<Id>,
@@ -255,6 +260,7 @@ impl<'a> Net<'a> {
             heralds: (0..plan.shards).map(|_| Herald::default()).collect(),
             flights: BTreeMap::new(),
             answers: BTreeMap::new(),
+            cut: BTreeSet::new(),
             marks: BTreeMap::new(),
             gathers: Vec::new(),
             preys: Vec::new(),
@@ -482,6 +488,11 @@ impl<'a> Net<'a> {
                 let Some((channel, at)) = under_way(&self.flights, *which, *at) else {
                     return self.note(2, u64::MAX);
                 };
+                if self.severed(channel) {
+                    self.flights.get_mut(&channel).expect("found").remove(at);
+                    self.tally.severed += 1;
+                    return self.note(6, 0);
+                }
                 let batch = self.flights[&channel][at].clone();
                 if self.deliver(channel, &batch) && !keep {
                     let flights = self.flights.get_mut(&channel).expect("found");
@@ -500,6 +511,11 @@ impl<'a> Net<'a> {
                 let Some((channel, at)) = under_way(&self.answers, *which, *at) else {
                     return self.note(3, u64::MAX);
                 };
+                if self.severed(channel) {
+                    self.answers.get_mut(&channel).expect("found").remove(at);
+                    self.tally.severed += 1;
+                    return self.note(6, 1);
+                }
                 let mark = self.answers[&channel][at];
                 if self.answer(channel, mark) && !keep {
                     let answers = self.answers.get_mut(&channel).expect("found");
@@ -513,6 +529,21 @@ impl<'a> Net<'a> {
                     self.answers.get_mut(&channel).expect("found").remove(at);
                 }
                 self.note(5, 1);
+            }
+            Step::Cut(one, other) => {
+                let cut = one != other && self.cut.insert((*one.min(other), *one.max(other)));
+                self.note(7, u64::from(cut));
+            }
+            Step::Mend(which) => {
+                let mended = self
+                    .cut
+                    .iter()
+                    .nth(nth(*which, self.cut.len().max(1)))
+                    .copied();
+                if let Some(pair) = mended {
+                    self.cut.remove(&pair);
+                }
+                self.note(8, u64::from(mended.is_some()));
             }
             Step::Pair {
                 from,
@@ -575,11 +606,17 @@ impl<'a> Net<'a> {
         }
     }
 
+    /// Whether the network is cut between the two shards of `channel`.
+    fn severed(&self, (from, to): Channel) -> bool {
+        self.cut.contains(&(from.min(to), from.max(to)))
+    }
+
     /// Brings everything to rest: what is under way is lost, and then
     /// every shard runs until it has nothing to do, and every batch and
     /// answer is carried at once, until no shard has a batch for
     /// another and the herald is answered. Whether it came to that.
     fn heal(&mut self) -> bool {
+        self.cut.clear();
         self.flights.clear();
         self.answers.clear();
         for _ in 0..ROUNDS {
