@@ -11,21 +11,7 @@
 import { MODULE_BYTES, type Asked, type Shard } from "./shard";
 import { answer, body, said } from "./http";
 import { append, bytesOf, decode, encode, TermError, textOf, uleb } from "./terms";
-
-/** The slots of a namespace (specification §10.3): a name hashes to one of
- *  these, the same for the whole life of the namespace. */
-export const SLOTS = 4096;
-
-/** The shard that holds each slot. All of them are on shard "0" for now;
- *  a namespace that grows (§10.6) changes entries here, and nothing else. */
-const SLOT_SHARDS: readonly string[] = Array.from({ length: SLOTS }, () => "0");
-
-/** The name of the shard that holds `name`: the top twelve bits of its
- *  SHA-256, which are not taken modulo the number of shards (§10.3). */
-export async function shardOf(name: string): Promise<string> {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(name)));
-  return SLOT_SHARDS[(digest[0]! << 4) | (digest[1]! >> 4)]!;
-}
+import { shardOf } from "./registry";
 
 /** The most a request or an answer may hold: one message (contract 02 §6.2). */
 const REQUEST_BYTES = MODULE_BYTES;
@@ -34,12 +20,14 @@ const REQUEST_BYTES = MODULE_BYTES;
 const NAME = /^[a-z0-9_-]{1,64}$/;
 
 /** Answers a request of the gateway, `what` being start, send or request;
- *  `shards` is the namespace of the shards, and the body is read here. */
+ *  `shards` is the namespace of the shards, `registry` has its slot
+ *  table, and the body is read here. */
 export async function gateway(
   request: Request,
   name: string,
   what: string,
   shards: DurableObjectNamespace<Shard>,
+  registry: D1Database,
 ): Promise<Response> {
   if (!NAME.test(name)) return answer(400, { error: "a name is 1 to 64 of a-z, 0-9, _ and -" });
   const text = await body(request, REQUEST_BYTES);
@@ -52,7 +40,23 @@ export async function gateway(
   } catch {
     return answer(400, { error: "the body is a JSON object" });
   }
-  const shard = shards.get(shards.idFromName(await shardOf(name)));
+  // The shard of the name, by the slot table of the registry
+  // (specification §10.3): a copy in memory, held against D1 now and then.
+  let object: string | null;
+  try {
+    object = await shardOf(registry, name);
+  } catch (error) {
+    return answer(503, { error: "no_registry", message: said(error) }, { "Retry-After": "1" });
+  }
+  if (object === null) return answer(503, { error: "no_namespace", message: "the deployment has no slot table yet" });
+  const response = await asked(shards.get(shards.idFromName(object)), name, what, fields);
+  // Which object the slot table chose, for whoever looks into a request.
+  response.headers.set("Ravm-Shard", object);
+  return response;
+}
+
+/** What the shard of a name answers a request of the gateway with. */
+async function asked(shard: DurableObjectStub<Shard>, name: string, what: string, fields: Record<string, unknown>): Promise<Response> {
   try {
     if (what === "start") {
       const { module, function: fn, args, durable } = fieldsOf(fields, ["module", "function"], ["args", "durable"]);

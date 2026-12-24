@@ -1,7 +1,10 @@
 // What a deployment is given before it takes requests (specification
-// §10.7, docs/ravm/platform.md §18): the modules of `deployment.json`, kept
-// in R2 under their identities and given to each of its shards, and each
-// shard opened with its parameters. The gateway opens no shard: this does,
+// §10.3, §10.7, docs/ravm/platform.md §18, §24): the modules of
+// `deployment.json` are kept in R2 under their identities, the deployment
+// is written to the registry in D1, and what the registry then has is
+// what the shards are given: each its modules, and each opened with its
+// parameters. So a shard that the registry had before is opened as the
+// registry has it, whatever the file says of it now. The gateway opens no shard: this does,
 // once for a deployment, and again without harm. A shard that is open
 // already is given the modules it does not have, and is not opened again:
 // it keeps the number and the parameters it was first opened with, and the
@@ -10,13 +13,17 @@
 //
 //   RUNTIME_URL=… RUNTIME_TOKEN=… npm run bootstrap
 //
-// `deployment.json`:
-//   shards   the name of each object (the gateway's slot table names "0"),
-//            its number, and its parameters by their id (contract 07 §3.2).
-//            Each is told which object is which shard, so that they find
-//            each other (contract 08 §11.1): again at every run, since a
-//            deployment may have gained a shard
-//   modules  RASM sources, from the root of the repository
+// `deployment.json` is what is written to the registry:
+//   shards   the name of each object, its number, and its parameters by
+//            their id (contract 07 §3.2). Each is told which object is
+//            which shard, so that they find each other (contract 08
+//            §11.1): again at every run, since a deployment may have
+//            gained a shard
+//   slots    the slot table: ranges of the 4,096 slots, each on a shard
+//            by its number. Ranges other than those that hold are a new
+//            version of the table
+//   modules  RASM sources, from the root of the repository. Modules other
+//            than those of the last release are a new release
 import { readFileSync } from "node:fs";
 
 import { ask, bytes, transcript } from "./door.mjs";
@@ -66,8 +73,45 @@ for (const module of modules) {
   const kept = await ask("/modules", module);
   identities.push(kept.identity);
 }
-const result = { modules: identities, shards: {} };
-for (const { name, number, config } of deployment.shards) {
+// The registry is written, and read: what it has is the deployment. The
+// shards and the modules first, without the slot table: the table that
+// holds is kept until the shards of the new one are open, so that the
+// gateway sends no name to a shard that is not (specification §10.3).
+let registry;
+try {
+  ({ registry } = await ask("/registry", JSON.stringify({ shards: deployment.shards, modules: identities })));
+} catch (error) {
+  console.error(`the registry was not written: ${error.brief ?? error.message}`);
+  process.exit(1);
+}
+// Said at the end.
+const keeping = registry.kept_config.map((name) => `shard ${name} keeps the parameters the registry has of it, which are not those of deployment.json`);
+// A namespace that has no table, with shards that are all open: a
+// deployment from before the registry, whose gateway had its table in the
+// Worker. Its table is written at once, since the gateway answers no name
+// without one. A new deployment whose first bootstrap opened its shards
+// and failed after looks the same, and has its table early too. A write
+// that fails here is not the last word: the one at the end is.
+const answering = async (name) => {
+  try {
+    return (await ask(`/shard/${name}/give/whereis`, Uint8Array.from([PROBE.length, ...PROBE]))).result !== BAD_STATE;
+  } catch {
+    return false;
+  }
+};
+if (registry.table_version === 0 && (await Promise.all(registry.shards.map(({ name }) => answering(name)))).every((open) => open)) {
+  try {
+    ({ registry } = await ask("/registry", JSON.stringify({ shards: deployment.shards, slots: deployment.slots, modules: identities })));
+  } catch (error) {
+    console.error(`the slot table was not written early: ${error.brief ?? error.message}`);
+  }
+}
+const result = {
+  modules: registry.modules,
+  registry: { table_version: registry.table_version, release: registry.release, shards: registry.shards.length },
+  shards: {},
+};
+for (const { name, number, config } of registry.shards) {
   // A shard that was opened before is brought into memory first, so that
   // nothing below is taken for the opening of a new one. Asking where a
   // name is does that, and waits for one commit and not until the shard
@@ -84,7 +128,7 @@ for (const { name, number, config } of deployment.shards) {
   }
   const open = found.result !== BAD_STATE;
   const kept = [];
-  for (const identity of identities) {
+  for (const identity of registry.modules) {
     const given = await ask(`/shard/${name}/module`, bytes(identity));
     // A shard that runs keeps the module it has of a name, whatever the
     // bytes of the new one (contract 07 §3.1): it is said, and is no failure.
@@ -102,8 +146,8 @@ for (const { name, number, config } of deployment.shards) {
 
 // Which object is which shard of the namespace: what a channel finds its
 // stub by. Told to a shard that did not open too; it is no harm there.
-const peers = JSON.stringify(Object.fromEntries(deployment.shards.map(({ name, number }) => [number, name])));
-for (const { name } of deployment.shards) {
+const peers = JSON.stringify(Object.fromEntries(registry.shards.map(({ name, number }) => [number, name])));
+for (const { name } of registry.shards) {
   try {
     await ask(`/shard/${name}/peers`, peers);
   } catch (error) {
@@ -111,6 +155,21 @@ for (const { name } of deployment.shards) {
   }
 }
 
+// The slot table, now that its shards are open; not after a shard that
+// failed, which a name would be sent to.
+if (wrong.length === 0) {
+  try {
+    ({ registry } = await ask("/registry", JSON.stringify({ shards: deployment.shards, slots: deployment.slots, modules: identities })));
+    result.registry.table_version = registry.table_version;
+  } catch (error) {
+    wrong.push(`the slot table was not written: ${error.brief ?? error.message}`);
+  }
+} else {
+  wrong.push("the slot table of deployment.json was not written: the table before holds");
+}
+
+// No failure: a shard keeps what it was opened with (contract 07 §3.1).
+if (keeping.length > 0) result.kept = keeping;
 result.wrong = wrong;
 console.log(JSON.stringify(result, null, 2));
 if (wrong.length > 0) process.exit(1);

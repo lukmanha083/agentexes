@@ -5,12 +5,15 @@
 // Needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID (the pipeline's
 // secrets, or ~/.config/cloudflare/agentexes.env) and RUNTIME_TOKEN, which
 // becomes the Worker's secret. The module must be built first (`npm run module`).
-// After the deploy the shards of `deployment.json` are given their modules
-// and opened (`scripts/bootstrap.mjs`). A failed step rolls the Worker back
-// to the version before.
+// Before the deploy the database of the Worker's registry is found by its
+// name, or made, and the migrations of `migrations/` that it does not have
+// are applied (specification §10.3). After the deploy `deployment.json` is
+// written to the registry, and its shards are given their modules and
+// opened (`scripts/bootstrap.mjs`). A failed step rolls the Worker back to
+// the version before; the schema stays, which is why a migration only adds.
 
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,8 +44,59 @@ const gzip = gzipSync(module, { level: 9 }).length;
 console.log(`module: ${module.length} bytes, ${gzip} compressed (at most ${MAX_GZIP_BYTES})`);
 if (gzip > MAX_GZIP_BYTES) fail("the module is over the compressed bound");
 
+// The configuration of this release: that of the repository, with the
+// name of the Worker and the database of its registry. The file is not
+// kept by git: the id of a database is not written into the repository.
+const CONFIG = "wrangler.release.json";
 const wrangler = (args, input) =>
   spawnSync("npx", ["wrangler", ...args], { cwd: root, encoding: "utf8", input, stdio: [input ? "pipe" : "inherit", "pipe", "inherit"] });
+
+// A migration only adds (docs/engineering_setup.md §7): a roll back takes
+// the Worker back and not the schema, so the Worker before must read what
+// this release leaves. One that takes away is a release of its own, after
+// no Worker that may serve reads what it takes, and says so in its first
+// line (`-- takes away: …`).
+for (const file of readdirSync(join(root, "migrations")).filter((file) => file.endsWith(".sql"))) {
+  const sql = readFileSync(join(root, "migrations", file), "utf8");
+  const statements = sql.replace(/--.*$/gm, "");
+  if (/\b(DROP|RENAME|DELETE|UPDATE)\b/i.test(statements) && !sql.startsWith("-- takes away:")) {
+    fail(`migrations/${file} takes something away, and does not say so`);
+  }
+}
+
+// Read before anything is made: its comments are whole lines.
+const config = JSON.parse(readFileSync(join(root, "wrangler.jsonc"), "utf8").replace(/^\s*\/\/.*$/gm, ""));
+// The database of this Worker's registry: `ravm-registry` for the Worker
+// `ravm-runtime`, and with the same ending for another (`-staging`,
+// `-pr-N`). Found by its name, and made if there is none.
+// A Worker of another name has a database no Worker `ravm-runtime…` has.
+const ours = name === "ravm-runtime" || name.startsWith("ravm-runtime-");
+const database = ours ? `ravm-registry${name.slice("ravm-runtime".length)}` : `registry-of-${name}`;
+const databaseId = () => {
+  const listed = wrangler(["d1", "list", "--json"]);
+  if (listed.status !== 0) fail("the databases cannot be listed: nothing is deployed");
+  try {
+    // From the list on: wrangler may say something before it.
+    return JSON.parse(listed.stdout.slice(listed.stdout.indexOf("["))).find((entry) => entry.name === database)?.uuid;
+  } catch {
+    return fail("the list of the databases is not read: nothing is deployed");
+  }
+};
+let id = databaseId();
+if (id === undefined) {
+  if (wrangler(["d1", "create", database]).status !== 0) fail(`the database ${database} was not made: nothing is deployed`);
+  id = databaseId();
+  if (id === undefined) fail(`the database ${database} is not found after it was made: nothing is deployed`);
+  console.log(`made the database ${database}`);
+}
+config.name = name;
+config.d1_databases = config.d1_databases.map((bound) => (bound.binding === "REGISTRY" ? { ...bound, database_name: database, database_id: id } : bound));
+writeFileSync(join(root, CONFIG), `${JSON.stringify(config, null, 2)}\n`);
+
+// The migrations, before the Worker that needs them serves.
+const migrated = wrangler(["d1", "migrations", "apply", database, "--remote", "--config", CONFIG]);
+process.stdout.write(migrated.stdout ?? "");
+if (migrated.status !== 0) fail("the migrations were not applied: nothing is deployed");
 
 // The version that serves now, to go back to when a release fails. Only a
 // Worker that does not exist yet has none (404 from the API); any other
@@ -54,7 +108,7 @@ const serving = async () => {
   ).catch(() => undefined);
   if (script?.status === 404) return undefined;
   if (script?.status !== 200) fail("cannot read the Worker: nothing is deployed");
-  const status = wrangler(["deployments", "status", "--name", name, "--json"]);
+  const status = wrangler(["deployments", "status", "--name", name, "--json", "--config", CONFIG]);
   let version;
   try {
     version = JSON.parse(status.stdout).versions?.[0]?.version_id;
@@ -67,7 +121,7 @@ const serving = async () => {
 
 const rollback = (why, before) => {
   if (!before) return console.error("a new Worker has no version before: nothing to roll back to");
-  const back = wrangler(["rollback", before, "--name", name, "--yes", "--message", why]);
+  const back = wrangler(["rollback", before, "--name", name, "--yes", "--message", why, "--config", CONFIG]);
   console.error(back.status === 0 ? `rolled back to ${before}` : "the roll back failed: look at the Worker by hand");
 };
 
@@ -91,8 +145,15 @@ const ready = async (url, fresh) => {
   return row >= needed;
 };
 
+// What the bootstrap and the checks assemble modules with is built before
+// the Worker serves: a deployment from before the registry has no slot
+// table until its bootstrap has written one, and is not to wait for a
+// compiler meanwhile.
+const built = spawnSync("cargo", ["build", "--quiet", "--locked", "--release", "-p", "ravm-wasmtime", "--example", "transcript"], { cwd: join(root, "..", ".."), stdio: "inherit" });
+if (built.status !== 0) fail("the transcript was not built: nothing is deployed");
+
 const before = await serving();
-const deployed = wrangler(["deploy", "--name", name]);
+const deployed = wrangler(["deploy", "--name", name, "--config", CONFIG]);
 process.stdout.write(deployed.stdout ?? "");
 if (deployed.status !== 0) {
   // The upload may already serve 100% of traffic before a route or trigger
@@ -106,7 +167,7 @@ if (!url) {
   fail("the deploy printed no address");
 }
 
-const secret = wrangler(["secret", "put", "RUNTIME_TOKEN", "--name", name], token);
+const secret = wrangler(["secret", "put", "RUNTIME_TOKEN", "--name", name, "--config", CONFIG], token);
 if (secret.status !== 0) {
   rollback("the runtime token could not be set", before);
   fail("the secret was not set");
@@ -119,7 +180,7 @@ if (!(await ready(url, before === undefined))) {
 
 // The deployment's modules and its shards, opened (`deployment.json`),
 // then the check, which needs both.
-const against = { cwd: root, stdio: "inherit", env: { ...process.env, RUNTIME_URL: url, RUNTIME_TOKEN: token } };
+const against = { cwd: root, stdio: "inherit", env: { ...process.env, RUNTIME_URL: url, RUNTIME_TOKEN: token, RUNTIME_CONFIG: CONFIG } };
 const bootstrap = spawnSync("node", ["scripts/bootstrap.mjs"], against);
 if (bootstrap.status !== 0) {
   rollback("the bootstrap failed", before);
@@ -130,6 +191,15 @@ const check = spawnSync("node", ["scripts/gateway.mjs"], against);
 if (check.status !== 0) {
   rollback("the gateway check failed", before);
   fail("the check failed");
+}
+
+// The registry, as the bootstrap left it; and, for a release that asks
+// for the suite, the gateway by a new slot table. Not for production: a
+// slot that is moved takes every name of it to another shard meanwhile.
+const registry = spawnSync("node", ["scripts/registry.mjs", ...(suite ? ["--move"] : [])], against);
+if (registry.status !== 0) {
+  rollback("the registry check failed", before);
+  fail("the registry check failed");
 }
 
 // The remote suite, for a release that asks for it: it runs in shards

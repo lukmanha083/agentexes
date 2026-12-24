@@ -11,6 +11,13 @@
       "config": {}
     }
   ],
+  "slots": [
+    {
+      "first": 0,
+      "last": 4095,
+      "shard": 1
+    }
+  ],
   "modules": [
     "crates/ravm-host/examples/durable_counter.rasm",
     "cloudflare/runtime/modules/tally.rasm"

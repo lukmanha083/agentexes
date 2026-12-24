@@ -9,6 +9,8 @@ A Worker with a Durable Object over SQLite that runs one shard: the runtime as a
 | `src/shard.ts` | The Durable Object: it holds the instance, runs it in slices with room for other events between them (the pump, specification §9.5), arms the alarm for its timers, activates it again in a later life, and drops it when it has failed. It carries the channels to other shards (contract 08 §11): after a commit it gives each channel's batch to the object of its shard through one stub, and gives the answer back to the module; a batch of another shard is answered when it is applied and committed |
 | `src/index.ts` | The door, for the scripts: an input, a request or one call of the boundary for each request |
 | `src/gateway.ts` | The gateway (specification §10.7): a request from outside by a name, to the shard its slot is on |
+| `src/registry.ts` | The registry in D1 (specification §10.3): the namespace, its shards, its slot table, its modules and its deployments; what the gateway reads of it, and how a deployment is written |
+| `migrations/` | The schema of the registry, which a release applies before its deploy. A migration only adds |
 | `src/terms.ts` | The JSON form of terms (contract 02 §10) |
 | `src/http.ts` | The bodies and the answers that the door and the gateway share |
 | `scripts/replay.mjs` | Replays the calls of the durable counter on a shard and holds every answer and the rows against the runtime without Wasm |
@@ -16,9 +18,10 @@ A Worker with a Durable Object over SQLite that runs one shard: the runtime as a
 | `scripts/pump.mjs` | Times a request beside an actor that never ends its turn, and ends the object at every step of a request to see that nothing was answered for a transaction that was lost |
 | `scripts/sim.mjs` | Replays event logs of the simulation in an object and holds them against the native run |
 | `scripts/timers.mjs` | Measures timeouts of 1 ms to 1 s in memory and out of it, brings a shard back with an alarm after a minute, and has an alarm find nothing due |
-| `deployment.json` | What a deployment has: its shards with their parameters, and the modules they are given |
-| `scripts/bootstrap.mjs` | Gives the shards of `deployment.json` their modules, through R2, and opens them: once for a deployment, before it takes requests |
-| `scripts/release.mjs` | Puts the runtime on a Worker, bootstraps it, checks the gateway through it, and rolls back when a step fails (`docs/engineering_setup.md` §7) |
+| `deployment.json` | What a deployment has: its shards with their parameters, its slot table, and the modules the shards are given. The bootstrap writes it to the registry |
+| `scripts/bootstrap.mjs` | Writes `deployment.json` to the registry, gives the shards the registry then has their modules, through R2, and opens them: once for a deployment, before it takes requests |
+| `scripts/registry.mjs` | Holds the registry against `deployment.json`, has deployments that are none refused, and moves the slot of a name to another shard and back, with the gateway asked until it follows |
+| `scripts/release.mjs` | Finds or makes the database of the Worker's registry and applies its migrations, puts the runtime on a Worker, bootstraps it, checks the gateway through it, and rolls back when a step fails (`docs/engineering_setup.md` §7) |
 | `scripts/gateway.mjs` | Starts a durable counter through the gateway, asks and counts it up from outside, ends its object, and has the next life count on; holds the refusals of the gateway against what they are, and times a request through the gateway and through the door |
 | `scripts/terms.mjs` | Checks the JSON form of terms against the conformance vectors of contract 02 §3.2, in both directions, with no Worker |
 | `scripts/adopt.mjs` | Starts a durable actor from outside, ends its object, and has the next life count from what was stored |
@@ -34,6 +37,6 @@ A Worker with a Durable Object over SQLite that runs one shard: the runtime as a
 | `scripts/door.mjs` | What the scripts share: the door, the transcript, the replay of a tape, a result kept |
 | `results/` | Results that `docs/ravm/platform.md` relies on |
 
-How to deploy and run it, and what was found, are in [`docs/ravm/platform.md`](../../docs/ravm/platform.md) §12 to §23.
+How to deploy and run it, and what was found, are in [`docs/ravm/platform.md`](../../docs/ravm/platform.md) §12 to §24.
 
 It is not part of the Cargo workspace or of CI, and the deploy workflow releases it (`docs/engineering_setup.md` §7). No account id, token or address of a deployment belongs in this folder: `.runtime.env` and `.dev.vars` are ignored by git.

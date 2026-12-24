@@ -37,6 +37,10 @@ import { fileURLToPath } from "node:url";
 import { decode } from "../src/terms.ts";
 import { about, ask, bytes, keep, saving, shard as named, transcript } from "./door.mjs";
 
+/** The configuration a release deployed the Worker with, which names its
+ *  database of the registry (`scripts/release.mjs`): a deploy from here uses the same. */
+const CONFIG = process.env.RUNTIME_CONFIG ? ["--config", process.env.RUNTIME_CONFIG] : [];
+
 const KINDS = ["abort", "move", "reset", "idle", "deploy"];
 const given = process.argv.slice(2);
 const as = saving(given, "losses");
@@ -337,6 +341,9 @@ const LOSSES = {
     loss("deploy", async (client, before) => {
       const worker = process.env.RUNTIME_WORKER;
       if (!worker) throw new Error("RUNTIME_WORKER names no Worker to deploy");
+      // The configuration of the repository names no database by its id:
+      // a deploy with it could bind the Worker to the registry of another.
+      if (!process.env.RUNTIME_CONFIG) throw new Error("RUNTIME_CONFIG is not set, the configuration the Worker was released with: nothing is deployed");
       // The Worker that is deployed is the one that is asked: its address
       // begins with its name.
       if (!new URL(process.env.RUNTIME_URL).hostname.startsWith(`${worker}.`)) {
@@ -353,7 +360,7 @@ const LOSSES = {
         deployed ??= code ?? 1;
         began ??= Date.now();
       };
-      spawn("npx", ["wrangler", "deploy", "--name", worker], { cwd: root, stdio: ["ignore", "ignore", "inherit"], timeout: 180_000 })
+      spawn("npx", ["wrangler", "deploy", "--name", worker, ...CONFIG], { cwd: root, stdio: ["ignore", "ignore", "inherit"], timeout: 180_000 })
         .on("error", () => done(1))
         .on("close", done);
       let replaced_ms = null;
