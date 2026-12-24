@@ -98,10 +98,15 @@ try {
 const keeping = registry.kept_config.map((name) => `shard ${name} keeps the parameters the registry has of it, which are not those of deployment.json`);
 // A namespace that has no table, with shards that are all open: a
 // deployment from before the registry, whose gateway had its table in the
-// Worker. Its table is written at once, since the gateway answers no name
-// without one. A new deployment whose first bootstrap opened its shards
-// and failed after looks the same, and has its table early too. A write
-// that fails here is not the last word: the one at the end is.
+// Worker, every slot on the object "0". That table is written at once,
+// since the gateway answers no name without one, and not the table of
+// the file: one that gives slots to other shards is then held against
+// it at the end, as against any table that holds (`--move-slots`). A new
+// deployment whose first bootstrap opened its shards and failed after
+// looks the same, and is treated the same. A write that fails here is
+// not the last word: the one at the end is.
+const FIRST = deployment.shards.find(({ name }) => name === "0");
+const early = FIRST && !moving ? [{ first: 0, last: 4095, shard: FIRST.number }] : deployment.slots;
 const answering = async (name) => {
   try {
     return (await ask(`/shard/${name}/give/whereis`, Uint8Array.from([PROBE.length, ...PROBE]))).result !== BAD_STATE;
@@ -111,7 +116,7 @@ const answering = async (name) => {
 };
 if (registry.table_version === 0 && (await Promise.all(registry.shards.map(({ name }) => answering(name)))).every((open) => open)) {
   try {
-    ({ registry } = await ask("/registry", JSON.stringify({ shards: deployment.shards, slots: deployment.slots, modules: identities })));
+    ({ registry } = await ask("/registry", JSON.stringify({ shards: deployment.shards, slots: early, modules: identities })));
   } catch (error) {
     console.error(`the slot table was not written early: ${error.brief ?? error.message}`);
   }
@@ -173,7 +178,9 @@ if (moves && !moving) {
 } else if (wrong.length === 0) {
   try {
     const before = registry.table_version;
-    ({ registry } = await ask("/registry", JSON.stringify({ shards: deployment.shards, slots: deployment.slots, modules: identities })));
+    // Held against the version that was looked at: a table that
+    // another wrote meanwhile is not the one that was checked for moves.
+    ({ registry } = await ask("/registry", JSON.stringify({ shards: deployment.shards, slots: deployment.slots, modules: identities, if_table_version: before })));
     result.registry.table_version = registry.table_version;
     // A table in the place of another is used by every place the gateway
     // answers from only when their copies of the old one are past their
