@@ -28,6 +28,11 @@ const PLANS = [
   ["wild", 3],
 ];
 
+if (!Number.isSafeInteger(first + count)) {
+  console.error("the seeds are numbers below 2^53");
+  process.exit(2);
+}
+
 const result = { ...(await about()), first, count, seeds: [] };
 const began = Date.now();
 let differs = 0;

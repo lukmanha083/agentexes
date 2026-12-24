@@ -606,20 +606,26 @@ if (doing("deploy")) {
       const numbers = await Promise.all(pairs.map(last));
       if (numbers.every((count) => count !== undefined)) seen.push(numbers);
     }
-    // And on from there.
+    /** What both gathers say, asked until both answer. */
+    const both = async () => {
+      let counts = await Promise.all(pairs.map(last));
+      for (let tries = 0; tries < 20 && counts.some((count) => count === undefined); tries += 1) {
+        await sleep(1000);
+        counts = await Promise.all(pairs.map(last));
+      }
+      return counts;
+    };
+    // And on from there: what both say once they are replaced, and five
+    // seconds later.
+    const at_replacement = await both();
     await sleep(5000);
-    let end = await Promise.all(pairs.map(last));
-    for (let tries = 0; tries < 20 && end.some((count) => count === undefined); tries += 1) {
-      await sleep(1000);
-      end = await Promise.all(pairs.map(last));
-    }
-    const at_replacement = seen.at(-1) ?? [];
+    const end = await both();
     result.deploy = { replaced_after_ms: replaced_ms, two_versions_for_ms: mixed_ms, numbers: end };
     if (replaced_ms === null) wrong.push("deploy: the objects were not replaced by another version in fifteen minutes");
     // A gather that met a number that was not the next has ended, and
     // nothing has its name.
     if (seen.some((round) => round.some((count) => count === null)) || end.some((count) => count === null)) wrong.push("deploy: a gather met a number that was not the next");
-    if (end.some((count, nth) => count == null || count <= (at_replacement[nth] ?? 0))) wrong.push(`deploy: the numbers did not go on after the objects were replaced: ${at_replacement} then ${end}`);
+    if (end.some((count, nth) => count == null || at_replacement[nth] == null || count <= at_replacement[nth])) wrong.push(`deploy: the numbers did not go on after the objects were replaced: ${at_replacement} then ${end}`);
     const rest = await lives(net).then(() => Promise.all(net.paths.map((path) => again(`${path}/watch`))));
     if (rest.some((watch) => `${watch.channels.dropped}+${watch.channels.rejected}` !== "0+0")) wrong.push("deploy: messages were dropped");
   } finally {
