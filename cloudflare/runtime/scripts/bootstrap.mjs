@@ -89,7 +89,9 @@ const keeping = registry.kept_config.map((name) => `shard ${name} keeps the para
 // A namespace that has no table, with shards that are all open: a
 // deployment from before the registry, whose gateway had its table in the
 // Worker. Its table is written at once, since the gateway answers no name
-// without one.
+// without one. A new deployment whose first bootstrap opened its shards
+// and failed after looks the same, and has its table early too. A write
+// that fails here is not the last word: the one at the end is.
 const answering = async (name) => {
   try {
     return (await ask(`/shard/${name}/give/whereis`, Uint8Array.from([PROBE.length, ...PROBE]))).result !== BAD_STATE;
@@ -101,7 +103,7 @@ if (registry.table_version === 0 && (await Promise.all(registry.shards.map(({ na
   try {
     ({ registry } = await ask("/registry", JSON.stringify({ shards: deployment.shards, slots: deployment.slots, modules: identities })));
   } catch (error) {
-    wrong.push(`the slot table was not written: ${error.brief ?? error.message}`);
+    console.error(`the slot table was not written early: ${error.brief ?? error.message}`);
   }
 }
 const result = {

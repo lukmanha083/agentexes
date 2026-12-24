@@ -197,7 +197,11 @@ if (!move) {
     // What the table is now says whether it is back: a write whose
     // answer was lost may have come through, and is then refused when
     // it is made again.
-    const now = await ask("/registry").then(({ registry }) => registry.slots, () => null);
+    let now = back.status === 200 ? back.answer.registry?.slots : null;
+    for (let tried = 1; now == null && tried <= 5; tried += 1) {
+      now = await ask("/registry").then(({ registry }) => registry.slots, () => null);
+      if (now == null) await sleep(1000 * tried);
+    }
     const restored = JSON.stringify(now) === JSON.stringify(first.slots);
     if (!restored) {
       // Said in full, for whoever puts it back by hand.

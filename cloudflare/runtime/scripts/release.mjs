@@ -145,6 +145,13 @@ const ready = async (url, fresh) => {
   return row >= needed;
 };
 
+// What the bootstrap and the checks assemble modules with is built before
+// the Worker serves: a deployment from before the registry has no slot
+// table until its bootstrap has written one, and is not to wait for a
+// compiler meanwhile.
+const built = spawnSync("cargo", ["build", "--quiet", "--locked", "--release", "-p", "ravm-wasmtime", "--example", "transcript"], { cwd: join(root, "..", ".."), stdio: "inherit" });
+if (built.status !== 0) fail("the transcript was not built: nothing is deployed");
+
 const before = await serving();
 const deployed = wrangler(["deploy", "--name", name, "--config", CONFIG]);
 process.stdout.write(deployed.stdout ?? "");
