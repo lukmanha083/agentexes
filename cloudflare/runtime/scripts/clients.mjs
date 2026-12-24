@@ -29,7 +29,7 @@ import { spawn } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { about, ask, keep, saving } from "./door.mjs";
+import { about, ask, homes, keep, saving } from "./door.mjs";
 
 /** The configuration a release deployed the Worker with, which names its
  *  database of the registry (`scripts/release.mjs`): a deploy from here uses the same. */
@@ -45,8 +45,6 @@ const seed = Number(given.find((word) => /^[0-9]+$/.test(word)) ?? Date.now() % 
 const CLIENTS = 8;
 const STEPS = 60;
 const SHARED = ["s0", "s1"];
-/** The shard every name of the gateway is on (the slot table). */
-const SHARD = "/shard/0";
 /** How long a request may take: one that takes longer has failed. */
 const REQUEST_MS = 30_000;
 
@@ -242,12 +240,21 @@ async function losses() {
     }
     return {};
   };
-  const end = async () => "ended" in (await door(`${SHARD}/end`));
-  const version = async () => (await door(`${SHARD}/watch`)).version ?? null;
+  // The shards the tallies are on, by the slot table: all of them are
+  // lost, and the first says which version it is.
+  const home = await homes();
+  const shards = [...new Set([...tallies.keys()].map(home))].sort();
+  const end = async () => (await Promise.all(shards.map((shard) => door(`${shard}/end`)))).every((answer) => "ended" in answer);
+  /** The versions of the objects, in their order as one text; null
+   *  when one does not say. */
+  const versions = async () => {
+    const said = await Promise.all(shards.map(async (shard) => (await door(`${shard}/watch`)).version ?? null));
+    return said.includes(null) ? null : said;
+  };
   while (done < all / 4) await sleep(20);
   if (await end()) noted.ended += 1;
   // The version of the next life: what the deploy must change.
-  const before = await version();
+  const before = await versions();
   if (worker) {
     const root = join(dirname(fileURLToPath(import.meta.url)), "..");
     const code = await new Promise((closed) => {
@@ -264,11 +271,12 @@ async function losses() {
     // deploy is not everywhere at once (platform.md §9.2): an object
     // that came back as the old one is ended again.
     for (let tries = 0; before !== null && tries < 40 && !noted.new_version; tries += 1) {
-      const now = await version();
-      noted.new_version = now !== null && now !== before;
+      const now = await versions();
+      // Every object is the new one.
+      noted.new_version = now !== null && now.every((version, at) => version !== before[at]);
       if (noted.new_version) break;
       await sleep(250);
-      if (now === before) await end();
+      if (now !== null) await end();
     }
     if (before === null) wrong.push("the object did not say its version before the deploy");
     else if (!noted.new_version) wrong.push("the object is not the new version after the deploy");

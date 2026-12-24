@@ -4,19 +4,20 @@
 // memory. Requests in a row are answered in their order. Refusals say what
 // they are. A request is timed through the gateway and through the door.
 //
-// Every name of the gateway is on shard "0" for now (the slot table of
-// `deployment.json`, which the registry has). The
+// The name of the counter is on the shard its slot is on, by the slot
+// table of the registry (specification §10.3). The
 // deployment has opened it with the counter in it (`npm run bootstrap`,
 // which a release runs): this run opens nothing. A counter that a run left
 // is stopped first.
 //
 //   RUNTIME_URL=… RUNTIME_TOKEN=… npm run gateway -- [--save[=AS]]
-import { about, bytes, keep, saving, transcript } from "./door.mjs";
+import { about, bytes, homes, keep, saving, transcript } from "./door.mjs";
 
 const as = saving(process.argv.slice(2), "gateway");
 const inputs = transcript("memory");
 const url = new URL(process.env.RUNTIME_URL);
-const SHARD = "/shard/0";
+/** The shard of the counter's name. */
+const SHARD = (await homes())("counter");
 
 /** One request to the gateway or the door: its status and its answer. */
 async function call(path, json) {

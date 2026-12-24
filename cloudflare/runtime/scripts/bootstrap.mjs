@@ -11,7 +11,13 @@
 // module it has of a name when the source of that module has changed
 // (releases of actor code are M9). To have the new, its storage is cleared.
 //
-//   RUNTIME_URL=… RUNTIME_TOKEN=… npm run bootstrap
+//   RUNTIME_URL=… RUNTIME_TOKEN=… npm run bootstrap -- [--move-slots]
+//
+// A slot table that gives a slot to another shard than the one that
+// holds it is written only with `--move-slots`: the actors that hold the
+// names of such a slot stay where they are, and are not found from
+// outside after (specification §10.3, §10.6). Without it the table that
+// holds is kept, and the run fails.
 //
 // `deployment.json` is what is written to the registry:
 //   shards   the name of each object, its number, and its parameters by
@@ -26,7 +32,11 @@
 //            than those of the last release are a new release
 import { readFileSync } from "node:fs";
 
-import { ask, bytes, transcript } from "./door.mjs";
+import { ask, bytes, spread, transcript } from "./door.mjs";
+
+/** Whether a slot table that gives slots to other shards than the one
+ *  that holds may be written. */
+const moving = process.argv.slice(2).includes("--move-slots");
 
 const BAD_STATE = -2;
 const BAD_MODULE = -9;
@@ -88,10 +98,15 @@ try {
 const keeping = registry.kept_config.map((name) => `shard ${name} keeps the parameters the registry has of it, which are not those of deployment.json`);
 // A namespace that has no table, with shards that are all open: a
 // deployment from before the registry, whose gateway had its table in the
-// Worker. Its table is written at once, since the gateway answers no name
-// without one. A new deployment whose first bootstrap opened its shards
-// and failed after looks the same, and has its table early too. A write
-// that fails here is not the last word: the one at the end is.
+// Worker, every slot on the object "0". That table is written at once,
+// since the gateway answers no name without one, and not the table of
+// the file: one that gives slots to other shards is then held against
+// it at the end, as against any table that holds (`--move-slots`). A new
+// deployment whose first bootstrap opened its shards and failed after
+// looks the same, and is treated the same. A write that fails here is
+// not the last word: the one at the end is.
+const FIRST = deployment.shards.find(({ name }) => name === "0");
+const early = FIRST && !moving ? [{ first: 0, last: 4095, shard: FIRST.number }] : deployment.slots;
 const answering = async (name) => {
   try {
     return (await ask(`/shard/${name}/give/whereis`, Uint8Array.from([PROBE.length, ...PROBE]))).result !== BAD_STATE;
@@ -101,7 +116,7 @@ const answering = async (name) => {
 };
 if (registry.table_version === 0 && (await Promise.all(registry.shards.map(({ name }) => answering(name)))).every((open) => open)) {
   try {
-    ({ registry } = await ask("/registry", JSON.stringify({ shards: deployment.shards, slots: deployment.slots, modules: identities })));
+    ({ registry } = await ask("/registry", JSON.stringify({ shards: deployment.shards, slots: early, modules: identities })));
   } catch (error) {
     console.error(`the slot table was not written early: ${error.brief ?? error.message}`);
   }
@@ -157,10 +172,24 @@ for (const { name } of registry.shards) {
 
 // The slot table, now that its shards are open; not after a shard that
 // failed, which a name would be sent to.
-if (wrong.length === 0) {
+const moves = registry.table_version > 0 && spread(registry.slots) !== spread(deployment.slots);
+if (moves && !moving) {
+  wrong.push("the slot table of deployment.json gives slots to other shards than the table that holds: it was not written (--move-slots writes it, and leaves the actors of those slots unreachable by their names)");
+} else if (wrong.length === 0) {
   try {
-    ({ registry } = await ask("/registry", JSON.stringify({ shards: deployment.shards, slots: deployment.slots, modules: identities })));
+    const before = registry.table_version;
+    // Held against the version that was looked at: a table that
+    // another wrote meanwhile is not the one that was checked for moves.
+    ({ registry } = await ask("/registry", JSON.stringify({ shards: deployment.shards, slots: deployment.slots, modules: identities, if_table_version: before })));
     result.registry.table_version = registry.table_version;
+    // A table in the place of another is used by every place the gateway
+    // answers from only when their copies of the old one are past their
+    // time (`TABLE_AGE_MS` of `src/registry.ts`): waited for here, so
+    // that what runs after the bootstrap finds one table everywhere.
+    if (before > 0 && registry.table_version !== before) {
+      console.error("a new slot table: waiting 31 s until the gateway uses it everywhere");
+      await new Promise((done) => setTimeout(done, 31_000));
+    }
   } catch (error) {
     wrong.push(`the slot table was not written: ${error.brief ?? error.message}`);
   }

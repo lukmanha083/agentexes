@@ -20,10 +20,9 @@
 //
 // The deployment's shards are open with their modules (`npm run
 // bootstrap`, which a release runs): this run opens nothing.
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-import { about, ask, keep, saving } from "./door.mjs";
+import { about, ask, keep, saving, slotOf, spread } from "./door.mjs";
 
 const as = saving(process.argv.slice(2), "registry");
 const move = process.argv.slice(2).includes("--move");
@@ -41,9 +40,6 @@ const IN_A_ROW = 20;
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const wrong = [];
 const expect = (holds, what) => holds || wrong.push(what);
-
-/** The slot of a name, as the gateway takes it (specification §10.3). */
-const slotOf = (name) => createHash("sha256").update(name).digest().readUInt16BE(0) >> 4;
 
 /** A write to the registry: its status, and what it answered. */
 async function write(wanted) {
@@ -104,7 +100,6 @@ for (const { name, number } of deployment.shards) {
   expect(byNumber.get(number)?.name === name, `the registry has the shard ${number} as ${name}`);
 }
 // Slot by slot: the registry has neighbours of one shard as one range.
-const spread = (ranges) => ranges.flatMap(({ first, last, shard }) => Array.from({ length: last - first + 1 }, (_, nth) => `${first + nth}:${shard}`)).sort().join(" ");
 expect(spread(first.slots) === spread(deployment.slots), `the registry has the slot table of the file: ${JSON.stringify(first.slots)}`);
 expect(first.modules.length === deployment.modules.length, "the registry has a module for each of the file");
 expect(first.slot_count === 4096 && first.table_version >= 1 && first.release >= 1, "the namespace has its slots, a table and a release");

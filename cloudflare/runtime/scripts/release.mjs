@@ -181,7 +181,12 @@ if (!(await ready(url, before === undefined))) {
 // The deployment's modules and its shards, opened (`deployment.json`),
 // then the check, which needs both.
 const against = { cwd: root, stdio: "inherit", env: { ...process.env, RUNTIME_URL: url, RUNTIME_TOKEN: token, RUNTIME_CONFIG: CONFIG } };
-const bootstrap = spawnSync("node", ["scripts/bootstrap.mjs"], against);
+// A preview and staging take the slot table of the file as it is: their
+// actors are the tests'. Production keeps the table it has when the file
+// would move a slot, and the release fails: that is done by hand, when
+// it is known that nobody holds a name of the slots that move
+// (`npm run bootstrap -- --move-slots`).
+const bootstrap = spawnSync("node", ["scripts/bootstrap.mjs", ...(suite ? ["--move-slots"] : [])], against);
 if (bootstrap.status !== 0) {
   rollback("the bootstrap failed", before);
   fail("the bootstrap failed");

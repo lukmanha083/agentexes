@@ -14,8 +14,13 @@
   "slots": [
     {
       "first": 0,
-      "last": 4095,
+      "last": 2047,
       "shard": 1
+    },
+    {
+      "first": 2048,
+      "last": 4095,
+      "shard": 2
     }
   ],
   "modules": [

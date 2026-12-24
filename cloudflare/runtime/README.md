@@ -20,6 +20,7 @@ A Worker with a Durable Object over SQLite that runs one shard: the runtime as a
 | `scripts/timers.mjs` | Measures timeouts of 1 ms to 1 s in memory and out of it, brings a shard back with an alarm after a minute, and has an alarm find nothing due |
 | `deployment.json` | What a deployment has: its shards with their parameters, its slot table, and the modules the shards are given. The bootstrap writes it to the registry |
 | `scripts/bootstrap.mjs` | Writes `deployment.json` to the registry, gives the shards the registry then has their modules, through R2, and opens them: once for a deployment, before it takes requests |
+| `scripts/names.mjs` | Starts tallies under names of two shards: a name is found from outside in the shard of its slot, and one registered in another shard is not |
 | `scripts/registry.mjs` | Holds the registry against `deployment.json`, has deployments that are none refused, and moves the slot of a name to another shard and back, with the gateway asked until it follows |
 | `scripts/release.mjs` | Finds or makes the database of the Worker's registry and applies its migrations, puts the runtime on a Worker, bootstraps it, checks the gateway through it, and rolls back when a step fails (`docs/engineering_setup.md` §7) |
 | `scripts/gateway.mjs` | Starts a durable counter through the gateway, asks and counts it up from outside, ends its object, and has the next life count on; holds the refusals of the gateway against what they are, and times a request through the gateway and through the door |
@@ -37,6 +38,6 @@ A Worker with a Durable Object over SQLite that runs one shard: the runtime as a
 | `scripts/door.mjs` | What the scripts share: the door, the transcript, the replay of a tape, a result kept |
 | `results/` | Results that `docs/ravm/platform.md` relies on |
 
-How to deploy and run it, and what was found, are in [`docs/ravm/platform.md`](../../docs/ravm/platform.md) §12 to §24.
+How to deploy and run it, and what was found, are in [`docs/ravm/platform.md`](../../docs/ravm/platform.md) §12 to §25.
 
 It is not part of the Cargo workspace or of CI, and the deploy workflow releases it (`docs/engineering_setup.md` §7). No account id, token or address of a deployment belongs in this folder: `.runtime.env` and `.dev.vars` are ignored by git.
