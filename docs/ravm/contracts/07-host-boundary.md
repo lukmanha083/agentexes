@@ -128,7 +128,7 @@ An input is part of the open transaction and is durable when that is committed: 
 
 `ravm_status() → i32` gives, in the output buffer: `actors: uleb` (alive), `in_memory: uleb`, `runnable: u8`, `settled: u8`, `recovering: u8`, `held: uleb`. It changes nothing and reads no row.
 
-`held` is what the actors in memory hold, in bytes, as the shard counts it (specification §7.6): words as eight bytes, messages and continuations as what they encode to. It is the same for every build of the module. How much memory the instance holds is not asked of the module: the host reads the size of `memory`, and holds the one against the other to see how much of the memory is not in use (specification §7.6).
+`held` is what the actors in memory and the channels to other shards hold, in bytes, as the shard counts it (specification §7.6): words as eight bytes, and messages, continuations and the terms of a channel's records as what they encode to. It is the same for every build of the module. How much memory the instance holds is not asked of the module: the host reads the size of `memory`, and holds the one against the other to see how much of the memory is not in use (specification §7.6).
 
 ### 3.6 What leaves the shard
 

@@ -1900,6 +1900,8 @@ pub struct Shard {
     /// counts it, and the channels ([`Channel::bytes`]): the part that
     /// admission counts, and all of it.
     memory: (u64, u64),
+    /// The part of all of it that the channels hold.
+    channelled: u64,
     /// Slices given to `high` in a row while `normal` waited.
     high_run: u32,
     records: Vec<Record>,
@@ -1948,6 +1950,7 @@ impl Shard {
             broken: VecDeque::new(),
             moved: (0, 0),
             memory: (0, 0),
+            channelled: 0,
             high_run: 0,
             records: Vec::new(),
             trace: false,
@@ -2885,10 +2888,7 @@ impl Shard {
     /// have every actor dropped as soon as it waits.
     fn pressed(&self) -> bool {
         let budget = self.budget();
-        let channels = self.channels.values().fold(0u64, |sum, channel| {
-            sum.saturating_add(u64::try_from(channel.bytes.1).unwrap_or(u64::MAX))
-        });
-        self.memory.1.saturating_sub(channels) > budget - budget / 8
+        self.memory.1.saturating_sub(self.channelled) > budget - budget / 8
     }
 
     /// [`Config::shard_bytes`], as the count is kept.
@@ -4979,8 +4979,10 @@ impl Shard {
         if more {
             self.memory.0 = self.memory.0.wrapping_add(bytes(loose));
             self.memory.1 = self.memory.1.wrapping_add(bytes(all));
+            self.channelled = self.channelled.wrapping_add(bytes(all));
         } else {
             self.uncount((bytes(loose), bytes(all)));
+            self.channelled = self.channelled.wrapping_sub(bytes(all));
         }
     }
 
@@ -5998,10 +6000,16 @@ impl Shard {
         // And what the channels hold: all of it, and the part that is
         // in memory only.
         let bytes = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
+        let mut channelled = 0u64;
         for channel in self.channels.values() {
             memory.0 = memory.0.wrapping_add(bytes(channel.bytes.0));
-            memory.1 = memory.1.wrapping_add(bytes(channel.bytes.1));
+            channelled = channelled.wrapping_add(bytes(channel.bytes.1));
         }
+        memory.1 = memory.1.wrapping_add(channelled);
+        holds(
+            channelled == self.channelled,
+            "what the channels hold together is counted wrong",
+        )?;
         holds(
             memory == self.memory,
             "what the actors and the channels hold is counted wrong",
@@ -7166,7 +7174,7 @@ end
         fn channel(shard: &mut Shard) -> &mut Channel {
             shard.channels.get_mut(&2).expect("a channel")
         }
-        let damages: [(Damage, &str); 14] = [
+        let damages: [(Damage, &str); 15] = [
             (|shard| channel(shard).records[0].0 = (0, 1), "has not made"),
             (|shard| channel(shard).records.clear(), "a channel is empty"),
             (
@@ -7212,6 +7220,10 @@ end
             (
                 |shard| shard.memory.1 += 1,
                 "the channels hold is counted wrong",
+            ),
+            (
+                |shard| shard.channelled += 1,
+                "the channels hold together is counted wrong",
             ),
         ];
         for (damage, what) in damages {
