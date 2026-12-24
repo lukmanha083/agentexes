@@ -22,7 +22,7 @@
 // bootstrap`, which a release runs): this run opens nothing.
 import { readFileSync } from "node:fs";
 
-import { about, ask, keep, saving, slotOf } from "./door.mjs";
+import { about, ask, keep, saving, slotOf, spread } from "./door.mjs";
 
 const as = saving(process.argv.slice(2), "registry");
 const move = process.argv.slice(2).includes("--move");
@@ -100,7 +100,6 @@ for (const { name, number } of deployment.shards) {
   expect(byNumber.get(number)?.name === name, `the registry has the shard ${number} as ${name}`);
 }
 // Slot by slot: the registry has neighbours of one shard as one range.
-const spread = (ranges) => ranges.flatMap(({ first, last, shard }) => Array.from({ length: last - first + 1 }, (_, nth) => `${first + nth}:${shard}`)).sort().join(" ");
 expect(spread(first.slots) === spread(deployment.slots), `the registry has the slot table of the file: ${JSON.stringify(first.slots)}`);
 expect(first.modules.length === deployment.modules.length, "the registry has a module for each of the file");
 expect(first.slot_count === 4096 && first.table_version >= 1 && first.release >= 1, "the namespace has its slots, a table and a release");

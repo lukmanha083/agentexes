@@ -245,11 +245,16 @@ async function losses() {
   const home = await homes();
   const shards = [...new Set([...tallies.keys()].map(home))].sort();
   const end = async () => (await Promise.all(shards.map((shard) => door(`${shard}/end`)))).every((answer) => "ended" in answer);
-  const version = async () => (await door(`${shards[0]}/watch`)).version ?? null;
+  /** The versions of the objects, in their order as one text; null
+   *  when one does not say. */
+  const versions = async () => {
+    const said = await Promise.all(shards.map(async (shard) => (await door(`${shard}/watch`)).version ?? null));
+    return said.includes(null) ? null : said;
+  };
   while (done < all / 4) await sleep(20);
   if (await end()) noted.ended += 1;
   // The version of the next life: what the deploy must change.
-  const before = await version();
+  const before = await versions();
   if (worker) {
     const root = join(dirname(fileURLToPath(import.meta.url)), "..");
     const code = await new Promise((closed) => {
@@ -266,11 +271,12 @@ async function losses() {
     // deploy is not everywhere at once (platform.md §9.2): an object
     // that came back as the old one is ended again.
     for (let tries = 0; before !== null && tries < 40 && !noted.new_version; tries += 1) {
-      const now = await version();
-      noted.new_version = now !== null && now !== before;
+      const now = await versions();
+      // Every object is the new one.
+      noted.new_version = now !== null && now.every((version, at) => version !== before[at]);
       if (noted.new_version) break;
       await sleep(250);
-      if (now === before) await end();
+      if (now !== null) await end();
     }
     if (before === null) wrong.push("the object did not say its version before the deploy");
     else if (!noted.new_version) wrong.push("the object is not the new version after the deploy");

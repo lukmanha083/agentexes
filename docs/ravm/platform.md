@@ -1160,7 +1160,7 @@ In the preview of this change, a Worker on the platform, the same day, as a part
 ### 23.3 What is not there yet
 
 - No actor of the deployment's two shards sends to the other yet: names reach both since §25, and the actors of the test are in shards of its own.
-- A shard learns the Pid of an actor of another shard in a message only, and the first such message is the test's: names across shards and an actor started on another shard are #188 and #189.
+- A shard learns the Pid of an actor of another shard in a message only, and the first such message is the test's: an actor started on another shard is #189, and a name is never found across shards (§25).
 - A shard that never answers again keeps its senders trying every 30 seconds for good, each with an alarm: #169.
 - One stub for each shard an object sends to is kept for the life of its memory; an object that sends to very many shards holds as many.
 - The faults are made by the sender, in its memory: a call that the platform itself loses between two objects was not made to happen.
@@ -1203,8 +1203,8 @@ In the preview of this change, a Worker on the platform, the same day: the relea
 
 ### 24.3 What is not there yet
 
-- Nobody is told of a new slot table: the gateway finds it within the age of its copy, while the database answers. A request in that time is sent by the table before. While every slot is on one shard and a name is never moved, that is no fault; when slots move (#151, specification §10.6) it is to be decided what a shard does with a request for a slot it no longer holds.
-- A shard holds no slot table. It needs none until a name is found across shards (#151).
+- Nobody is told of a new slot table: the gateway finds it within the age of its copy, while the database answers. A request in that time is sent by the table before. The bootstrap waits that time out after a table that replaces another (§25); a slot that moves leaves its actors behind (§25.3).
+- A shard holds no slot table, and needs none: it is asked whether it has a name, never which shard has it (specification §10.3).
 - One namespace for a Worker. Several tenants are several Workers.
 - The registry does not say what a shard has: a module is given to a shard by the bootstrap, and a shard that runs keeps the module it has of a name (§16). Releases of actor code, and a shard that follows a release, are M8 and M9.
 - Nothing removes a shard, a module or an old version of the table, and nothing changes the parameters of a shard: the bootstrap says when `deployment.json` has others than the registry.
@@ -1220,7 +1220,9 @@ A shard has its own names, and a name that comes from outside is asked of the sh
 
 `deployment.json` gives the first 2,048 slots to the first shard and the rest to the second, so the names of a deployment are on two objects. The scripts that end or ask the object of a name find it by the registry (`homes` of `scripts/door.mjs`): the gateway check its counter's, the clients those of their tallies, of which six are on the second shard and four on the first.
 
-A new table in the place of another is used by all the gateway's isolates only when their copies of the old are past their 30 seconds (§24). The bootstrap waits 31 seconds after it wrote one, so that what a release runs after it finds one table everywhere.
+A new table in the place of another is used by all the gateway's isolates only when their copies of the old are past their 30 seconds (§24). The bootstrap waits 31 seconds after it wrote one, so that what a release runs after it finds one table everywhere the database answered meanwhile.
+
+**A table that moves a slot is written only when asked.** The actors that hold the names of a slot stay in their shard when the slot is given to another, and are not found from outside after. So the bootstrap writes a table that gives any slot to another shard than the table that holds only with `--move-slots`, and fails without it, with the table before kept. A release passes it for a preview and for staging, whose actors are the tests'. A release of production with such a table fails and is rolled back: the table is written by hand first (`npm run bootstrap -- --move-slots`), when it is known that nobody holds a name of the slots that move.
 
 ### 25.1 How to run it
 
@@ -1239,7 +1241,7 @@ Under `npx wrangler dev` (workerd on a laptop, 2026-12-24): all of it as above. 
 ### 25.3 What is not there yet
 
 - **A slot that is given to another shard leaves its actors behind.** The table of a deployment that served before changes with this: the counter of the gateway check and six tallies of the clients were on the first shard and are now asked of the second, where they are started anew; the old ones stay in the first shard, durable and unreachable by their names. They are the tests' own. For a namespace with actors of a user, a table is only changed for slots whose names nobody holds; moving the actors of a slot is not designed (specification §10.6, #189).
-- **While a new table spreads, two isolates may ask two shards for one name** for up to 30 seconds: a `start` in that time may put an actor where the name is no longer asked. The bootstrap waits it out; a table written by hand does not.
+- **While a new table spreads, two isolates may ask two shards for one name** for up to 30 seconds: a `start` in that time may put an actor where the name is no longer asked. The bootstrap waits it out; a table written through `POST /registry` by hand does not.
 - **Nothing refuses a registration in the wrong shard.** An actor that registers a name whose slot is elsewhere is told nothing; it is found by Pids and by its shard's actors, and not from outside.
 - The names of a request are those the module knows as atoms (contract 02 §5), so the test has the names of `tally.rasm` and no others.
 

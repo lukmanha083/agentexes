@@ -18,6 +18,8 @@
 // shard is volatile, and is ended with its object's memory.
 import { about, ask, homes, keep, saving } from "./door.mjs";
 
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
 const as = saving(process.argv.slice(2), "names");
 const url = new URL(process.env.RUNTIME_URL);
 const NAMES = ["c8", "c9"];
@@ -58,10 +60,24 @@ if (home(here) === home(there)) {
 }
 result.shards = { [here]: home(here), [there]: home(there) };
 
+/** Stops the tally the gateway finds under `name`, until it finds none:
+ *  one that was told to stop still has the name until its turn is over. */
+async function stopped(name) {
+  for (let tries = 0; tries < 40; tries += 1) {
+    const answer = await gateway(`${name}/send`, { message: { atom: "stop" } }).catch(() => ({ status: 0 }));
+    if (answer.status === 404) return true;
+    await sleep(250);
+  }
+  return false;
+}
+
 try {
-  // What an earlier run left.
-  for (const name of NAMES) await gateway(`${name}/send`, { message: { atom: "stop" } });
+  // What an earlier run left. An object that is still ending fails a
+  // call: it is asked until it answers, and the names until nobody
+  // holds them.
   await ask(`${home(here)}/end`).catch(() => {});
+  for (let tries = 0; tries < 40 && (await holder(home(here), here).catch(() => null)) === null; tries += 1) await sleep(250);
+  for (const name of NAMES) expect(await stopped(name), `a ${name} that was left is stopped`);
 
   // A name started through the gateway is on the shard of its slot.
   const started = await start(here, here, true);
@@ -88,10 +104,12 @@ try {
   expect((await holder(home(there), there)) === second.answer.pid, `the second ${there} has the name in the shard of the slot`);
   result.found = { [here]: total(counted.answer), [there]: total(other.answer) };
   result.not_found = { name: there, registered_in: home(here), asked: sent.shard, status: sent.status };
+} catch (error) {
+  wrong.push(`the run did not end: ${error.brief ?? error.message}`);
 } finally {
   // The durable tallies are stopped; the volatile one ends with the
   // memory of its object.
-  for (const name of NAMES) await gateway(`${name}/send`, { message: { atom: "stop" } }).catch(() => {});
+  for (const name of NAMES) await stopped(name);
   await ask(`${home(here)}/end`).catch(() => {});
 }
 

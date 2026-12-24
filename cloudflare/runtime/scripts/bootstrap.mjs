@@ -11,7 +11,13 @@
 // module it has of a name when the source of that module has changed
 // (releases of actor code are M9). To have the new, its storage is cleared.
 //
-//   RUNTIME_URL=… RUNTIME_TOKEN=… npm run bootstrap
+//   RUNTIME_URL=… RUNTIME_TOKEN=… npm run bootstrap -- [--move-slots]
+//
+// A slot table that gives a slot to another shard than the one that
+// holds it is written only with `--move-slots`: the actors that hold the
+// names of such a slot stay where they are, and are not found from
+// outside after (specification §10.3, §10.6). Without it the table that
+// holds is kept, and the run fails.
 //
 // `deployment.json` is what is written to the registry:
 //   shards   the name of each object, its number, and its parameters by
@@ -26,7 +32,11 @@
 //            than those of the last release are a new release
 import { readFileSync } from "node:fs";
 
-import { ask, bytes, transcript } from "./door.mjs";
+import { ask, bytes, spread, transcript } from "./door.mjs";
+
+/** Whether a slot table that gives slots to other shards than the one
+ *  that holds may be written. */
+const moving = process.argv.slice(2).includes("--move-slots");
 
 const BAD_STATE = -2;
 const BAD_MODULE = -9;
@@ -157,7 +167,10 @@ for (const { name } of registry.shards) {
 
 // The slot table, now that its shards are open; not after a shard that
 // failed, which a name would be sent to.
-if (wrong.length === 0) {
+const moves = registry.table_version > 0 && spread(registry.slots) !== spread(deployment.slots);
+if (moves && !moving) {
+  wrong.push("the slot table of deployment.json gives slots to other shards than the table that holds: it was not written (--move-slots writes it, and leaves the actors of those slots unreachable by their names)");
+} else if (wrong.length === 0) {
   try {
     const before = registry.table_version;
     ({ registry } = await ask("/registry", JSON.stringify({ shards: deployment.shards, slots: deployment.slots, modules: identities })));

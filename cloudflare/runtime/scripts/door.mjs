@@ -52,6 +52,14 @@ export async function ask(path, body, within = 300_000) {
  *  the first twelve bits of its SHA-256. */
 export const slotOf = (name) => createHash("sha256").update(name).digest().readUInt16BE(0) >> 4;
 
+/** A slot table slot by slot, as text: two tables that give every slot
+ *  to the same shard are the same, however their ranges are cut. */
+export const spread = (ranges) =>
+  ranges
+    .flatMap(({ first, last, shard }) => Array.from({ length: last - first + 1 }, (_, nth) => `${first + nth}:${shard}`))
+    .sort()
+    .join(" ");
+
 /** The door of the shard that holds each name, by the slot table of the
  *  registry: a function from a name to `/shard/OBJECT`. */
 export async function homes() {
