@@ -841,6 +841,37 @@ fn a_shard_that_lost_its_volatile_actors_tells_the_actors_of_another_shard_once(
     assert!(fuse > 4, "the store failed at {fuse} writes only");
 }
 
+/// A reason is copied into the record of each actor of another shard,
+/// and the piece is charged for its bytes: 1 for every 32.
+#[test]
+fn a_large_reason_told_to_actors_of_another_shard_is_charged_by_its_bytes() {
+    const TOLD: usize = 12;
+    let config = Config {
+        shard_slice: 50,
+        ..Config::default()
+    };
+    let slices = |reason: Term| {
+        let mut pair = Pair::with(false, config);
+        let target = pair.spawn(A, "idle", &[]);
+        for _ in 0..TOLD {
+            pair.spawn(B, "link_wait", &[pid(target)]);
+        }
+        pair.rest();
+        pair.tell(target, reason);
+        let mut slices = 0;
+        while pair.a.run() == Progress::More {
+            slices += 1;
+            pair.a.check().expect("agrees with itself");
+        }
+        slices
+    };
+    // Twelve pieces of 4 are one slice of 50; with 3,200 bytes each is
+    // 104, a slice of its own.
+    let large = Term::binary(vec![7; 3_200]).expect("a binary");
+    assert!(slices(atom("boom")) <= 3);
+    assert!(slices(large) >= TOLD);
+}
+
 // Contract 05 §4.10: an exit is the shard's work in pieces, also where
 // those it tells are in another shard.
 

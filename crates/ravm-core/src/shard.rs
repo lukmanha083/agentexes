@@ -4127,6 +4127,10 @@ impl Shard {
             // The row on the other side that goes with what is undone. An
             // actor that was dropped from memory is loaded to be told.
             let mut gone = None;
+            // What a record with the reason costs more than the piece:
+            // its bytes are copied for each, as those of a record that
+            // is applied are decoded.
+            let mut copied = 0;
             if let Some(peer) = telling.links.pop_first() {
                 if peer.shard != self.id {
                     // An actor of another shard is told over the channel
@@ -4137,6 +4141,7 @@ impl Shard {
                         to: peer.serial.get(),
                         reason: &document,
                     };
+                    copied = document.len();
                     self.post(peer.shard, body.encode(), true);
                 } else {
                     self.present(peer.serial);
@@ -4178,6 +4183,7 @@ impl Shard {
                     to: holder.get(),
                     reason: &document,
                 };
+                copied = document.len();
                 self.post(reference.shard, body.encode(), true);
             } else if let Some((reference, target)) = telling.monitors.pop_first() {
                 if target.shard != self.id {
@@ -4214,7 +4220,9 @@ impl Shard {
             {
                 self.telling = None;
             }
-            return TOLD_REDUCTIONS;
+            return TOLD_REDUCTIONS.saturating_add(
+                u64::try_from(copied / RECORD_BYTES_PER_REDUCTION).unwrap_or(u64::MAX),
+            );
         }
         if let Some((serial, reason, abroad)) = self.broken.pop_front() {
             // It exits before anything else is handled: to every signal
