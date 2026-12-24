@@ -55,6 +55,15 @@ func own/0 export locals 0 stack 1
     RAISE error
 end
 
+; Sends the Pid it is given what it is given with it, and ends.
+func tell/2 export locals 2 stack 2
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    SEND
+    NIL
+    RETURN
+end
+
 ; Returns what it is given.
 func same/1 export locals 1 stack 1
     LOAD_LOCAL 0
@@ -286,6 +295,25 @@ fn whereis(runtime: &mut Runtime<Fake>, name: &str) -> u64 {
     u64::from_le_bytes(output.try_into().expect("a serial"))
 }
 
+/// `ravm_status`: the counts and flags, whose last is what the actors in
+/// memory hold, and after them the part of it that spawning is held
+/// against, the two caps and the shard's number.
+fn status(runtime: &mut Runtime<Fake>) -> (Vec<u8>, [u64; 4]) {
+    let output = runtime.status().expect("a status");
+    let mut input = Reader::new(&output);
+    let mut counts = Vec::new();
+    for field in 0..6 {
+        counts.push(if (2..5).contains(&field) {
+            input.u8().expect("a flag")
+        } else {
+            u8::try_from(input.uleb64().expect("a count")).expect("a small count")
+        });
+    }
+    let rest = [(); 4].map(|()| input.uleb64().expect("a count"));
+    assert_eq!(input.remaining(), 0);
+    (counts, rest)
+}
+
 /// Runs the shard until no actor is runnable.
 fn rest(runtime: &mut Runtime<Fake>) {
     while runtime.run().expect("runs") == 1 {}
@@ -434,15 +462,18 @@ fn a_shard_is_there_again_in_the_next_instance() {
     assert_eq!(runtime.send(&sending(counter, &atom("inc"))), Ok(vec![]));
     rest(&mut runtime);
     // The last is what the actors in memory hold, in bytes.
-    assert_eq!(runtime.status(), Ok(vec![1, 1, 0, 1, 0, 80]));
+    assert_eq!(
+        status(&mut runtime),
+        (vec![1, 1, 0, 1, 0, 80], [0, 1 << 14, 48 << 20, 1])
+    );
     drop(runtime);
 
     let (mut runtime, output) = opened(&host, &[]);
     assert_eq!(output, [2, 1], "the second incarnation, which recovers");
-    assert_eq!(runtime.status(), Ok(vec![1, 0, 1, 1, 1, 0]));
+    assert_eq!(status(&mut runtime).0, [1, 0, 1, 1, 1, 0]);
     rest(&mut runtime);
     // The counter was loaded by nothing: it waits, in the store.
-    assert_eq!(runtime.status(), Ok(vec![1, 0, 0, 1, 0, 0]));
+    assert_eq!(status(&mut runtime).0, [1, 0, 0, 1, 0, 0]);
     assert_eq!(whereis(&mut runtime, "counter"), counter);
     assert_eq!(runtime.send(&sending(counter, &atom("stop"))), Ok(vec![]));
     rest(&mut runtime);
@@ -455,7 +486,7 @@ fn a_shard_is_there_again_in_the_next_instance() {
             reason: Some(count),
         }]
     );
-    assert_eq!(runtime.status(), Ok(vec![0, 0, 0, 1, 0, 0]));
+    assert_eq!(status(&mut runtime).0, [0, 0, 0, 1, 0, 0]);
 
     // Another shard's store is not opened, and the instance is over.
     let mut runtime = Runtime::new(host.clone());
@@ -718,9 +749,9 @@ fn what_is_not_the_call_is_refused_and_changes_nothing() {
     assert!(runtime.open(&opening(1, 0, &[(3, 2)])).is_ok());
     assert_eq!(runtime.open(&opening(1, 0, &[])), Err(Refusal::BadState));
     assert_eq!(
-        runtime.status(),
-        Ok(vec![0, 0, 0, 1, 0, 0]),
-        "and it runs on"
+        status(&mut runtime),
+        (vec![0, 0, 0, 1, 0, 0], [0, 2, 48 << 20, 1]),
+        "and it runs on, with the caps it was opened with"
     );
     // A module of a name the release has is refused after it too.
     assert_eq!(runtime.load(program.as_bytes()), Err(Refusal::BadModule));
@@ -781,6 +812,63 @@ fn what_is_not_the_call_is_refused_and_changes_nothing() {
 }
 
 #[test]
+fn an_actor_from_outside_is_given_the_pid_of_the_one_it_is_about() {
+    let host = Fake::default();
+    let (mut runtime, _) = opened(&host, &[]);
+    let waits = spawn(&mut runtime, "t", "timed", &[atom("infinity")]);
+    rest(&mut runtime);
+    news(&mut runtime);
+    // The serial after the arguments is the first argument, as a Pid.
+    let about = |serial: u64| {
+        let mut input = spawning("t", "tell", &[atom("hello")]);
+        input.extend(serial.to_le_bytes());
+        input
+    };
+    // What is held against the shard is counted as it is spawned.
+    let before = status(&mut runtime).1[0];
+    assert!(runtime.spawn(&about(waits)).is_ok());
+    assert!(status(&mut runtime).1[0] > before);
+    rest(&mut runtime);
+    assert!(news(&mut runtime).contains(&News::Ended {
+        serial: waits,
+        how: 2,
+        reason: Some(atom("hello")),
+    }));
+    // The actor has ended, one with the next serial never was, and 0 is
+    // no serial: nothing is spawned for any.
+    let actors = status(&mut runtime).0[0];
+    for none in [waits, waits + 100, 0] {
+        assert_eq!(runtime.spawn(&about(none)), Err(Refusal::NoProc));
+    }
+    assert_eq!(status(&mut runtime).0[0], actors);
+    assert_eq!(runtime.persist(), Ok(1));
+    assert_eq!(news(&mut runtime), []);
+    // A serial that is cut short is no input.
+    let mut short = about(waits);
+    short.pop();
+    assert_eq!(runtime.spawn(&short), Err(Refusal::BadInput));
+
+    // An actor that waits in the store only is found, and loaded.
+    spawn(&mut runtime, "durable_counter", "main", &[]);
+    rest(&mut runtime);
+    let counter = whereis(&mut runtime, "counter");
+    drop(runtime);
+    let (mut runtime, _) = opened(&host, &[]);
+    rest(&mut runtime);
+    news(&mut runtime);
+    assert_eq!(status(&mut runtime).0[1], 0, "nothing is in memory");
+    let mut input = spawning("t", "tell", &[atom("stop")]);
+    input.extend(counter.to_le_bytes());
+    assert!(runtime.spawn(&input).is_ok());
+    rest(&mut runtime);
+    assert!(
+        news(&mut runtime)
+            .iter()
+            .any(|news| matches!(news, News::Ended { serial, .. } if *serial == counter))
+    );
+}
+
+#[test]
 fn a_shard_refuses_what_its_budget_has_no_room_for() {
     // No room for any actor.
     let (mut runtime, _) = opened(&Fake::default(), &[(15, 1)]);
@@ -788,7 +876,10 @@ fn a_shard_refuses_what_its_budget_has_no_room_for() {
         runtime.spawn(&spawning("durable_counter", "main", &[])),
         Err(Refusal::SystemLimit)
     );
-    assert_eq!(runtime.status(), Ok(vec![0, 0, 0, 1, 0, 0]));
+    assert_eq!(
+        status(&mut runtime),
+        (vec![0, 0, 0, 1, 0, 0], [0, 1 << 14, 1, 1])
+    );
     // Room for the counter, which holds nothing that is counted once it
     // waits as its continuation has it, and not for a large message.
     let (mut runtime, _) = opened(&Fake::default(), &[(15, 4_096)]);

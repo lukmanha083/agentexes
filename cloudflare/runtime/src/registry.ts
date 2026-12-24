@@ -18,6 +18,10 @@ export const SLOTS = 4096;
  *  isolate within this time. */
 export const TABLE_AGE_MS = 30_000;
 
+/** How long the gateway places by its copy of the shards and of what
+ *  they said of their fill (specification §10.6). */
+export const FILL_AGE_MS = 10_000;
+
 /** The most shards a deployment is written with. */
 const MOST_SHARDS = 1024;
 
@@ -66,6 +70,9 @@ export interface Registered {
   slot_count: number;
   table_version: number;
   release: number;
+  /** What the shards last said of their fill; a shard that said nothing
+   *  is not among them. */
+  fill: { shard: number; fill: number; actors: number; bytes: number; stored: number; at: number }[];
   deployments: { worker_version: string; release: number; table_version: number; at: number }[];
 }
 
@@ -128,6 +135,48 @@ export async function shardOf(db: D1Database, name: string): Promise<string | nu
 /** Forgets the table of this isolate: the next name reads it again. */
 export function forget(): void {
   held = null;
+  filled = null;
+}
+
+/** A shard as the gateway places by it: its number, its object, and the
+ *  fill it last said, in thousandths; 0 if it said nothing. */
+export interface Placed {
+  number: number;
+  object: string;
+  fill: number;
+}
+
+/** The shards of this isolate with their fill, and when they were read. */
+let filled: { shards: Placed[]; at: number } | null = null;
+
+/** The shards of the namespace and what each last said of its fill, in
+ *  the order of their numbers: a copy in memory that is read again when
+ *  it is older than [`FILL_AGE_MS`], or at once when `fresh`. A database
+ *  that fails leaves the copy there is in use. */
+export async function shardsOf(db: D1Database, fresh = false): Promise<Placed[]> {
+  const now = Date.now();
+  if (filled === null || fresh || now - filled.at >= FILL_AGE_MS) {
+    try {
+      const { results } = await db
+        .prepare(
+          "SELECT s.number AS number, s.object AS object, COALESCE(f.fill, 0) AS fill FROM shards s " +
+            "LEFT JOIN fill f ON f.namespace = s.namespace AND f.shard = s.number WHERE s.namespace = ?1 ORDER BY s.number",
+        )
+        .bind(NAMESPACE)
+        .all<Placed>();
+      filled = { shards: results, at: now };
+    } catch (error) {
+      if (filled === null) throw error;
+      filled.at = now;
+    }
+  }
+  return filled.shards;
+}
+
+/** Notes in this isolate's copy that the shard `number` has no room: it
+ *  said so itself, before its report was read here. */
+export function full(number: number): void {
+  for (const shard of filled?.shards ?? []) if (shard.number === number) shard.fill = 1000;
 }
 
 /** The slot table `version`, read in one transaction with the shards. */
@@ -153,7 +202,7 @@ async function table(db: D1Database, version: number): Promise<Table> {
  *  One transaction: the table and the modules are those of the versions
  *  the namespace has in it. */
 export async function registered(db: D1Database): Promise<Registered | null> {
-  const [namespaces, shards, slots, modules, deployments] = await db.batch<Record<string, unknown>>([
+  const [namespaces, shards, slots, modules, deployments, fill] = await db.batch<Record<string, unknown>>([
     db.prepare("SELECT slots, table_version, release FROM namespaces WHERE name = ?1").bind(NAMESPACE),
     db.prepare("SELECT object, number, config FROM shards WHERE namespace = ?1 ORDER BY number").bind(NAMESPACE),
     db
@@ -163,6 +212,7 @@ export async function registered(db: D1Database): Promise<Registered | null> {
       .prepare("SELECT identity FROM release_modules WHERE namespace = ?1 AND release = (SELECT release FROM namespaces WHERE name = ?1) ORDER BY position")
       .bind(NAMESPACE),
     db.prepare("SELECT worker_version, release, table_version, at FROM deployments WHERE namespace = ?1 ORDER BY id DESC LIMIT 5").bind(NAMESPACE),
+    db.prepare("SELECT shard, fill, actors, bytes, stored, at FROM fill WHERE namespace = ?1 ORDER BY shard").bind(NAMESPACE),
   ]);
   const namespace = namespaces!.results[0] as { slots: number; table_version: number; release: number } | undefined;
   if (namespace === undefined) return null;
@@ -178,6 +228,7 @@ export async function registered(db: D1Database): Promise<Registered | null> {
     })),
     slots: slots!.results as unknown as Range[],
     modules: modules!.results.map((row) => row.identity as string),
+    fill: fill!.results as unknown as Registered["fill"],
     deployments: deployments!.results as unknown as Registered["deployments"],
   };
 }

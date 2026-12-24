@@ -1,7 +1,7 @@
 import { Store } from "./store";
 
 /** The number of the boundary this host is written for (contract 07 §1.2). */
-export const ABI = 6;
+export const ABI = 7;
 
 /** A result that ends the life of an instance: an operation of the store
  *  failed (contract 07 §3.7). */
@@ -118,11 +118,13 @@ export class Runtime {
   }
 
   /** The counts of `ravm_status`: the actors that are alive, those in
-   *  memory, and what these hold; null if it was refused. */
-  counted(): { actors: number; in_memory: number; held: number } | null {
+   *  memory, and what these hold; the part of that which spawning is
+   *  held against, the two caps, and the number of the shard; null if it
+   *  was refused. */
+  counted(): { actors: number; in_memory: number; held: number; admitted: number; max_actors: number; shard_bytes: number; shard: number } | null {
     const [result, status] = this.gives("status");
     if (result < 0) return null;
-    // Two counts, three flags and a count.
+    // Two counts, three flags and five counts.
     let at = 0;
     const uleb = (): number => {
       let value = 0;
@@ -136,6 +138,6 @@ export class Runtime {
     const actors = uleb();
     const in_memory = uleb();
     at += 3;
-    return { actors, in_memory, held: uleb() };
+    return { actors, in_memory, held: uleb(), admitted: uleb(), max_actors: uleb(), shard_bytes: uleb(), shard: uleb() };
   }
 }

@@ -512,11 +512,15 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
         next.map_or(-1, |time| i64::try_from(time).unwrap_or(i64::MAX))
     }
 
-    /// `ravm_spawn`: an actor made from outside. Gives its serial.
+    /// `ravm_spawn`: an actor made from outside. Gives its serial. With
+    /// the serial of an actor of this shard after the arguments, the Pid
+    /// of that actor is the first argument, before those that were
+    /// given: what no term from outside can hold.
     ///
     /// # Errors
     ///
     /// [`Refusal::BadInput`], [`Refusal::BadTerm`], [`Refusal::Undef`],
+    /// [`Refusal::NoProc`] when there is no actor with that serial,
     /// [`Refusal::SystemLimit`], and those of every call after
     /// `ravm_open`.
     pub fn spawn(&mut self, input: &[u8]) -> Result<Vec<u8>, Refusal> {
@@ -543,11 +547,28 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
         for _ in 0..count {
             arguments.push(bytes(&mut input)?);
         }
+        // The serial of the actor the new one is about, if there is one.
+        let about = if input.remaining() == 0 {
+            None
+        } else {
+            Some(number(&mut input)?)
+        };
         ended(&input)?;
-        let arguments = arguments
+        let mut arguments = arguments
             .into_iter()
             .map(|document| term(document, shard.atoms(), most))
             .collect::<Result<Vec<Term>, Refusal>>()?;
+        if let Some(serial) = about {
+            let Some(serial) = NonZeroU64::new(serial).filter(|serial| shard.lives(*serial)) else {
+                self.stopped()?;
+                return Err(Refusal::NoProc);
+            };
+            let pid = Id {
+                shard: shard.id(),
+                serial,
+            };
+            arguments.insert(0, Term::Pid(pid));
+        }
         let (Some(module), Some(function)) =
             (shard.atoms().lookup(module), shard.atoms().lookup(function))
         else {
@@ -631,7 +652,16 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
         output.push(u8::from(shard.is_recovering()));
         // What its actors in memory hold, for the host to hold against
         // the size of the memory (specification §7.6).
-        write_uleb(&mut output, shard.memory().1);
+        let (admitted, held) = shard.memory();
+        write_uleb(&mut output, held);
+        // What the shard is a share of, for the fill a host reports
+        // (specification §10.6): the part of the count that spawning
+        // is held against, the two caps, and which shard it is.
+        let (max_actors, shard_bytes) = shard.caps();
+        write_uleb(&mut output, admitted);
+        write_uleb(&mut output, max_actors as u64);
+        write_uleb(&mut output, shard_bytes);
+        write_uleb(&mut output, u64::from(shard.id()));
         Ok(output)
     }
 
