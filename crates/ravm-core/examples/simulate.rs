@@ -20,6 +20,13 @@
 //! there were. Every life is under the checks of a replay, and one that
 //! breaks them ends the run.
 //!
+//! Last, several shards and the network between them (contract 08;
+//! `tests/common/net.rs`): the digest and the length of the commit
+//! sequences of the seed's tied plan for two shards and for five, whose
+//! actors say what reached them and how often, and of its wild plan for
+//! three. A plan that breaks what is held of it ends the run.
+//! These too are of one seed in so many when a third argument says so.
+//!
 //! ```sh
 //! cargo run --release -p ravm-core --example simulate -- 0 1000
 //! cargo run --release -p ravm-core --example simulate --target wasm32-wasip1 -- 0 1000
@@ -30,6 +37,8 @@
 //! every commit, which takes most of the time: without it, every seed;
 //! the others have `-` there.
 
+#[path = "../tests/common/net.rs"]
+mod net;
 #[path = "../tests/common/sim.rs"]
 mod sim;
 
@@ -93,6 +102,15 @@ fn main() -> ExitCode {
             line += &format!(" {digest:016x} {losses}");
         } else {
             line += " - -";
+        }
+        // And several shards, with a network that loses and repeats.
+        for plan in [net::tied(seed, 2), net::tied(seed, 5), net::wild(seed, 3)] {
+            if seed % every == 0 {
+                let sequence = net::sequence(&net::run(&plan));
+                line += &format!(" {:016x} {}", sim::digest(&sequence), sequence.len());
+            } else {
+                line += " - -";
+            }
         }
         println!("{line}");
     }

@@ -20,7 +20,9 @@
 //! each loss led to against the others.
 //!
 //! This file is used by `tests/simulation.rs`, `tests/crash.rs` and by
-//! `examples/simulate.rs`, and has no other file of the tests in it. The
+//! `examples/simulate.rs`, and has no other file of the tests in it.
+//! Several shards with a network between them are `net.rs` beside it,
+//! which is made of these replays. The
 //! fault-injection suite of `ravm-std` uses its replay over a world of its
 //! own (`crates/ravm-std/tests/common/tree.rs`), and the Wasmtime host
 //! turns its logs into what a host of the boundary can do
@@ -546,11 +548,16 @@ end
 
 /// The world, assembled and loaded.
 pub fn world() -> (AtomTable, Release) {
+    world_of(SHARD, WORLD)
+}
+
+/// The world of `source`, assembled and loaded for the shard `id`.
+pub fn world_of(id: u32, source: &str) -> (AtomTable, Release) {
     let mut atoms = AtomTable::default();
     let mut release = Release::new();
-    let module = assemble(WORLD, DEFAULT_MAX_MODULE_BYTES)
+    let module = assemble(source, DEFAULT_MAX_MODULE_BYTES)
         .unwrap_or_else(|error| panic!("{error} ({:?})", error.kind));
-    let loaded = LoadedModule::load(&module, SHARD, &mut atoms).expect("loads");
+    let loaded = LoadedModule::load(&module, id, &mut atoms).expect("loads");
     release.add(loaded).expect("a new name");
     (atoms, release)
 }
@@ -591,9 +598,15 @@ pub fn stored(store: &dyn Store) -> Vec<TableRow> {
 /// The actors the rows know: the durable ones, and the volatile ones
 /// that a recovery ends.
 pub fn known(rows: &[TableRow]) -> BTreeSet<Id> {
+    known_of(SHARD, rows)
+}
+
+/// The same, of the rows of the shard `id`.
+pub fn known_of(id: u32, rows: &[TableRow]) -> BTreeSet<Id> {
     rows.iter()
         .filter(|(table, _, _)| table == "actor" || table == "volatile")
-        .filter_map(|(_, key, _)| rows::split(key).map(|(serial, _)| pid(serial)))
+        .filter_map(|(_, key, _)| rows::split(key))
+        .map(|(serial, _)| Id::new(id, serial).expect("a serial"))
         .collect()
 }
 
@@ -616,6 +629,11 @@ impl Fuse {
     /// them fails. Reads go on.
     pub fn fail_after(&self, writes: u64) {
         self.0.left.set(Some(writes));
+    }
+
+    /// Lets every write and commit succeed from here on.
+    pub fn mend(&self) {
+        self.0.left.set(None);
     }
 
     /// If the operation that burns the fuse is a commit, it is made, and
@@ -853,11 +871,11 @@ pub struct Log {
 /// The serials events are about: those of the first actors of a run, so
 /// that an event often finds one, also one that an actor spawned.
 const SERIALS: u64 = 24;
-const NAMES: [&str; 3] = ["door", "window", "gate"];
+pub const NAMES: [&str; 3] = ["door", "window", "gate"];
 
 /// What an argument of a function of the world is.
 #[derive(Clone, Copy)]
-enum Arg {
+pub enum Arg {
     Pid,
     Count,
     /// A count that is too much for a small actor.
@@ -868,7 +886,7 @@ enum Arg {
 }
 
 /// The functions a log spawns, with their arguments.
-const FUNCTIONS: [(&str, &[Arg]); 21] = [
+pub const FUNCTIONS: [(&str, &[Arg]); 21] = [
     ("sink", &[]),
     ("echo", &[]),
     ("hold", &[Arg::Count]),
@@ -1234,6 +1252,12 @@ pub struct Replay {
     /// it is needed for: a recovery then finds all of them in memory,
     /// and none stays out of it for long (contract 06 §8.3).
     pub eager: bool,
+    /// The answers the shard has recorded to batches, oldest first:
+    /// the sender and the mark ([`Record::Applied`]). Whoever carries
+    /// them takes them away, once the shard has committed.
+    pub applied: Vec<(u32, (u64, u64))>,
+    /// The shard's index, which the next life has too.
+    id: u32,
     /// Whether this is not the first life.
     again: bool,
     pub spawned: BTreeSet<Id>,
@@ -1260,7 +1284,7 @@ impl Replay {
     /// an earlier life left. The actors it knows are those of the rows:
     /// the durable ones, and the lost volatile ones that a recovery ends.
     pub fn recovering(shard: Shard, store: MemoryStore) -> Self {
-        let known = known(&store.rows());
+        let known = known_of(shard.id(), &store.rows());
         let mut replay = Self::over(shard, store);
         replay.spawned = known;
         replay
@@ -1308,7 +1332,7 @@ impl Replay {
         // Dropped before the store is opened again: a file is the store
         // of one shard at a time.
         self.shard = Shard::new(
-            SHARD,
+            self.id,
             Config::default(),
             AtomTable::default(),
             Release::new(),
@@ -1324,7 +1348,7 @@ impl Replay {
                 .late(lives.late && fuse.is_some() && lives.fuses.is_empty());
             let store = (lives.open)();
             let rows = stored(&*store);
-            let actors = known(&rows);
+            let actors = known_of(self.id, &rows);
             lives.losses.push(Loss {
                 rows,
                 commits,
@@ -1353,7 +1377,7 @@ impl Replay {
 
     /// Goes on with another shard if this one has stopped and the replay
     /// has lives.
-    fn revive(&mut self) -> bool {
+    pub fn revive(&mut self) -> bool {
         let stopped = self.shard.stopped().is_some() && self.lives.is_some();
         if stopped {
             self.crash();
@@ -1372,6 +1396,8 @@ impl Replay {
     pub fn bare(mut shard: Shard) -> Self {
         shard.trace_slices(true);
         Self {
+            id: shard.id(),
+            applied: Vec::new(),
             shard,
             store: None,
             lives: None,
@@ -1469,6 +1495,7 @@ impl Replay {
                     self.number(u64::from(peer));
                     self.number(mark.0);
                     self.number(mark.1);
+                    self.applied.push((peer, mark));
                 }
             }
         }
@@ -1552,11 +1579,17 @@ impl Replay {
                 return *alive.clone().nth(nth).expect("one of them");
             }
         }
-        pid(serial)
+        Id::new(self.id, serial).expect("a serial")
     }
 
     /// Does `event` to the shard.
     pub fn apply(&mut self, event: &Event) {
+        self.come_to(event);
+    }
+
+    /// Does `event` to the shard, and gives what it came to, as the
+    /// commit sequence has it.
+    pub fn come_to(&mut self, event: &Event) -> u64 {
         let came_to = match event {
             Event::Spawn(function, arguments) => {
                 match spawn(&mut self.shard, function, arguments) {
@@ -1632,6 +1665,7 @@ impl Replay {
         // A shard whose store failed is dropped, and the next activated
         // (contract 06 §9.1).
         self.revive();
+        came_to
     }
 
     /// Runs until nothing is runnable and no timeout is left, or
