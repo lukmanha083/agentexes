@@ -1,10 +1,8 @@
-// The Worker of the runtime (docs/ravm/platform.md §12). Deployed by hand
-// until the pipeline is there:
+// The Worker of the runtime (docs/ravm/platform.md §12). The pipeline
+// deploys it (`npm run release -- NAME`, docs/engineering_setup.md §7),
+// with a configuration made of this one. The bucket is made once:
 //
-//   npm install && npm run check
-//   npx wrangler r2 bucket create ravm-modules   # once
-//   npx wrangler deploy
-//   npx wrangler secret put RUNTIME_TOKEN
+//   npx wrangler r2 bucket create ravm-modules
 //
 // It answers only requests that carry the token. No account id, token or
 // address of a deployment is written here.
@@ -19,6 +17,11 @@
   "vars": { "COMPATIBILITY_DATE": "2026-12-01" },
   // Modules, under their identity (docs/ravm/platform.md §16).
   "r2_buckets": [{ "binding": "MODULES", "bucket_name": "ravm-modules" }],
+  // The registry (specification §10.3): the namespace, its shards, its
+  // slot table, its modules and its deployments. Bound by name: a
+  // release finds or makes the database of its Worker and gives its id
+  // to wrangler in a configuration of its own (`scripts/release.mjs`).
+  "d1_databases": [{ "binding": "REGISTRY", "database_name": "ravm-registry", "migrations_dir": "migrations" }],
   "durable_objects": {
     "bindings": [{ "name": "SHARD", "class_name": "Shard" }]
   },

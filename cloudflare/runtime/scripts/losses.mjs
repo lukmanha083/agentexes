@@ -37,6 +37,10 @@ import { fileURLToPath } from "node:url";
 import { decode } from "../src/terms.ts";
 import { about, ask, bytes, keep, saving, shard as named, transcript } from "./door.mjs";
 
+/** The configuration a release deployed the Worker with, which names its
+ *  database of the registry (`scripts/release.mjs`): a deploy from here uses the same. */
+const CONFIG = process.env.RUNTIME_CONFIG ? ["--config", process.env.RUNTIME_CONFIG] : [];
+
 const KINDS = ["abort", "move", "reset", "idle", "deploy"];
 const given = process.argv.slice(2);
 const as = saving(given, "losses");
@@ -353,7 +357,7 @@ const LOSSES = {
         deployed ??= code ?? 1;
         began ??= Date.now();
       };
-      spawn("npx", ["wrangler", "deploy", "--name", worker], { cwd: root, stdio: ["ignore", "ignore", "inherit"], timeout: 180_000 })
+      spawn("npx", ["wrangler", "deploy", "--name", worker, ...CONFIG], { cwd: root, stdio: ["ignore", "ignore", "inherit"], timeout: 180_000 })
         .on("error", () => done(1))
         .on("close", done);
       let replaced_ms = null;

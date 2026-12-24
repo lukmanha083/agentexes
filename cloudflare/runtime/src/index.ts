@@ -2,6 +2,7 @@ import { COUNTS, GIVES, TAKES } from "./module";
 
 import { answer, body, said } from "./http";
 import { gateway } from "./gateway";
+import { keep, Refused, registered, wanted, write } from "./registry";
 import { FAULTS, hex, MODULE_BYTES, moduleKey, type Fault, type Step } from "./shard";
 
 export { Shard } from "./shard";
@@ -21,7 +22,9 @@ const CALLS: readonly string[] = [...TAKES, ...GIVES, ...COUNTS, "batch"];
  *    POST /gateway/NAME/start        a root actor spawned by its module and function, which registers NAME itself
  *    POST /gateway/NAME/send         a message to the actor that holds NAME (specification §10.7)
  *    POST /gateway/NAME/request      a request actor spawned, answered with how it ended
- *    POST /modules                   a module file, kept in R2 under its identity if the runtime takes it
+ *    GET  /registry                  what the registry has: the shards, the slot table, the modules (specification §10.3)
+ *    POST /registry                  `{"shards": […], "slots": […], "modules": […]}`: a deployment, written to the registry
+ *    POST /modules                   a module file, kept in R2 under its identity if the runtime takes it, and in the registry
  *    POST /shard/NAME/module         the identity of a module in R2 (32 bytes), given to the shard
  *    POST /shard/NAME/call/EXPORT    one export; `?now=` for `advance`
  *    POST /shard/NAME/give/INPUT     spawn, send or whereis of a shard the pump runs; `?end` ends the object after it, for a test
@@ -47,6 +50,24 @@ export default {
     const url = new URL(request.url);
     const about = { compatibility_date: env.COMPATIBILITY_DATE, version: env.VERSION.id };
     if (request.method === "GET" && url.pathname === "/") return answer(200, { ...about, calls: CALLS });
+    if (url.pathname === "/registry" && (request.method === "GET" || request.method === "POST")) {
+      try {
+        if (request.method === "GET") return answer(200, { registry: await registered(env.REGISTRY) });
+        // A slot table of single slots is some 200 KB.
+        const text = await body(request, 1 << 20);
+        if (text === null) return answer(413, { error: "a deployment is at most 1 MiB" });
+        let deployment: unknown;
+        try {
+          deployment = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(text));
+        } catch {
+          return answer(400, { error: "the body is JSON" });
+        }
+        return answer(200, { registry: await write(env.REGISTRY, wanted(deployment), env.VERSION.id) });
+      } catch (error) {
+        if (error instanceof Refused) return answer(error.status, { error: error.message });
+        return answer(500, { error: said(error) });
+      }
+    }
     if (request.method !== "POST") return answer(404, { error: "POST /shard/NAME/call/EXPORT" });
 
     if (url.pathname === "/check") {
@@ -65,7 +86,7 @@ export default {
     const gate = /^\/gateway\/([^/]+)\/(start|send|request)$/.exec(url.pathname);
     if (gate !== null) {
       try {
-        return await gateway(request, gate[1]!, gate[2]!, env.SHARD);
+        return await gateway(request, gate[1]!, gate[2]!, env.SHARD, env.REGISTRY);
       } catch (error) {
         return answer(500, { error: said(error) });
       }
@@ -218,6 +239,7 @@ async function modules(bytes: Uint8Array, env: Env): Promise<Response> {
   const { result, identity } = await env.SHARD.get(env.SHARD.idFromName("~modules")).validate(bytes);
   if (identity === null) return answer(422, { result, error: "the runtime does not take these bytes as a module" });
   await env.MODULES.put(moduleKey(identity), bytes);
+  await keep(env.REGISTRY, identity, bytes.length, moduleKey(identity));
   return answer(200, { result, identity, checked: true });
 }
 

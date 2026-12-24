@@ -4,7 +4,8 @@
 // memory. Requests in a row are answered in their order. Refusals say what
 // they are. A request is timed through the gateway and through the door.
 //
-// Every name of the gateway is on shard "0" for now (the slot table). The
+// Every name of the gateway is on shard "0" for now (the slot table of
+// `deployment.json`, which the registry has). The
 // deployment has opened it with the counter in it (`npm run bootstrap`,
 // which a release runs): this run opens nothing. A counter that a run left
 // is stopped first.

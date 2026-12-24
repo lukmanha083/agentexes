@@ -31,6 +31,10 @@ import { fileURLToPath } from "node:url";
 
 import { about, ask, keep, saving } from "./door.mjs";
 
+/** The configuration a release deployed the Worker with, which names its
+ *  database of the registry (`scripts/release.mjs`): a deploy from here uses the same. */
+const CONFIG = process.env.RUNTIME_CONFIG ? ["--config", process.env.RUNTIME_CONFIG] : [];
+
 const given = process.argv.slice(2);
 const lose = given.includes("--lose");
 const as = saving(given, lose ? "clients-lose" : "clients");
@@ -241,7 +245,7 @@ async function losses() {
   if (worker) {
     const root = join(dirname(fileURLToPath(import.meta.url)), "..");
     const code = await new Promise((closed) => {
-      spawn("npx", ["wrangler", "deploy", "--name", worker], { cwd: root, stdio: ["ignore", "ignore", "inherit"], timeout: 180_000 })
+      spawn("npx", ["wrangler", "deploy", "--name", worker, ...CONFIG], { cwd: root, stdio: ["ignore", "ignore", "inherit"], timeout: 180_000 })
         .on("error", () => closed(1))
         .on("close", closed);
     });

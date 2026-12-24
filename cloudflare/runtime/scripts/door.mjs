@@ -29,7 +29,8 @@ export function transcript(...words) {
  *  how long it may take, in milliseconds. */
 export async function ask(path, body, within = 300_000) {
   const response = await fetch(new URL(path, RUNTIME_URL), {
-    method: path === "/" ? "GET" : "POST",
+    // What a deployment is, and what its registry has, are read.
+    method: path === "/" || (path === "/registry" && body === undefined) ? "GET" : "POST",
     headers: { Authorization: `Bearer ${RUNTIME_TOKEN}` },
     body,
     // No request of a script waits longer than five minutes (a timeout of
