@@ -74,29 +74,46 @@ gap:
 end
 
 ; Sends the Pid that comes first the numbers 1 to N, each in a turn of
-; its own, and then `done`.
-func feed/1 export locals 3 stack 3
+; its own, and then `done`. A turn ends at a receive and not at a yield
+; (contract 05 §2.1): it waits for nothing between two numbers.
+func feed/1 export locals 1 stack 2
+    LOAD_LOCAL 0
+    INT 0
+    TAIL_CALL paced/2
+end
+
+; The same with Wait milliseconds between two numbers: a sender that
+; goes on for as long as a test needs one.
+func drip/2 export locals 2 stack 2
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    TAIL_CALL paced/2
+end
+
+func paced/2 locals 4 stack 3
     ATOM infinity
     RECEIVE @none
-    STORE_LOCAL 1
-    INT 1
     STORE_LOCAL 2
+    INT 1
+    STORE_LOCAL 3
 loop:
-    LOAD_LOCAL 2
+    LOAD_LOCAL 3
     LOAD_LOCAL 0
     GT
     JUMP_IF_TRUE @done
-    LOAD_LOCAL 1
     LOAD_LOCAL 2
+    LOAD_LOCAL 3
     SEND
-    LOAD_LOCAL 2
+    LOAD_LOCAL 3
     INT 1
     ADD
-    STORE_LOCAL 2
-    YIELD
+    STORE_LOCAL 3
+    LOAD_LOCAL 1
+    RECEIVE @loop
+    POP
     JUMP @loop
 done:
-    LOAD_LOCAL 1
+    LOAD_LOCAL 2
     ATOM done
     SEND
 none:
@@ -131,6 +148,14 @@ done:
 none:
     NIL
     RETURN
+end
+
+; Never ends its turn: what makes an object compute, for a test that
+; has the platform move it.
+func spin/0 export locals 0 stack 1
+loop:
+    YIELD
+    JUMP @loop
 end
 
 ; Ends with the message that comes.

@@ -358,7 +358,7 @@ Specification §11 asks that a release stores nothing new until it is kept. Here
 
 ## 8. Limits
 
-Per-namespace parameters, as those of 05 §3.5. Both were **Proposed** until M7 and are **confirmed** by what the runtime does with a channel at each of them (`calibration.md` §13): 10,000 records are applied within one shard slice, 8 MiB leave in three batches, and a full channel is a sixth of a shard's budget, as a full mailbox is. That was measured natively. What a carried batch costs in a Durable Object is measured when shards send to each other there (specification §15, M7), and may change them.
+Per-namespace parameters, as those of 05 §3.5. Both were **Proposed** until M7 and are **confirmed** by what the runtime does with a channel at each of them (`calibration.md` §13): 10,000 records are applied within one shard slice, 8 MiB leave in three batches, and a full channel is a sixth of a shard's budget, as a full mailbox is. That was measured natively. In a Durable Object a channel was driven to its limit of records, and 10,000 messages were carried from one shard to another in less than half a second (`platform.md` §27): the limits stand.
 
 | Parameter | Default |
 |---|---|

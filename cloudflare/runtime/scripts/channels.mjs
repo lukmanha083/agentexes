@@ -19,12 +19,30 @@
 //   seconds (specification §10.4): its records stay, it says since when
 //   the other was not reached, and when the calls go through again
 //   everything arrives, once.
+// - `lost`: the shards lose their memory in the ways the platform has
+//   (docs/ravm/platform.md §20) with records for each other that are not
+//   carried, and with links and monitors between them: `move`, a shard
+//   computes until it is moved; `idle`, nothing is asked of them for
+//   170 s; `reset`, a shard takes memory until the platform resets it.
+//   An object that is ended is `carry`.
+// - `limit`: a channel is driven to its limit (contract 08 §8) while no
+//   call of its shard goes through: a sender of 12,000 messages, each in
+//   a turn of its own, ends at the 10,001st with the 10,000 before it
+//   kept, and one that sends them in one turn ends with none sent.
 // - `cost`: what a message between two shards costs, without faults: the
-//   time, the calls, and the rows each side wrote.
+//   time, the calls, and the rows each side wrote; how many messages a
+//   second a channel carries; and how long an exit takes to be told an
+//   actor of another shard that monitors the one that ended, or is
+//   linked with it.
+// - `deploy`: two shards send to each other, a number every quarter of
+//   a second, while the Worker is deployed anew by somebody else (`npm
+//   run losses -- deploy`, a release): each is replaced by the new
+//   version in its own time, and the numbers go on, each the next. Run
+//   only if it is named.
 //
-//   RUNTIME_URL=… RUNTIME_TOKEN=… npm run channels -- [carry] [outbox] [cut] [cost] [SEED] [--save[=AS]]
+//   RUNTIME_URL=… RUNTIME_TOKEN=… npm run channels -- [carry] [outbox] [cut] [lost] [limit] [cost] [deploy] [SEED] [--save[=AS]]
 //
-// Without a part, all of them. An actor learns the Pid of an actor of
+// Without a part, all of them but `deploy`. An actor learns the Pid of an actor of
 // another shard in a message, and a host has none to give: the script
 // sends the first in a batch of a shard of its own, the herald, through
 // the door (`POST /shard/NAME/deliver`).
@@ -32,12 +50,13 @@ import { about, ask, bytes, keep, saving, shard as named, transcript } from "./d
 
 const given = process.argv.slice(2);
 const as = saving(given, "channels");
-const parts = ["carry", "outbox", "cut", "cost"].filter((part) => given.includes(part));
-const doing = (part) => parts.length === 0 || parts.includes(part);
+const parts = ["carry", "outbox", "cut", "lost", "limit", "cost", "deploy"].filter((part) => given.includes(part));
+const doing = (part) => (parts.length === 0 ? part !== "deploy" : parts.includes(part));
 const seed = Number(given.find((word) => /^[0-9]+$/.test(word)) ?? Date.now() % 1_000_000);
 
-/** How many numbers a gather is fed. */
-const COUNT = 400;
+/** How many numbers a gather is fed: 400, or what `--count=N` says, for
+ *  a measurement. */
+const COUNT = Number(given.find((word) => word.startsWith("--count="))?.slice("--count=".length) ?? 400);
 const inputs = transcript("channels", String(COUNT));
 const FAULTS = ["lose", "forget", "twice", "late"];
 
@@ -109,11 +128,13 @@ async function tell(net, at, serial, shard, of) {
   }
 }
 
-/** Starts the actor `actor` and what sends to it, the n-th of them. */
-async function start(net, actor, nth) {
+/** Starts the actor `actor` and what sends to it, the n-th of them;
+ *  `sender` is the sender of a gather, if it is not a feed or a burst
+ *  by its place. */
+async function start(net, actor, nth, of = inputs, sender = nth % 2 === 0 ? of.feed : of.burst) {
   const counted = actor.name.startsWith("w");
   const serial = await spawn(net, actor.at, actor.spawn);
-  const other = await spawn(net, actor.from, counted ? inputs.prey : nth % 2 === 0 ? inputs.feed : inputs.burst);
+  const other = await spawn(net, actor.from, counted ? of.prey : sender);
   if (!counted) {
     await tell(net, actor.from, other, actor.at, serial);
     return null;
@@ -139,15 +160,15 @@ async function said(net, actor) {
 
 /** Asks the actors until each says what the runtime without Wasm gave,
  *  or `ms` have passed: what each said last where it differs. */
-async function arrived(net, actors, ms) {
+async function arrived(net, actors, ms, of = inputs) {
   const until = Date.now() + ms;
   const differs = {};
   for (const actor of actors) {
     for (;;) {
       const last = await said(net, actor);
-      if (last === inputs.expected[actor.name]) break;
+      if (last === of.expected[actor.name]) break;
       if (Date.now() >= until) {
-        differs[actor.name] = { said: last, expected: inputs.expected[actor.name] };
+        differs[actor.name] = { said: last, expected: of.expected[actor.name] };
         break;
       }
       await sleep(250);
@@ -159,11 +180,11 @@ async function arrived(net, actors, ms) {
 /** What the actors say that is not what the runtime without Wasm gave,
  *  asked once: for the end, when nothing is under way, so that what came
  *  twice after an actor first said the right thing is seen. */
-async function settled(net, actors) {
+async function settled(net, actors, of = inputs) {
   const differs = {};
   for (const actor of actors) {
     const last = await said(net, actor);
-    if (last !== inputs.expected[actor.name]) differs[actor.name] = { said: last, expected: inputs.expected[actor.name] };
+    if (last !== of.expected[actor.name]) differs[actor.name] = { said: last, expected: of.expected[actor.name] };
   }
   return differs;
 }
@@ -351,6 +372,235 @@ if (doing("cut")) {
     if (after.channels.stalled.length > 0) wrong.push(`cut: a channel is still said to be stalled: ${JSON.stringify(after.channels.stalled)}`);
     if (rest.pending.some((count) => count > 0)) wrong.push(`cut: channels are left with records: ${rest.pending}`);
     if (rest.dropped.some((count) => count !== "0+0")) wrong.push(`cut: messages were dropped: ${rest.dropped}`);
+  } finally {
+    await clear(net);
+  }
+}
+
+/** Cuts every call of the shards of `net`, or mends them. */
+async function network(net, faults) {
+  for (const path of net.paths) await again(`${path}/network`, JSON.stringify(faults));
+}
+
+/** The memory and the version of each object of `net`, or null for one
+ *  that does not answer. */
+const lives = (net) => Promise.all(net.paths.map((path) => ask(`${path}/watch`).then(({ memory, version }) => ({ memory, version }), () => null)));
+
+/** What must hold after everything of `actors` was to arrive: where
+ *  they differ, and no record left or dropped. */
+async function whole(part, net, actors, of = inputs) {
+  const early = await arrived(net, actors, 120_000, of);
+  const rest = await drained(net);
+  const differs = { ...early, ...(await settled(net, actors, of)) };
+  if (Object.keys(differs).length > 0) wrong.push(`${part}: ${JSON.stringify(differs)}`);
+  if (rest.pending.some((count) => count > 0)) wrong.push(`${part}: channels are left with records: ${rest.pending}`);
+  if (rest.dropped.some((count) => count !== "0+0")) wrong.push(`${part}: messages were dropped: ${rest.dropped}`);
+  return { differs, pending: rest.pending, dropped: rest.dropped, rest };
+}
+
+// The ways a shard loses its memory that are not an object that is
+// ended, each with every channel holding records that no call carried,
+// and with monitors and links that have not arrived.
+if (doing("lost")) {
+  result.lost = {};
+  const WAYS = {
+    // The platform moves an object that is new once it has computed for
+    // a second or so (§6.4): for ten seconds at most.
+    move: async (net) => {
+      const spun = await again(`${net.paths[0]}/give/spawn`, bytes(inputs.spin));
+      if (spun.result < 0) throw new Error(`the busy actor was refused: ${spun.result}`);
+      await sleep(10_000);
+      return {};
+    },
+    // Left alone, an object is dropped from memory within 150 s (§6.3).
+    // Nothing may be under way for that: the calls are mended, and what
+    // is lost is the memory of shards with links and monitors.
+    idle: async () => {
+      await sleep(170_000);
+      return { left_alone_ms: 170_000 };
+    },
+    // The platform does not let an object have 320 MiB (§8.2), and takes
+    // the isolate, with every object in it.
+    reset: async (net) => {
+      const let_have = await ask(`${net.paths[0]}/bloat?mib=320`).then(() => true, () => false);
+      return let_have ? { not_lost: "the object was let have 320 MiB" } : {};
+    },
+  };
+  /** workerd on a laptop resets no object and moves none. */
+  const local = ["127.0.0.1", "localhost", "[::1]"].includes(new URL(process.env.RUNTIME_URL).hostname);
+  const lose = async (way) => {
+    const net = await shards();
+    try {
+      const idle = way === "idle";
+      // Left alone, the gathers have what is theirs before: an object
+      // with a call to make is not left alone, its alarm comes.
+      if (!idle) await network(net, ["cut"]);
+      const preys = [];
+      for (const [nth, actor] of inputs.actors.entries()) {
+        const prey = await start(net, actor, nth);
+        if (prey !== null) preys.push([actor.from, prey]);
+      }
+      for (const path of net.paths) await again(`${path}/settle`);
+      if (idle) await drained(net);
+      const before = await lives(net);
+      const noted = await WAYS[way](net);
+      const after = await lives(net);
+      const lost = before.map((life, at) => life === null || after[at] === null || life.memory !== after[at].memory);
+      await network(net, []);
+      for (const [at, serial] of preys) await stop(net, at, serial);
+      const { differs, pending, dropped } = await whole(`lost ${way}`, net, inputs.actors);
+      result.lost[way] = { ...noted, lost, differs, pending, dropped };
+      // An object that kept its memory is what the platform chose, and
+      // is said: under workerd none is moved.
+      if (!lost.some(Boolean)) result.lost[way].not_lost ??= "no object lost its memory";
+      if (way === "reset" && !local && result.lost[way].not_lost !== undefined) wrong.push(`lost reset: ${result.lost[way].not_lost}`);
+    } finally {
+      await clear(net);
+    }
+  };
+  // The reset last: it takes the objects of the others with it.
+  const idle = lose("idle");
+  await lose("move");
+  await idle;
+  await lose("reset");
+}
+
+// A channel at its limit (contract 08 §8), with no call going through:
+// what the runtime without Wasm gave for the same, whose channels are
+// carried when its shards rest.
+if (doing("limit")) {
+  const over = transcript("channels", "12000");
+  const gathers = over.actors.filter((actor) => actor.name.startsWith("g"));
+  const net = await shards();
+  try {
+    await network(net, ["cut"]);
+    const began = Date.now();
+    for (const [nth, actor] of gathers.entries()) await start(net, actor, nth, over);
+    for (const path of net.paths) await again(`${path}/settle`);
+    const filled_ms = Date.now() - began;
+    const held = await Promise.all(gathers.map((actor) => said(net, actor)));
+    await network(net, []);
+    const mended = Date.now();
+    const { differs, pending, dropped, rest } = await whole("limit", net, gathers, over);
+    result.limit = {
+      sent_each: 12_001,
+      filled_ms,
+      arrived_after_ms: Date.now() - mended,
+      batch_bytes: rest.carried.map((carried) => carried.bytes),
+      calls: rest.carried.map((carried) => carried.calls),
+      differs,
+      pending,
+      dropped,
+    };
+    if (held.some((last, nth) => last === over.expected[gathers[nth].name] && nth % 2 === 0)) wrong.push("limit: a channel was carried through the cut");
+  } finally {
+    await clear(net);
+  }
+}
+
+// How many messages a second a channel carries: 10,000, the most one
+// holds, from one shard to another.
+if (doing("cost")) {
+  const many = transcript("channels", "9999");
+  result.rate = {};
+  for (const [nth, how] of ["feed", "burst"].entries()) {
+    const net = await shards();
+    try {
+      const actor = many.actors[nth];
+      const began = Date.now();
+      await start(net, actor, nth, many);
+      const early = await arrived(net, [actor], 120_000, many);
+      const ms = Date.now() - began;
+      const rest = await drained(net);
+      const differs = { ...early, ...(await settled(net, [actor], many)) };
+      result.rate[how] = {
+        messages: 10_000,
+        ms,
+        a_second: Math.round(10_000_000 / ms),
+        calls: rest.carried[actor.from].calls,
+        batch_bytes: rest.carried[actor.from].bytes,
+      };
+      if (Object.keys(differs).length > 0) wrong.push(`rate ${how}: ${JSON.stringify(differs)}`);
+    } finally {
+      await clear(net);
+    }
+  }
+}
+
+// How long an exit takes to be told an actor of another shard: from the
+// message that ends the prey until the actor that monitors it, or is
+// linked with it, says so. Asked every few milliseconds, five times.
+if (doing("cost")) {
+  const counters = inputs.actors.filter((actor) => actor.name.startsWith("w"));
+  const times = Object.fromEntries(counters.map((actor) => [actor.name, []]));
+  for (let round = 0; round < 5; round += 1) {
+    const net = await shards();
+    try {
+      for (const actor of counters) {
+        const prey = await start(net, actor, 0);
+        await drained(net);
+        const began = Date.now();
+        await stop(net, actor.from, prey);
+        while ((await said(net, actor)) !== inputs.expected[actor.name] && Date.now() - began < 30_000) await sleep(5);
+        times[actor.name].push(Date.now() - began);
+      }
+      const differs = await settled(net, counters);
+      if (Object.keys(differs).length > 0) wrong.push(`down: ${JSON.stringify(differs)}`);
+    } finally {
+      await clear(net);
+    }
+  }
+  const [monitor, link] = counters.map((actor) => times[actor.name].sort((one, other) => one - other));
+  result.down = { monitor_ms: monitor, link_ms: link, median_ms: { monitor: monitor[2], link: link[2] } };
+}
+
+// Two shards that send to each other while the Worker is deployed anew
+// by somebody else: a release replaces every object, each in its own
+// time (docs/ravm/platform.md §9.2), so that for a while an object of
+// either release sends to one of the other (specification §11.4).
+if (doing("deploy")) {
+  /** The numbers of a drip: more than it sends in the time of a deploy. */
+  const drips = transcript("channels", "100000");
+  const pairs = drips.actors.filter((actor) => actor.name.startsWith("g")).slice(0, 2);
+  const net = await shards();
+  try {
+    for (const [nth, actor] of pairs.entries()) await start(net, actor, nth, drips, drips.drip);
+    const first = await lives(net);
+    const began = Date.now();
+    /** What a gather says: `{got, Last, Done}` as the numbers go on. */
+    const last = async (actor) => {
+      const term = await said(net, actor);
+      const got = /^0108030303676f7401((?:[0-9a-f]{2})+)030566616c7365$/.exec(term);
+      if (got === null) return null;
+      let value = 0n;
+      for (const [nth, byte] of [...bytes(got[1])].entries()) value |= BigInt(byte & 0x7f) << BigInt(7 * nth);
+      return Number(value >> 1n);
+    };
+    let mixed_ms = 0;
+    let replaced_ms = null;
+    const seen = [];
+    // Until every object is of another version, fifteen minutes at most:
+    // the losses of `npm run remote` deploy some four minutes in.
+    while (replaced_ms === null && Date.now() - began < 900_000) {
+      await sleep(1000);
+      const now = await lives(net);
+      const versions = new Set(now.filter((life) => life !== null).map((life) => life.version));
+      if (versions.size > 1) mixed_ms += 1000;
+      if (now.every((life, at) => life !== null && life.version !== first[at]?.version)) replaced_ms = Date.now() - began;
+      seen.push(await Promise.all(pairs.map(last)));
+    }
+    // And on from there.
+    await sleep(5000);
+    const end = await Promise.all(pairs.map(last));
+    const at_replacement = seen.at(-1) ?? [];
+    result.deploy = { replaced_after_ms: replaced_ms, two_versions_for_ms: mixed_ms, numbers: end };
+    if (replaced_ms === null) wrong.push("deploy: the objects were not replaced by another version in fifteen minutes");
+    // A gather that met a number that was not the next has ended, and
+    // nothing has its name.
+    if (seen.some((round) => round.some((count) => count === null)) || end.some((count) => count === null)) wrong.push("deploy: a gather met a number that was not the next");
+    if (end.some((count, nth) => count === null || count <= (at_replacement[nth] ?? 0))) wrong.push(`deploy: the numbers did not go on after the objects were replaced: ${at_replacement} then ${end}`);
+    const rest = await lives(net).then(() => Promise.all(net.paths.map((path) => again(`${path}/watch`))));
+    if (rest.some((watch) => `${watch.channels.dropped}+${watch.channels.rejected}` !== "0+0")) wrong.push("deploy: messages were dropped");
   } finally {
     await clear(net);
   }

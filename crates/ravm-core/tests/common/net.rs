@@ -52,7 +52,8 @@ use super::sim::{self, Arg, Event, FUNCTIONS, NAMES, Replay, Rng};
 pub const TIED: &str = r"
 module w abi 1
 
-; Sends To the numbers 1 to N, each in a turn of its own.
+; Sends To the numbers 1 to N, each in a turn of its own: a turn ends
+; at a receive, and not at a yield (contract 05 §2.1).
 func feed/2 export locals 3 stack 3
     INT 1
     STORE_LOCAL 2
@@ -68,7 +69,9 @@ loop:
     INT 1
     ADD
     STORE_LOCAL 2
-    YIELD
+    INT 0
+    RECEIVE @loop
+    POP
     JUMP @loop
 done:
     NIL

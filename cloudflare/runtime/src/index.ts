@@ -188,7 +188,10 @@ export default {
         // the instance that is there.
         const steps = await request.json().catch(() => null);
         if (!tape(steps)) return answer(400, { error: "a tape is a list of steps: call, and input, now, writes" });
-        return answer(200, await shard.script(steps));
+        const life = url.searchParams.get("life");
+        if (life !== null && life !== "first" && life !== "next") return answer(400, { error: "life is first or next" });
+        const stepped = await shard.script(steps, life ?? undefined);
+        return stepped === null ? answer(409, { error: "no_life" }) : answer(200, stepped);
       }
       if (what === "measure") {
         const asked: unknown = await request.json().catch(() => null);

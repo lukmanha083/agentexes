@@ -245,7 +245,7 @@ impl<'a> Net<'a> {
             .map(|place| {
                 let (open, watched) = open(place);
                 Replay::shard(
-                    side,
+                    side.of(index(place)),
                     index(place),
                     modules.clone(),
                     plan.config,
@@ -666,6 +666,7 @@ impl<'a> Net<'a> {
         } else {
             for replay in &mut self.shards {
                 replay.fuse.mend();
+                replay.side.mended();
                 replay.fuses.clear();
             }
             assert!(self.heal(), "the shards do not come to rest");
