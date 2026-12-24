@@ -57,6 +57,13 @@ const seed = Number(given.find((word) => /^[0-9]+$/.test(word)) ?? Date.now() % 
 /** How many numbers a gather is fed: 400, or what `--count=N` says, for
  *  a measurement. */
 const COUNT = Number(given.find((word) => word.startsWith("--count="))?.slice("--count=".length) ?? 400);
+// With `done` after them a channel holds them all (contract 08 §8): the
+// runtime without Wasm carries a channel when its shards rest, and an
+// object while its sender runs, so that more would not end the same.
+if (!Number.isInteger(COUNT) || COUNT < 1 || COUNT > 9_999) {
+  console.error("--count=N: 1 to 9999");
+  process.exit(2);
+}
 const inputs = transcript("channels", String(COUNT));
 const FAULTS = ["lose", "forget", "twice", "late"];
 

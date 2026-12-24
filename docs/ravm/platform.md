@@ -1324,7 +1324,29 @@ Under `npx wrangler dev` (workerd on a laptop, 2026-12-25):
 - **10,000 messages from one shard to another took 0.45 s** sent in turns of their own, in 11 calls, and 0.23 s sent in one turn, in one call of 102 KB: 22,000 and 44,000 a second, with the script's own requests in the time.
 - **An exit was told an actor of another shard in 9 ms** (the median of five; 8 to 10 ms), by a monitor and by a link alike: from the message that ended the one until the other said so, asked every 5 ms.
 - **Shards left idle for 170 s lost their memory, all three, and their monitors and links held**: the preys were ended after, and each watcher was told once.
-- workerd moved no object and reset none: those two are for the platform to show.
+- workerd moved no object and reset none.
+
+In the preview of this change, a Worker on the platform, 2026-12-24, as parts of the remote suite (12 parts, 13 minutes; the conformance run 27 s, the plans of three seeds 76 s, the channels 234 s, of which 170 s are the idle wait):
+
+- **The cases across shards and the plans were the same as the native run**: 25 cases in two objects each, 6,285 calls, and nine plans.
+- **A shard that was moved, left idle or reset with records for another lost nothing.** The shard that computed for 3.5 s was moved, with every channel cut and holding records; all three lost their memory in 170 s left alone; the one that took 320 MiB was reset. Each time everything arrived once when the calls went through, each watcher was told once, and no record was left or dropped.
+- **Two releases sent to each other.** The deploy of the losses replaced the two objects 187 s after the part began, and for 11 s one was of the old version and one of the new while a number crossed every quarter of a second, each way. Each gather had every number, the next each time, and went on after: 772 and 771.
+
+| One shard to another, on the platform | In turns of their own | In one turn |
+|---|---|---|
+| 10,000 messages: time, and a second | 0.84 s, 11,900 | 0.89 s, 11,200 |
+| Calls between the objects, bytes of the batches | 2, 101,633 | 1, 101,627 |
+| 12,001 messages with every call cut | 10,000 kept, the sender ended with `outbox_full` | None sent, the sender ended |
+| The 10,000 kept, after the cut was mended | 1.6 s, 11 calls, 207 KB | |
+
+| An exit told an actor of another shard (five times, ms) | Median | All |
+|---|---|---|
+| By a monitor | 146 | 139, 139, 146, 148, 196 |
+| By a link | 129 | 125, 125, 129, 133, 152 |
+
+- **The times are the script's**, from a runner of the pipeline: a request to end the one, the call between the objects, and a request every 5 ms to ask the other. On a laptop, where a request takes a millisecond, the same was 9 ms; what the platform adds is mostly the script's own two requests.
+- **A channel carries some 11,000 messages a second** with one sender and one receiver, each message a row written and deleted by a durable sender (§23.2). 401 messages took 0.34 s: a batch is one call whatever it holds, so the time is that of the calls and commits, not of the messages.
+- **The limit of a channel is kept in an object as natively**: at the 10,001st record the turn is refused and its sender ends, the records before it stay, and nothing is dropped.
 
 ### 27.3 What is not there yet
 

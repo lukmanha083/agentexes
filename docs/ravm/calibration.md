@@ -393,3 +393,16 @@ What this says of the two limits:
 
 These are native times over a store in memory. No Durable Object carries a batch yet; what the calls and the rows cost there is measured with the shards that send to each other in objects, and the limits are held against that again then.
 
+## 14. A channel in Durable Objects (M7, issue #190)
+
+§13 is native. Between two Durable Objects, measured by `npm run channels -- limit cost` (`platform.md` §27, with what the figures include):
+
+| | On the platform | workerd on a laptop |
+|---|---|---|
+| 10,000 messages from one shard to another, each in a turn of its own | 0.84 s, 2 calls | 0.45 s, 11 calls |
+| The same in one turn | 0.89 s, 1 call of 102 KB | 0.23 s |
+| A channel at 10,000 records, the 10,001st | The turn refused, the sender ended, the records kept | The same |
+| An exit told an actor of another shard, by a monitor, by a link | 146 ms, 129 ms | 9 ms, 9 ms |
+
+The limits of contract 08 §8 are confirmed by it and stay: a full channel is carried in about a second, which is less than the 30 s after which a call is given up.
+
