@@ -534,6 +534,60 @@ fn a_monitor_on_nobody_of_another_shard_gets_its_down_from_there() {
     assert_eq!(*message, down(reference.clone(), nobody(B), atom("noproc")));
 }
 
+/// A monitor and a link that were made while nothing was carried have not
+/// arrived when their target ends: the target's shard never knew of them,
+/// and answers them as those of an actor that is not there (contract 08
+/// §4.2), once, however the target ended.
+#[test]
+fn a_monitor_and_a_link_that_had_not_arrived_when_their_target_ended_are_answered_noproc() {
+    for (stored, lost) in [(false, false), (true, false), (true, true)] {
+        let mut pair = Pair::new(stored);
+        // A target that is lost with its shard's memory is volatile.
+        let target = pair.spawn_as(B, "idle", &[], stored && !lost);
+        pair.rest();
+        let watcher = pair.spawn_as(A, "monitor", &[pid(target)], stored);
+        let linked = pair.spawn_as(A, "trap_link_wait", &[pid(target)], stored);
+        // The records are made, and are not carried.
+        settle(&mut pair.a, &mut pair.records.0);
+        assert!(pair.waits(watcher) && pair.waits(linked) && pair.waits(target));
+        assert_eq!(pair.a.channels(), [B]);
+        if lost {
+            let (_, store) = pair.stores.clone().expect("stores");
+            store.lose();
+            pair.b = shard_with(B, Some(&store), Config::default());
+            pair.records.1.clear();
+        } else {
+            pair.tell(target, atom("boom"));
+        }
+        settle(&mut pair.b, &mut pair.records.1);
+        // Nobody of the other shard was told: none was known there.
+        assert_eq!(pair.b.channels(), []);
+        assert!(pair.waits(watcher) && pair.waits(linked));
+        pair.rest();
+        let [reference, message] = &elements(pair.end_of(watcher))[..] else {
+            panic!("a pair");
+        };
+        assert_eq!(*message, down(reference.clone(), target, atom("noproc")));
+        assert_eq!(
+            pair.end_of(linked),
+            End::Exit(exit_message(target, atom("noproc")))
+        );
+        // Once: nothing is left in either shard that would tell again.
+        pair.rest();
+        assert_eq!((pair.a.channels(), pair.b.channels()), (vec![], vec![]));
+        if stored {
+            assert_eq!(
+                (pair.table(A, "relation"), pair.table(B, "relation")),
+                (vec![], vec![])
+            );
+            assert_eq!(
+                (pair.table(A, "volatile"), pair.table(B, "volatile")),
+                (vec![], vec![])
+            );
+        }
+    }
+}
+
 #[test]
 fn a_monitor_that_is_removed_gets_nothing_from_another_shard() {
     let mut pair = Pair::new(true);

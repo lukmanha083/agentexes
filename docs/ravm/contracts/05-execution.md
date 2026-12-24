@@ -107,6 +107,8 @@ These do not raise an exception. No handler runs; the actor's current turn is ab
 | The actor's stored state cannot be decoded (§8.3) | `state_corrupt` |
 | The actor was volatile and its shard restarted (§4.9) | `shard_restart` |
 
+One more reason is reserved for what observers in other shards are told, and is given by no runtime yet: `shard_gone`, for an actor of a shard that was declared gone (§4.11).
+
 Note that `system_limit` appears in two ways: raised by an instruction (catchable, class `error`), and as a commit-time exit (not catchable).
 
 ---
@@ -451,6 +453,19 @@ A shard with such work left is **not settled**. Until it is:
 
 A shard that is not settled has work to do without any runnable actor, and its host calls it again as it does for one.
 
+### 4.11 A shard that is not reached, and one that is gone
+
+Signals to actors of other shards are never lost, only delayed (§4.1), and this section says what that means when the delay is long. It was decided with issue #169; what a record does is contract 08.
+
+| Situation | Outcome |
+|---|---|
+| The other shard is not reached, for any length of time | Nothing is concluded. The records for it are kept and sent again; a link and a monitor stand; an actor that waits for an answer from there waits, or takes its receive timeout (§3.4). There is no `nodedown` and no `noconnection` (§12) |
+| A `MONITOR` or a `LINK` was made, and its target exits, or is lost with its shard's memory, before the record has arrived there | The target's shard never knew of it and tells nobody at the exit. When the record arrives it finds no actor and is answered with `noproc` (contract 08 §4.2): the holder of the monitor gets one `{'DOWN', Ref, Pid, noproc}`, the linked actor one exit signal with `noproc` |
+| A turn sends a message or an exit signal into a channel that is at its limit, because the other shard does not answer | The turn is aborted and the sender exits with `outbox_full` (§3.5). A `LINK`, a `MONITOR` and what an exit tells are never refused |
+| The other shard was **declared gone** | Reserved, and not given by any runtime yet (issue #203). Each link with an actor of it gives the exit signal `shard_gone`, handled by the table of §4.2, and each monitor on one `{'DOWN', Ref, Pid, shard_gone}`, once. A message or an exit signal to an actor of it is dropped silently (§3.6). A `LINK` or a `MONITOR` on one is answered with `shard_gone` where an actor that does not exist is answered with `noproc` |
+
+A shard is declared gone from outside the shards, by an operator, and for good; no shard concludes it of another, and no length of time brings it about (specification §10.4).
+
 ---
 
 ## 5. Spawn
@@ -632,6 +647,6 @@ They count against `max_atoms` like any other atom. The host ABI (M8) adds the n
 | `spawn` of a missing function: the child dies with `undef` | The spawner gets `undef`; no child is created |
 | `demonitor(Ref, [flush])` | No flush option |
 | `exit(self(), normal)` has a special case | No special case |
-| `nodedown`, `noconnection` | Do not exist; a lost volatile actor exits with `shard_restart` |
+| `nodedown`, `noconnection` | Do not exist; a lost volatile actor exits with `shard_restart`. A shard that is not reached is waited for, and one that an operator declared gone tells `shard_gone` (§4.11) |
 | Names and processes can be registered across nodes (`global`) | Names are per shard |
 | Port and NIF calls act immediately | Asynchronous host calls act after commit and reply by message |
