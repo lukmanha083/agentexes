@@ -7,8 +7,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use ravm_cf::host::{DELETE, DELETE_FROM, DELETE_RANGE, FAILED, Host, HostStore, NONE, PUT};
-use ravm_cf::runtime::{BEGAN, ENDED, Refusal, Runtime};
+use ravm_cf::runtime::{APPLIED, BEGAN, ENDED, Refusal, Runtime};
 use ravm_core::atoms::AtomTable;
+use ravm_core::channel;
 use ravm_core::code::{LoadedModule, Release};
 use ravm_core::pending::Pending;
 use ravm_core::shard::{Config, Priority, Progress, Shard};
@@ -33,6 +34,19 @@ func timed/1 export locals 1 stack 2
 late:
     ATOM timed_out
     RAISE exit
+end
+
+; Sends the Pid it is sent the atom `hello`, and ends.
+func greet/0 export locals 0 stack 2
+    ATOM infinity
+    RECEIVE @none
+    ATOM hello
+    SEND
+    NIL
+    RETURN
+none:
+    NIL
+    RETURN
 end
 
 ; Ends with itself as the reason of an error.
@@ -243,13 +257,18 @@ fn sending(serial: u64, message: &Term) -> Vec<u8> {
 /// An instance over `host` with the two programs loaded and the shard 1
 /// activated; and what `ravm_open` gave.
 fn opened(host: &Fake, config: &[(u8, u64)]) -> (Runtime<Fake>, Vec<u8>) {
+    opened_as(host, 1, config)
+}
+
+/// The same, with the shard `shard` activated.
+fn opened_as(host: &Fake, shard: u32, config: &[(u8, u64)]) -> (Runtime<Fake>, Vec<u8>) {
     let mut runtime = Runtime::new(host.clone());
     for source in [COUNTER, PROGRAM] {
         let module = module(source);
         let identity = runtime.load(module.as_bytes()).expect("loads");
         assert_eq!(identity, module.hash());
     }
-    let output = runtime.open(&opening(1, 0, config)).expect("opens");
+    let output = runtime.open(&opening(shard, 0, config)).expect("opens");
     (runtime, output)
 }
 
@@ -286,6 +305,10 @@ enum News {
         how: u8,
         reason: Option<Term>,
     },
+    Applied {
+        peer: u32,
+        mark: (u64, u64),
+    },
 }
 
 /// The records `ravm_take` gives now.
@@ -317,6 +340,13 @@ fn news(runtime: &mut Runtime<Fake>) -> Vec<News> {
                     reason,
                 });
             }
+            APPLIED => news.push(News::Applied {
+                peer: u32::from_le_bytes(input.array().expect("a shard")),
+                mark: (
+                    input.uleb64().expect("an incarnation"),
+                    input.uleb64().expect("a number"),
+                ),
+            }),
             other => panic!("a record with the tag {other}"),
         }
     }
@@ -568,6 +598,9 @@ fn the_numbers_of_the_boundary_are_those_of_the_contract() {
         (Refusal::MailboxFull, -7),
         (Refusal::BadTerm, -8),
         (Refusal::BadModule, -9),
+        (Refusal::Busy, -10),
+        (Refusal::BadBatch, -11),
+        (Refusal::BadVersion, -12),
         (Refusal::Format, -16),
         (Refusal::Shard, -17),
         (Refusal::Meta, -18),
@@ -630,6 +663,10 @@ fn what_is_not_the_call_is_refused_and_changes_nothing() {
     assert_eq!(runtime.spawn(&[]), Err(Refusal::BadState));
     assert_eq!(runtime.send(&[]), Err(Refusal::BadState));
     assert_eq!(runtime.whereis(&[]), Err(Refusal::BadState));
+    assert_eq!(runtime.channels(), Err(Refusal::BadState));
+    assert_eq!(runtime.batch(2), Err(Refusal::BadState));
+    assert_eq!(runtime.acked(&[]), Err(Refusal::BadState));
+    assert_eq!(runtime.deliver(&[]), Err(Refusal::BadState));
     assert_eq!(runtime.next_timer(), -1);
     // Modules.
     assert_eq!(runtime.load(b"RAVM"), Err(Refusal::BadModule));
@@ -1013,4 +1050,148 @@ fn a_store_gives_the_host_whole_transactions_in_the_layout_of_the_contract() {
     // A commit of nothing is a commit, of length 0.
     store.commit().expect("commit");
     assert_eq!(host.given.borrow().last(), Some(&Vec::new()));
+}
+
+/// A batch of one message, as the shard `from` gives it to `to`.
+fn batch_of(from: u32, to: u32, position: (u64, u64), serial: u64, document: &[u8]) -> Vec<u8> {
+    let mut batch = channel::head(from, to, 1);
+    channel::push(&mut batch, position, &channel::message(serial, document));
+    batch
+}
+
+/// The input of `ravm_acked`.
+fn answering(peer: u32, mark: (u64, u64)) -> Vec<u8> {
+    let mut input = peer.to_le_bytes().to_vec();
+    write_uleb(&mut input, mark.0);
+    write_uleb(&mut input, mark.1);
+    input
+}
+
+/// The output of `ravm_channels`: the two counts, and the peers.
+fn channels(runtime: &mut Runtime<Fake>) -> ((u64, u64), Vec<u32>) {
+    let output = runtime.channels().expect("gives");
+    let mut input = Reader::new(&output);
+    let counts = (
+        input.uleb64().expect("a count"),
+        input.uleb64().expect("a count"),
+    );
+    let mut peers = Vec::new();
+    while input.remaining() > 0 {
+        peers.push(u32::from_le_bytes(input.array().expect("a shard")));
+    }
+    (counts, peers)
+}
+
+/// Contract 08 §10: a message goes from a shard behind the boundary to
+/// another, by the calls a host has. The first Pid of another shard
+/// comes in a batch too, of a shard that is the test's.
+#[test]
+fn a_message_crosses_from_one_instance_to_another() {
+    let hosts = [Fake::default(), Fake::default()];
+    let (mut one, _) = opened_as(&hosts[0], 1, &[]);
+    let (mut two, _) = opened_as(&hosts[1], 2, &[]);
+    let greeter = spawn(&mut one, "t", "greet", &[]);
+    let waiter = spawn(&mut two, "t", "timed", &[atom("infinity")]);
+    rest(&mut one);
+    rest(&mut two);
+    one.take().expect("gives");
+    two.take().expect("gives");
+    assert_eq!(channels(&mut one), ((0, 0), vec![]));
+    assert_eq!(one.batch(2), Ok(vec![]));
+
+    // The Pid of the waiter, from the shard 7.
+    let pid = Term::Pid(Id::new(2, waiter).expect("a serial"));
+    let pid = encode_document(&pid, Context::Channel, usize::MAX).expect("encodes");
+    let first = batch_of(7, 1, (1, 1), greeter, &pid);
+    assert_eq!(one.deliver(&first), Ok(vec![]));
+    // One batch at a time, and nothing is answered before it is applied.
+    assert_eq!(one.deliver(&first), Err(Refusal::Busy));
+    assert_eq!(one.take(), Ok(vec![]));
+    rest(&mut one);
+    assert_eq!(
+        news(&mut one),
+        [
+            News::Applied {
+                peer: 7,
+                mark: (1, 1)
+            },
+            News::Ended {
+                serial: greeter,
+                how: 0,
+                reason: None
+            },
+        ]
+    );
+
+    // What the greeter sent is a batch for the shard 2, the same until
+    // it is answered.
+    assert_eq!(channels(&mut one), ((0, 0), vec![2]));
+    let batch = one.batch(2).expect("gives");
+    assert!(!batch.is_empty());
+    assert_eq!(one.batch(2), Ok(batch.clone()));
+    assert_eq!(one.batch(3), Ok(vec![]));
+    // It is no batch for its sender, and none when its bytes are others.
+    assert_eq!(one.deliver(&batch), Err(Refusal::BadBatch));
+    assert_eq!(
+        two.deliver(&batch[..batch.len() - 1]),
+        Err(Refusal::BadBatch)
+    );
+    let mut other = batch.clone();
+    other[0] ^= 0x40;
+    assert_eq!(two.deliver(&other), Err(Refusal::BadVersion));
+    assert_eq!(two.deliver(&batch), Ok(vec![]));
+    rest(&mut two);
+    let arrived = news(&mut two);
+    let [
+        News::Applied { peer: 1, mark },
+        News::Ended {
+            serial,
+            how: 2,
+            reason,
+        },
+    ] = &arrived[..]
+    else {
+        panic!("{arrived:?}");
+    };
+    assert_eq!((*serial, reason), (waiter, &Some(atom("hello"))));
+
+    // An answer that the shard cannot have been given is refused.
+    for input in [
+        answering(1, *mark),
+        answering(2, (mark.0 + 1, 1)),
+        answering(2, (mark.0, mark.1 + 1)),
+        [answering(2, *mark), vec![0]].concat(),
+        vec![2, 0, 0],
+    ] {
+        assert_eq!(one.acked(&input), Err(Refusal::BadInput), "{input:?}");
+    }
+    assert_eq!(channels(&mut one).1, [2]);
+    // The answer drops the records, in the transaction that is open.
+    assert_eq!(one.acked(&answering(2, *mark)), Ok(vec![]));
+    assert_eq!(one.persist(), Ok(1));
+    assert_eq!(channels(&mut one), ((0, 0), vec![]));
+    assert_eq!(one.batch(2), Ok(vec![]));
+    assert_eq!(one.acked(&answering(2, *mark)), Ok(vec![]));
+
+    // A message that does not decode is counted, and the mark moves.
+    let second = batch_of(7, 1, (1, 2), greeter, &[0xFF]);
+    assert_eq!(one.deliver(&second), Ok(vec![]));
+    rest(&mut one);
+    let applied = [News::Applied {
+        peer: 7,
+        mark: (1, 2),
+    }];
+    assert_eq!(news(&mut one), applied);
+    assert_eq!(channels(&mut one), ((0, 1), vec![]));
+
+    // The next instance has the mark: a batch it was given before brings
+    // nothing new, and is answered with the mark there is.
+    drop(one);
+    let (mut one, _) = opened_as(&hosts[0], 1, &[]);
+    rest(&mut one);
+    one.take().expect("gives");
+    assert_eq!(one.deliver(&first), Ok(vec![]));
+    rest(&mut one);
+    assert_eq!(news(&mut one), applied);
+    assert_eq!(channels(&mut one), ((0, 0), vec![]));
 }

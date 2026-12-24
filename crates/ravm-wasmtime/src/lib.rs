@@ -109,6 +109,30 @@ pub trait Boundary {
     ///
     /// As [`Boundary::load`].
     fn take(&mut self) -> Result<Vec<u8>>;
+    /// `ravm_channels` (contract 08 §10.1).
+    ///
+    /// # Errors
+    ///
+    /// As [`Boundary::load`].
+    fn channels(&mut self) -> Result<Vec<u8>>;
+    /// `ravm_batch`: the batch for the shard `peer`, or no bytes.
+    ///
+    /// # Errors
+    ///
+    /// As [`Boundary::load`].
+    fn batch(&mut self, peer: u32) -> Result<Vec<u8>>;
+    /// `ravm_acked`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Boundary::load`].
+    fn acked(&mut self, input: &[u8]) -> Result<Vec<u8>>;
+    /// `ravm_deliver` (contract 08 §10.2).
+    ///
+    /// # Errors
+    ///
+    /// As [`Boundary::load`].
+    fn deliver(&mut self, input: &[u8]) -> Result<Vec<u8>>;
     /// `ravm_check_store`: nothing if the checks hold, and what does not
     /// hold otherwise.
     ///

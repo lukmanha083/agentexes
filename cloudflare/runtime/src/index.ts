@@ -6,7 +6,7 @@ import { hex, MODULE_BYTES, moduleKey, type Step } from "./shard";
 
 export { Shard } from "./shard";
 
-const CALLS: readonly string[] = [...TAKES, ...GIVES, ...COUNTS];
+const CALLS: readonly string[] = [...TAKES, ...GIVES, ...COUNTS, "batch"];
 
 /** The door of the Worker, for the scripts; the gateway is beside it (specification
  *  §10.3): each request is one call of the boundary of contract 07 to

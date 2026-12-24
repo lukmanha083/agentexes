@@ -13,7 +13,9 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::OnceLock;
 
-use common::{News, Replay, Side, asking, conformance, news, opening, sending, sim, spawning};
+use common::{
+    News, Replay, Side, across, asking, conformance, net, news, opening, sending, sim, spawning,
+};
 use ravm_cf::runtime::Refusal;
 use ravm_core::store::{MemoryStore, Store, TableRow};
 use ravm_format::module::DEFAULT_MAX_MODULE_BYTES;
@@ -338,7 +340,7 @@ fn of_many_idle_durable_actors_few_are_in_the_memory_of_the_module() {
 
 #[test]
 fn the_simulation_through_the_module_is_the_simulation_without_wasm() {
-    let mut ends = [0; 11];
+    let mut ends = [0; 12];
     let (mut commits, mut over_files) = (0, 0);
     for seed in 0..SEEDS {
         let log = sim::generate_durable(seed);
@@ -467,6 +469,107 @@ fn an_instance_lost_at_any_write_recovers_as_the_runtime_does_without_wasm() {
         losses += 1;
     }
     assert!(losses > 100 && cut > losses / 2, "{losses} {cut}");
+}
+
+/// The plans of a seed: tied and wild, of two shards and of more.
+fn plans(seed: u64) -> [net::Plan; 4] {
+    [
+        net::tied(seed, 2),
+        net::tied(seed, 5),
+        net::wild(seed, 2),
+        net::wild(seed, 4),
+    ]
+}
+
+fn stores(count: usize) -> Vec<MemoryStore> {
+    (0..count).map(|_| MemoryStore::new()).collect()
+}
+
+/// Contract 08 §10: several shards behind the boundary, with a network
+/// between them that loses, repeats and delays their batches and
+/// answers, and instances that are lost, come to what they come to
+/// without Wasm.
+#[test]
+fn plans_of_several_shards_through_the_module_are_those_without_wasm() {
+    let mut sum = across::Tally::default();
+    let (mut rested, mut full) = (0, 0);
+    for seed in 0..SEEDS {
+        for (which, plan) in plans(seed).iter().enumerate() {
+            let memory = [stores(plan.shards), stores(plan.shards)];
+            let native = across::run(Side::Native, plan, &memory[0]);
+            let wasm = across::run(Side::Wasm(module()), plan, &memory[1]);
+            assert!(
+                native.sequence() == wasm.sequence(),
+                "seed {seed}, plan {which}: the commit sequences differ"
+            );
+            assert_eq!(native.tally, wasm.tally, "seed {seed}, plan {which}");
+            for (place, (native, wasm)) in native.shards.iter().zip(&wasm.shards).enumerate() {
+                assert!(
+                    native.lives == wasm.lives && native.losses == wasm.losses,
+                    "seed {seed}, plan {which}: a loss of the shard at {place} left other rows"
+                );
+                assert!(
+                    memory[0][place].rows() == memory[1][place].rows(),
+                    "seed {seed}, plan {which}: the rows of the shard at {place} differ"
+                );
+                full += wasm.ends[11];
+            }
+            let tally = wasm.tally;
+            sum.carried += tally.carried;
+            sum.busy += tally.busy;
+            sum.answered += tally.answered;
+            sum.heralded += tally.heralded;
+            sum.got += tally.got;
+            sum.losses += tally.losses;
+            // A tied plan always rests, or its run ends.
+            rested += u64::from(plan.wild && tally.rested);
+        }
+    }
+    // The plans did what they are for: batches and answers crossed,
+    // instances were lost, a batch met another, and a channel was full.
+    assert!(
+        sum.carried > 500 && sum.answered > 500 && sum.heralded > 300 && sum.losses > 100,
+        "{sum:?}"
+    );
+    // And the numbers of a tied plan arrived, each the next.
+    assert!(
+        sum.busy > 20 && full >= 3 && sum.got > 300,
+        "{sum:?} {full}"
+    );
+    assert!(rested >= SEEDS, "{rested}");
+}
+
+#[test]
+fn a_plan_of_several_shards_over_files_is_the_plan_over_memory() {
+    for seed in [1, 6, 11] {
+        for (which, plan) in [net::tied(seed, 2), net::wild(seed, 3)].iter().enumerate() {
+            let memory = stores(plan.shards);
+            let in_memory = across::run(Side::Wasm(module()), plan, &memory);
+            let paths: Vec<PathBuf> = (0..plan.shards)
+                .map(|place| file(&format!("plan-{seed}-{which}-{place}")))
+                .collect();
+            let mut on_files = across::Net::new(Side::Wasm(module()), plan, |place| {
+                let path = paths[place].clone();
+                (Box::new(move || open(&path)), None)
+            });
+            for step in &plan.steps {
+                on_files.apply(step);
+            }
+            let on_files = on_files.finish();
+            assert!(
+                on_files.sequence() == in_memory.sequence(),
+                "seed {seed}, plan {which}: the commit sequence over files differs"
+            );
+            assert!(on_files.tally.losses == in_memory.tally.losses);
+            drop(on_files);
+            for (path, store) in paths.iter().zip(&memory) {
+                assert!(
+                    rows_of(path) == store.rows(),
+                    "seed {seed}, plan {which}: a file differs"
+                );
+            }
+        }
+    }
 }
 
 /// The exit criterion of M6 (specification §15): every case of the

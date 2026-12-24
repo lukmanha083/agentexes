@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import module from "./built/ravm_cf.wasm";
-import { BAD_MODULE, BAD_STATE, Failed, GIVES, Runtime, STOPPED, TAKES } from "./module";
+import { BAD_INPUT, BAD_MODULE, BAD_STATE, Failed, GIVES, Runtime, STOPPED, TAKES } from "./module";
 import { probe } from "./store";
 
 /** The most a module file is (contract 03 §4: 1 MiB). */
@@ -123,6 +123,9 @@ interface Waiter<T> {
 
 /** The first byte of the record of an actor that began (contract 07 §3.6). */
 const BEGAN = 0x01;
+/** The tag of the record of a batch that was applied (contract 08
+ *  §10.2): the pump carries no channel yet, and passes it over. */
+const APPLIED = 0x03;
 
 /** How long an event runs slices before it ends and leaves the rest to
  *  an alarm: by the clock, which is read after a yield, and by a count
@@ -190,6 +193,12 @@ function trapped(error: unknown): string {
 function exported(runtime: Runtime, name: string, input: () => Uint8Array, now: number): [number, Uint8Array?] | null {
   if (includes(TAKES, name)) return runtime.takes(name, input());
   if (includes(GIVES, name)) return runtime.gives(name);
+  if (name === "batch") {
+    // The peer as the input: an index of 32 bits, little-endian.
+    const peer = input();
+    if (peer.length !== 4) return [BAD_INPUT];
+    return runtime.batch(new DataView(peer.buffer, peer.byteOffset, 4).getUint32(0, true));
+  }
   if (name === "advance") return [runtime.advance(now)];
   if (name === "run") return [runtime.run()];
   if (name === "persist") return [runtime.persist()];
@@ -565,6 +574,12 @@ export class Shard extends DurableObject<Env> {
     const [, records] = runtime.gives("take");
     const view = new DataView(records.buffer, records.byteOffset, records.byteLength);
     for (let at = 0; at < records.length; ) {
+      if (records[at] === APPLIED) {
+        // The tag, the peer, and two numbers that end at a byte below 0x80.
+        at += 5;
+        for (let numbers = 0; numbers < 2 && at < records.length; at += 1) if (records[at]! < 0x80) numbers += 1;
+        continue;
+      }
       const serial = view.getBigUint64(at + 1, true);
       if (records[at] === BEGAN) {
         at += 19;

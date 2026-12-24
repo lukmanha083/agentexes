@@ -394,7 +394,7 @@ After every deploy, shards of two releases of the runtime send to each other for
 
 ## 10. The calls of the boundary
 
-These are added to contract 07 and raise the number of the boundary (07 §1.2) from 4 to **5**. No layout of a call of 07 changes: `ravm_take` gives one more record, `ravm_open` takes two more parameters, and `ravm_run` has one more kind of work. They follow its rules: bytes cross through the two buffers (07 §2), a negative result is an error (07 §3.7), and every export here before `ravm_open` has succeeded is refused (`bad_state`). `peer` is the index of a shard.
+These are added to contract 07 and raise the number of the boundary (07 §1.2): from 4 to 5 with the two parameters of §10.3 and the exit `outbox_full`, which came first, and to **6** with the exports here and the record of `ravm_take`. No layout of a call of 07 changes: `ravm_take` gives one more record, `ravm_open` takes two more parameters, and `ravm_run` has one more kind of work. They follow its rules: bytes cross through the two buffers (07 §2), a negative result is an error (07 §3.7), and every export here before `ravm_open` has succeeded is refused (`bad_state`). `peer` is the index of a shard.
 
 ### 10.1 What a shard has for others
 

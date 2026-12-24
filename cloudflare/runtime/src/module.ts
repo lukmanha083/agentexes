@@ -1,20 +1,22 @@
 import { Store } from "./store";
 
 /** The number of the boundary this host is written for (contract 07 §1.2). */
-export const ABI = 5;
+export const ABI = 6;
 
 /** A result that ends the life of an instance: an operation of the store
  *  failed (contract 07 §3.7). */
 export const STOPPED = -1;
 /** A call that the state of the instance does not allow. */
 export const BAD_STATE = -2;
+/** An input that is not the layout of its call. */
+export const BAD_INPUT = -3;
 /** The result of a module the runtime does not take (contract 07 §3.7). */
 export const BAD_MODULE = -9;
 
 /** The exports that take the bytes of the input buffer and give bytes. */
-export const TAKES = ["load", "open", "spawn", "send", "whereis"] as const;
+export const TAKES = ["load", "open", "spawn", "send", "whereis", "acked", "deliver"] as const;
 /** The exports that take nothing and give bytes. */
-export const GIVES = ["status", "take", "check_store"] as const;
+export const GIVES = ["status", "take", "channels", "check_store"] as const;
 /** The exports that give a number. */
 export const COUNTS = ["advance", "run", "persist", "next_timer"] as const;
 
@@ -25,6 +27,7 @@ type Exports = {
   ravm_output(): number;
   ravm_advance(now: bigint): number;
   ravm_next_timer(): bigint;
+  ravm_batch(peer: number): number;
 } & Record<`ravm_${(typeof TAKES)[number]}`, (length: number) => number> &
   Record<`ravm_${(typeof GIVES)[number] | "run" | "persist"}`, () => number>;
 
@@ -73,6 +76,13 @@ export class Runtime {
   /** Calls an export that takes nothing and gives bytes. */
   gives(call: (typeof GIVES)[number]): [number, Uint8Array] {
     const result = this.#exports[`ravm_${call}`]();
+    return [result, this.#output(result)];
+  }
+
+  /** The batch of the channel to the shard `peer`, or no bytes
+   *  (contract 08 §10.1). */
+  batch(peer: number): [number, Uint8Array] {
+    const result = this.#exports.ravm_batch(peer | 0);
     return [result, this.#output(result)];
   }
 

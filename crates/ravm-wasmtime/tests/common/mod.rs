@@ -16,19 +16,29 @@
 //! gone from the store, and the next instance is activated over it
 //! (contract 07 §6.4).
 //!
+//! A plan of several shards (`net`) is replayed by `across`: every shard
+//! a replay of this file, and the batches and answers carried between
+//! them by the calls of contract 08 §10.
+//!
 //! Used by `tests/wasm.rs` and by `examples/boundary.rs`.
 #![allow(dead_code)] // Each user takes a part of this.
 
 #[path = "../../../ravm-core/tests/common/sim.rs"]
 pub mod sim;
 
+/// The plans of several shards, and the simulation of them without
+/// the boundary.
+#[path = "../../../ravm-core/tests/common/net.rs"]
+pub mod net;
+
+pub mod across;
 pub mod conformance;
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, VecDeque};
 use std::rc::Rc;
 
-use ravm_cf::runtime::{BEGAN, ENDED, Refusal};
+use ravm_cf::runtime::{APPLIED, BEGAN, ENDED, Refusal};
 use ravm_core::shard::Config;
 use ravm_core::store::{MemoryStore, Store, TableRow};
 use ravm_format::module::DEFAULT_MAX_MODULE_BYTES;
@@ -86,17 +96,23 @@ none:
 end
 ";
 
-/// The module files a shard of the simulation is given: the world, and
-/// the stand-ins.
-pub fn modules() -> Vec<Vec<u8>> {
-    [sim::WORLD, STAND_INS]
+/// The module files of these sources.
+pub fn assembled(sources: &[&str]) -> Vec<Vec<u8>> {
+    sources
+        .iter()
         .map(|source| {
             assemble(source, DEFAULT_MAX_MODULE_BYTES)
                 .unwrap_or_else(|error| panic!("{error} ({:?})", error.kind))
                 .as_bytes()
                 .to_vec()
         })
-        .to_vec()
+        .collect()
+}
+
+/// The module files a shard of the simulation is given: the world, and
+/// the stand-ins.
+pub fn modules() -> Vec<Vec<u8>> {
+    assembled(&[sim::WORLD, STAND_INS])
 }
 
 /// Which side of the boundary a replay runs.
@@ -144,7 +160,8 @@ impl Side<'_> {
 /// A step is `{"call": NAME, ...}`: with `"input"` the bytes given, in
 /// hexadecimal, and `"now"` the time of `advance`; with `"output"` the
 /// bytes a call gave, or with `"result"` the number it returned, which
-/// for a call that gives bytes is the code of its refusal. `asked` is
+/// for a call that gives bytes is the code of its refusal. The `input`
+/// of `batch` is its peer, an index of 32 bits, little-endian. `asked` is
 /// what the imports of the instance were asked for until then. Two
 /// steps are no call of the boundary: `end`, after which the instance
 /// is another, and `fuse`, after which the store of the instance fails
@@ -271,6 +288,27 @@ impl Boundary for Taped {
         self.bytes("take", None, result)
     }
 
+    fn channels(&mut self) -> Result<Vec<u8>, Error> {
+        let result = self.inner.channels();
+        self.bytes("channels", None, result)
+    }
+
+    fn batch(&mut self, peer: u32) -> Result<Vec<u8>, Error> {
+        // The peer as an input: an index of 32 bits, little-endian.
+        let result = self.inner.batch(peer);
+        self.bytes("batch", Some(&peer.to_le_bytes()), result)
+    }
+
+    fn acked(&mut self, input: &[u8]) -> Result<Vec<u8>, Error> {
+        let result = self.inner.acked(input);
+        self.bytes("acked", Some(input), result)
+    }
+
+    fn deliver(&mut self, input: &[u8]) -> Result<Vec<u8>, Error> {
+        let result = self.inner.deliver(input);
+        self.bytes("deliver", Some(input), result)
+    }
+
     fn check_store(&mut self) -> Result<Vec<u8>, Error> {
         let result = self.inner.check_store();
         self.bytes("check_store", None, result)
@@ -370,6 +408,27 @@ pub fn asking(name: &str) -> Vec<u8> {
     input
 }
 
+/// The input of `ravm_acked` (contract 08 §10.1).
+pub fn answering(peer: u32, mark: (u64, u64)) -> Vec<u8> {
+    let mut input = peer.to_le_bytes().to_vec();
+    write_uleb(&mut input, mark.0);
+    write_uleb(&mut input, mark.1);
+    input
+}
+
+/// The shards an output of `ravm_channels` names, after its two counts.
+pub fn peers(output: &[u8]) -> Vec<u32> {
+    let mut input = Reader::new(output);
+    for _ in 0..2 {
+        input.uleb64().expect("a count");
+    }
+    let mut peers = Vec::new();
+    while input.remaining() > 0 {
+        peers.push(u32::from_le_bytes(input.array().expect("a shard")));
+    }
+    peers
+}
+
 /// A record of `ravm_take` (contract 07 §3.6).
 #[derive(Debug, Clone, PartialEq)]
 pub enum News {
@@ -384,6 +443,8 @@ pub enum News {
         /// The reason, as the bytes of its document.
         reason: Option<Vec<u8>>,
     },
+    /// The answer to a batch (contract 08 §10.2).
+    Applied { peer: u32, mark: (u64, u64) },
 }
 
 /// The records of an output of `ravm_take`.
@@ -416,6 +477,13 @@ pub fn news(output: &[u8]) -> Vec<News> {
                     reason,
                 });
             }
+            APPLIED => all.push(News::Applied {
+                peer: u32::from_le_bytes(input.array().expect("a shard")),
+                mark: (
+                    input.uleb64().expect("an incarnation"),
+                    input.uleb64().expect("a number"),
+                ),
+            }),
             other => panic!("no record begins with {other}"),
         }
     }
@@ -441,6 +509,8 @@ const SETTLE: usize = 20_000;
 /// so far.
 pub struct Replay<'a> {
     side: Side<'a>,
+    /// The index of the shard.
+    shard: u32,
     config: Config,
     /// Opens the store as the next life finds it, with what was not
     /// committed gone. The instance of the last life is dropped before.
@@ -466,7 +536,11 @@ pub struct Replay<'a> {
     /// The actors `ravm_take` said began and did not say ended.
     alive: BTreeSet<u64>,
     /// How many actors ended in each way.
-    pub ends: [u64; 11],
+    pub ends: [u64; 12],
+    /// The answers `ravm_take` gave, for whoever carries them, and the
+    /// reasons actors ended with.
+    pub applied: Vec<(u32, (u64, u64))>,
+    pub reasons: Vec<Vec<u8>>,
 }
 
 impl<'a> Replay<'a> {
@@ -479,7 +553,34 @@ impl<'a> Replay<'a> {
         keep: bool,
         open: impl FnMut() -> Box<dyn Store> + 'a,
     ) -> Self {
-        Self::watching(side, config, fuses, keep, None, open)
+        Self::watching(side, sim::SHARD, modules(), config, fuses, keep, None, open)
+    }
+
+    /// A replay of the shard `shard` with these module files, of a plan
+    /// of several. With `watched`, the store in memory that `open`
+    /// gives: it keeps what its losses left, as [`Replay::in_memory`].
+    pub fn shard(
+        side: Side<'a>,
+        shard: u32,
+        modules: Vec<Vec<u8>>,
+        config: Config,
+        watched: Option<&MemoryStore>,
+        open: impl FnMut() -> Box<dyn Store> + 'a,
+    ) -> Self {
+        if let Some(store) = watched {
+            store.keep_committed();
+        }
+        let keep = watched.is_some();
+        Self::watching(
+            side,
+            shard,
+            modules,
+            config,
+            &[],
+            keep,
+            watched.cloned(),
+            open,
+        )
     }
 
     /// A replay over a new store in memory, which keeps what its losses
@@ -488,11 +589,24 @@ impl<'a> Replay<'a> {
     pub fn in_memory(side: Side<'a>, config: Config, fuses: &[u64], store: &MemoryStore) -> Self {
         store.keep_committed();
         let watched = Some(store.clone());
-        Self::watching(side, config, fuses, true, watched, sim::memory(store))
+        let open = sim::memory(store);
+        Self::watching(
+            side,
+            sim::SHARD,
+            modules(),
+            config,
+            fuses,
+            true,
+            watched,
+            open,
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn watching(
         side: Side<'a>,
+        shard: u32,
+        modules: Vec<Vec<u8>>,
         config: Config,
         fuses: &[u64],
         keep: bool,
@@ -501,10 +615,11 @@ impl<'a> Replay<'a> {
     ) -> Self {
         let mut replay = Self {
             side,
+            shard,
             config,
             open: Box::new(open),
             instance: None,
-            modules: modules(),
+            modules,
             sequence: Vec::new(),
             now: 0,
             fuse: Fuse::default(),
@@ -514,7 +629,9 @@ impl<'a> Replay<'a> {
             keep,
             watched,
             alive: BTreeSet::new(),
-            ends: [0; 11],
+            ends: [0; 12],
+            applied: Vec::new(),
+            reasons: Vec::new(),
         };
         replay.activate();
         replay
@@ -576,7 +693,7 @@ impl<'a> Replay<'a> {
             for module in &self.modules {
                 instance.load(module).expect("loads");
             }
-            let input = opening(sim::SHARD, self.now, &parameters(&self.config));
+            let input = opening(self.shard, self.now, &parameters(&self.config));
             let opened = instance.open(&input);
             self.instance = Some(instance);
             match opened {
@@ -602,10 +719,16 @@ impl<'a> Replay<'a> {
         for record in news(&taken) {
             match record {
                 News::Began { serial, .. } => assert!(self.alive.insert(serial), "{serial} twice"),
-                News::Ended { serial, how, .. } => {
+                News::Ended {
+                    serial,
+                    how,
+                    reason,
+                } => {
                     self.alive.remove(&serial);
                     self.ends[usize::from(how)] += 1;
+                    self.reasons.extend(reason);
                 }
+                News::Applied { peer, mark } => self.applied.push((peer, mark)),
             }
         }
         self.output(&taken);
@@ -619,15 +742,25 @@ impl<'a> Replay<'a> {
     /// Adds what a call came to, and what left the shard by it. Whether
     /// the shard stopped.
     fn came_to(&mut self, result: Result<Vec<u8>, Error>) -> bool {
-        match result {
+        self.gave(result).2
+    }
+
+    /// The same: 0 and what the call gave, or the number of its
+    /// refusal; and whether the shard stopped.
+    fn gave(&mut self, result: Result<Vec<u8>, Error>) -> (i32, Vec<u8>, bool) {
+        let (code, output) = match result {
             Ok(output) => {
                 self.number(0);
                 self.output(&output);
+                (0, output)
             }
-            Err(Error::Refused(code)) => self.number(u64::from(code.cast_unsigned())),
+            Err(Error::Refused(code)) => {
+                self.number(u64::from(code.cast_unsigned()));
+                (code, Vec::new())
+            }
             Err(error) => panic!("{error}"),
-        }
-        self.took()
+        };
+        (code, output, self.took())
     }
 
     /// The same of a call that gives a number.
@@ -644,7 +777,7 @@ impl<'a> Replay<'a> {
     /// The actor an event about `serial` is about: after a loss one of
     /// those there are, since a later life issues far larger serials
     /// than a log names (contract 06 §6.3).
-    fn about(&self, serial: u64) -> u64 {
+    pub fn about(&self, serial: u64) -> u64 {
         if self.lives > 1 && !self.alive.is_empty() {
             let nth = usize::try_from(serial).expect("a small serial") % self.alive.len();
             return *self.alive.iter().nth(nth).expect("one of them");
@@ -665,6 +798,71 @@ impl<'a> Replay<'a> {
             .map(|output| u64::from_le_bytes(output[..].try_into().expect("a serial")));
         self.came_to(result);
         serial
+    }
+
+    /// Spawns `module:function` from outside, durable or not: the
+    /// serial, if the shard took it.
+    pub fn spawn_as(
+        &mut self,
+        module: &str,
+        function: &str,
+        arguments: &[Term],
+        durable: bool,
+    ) -> Option<u64> {
+        self.sequence.push(7);
+        let input = spawning_as(module, function, arguments, durable);
+        let result = self.instance().spawn(&input);
+        let (code, output, _) = self.gave(result);
+        (code == 0).then(|| u64::from_le_bytes(output[..].try_into().expect("a serial")))
+    }
+
+    /// `ravm_send`: 0, or the number of the refusal.
+    pub fn send(&mut self, serial: u64, message: &Term) -> i32 {
+        self.sequence.push(8);
+        let result = self.instance().send(&sending(serial, message));
+        self.gave(result).0
+    }
+
+    /// `ravm_channels`: the shards this one has a batch for.
+    pub fn channels(&mut self) -> Vec<u32> {
+        self.sequence.push(9);
+        let result = self.instance().channels();
+        let (code, output, _) = self.gave(result);
+        // Refused only by a shard that has stopped, which gives none.
+        assert!(code == 0 || code == Refusal::Stopped.code(), "{code}");
+        if code == 0 {
+            peers(&output)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// `ravm_batch`: the batch for the shard `peer`, or no bytes.
+    pub fn batch(&mut self, peer: u32) -> Vec<u8> {
+        self.sequence.push(10);
+        let result = self.instance().batch(peer);
+        self.gave(result).1
+    }
+
+    /// `ravm_deliver`: 0, or the number of the refusal.
+    pub fn deliver(&mut self, batch: &[u8]) -> i32 {
+        self.sequence.push(11);
+        let result = self.instance().deliver(batch);
+        self.gave(result).0
+    }
+
+    /// `ravm_acked`: 0, or the number of the refusal.
+    pub fn acked(&mut self, peer: u32, mark: (u64, u64)) -> i32 {
+        self.sequence.push(12);
+        let result = self.instance().acked(&answering(peer, mark));
+        self.gave(result).0
+    }
+
+    /// `ravm_persist`: 1 if nothing is left open.
+    pub fn persist(&mut self) -> i32 {
+        self.sequence.push(13);
+        let result = self.instance().persist();
+        self.counted(result).0
     }
 
     /// Does to the shard what a host can do of `event`:
@@ -725,8 +923,14 @@ impl<'a> Replay<'a> {
                     }
                 }
             }
-            // The boundary has no call for a batch or its answer yet.
-            Event::Deliver(_) | Event::Acked(..) => {}
+            Event::Deliver(batch) => {
+                let result = self.instance().deliver(batch);
+                self.came_to(result);
+            }
+            Event::Acked(peer, mark) => {
+                let result = self.instance().acked(&answering(*peer, *mark));
+                self.came_to(result);
+            }
             Event::Crash => {
                 self.activate();
             }

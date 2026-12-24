@@ -134,18 +134,20 @@ jobs:
       # Through the boundary of contract 07 (specification §12.4): the
       # runtime without Wasm and the module in Wasmtime are given the
       # same calls, and give the same bytes and ask the same of the
-      # store, also across the instances that are lost.
+      # store, also across the instances that are lost; and for the
+      # seeds that lose the shard after every commit above, plans of
+      # several shards with a network between them (contract 08 §10).
       - name: Build the module
         run: cargo build --locked --profile wasm-release --target wasm32-unknown-unknown -p ravm-cf
       - name: Replay the logs through the boundary, without Wasm
         run: |
           cargo run --release --locked -p ravm-wasmtime --example boundary -- \
-            native "$((NIGHT * 100000))" "$BOUNDARY_SEEDS" > boundary-native.txt
+            native "$((NIGHT * 100000))" "$BOUNDARY_SEEDS" "$EVERY" > boundary-native.txt
       - name: Replay the logs through the module in Wasmtime
         run: |
           cargo run --release --locked -p ravm-wasmtime --example boundary -- \
             target/wasm32-unknown-unknown/wasm-release/ravm_cf.wasm \
-            "$((NIGHT * 100000))" "$BOUNDARY_SEEDS" > boundary-wasm.txt
+            "$((NIGHT * 100000))" "$BOUNDARY_SEEDS" "$EVERY" > boundary-wasm.txt
       - name: The commit sequences through the boundary are the same
         run: cmp boundary-native.txt boundary-wasm.txt
       - name: Upload what was replayed
