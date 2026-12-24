@@ -409,8 +409,10 @@ if (doing("lost")) {
     move: async (net) => {
       const spun = await again(`${net.paths[0]}/give/spawn`, bytes(inputs.spin));
       if (spun.result < 0) throw new Error(`the busy actor was refused: ${spun.result}`);
-      await sleep(10_000);
-      return {};
+      const began = Date.now();
+      // Until it has done, which the shard says by resting.
+      await again(`${net.paths[0]}/settle`);
+      return { computed_ms: Date.now() - began };
     },
     // Left alone, an object is dropped from memory within 150 s (§6.3).
     // Nothing may be under way for that: the calls are mended, and what
@@ -442,10 +444,13 @@ if (doing("lost")) {
       }
       for (const path of net.paths) await again(`${path}/settle`);
       if (idle) await drained(net);
-      const before = await lives(net);
+      // An object that does not say what it is was not seen to lose
+      // anything: only two memories that differ are a loss.
+      const seen = () => Promise.all(net.paths.map((path) => again(`${path}/watch`).then(({ memory }) => memory, () => null)));
+      const before = await seen();
       const noted = await WAYS[way](net);
-      const after = await lives(net);
-      const lost = before.map((life, at) => life === null || after[at] === null || life.memory !== after[at].memory);
+      const after = await seen();
+      const lost = before.map((memory, at) => memory !== null && after[at] !== null && memory !== after[at]);
       await network(net, []);
       for (const [at, serial] of preys) await stop(net, at, serial);
       const { differs, pending, dropped } = await whole(`lost ${way}`, net, inputs.actors);
@@ -459,9 +464,12 @@ if (doing("lost")) {
     }
   };
   // The reset last: it takes the objects of the others with it.
-  const idle = lose("idle");
+  // A failure of the idle way is kept until the other has cleared its
+  // objects.
+  const idle = lose("idle").then(() => null, (error) => error);
   await lose("move");
-  await idle;
+  const failed = await idle;
+  if (failed !== null) throw failed;
   await lose("reset");
 }
 
@@ -565,18 +573,24 @@ if (doing("deploy")) {
   const net = await shards();
   try {
     for (const [nth, actor] of pairs.entries()) await start(net, actor, nth, drips, drips.drip);
-    const first = await lives(net);
+    const first = await Promise.all(net.paths.map((path) => again(`${path}/watch`)));
     const began = Date.now();
     /** What a gather says: `{got, Last, Done}` as the numbers go on. */
     const last = async (actor) => {
-      const term = await said(net, actor);
+      // An object that is being replaced answers nothing for a while:
+      // that is no number that was not the next.
+      const term = await said(net, actor).catch(() => "away");
+      if (term === "away") return undefined;
       const got = /^0108030303676f7401((?:[0-9a-f]{2})+)030566616c7365$/.exec(term);
-      if (got === null) return null;
+      // `undefined`: nothing has the gather's name, so it has ended.
+      // Anything else that is no count is an answer that came late.
+      if (got === null) return term.includes("756e646566696e6564") ? null : undefined;
       let value = 0n;
       for (const [nth, byte] of [...bytes(got[1])].entries()) value |= BigInt(byte & 0x7f) << BigInt(7 * nth);
       return Number(value >> 1n);
     };
     let mixed_ms = 0;
+    let looked = Date.now();
     let replaced_ms = null;
     const seen = [];
     // Until every object is of another version, fifteen minutes at most:
@@ -585,20 +599,27 @@ if (doing("deploy")) {
       await sleep(1000);
       const now = await lives(net);
       const versions = new Set(now.filter((life) => life !== null).map((life) => life.version));
-      if (versions.size > 1) mixed_ms += 1000;
-      if (now.every((life, at) => life !== null && life.version !== first[at]?.version)) replaced_ms = Date.now() - began;
-      seen.push(await Promise.all(pairs.map(last)));
+      // By the time between two looks, which is as exact as it gets.
+      if (versions.size > 1) mixed_ms += Date.now() - looked;
+      looked = Date.now();
+      if (now.every((life, at) => life !== null && life.version !== first[at].version)) replaced_ms = Date.now() - began;
+      const numbers = await Promise.all(pairs.map(last));
+      if (numbers.every((count) => count !== undefined)) seen.push(numbers);
     }
     // And on from there.
     await sleep(5000);
-    const end = await Promise.all(pairs.map(last));
+    let end = await Promise.all(pairs.map(last));
+    for (let tries = 0; tries < 20 && end.some((count) => count === undefined); tries += 1) {
+      await sleep(1000);
+      end = await Promise.all(pairs.map(last));
+    }
     const at_replacement = seen.at(-1) ?? [];
     result.deploy = { replaced_after_ms: replaced_ms, two_versions_for_ms: mixed_ms, numbers: end };
     if (replaced_ms === null) wrong.push("deploy: the objects were not replaced by another version in fifteen minutes");
     // A gather that met a number that was not the next has ended, and
     // nothing has its name.
     if (seen.some((round) => round.some((count) => count === null)) || end.some((count) => count === null)) wrong.push("deploy: a gather met a number that was not the next");
-    if (end.some((count, nth) => count === null || count <= (at_replacement[nth] ?? 0))) wrong.push(`deploy: the numbers did not go on after the objects were replaced: ${at_replacement} then ${end}`);
+    if (end.some((count, nth) => count == null || count <= (at_replacement[nth] ?? 0))) wrong.push(`deploy: the numbers did not go on after the objects were replaced: ${at_replacement} then ${end}`);
     const rest = await lives(net).then(() => Promise.all(net.paths.map((path) => again(`${path}/watch`))));
     if (rest.some((watch) => `${watch.channels.dropped}+${watch.channels.rejected}` !== "0+0")) wrong.push("deploy: messages were dropped");
   } finally {

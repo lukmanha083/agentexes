@@ -30,6 +30,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use ravm_cf::runtime::Refusal;
 use ravm_core::channel::{self, Position};
+use ravm_core::shard::Config;
 use ravm_core::store::{MemoryStore, Store};
 use ravm_format::rtf::{Context, DecodeOptions, decode_document, encode_document};
 use ravm_format::term::{Id, Term};
@@ -237,18 +238,31 @@ impl<'a> Net<'a> {
     pub fn new(
         side: Side<'a>,
         plan: &Plan,
-        mut open: impl FnMut(usize) -> (Box<dyn FnMut() -> Box<dyn Store> + 'a>, Option<MemoryStore>),
+        open: impl FnMut(usize) -> (Box<dyn FnMut() -> Box<dyn Store> + 'a>, Option<MemoryStore>),
     ) -> Self {
         let world = if plan.wild { sim::WORLD } else { TIED };
         let modules = assembled(&[world, STAND_INS, WAITING]);
-        let shards = (0..plan.shards)
+        Self::with(side, plan.shards, plan.wild, plan.config, &modules, open)
+    }
+
+    /// As many shards with these module files, of a tied world unless
+    /// `wild`.
+    fn with(
+        side: Side<'a>,
+        count: usize,
+        wild: bool,
+        config: Config,
+        modules: &[Vec<u8>],
+        mut open: impl FnMut(usize) -> (Box<dyn FnMut() -> Box<dyn Store> + 'a>, Option<MemoryStore>),
+    ) -> Self {
+        let shards = (0..count)
             .map(|place| {
                 let (open, watched) = open(place);
                 Replay::shard(
                     side.of(index(place)),
                     index(place),
-                    modules.clone(),
-                    plan.config,
+                    modules.to_vec(),
+                    config,
                     watched.as_ref(),
                     open,
                 )
@@ -256,8 +270,8 @@ impl<'a> Net<'a> {
             .collect();
         Self {
             shards,
-            wild: plan.wild,
-            heralds: (0..plan.shards).map(|_| Herald::default()).collect(),
+            wild,
+            heralds: (0..count).map(|_| Herald::default()).collect(),
             flights: BTreeMap::new(),
             answers: BTreeMap::new(),
             cut: BTreeSet::new(),
@@ -721,6 +735,49 @@ fn under_way<T>(
         nth(at, queue.len())
     };
     Some((*channel, at))
+}
+
+/// How an actor ended: `how` of contract 07 §3.6, and the reason.
+pub type End = (u8, Option<Vec<u8>>);
+
+/// A case across two shards (`tests/suite/README.md`), on `side` over
+/// two new stores in memory: the partner `module:partner/0` in the
+/// second shard and, once that has come to rest, the stand-in `t:case/0`
+/// in the first, which the herald sends the partner's Pid. With `lost`,
+/// the second shard loses its memory when both have come to rest. The
+/// run at its end, and how the actor of the case ended, if it did.
+pub fn pair<'a>(
+    side: Side<'a>,
+    modules: &[Vec<u8>],
+    (module, partner): (&str, &str),
+    case: &str,
+    lost: bool,
+) -> (Net<'a>, Option<End>) {
+    let stores = [MemoryStore::new(), MemoryStore::new()];
+    let mut net = Net::with(side, 2, false, Config::default(), modules, |place| {
+        let store = &stores[place];
+        (Box::new(sim::memory(store)), Some(store.clone()))
+    });
+    let partner = net
+        .spawn(1, module, partner, &[], false)
+        .unwrap_or_else(|| panic!("{case}: no partner"));
+    net.after(1);
+    assert!(net.heal(), "{case}: the partner does not come to rest");
+    let actor = net
+        .spawn_on(0, case, partner, &[], false)
+        .unwrap_or_else(|| panic!("{case}: no actor"));
+    assert!(net.heal(), "{case}: the shards do not come to rest");
+    if lost {
+        net.shards[1].apply(&Event::Crash);
+        net.after(1);
+        assert!(net.heal(), "{case}: the shards do not come to rest");
+    }
+    let ended = net.shards[0]
+        .ended
+        .iter()
+        .find(|(serial, ..)| *serial == actor.serial.get())
+        .map(|(_, how, reason)| (*how, reason.clone()));
+    (net.finish(), ended)
 }
 
 /// Replays `plan` to its end on `side`, over these stores in memory.

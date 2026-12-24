@@ -19,7 +19,7 @@ use ravm_format::rtf::{Context, DecodeOptions, decode_document};
 use ravm_format::term::Term;
 use ravm_wasmtime::Error;
 
-use super::{News, Side, news, opening, spawning};
+use super::{News, Side, across, news, opening, spawning};
 
 /// The module that runs the cases which return: for each a function
 /// that calls it and ends with `{run_case_returned, Value}`, because a
@@ -296,6 +296,119 @@ pub fn suites() -> Vec<Suite> {
         suite("semantic", SEMANTIC, &["actors"], vec![(4, SEMANTIC_WORDS)]),
         suite("library", LIBRARY, &[], Vec::new()),
     ]
+}
+
+/// The cases across shards (`tests/suite/README.md`).
+const ACROSS: &[(&str, &str)] = &[
+    ("across", include_str!("../suite/across.rasm")),
+    ("library", include_str!("../suite/library.rasm")),
+];
+
+/// A module the cases of the library call: the tree of `ravm-std`'s own
+/// tests of a supervisor whose child is of another shard.
+const TREE: &str = include_str!("../../../ravm-std/tests/common/far.rasm");
+
+/// A case across two shards.
+pub struct Paired {
+    /// The file of the suite and the function, `FILE:FUNCTION`.
+    pub name: String,
+    /// The case, which is also the stand-in of the module `t` that a
+    /// host spawns, and the module and function of its partner.
+    pub function: String,
+    pub partner: (String, String),
+    /// Whether the partner's shard loses its memory.
+    pub lost: bool,
+    pub expected: Ended,
+}
+
+/// The suite of the cases across shards: what each of the two shards of
+/// a case is given, and the cases.
+pub struct Across {
+    pub modules: Vec<Vec<u8>>,
+    pub cases: Vec<Paired>,
+}
+
+/// The cases across shards, with the module of their stand-ins: for
+/// each a function of `t` that waits for the Pid of the partner and is
+/// then the case.
+pub fn across() -> Across {
+    let mut modules = Vec::new();
+    let mut cases = Vec::new();
+    let mut stand_ins = String::from("module t abi 1\n");
+    for (file, source) in ACROSS {
+        let module = assemble(source, DEFAULT_MAX_MODULE_BYTES).unwrap_or_else(|error| {
+            panic!("{file}.rasm:{}: {error} ({:?})", error.line, error.kind)
+        });
+        modules.push(module.as_bytes().to_vec());
+        let of = module_name(source);
+        for line in source.lines() {
+            let Some((head, comment)) = line
+                .strip_prefix("func ")
+                .and_then(|rest| rest.split_once(';'))
+            else {
+                continue;
+            };
+            let mut words = head.split_whitespace();
+            let Some((function, "1")) = words.next().and_then(|word| word.split_once('/')) else {
+                continue;
+            };
+            if words.next() != Some("export") {
+                continue;
+            }
+            let comment = comment.trim();
+            let (word, comment) = match comment.split_once(' ') {
+                Some((word @ ("gone" | "lost"), rest)) => (word, rest),
+                _ => ("", comment),
+            };
+            let own = format!("{function}__partner");
+            let partner = if word == "gone" {
+                String::from("gone")
+            } else if source.contains(&format!("func {own}/0 export")) {
+                own
+            } else {
+                String::from("partner")
+            };
+            writeln!(
+                stand_ins,
+                "func {function}/0 export locals 0 stack 1\n    ATOM infinity\n    RECEIVE @none\n    TAIL_CALL_EXT {of}:{function}/1\nnone:\n    NIL\n    RETURN\nend"
+            )
+            .expect("a string takes what is written");
+            cases.push(Paired {
+                name: format!("{file}:{function}"),
+                function: function.to_string(),
+                partner: (of.to_string(), partner),
+                lost: word == "lost",
+                expected: expectation(comment.trim()),
+            });
+        }
+    }
+    for source in [TREE, &stand_ins] {
+        let module = assemble(source, DEFAULT_MAX_MODULE_BYTES).expect("assembles");
+        modules.push(module.as_bytes().to_vec());
+    }
+    Across { modules, cases }
+}
+
+/// Runs `case` across two shards through `side` ([`across::pair`]).
+pub fn run_across(side: Side<'_>, suite: &Across, case: &Paired) -> Run {
+    let (module, partner) = &case.partner;
+    let (net, ended) = across::pair(
+        side,
+        &suite.modules,
+        (module, partner),
+        &case.function,
+        case.lost,
+    );
+    let options = DecodeOptions::new(Context::Storage, usize::MAX);
+    let ended = ended.map(|(how, reason)| Ended {
+        how,
+        reason: reason
+            .map(|document| decode_document(&document, &options).expect("a reason is a document")),
+    });
+    Run {
+        ended,
+        sequence: net.sequence(),
+    }
 }
 
 /// What a run of a case came to.

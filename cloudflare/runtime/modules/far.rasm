@@ -150,12 +150,38 @@ none:
     RETURN
 end
 
-; Never ends its turn: what makes an object compute, for a test that
-; has the platform move it.
-func spin/0 export locals 0 stack 1
-loop:
-    YIELD
-    JUMP @loop
+; Computes for Turns turns, each of two million steps, which is under
+; the ceiling of a turn (contract 05 §2.7): what makes an object compute
+; for some seconds, for a test that has the platform move it, and then
+; lets the shard rest.
+func spin/1 export locals 2 stack 2
+turn:
+    LOAD_LOCAL 0
+    INT 0
+    GT
+    JUMP_IF_FALSE @over
+    INT 2000000
+    STORE_LOCAL 1
+step:
+    LOAD_LOCAL 1
+    INT -1
+    ADD
+    STORE_LOCAL 1
+    LOAD_LOCAL 1
+    INT 0
+    GT
+    JUMP_IF_TRUE @step
+    LOAD_LOCAL 0
+    INT -1
+    ADD
+    STORE_LOCAL 0
+    INT 0
+    RECEIVE @turn
+    POP
+    JUMP @turn
+over:
+    NIL
+    RETURN
 end
 
 ; Ends with the message that comes.

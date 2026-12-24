@@ -1,0 +1,462 @@
+; The cases across shards: what an actor is told of an actor of another
+; shard, and does to it (contract 08 §4, contract 05 §4). README.md has
+; how a case is written and run.
+module across abi 1
+const {a, [1, 2], #{b => 3}}
+const #{}
+
+; What a case is given the Pid of, unless it has a partner of its own:
+; ends with the message that comes.
+func partner/0 export locals 0 stack 1
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; The partner of a case that is `gone`: it has ended when the case
+; begins.
+func gone/0 export locals 0 stack 1
+    NIL
+    RETURN
+end
+
+; {Tag, Ref is the monitor's, Pid is the partner's, Reason} of the
+; 'DOWN' message Message.
+func down/3 locals 3 stack 4
+    LOAD_LOCAL 2
+    GET_ELEMENT 0
+    LOAD_LOCAL 2
+    GET_ELEMENT 1
+    LOAD_LOCAL 0
+    EQ
+    LOAD_LOCAL 2
+    GET_ELEMENT 2
+    LOAD_LOCAL 1
+    EQ
+    LOAD_LOCAL 2
+    GET_ELEMENT 3
+    MAKE_TUPLE 4
+    RETURN
+end
+
+; {Tag, From is Pid, Reason} of the 'EXIT' message Message.
+func exited/2 locals 2 stack 3
+    LOAD_LOCAL 1
+    GET_ELEMENT 0
+    LOAD_LOCAL 1
+    GET_ELEMENT 1
+    LOAD_LOCAL 0
+    EQ
+    LOAD_LOCAL 1
+    GET_ELEMENT 2
+    MAKE_TUPLE 3
+    RETURN
+end
+
+; Monitors Pid, sends it Message if Tell, and ends with what the 'DOWN'
+; says.
+func watch/3 locals 4 stack 3
+    LOAD_LOCAL 0
+    MONITOR
+    STORE_LOCAL 3
+    LOAD_LOCAL 2
+    JUMP_IF_FALSE @wait
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    SEND
+wait:
+    LOAD_LOCAL 3
+    LOAD_LOCAL 0
+    ATOM infinity
+    RECEIVE @none
+    CALL down/3
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+func a_message_ends_the_partner_and_its_monitor_is_told_the_reason/1 export locals 1 stack 3 ; ! exit {'DOWN', true, true, boom}
+    LOAD_LOCAL 0
+    ATOM boom
+    ATOM true
+    CALL watch/3
+    RETURN
+end
+
+func the_reason_is_any_term_that_may_leave_the_shard/1 export locals 1 stack 3 ; ! exit {'DOWN', true, true, {a, [1, 2], #{b => 3}}}
+    LOAD_LOCAL 0
+    CONST 0
+    ATOM true
+    CALL watch/3
+    RETURN
+end
+
+func a_monitor_on_an_actor_that_is_gone_is_told_noproc/1 export locals 1 stack 3 ; gone ! exit {'DOWN', true, true, noproc}
+    LOAD_LOCAL 0
+    NIL
+    ATOM false
+    CALL watch/3
+    RETURN
+end
+
+func a_monitor_on_an_actor_lost_with_its_shard_is_told_shard_restart/1 export locals 1 stack 3 ; lost ! exit {'DOWN', true, true, shard_restart}
+    LOAD_LOCAL 0
+    NIL
+    ATOM false
+    CALL watch/3
+    RETURN
+end
+
+; The partner ends with `boom`, of which a monitor that was removed is
+; told nothing: the first that the case is told is by the Reference of
+; a monitor it makes after, which arrives with the message.
+func a_monitor_that_is_removed_is_told_nothing/1 export locals 2 stack 3 ; ! exit {'DOWN', true, true, boom}
+    LOAD_LOCAL 0
+    MONITOR
+    STORE_LOCAL 1
+    INT 0
+    RECEIVE @on
+    POP
+on:
+    LOAD_LOCAL 1
+    DEMONITOR
+    LOAD_LOCAL 0
+    ATOM boom
+    SEND
+    LOAD_LOCAL 0
+    NIL
+    ATOM false
+    CALL watch/3
+    RETURN
+end
+
+func a_linked_actor_ends_with_its_partner/1 export locals 1 stack 2 ; ! signal boom
+    LOAD_LOCAL 0
+    LINK
+    LOAD_LOCAL 0
+    ATOM boom
+    SEND
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; Traps exits, links with Pid, sends it Message if Tell, and ends with
+; what the 'EXIT' says.
+func trap/3 locals 3 stack 2
+    ATOM true
+    SET_TRAP_EXIT
+    LOAD_LOCAL 0
+    LINK
+    LOAD_LOCAL 2
+    JUMP_IF_FALSE @wait
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    SEND
+wait:
+    LOAD_LOCAL 0
+    ATOM infinity
+    RECEIVE @none
+    CALL exited/2
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+func an_actor_that_traps_exits_is_told_as_a_message/1 export locals 1 stack 3 ; ! exit {'EXIT', true, boom}
+    LOAD_LOCAL 0
+    ATOM boom
+    ATOM true
+    CALL trap/3
+    RETURN
+end
+
+; Returns at the message that comes: a normal exit.
+func a_normal_exit_is_told_to_one_that_traps__partner/0 export locals 0 stack 1
+    ATOM infinity
+    RECEIVE @none
+    POP
+none:
+    NIL
+    RETURN
+end
+
+func a_normal_exit_is_told_to_one_that_traps/1 export locals 1 stack 3 ; ! exit {'EXIT', true, normal}
+    LOAD_LOCAL 0
+    ATOM go
+    ATOM true
+    CALL trap/3
+    RETURN
+end
+
+func a_link_with_an_actor_that_is_gone_is_an_exit_with_noproc/1 export locals 1 stack 1 ; gone ! signal noproc
+    LOAD_LOCAL 0
+    LINK
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+func a_link_with_an_actor_that_is_gone_is_told_to_one_that_traps/1 export locals 1 stack 3 ; gone ! exit {'EXIT', true, noproc}
+    LOAD_LOCAL 0
+    NIL
+    ATOM false
+    CALL trap/3
+    RETURN
+end
+
+func a_link_with_an_actor_lost_with_its_shard_is_an_exit_with_shard_restart/1 export locals 1 stack 1 ; lost ! signal shard_restart
+    LOAD_LOCAL 0
+    LINK
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; The same of a link: the case is not ended by the exit of the partner,
+; and lives to be told by a monitor it makes after.
+func a_link_that_is_removed_tells_nobody/1 export locals 1 stack 3 ; ! exit {'DOWN', true, true, boom}
+    LOAD_LOCAL 0
+    LINK
+    INT 0
+    RECEIVE @on
+    POP
+on:
+    LOAD_LOCAL 0
+    UNLINK
+    LOAD_LOCAL 0
+    ATOM boom
+    SEND
+    LOAD_LOCAL 0
+    NIL
+    ATOM false
+    CALL watch/3
+    RETURN
+end
+
+; Monitors Pid, sends it the exit signal Reason, and ends with what the
+; 'DOWN' says.
+func shoot/2 locals 3 stack 3
+    LOAD_LOCAL 0
+    MONITOR
+    STORE_LOCAL 2
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    EXIT_SIGNAL
+    LOAD_LOCAL 2
+    LOAD_LOCAL 0
+    ATOM infinity
+    RECEIVE @none
+    CALL down/3
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+func an_exit_signal_ends_an_actor_of_another_shard/1 export locals 1 stack 2 ; ! exit {'DOWN', true, true, shot}
+    LOAD_LOCAL 0
+    ATOM shot
+    CALL shoot/2
+    RETURN
+end
+
+func the_exit_signal_kill_ends_it_with_killed/1 export locals 1 stack 2 ; ! exit {'DOWN', true, true, killed}
+    LOAD_LOCAL 0
+    ATOM kill
+    CALL shoot/2
+    RETURN
+end
+
+func the_exit_signal_normal_ends_no_actor/1 export locals 1 stack 3 ; ! exit {'DOWN', true, true, later}
+    LOAD_LOCAL 0
+    ATOM normal
+    EXIT_SIGNAL
+    LOAD_LOCAL 0
+    ATOM later
+    ATOM true
+    CALL watch/3
+    RETURN
+end
+
+; Traps exits, and ends with whether the 'EXIT' message that comes is
+; {'EXIT', _, shot}: its sender is of another shard.
+func an_exit_signal_is_a_message_for_one_that_traps__partner/0 export locals 1 stack 3
+    ATOM true
+    SET_TRAP_EXIT
+    ATOM infinity
+    RECEIVE @none
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    GET_ELEMENT 1
+    IS_PID @none
+    LOAD_LOCAL 0
+    GET_ELEMENT 0
+    LOAD_LOCAL 0
+    GET_ELEMENT 2
+    MAKE_TUPLE 2
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+func an_exit_signal_is_a_message_for_one_that_traps/1 export locals 1 stack 2 ; ! exit {'DOWN', true, true, {'EXIT', shot}}
+    LOAD_LOCAL 0
+    ATOM shot
+    CALL shoot/2
+    RETURN
+end
+
+; Takes a Pid and three messages, and sends the Pid the three.
+func messages_arrive_once_and_in_the_order_they_were_sent__partner/0 export locals 4 stack 4
+    ATOM infinity
+    RECEIVE @none
+    STORE_LOCAL 0
+    ATOM infinity
+    RECEIVE @none
+    STORE_LOCAL 1
+    ATOM infinity
+    RECEIVE @none
+    STORE_LOCAL 2
+    ATOM infinity
+    RECEIVE @none
+    STORE_LOCAL 3
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    LOAD_LOCAL 2
+    LOAD_LOCAL 3
+    MAKE_TUPLE 3
+    SEND
+none:
+    NIL
+    RETURN
+end
+
+func messages_arrive_once_and_in_the_order_they_were_sent/1 export locals 1 stack 2 ; ! exit {1, 2, 3}
+    LOAD_LOCAL 0
+    SELF
+    SEND
+    LOAD_LOCAL 0
+    INT 1
+    SEND
+    LOAD_LOCAL 0
+    INT 2
+    SEND
+    LOAD_LOCAL 0
+    INT 3
+    SEND
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; Links with the Pid that comes, and ends with `far`.
+func a_link_made_from_the_other_shard_ends_the_actor_too__partner/0 export locals 0 stack 1
+    ATOM infinity
+    RECEIVE @none
+    LINK
+    ATOM far
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+func a_link_made_from_the_other_shard_ends_the_actor_too/1 export locals 1 stack 2 ; ! signal far
+    LOAD_LOCAL 0
+    SELF
+    SEND
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; Takes {Pid, Asker}, monitors Pid, tells it to go on, and sends Asker
+; what the 'DOWN' says.
+func the_exit_of_an_actor_is_told_its_monitor_of_another_shard__partner/0 export locals 3 stack 4
+    ATOM infinity
+    RECEIVE @none
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    GET_ELEMENT 0
+    MONITOR
+    STORE_LOCAL 1
+    LOAD_LOCAL 0
+    GET_ELEMENT 0
+    ATOM go
+    SEND
+    ATOM infinity
+    RECEIVE @none
+    STORE_LOCAL 2
+    LOAD_LOCAL 0
+    GET_ELEMENT 1
+    LOAD_LOCAL 1
+    LOAD_LOCAL 0
+    GET_ELEMENT 0
+    LOAD_LOCAL 2
+    CALL down/3
+    SEND
+none:
+    NIL
+    RETURN
+end
+
+; Tells Partner of itself and of Asker, and ends with `told` when it is
+; told to go on.
+func teller/2 export locals 2 stack 3
+    LOAD_LOCAL 0
+    SELF
+    LOAD_LOCAL 1
+    MAKE_TUPLE 2
+    SEND
+    ATOM infinity
+    RECEIVE @none
+    POP
+    ATOM told
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; Has an actor of its own shard end while the partner monitors it, and
+; ends with what the partner was told.
+func the_exit_of_an_actor_is_told_its_monitor_of_another_shard/1 export locals 1 stack 6 ; ! exit {'DOWN', true, true, told}
+    ATOM across
+    ATOM teller
+    LOAD_LOCAL 0
+    SELF
+    NIL
+    CONS
+    CONS
+    CONST 1
+    SPAWN
+    POP
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end

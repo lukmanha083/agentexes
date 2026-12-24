@@ -88,15 +88,17 @@ for (const [name, [script, ...words]] of PARTS) {
   // shards that send to each other from before it until after.
   const beside =
     name === "losses" && LOSSES.includes("deploy")
-      ? new Promise((done) => {
-          spawn(process.execPath, [join(here, "channels.mjs"), "deploy", ...(save ? ["--save=channels-deploy"] : [])], { cwd: join(here, ".."), stdio: "inherit" })
-            .on("error", () => done(1))
-            .on("close", done);
-        })
+      ? spawn(process.execPath, [join(here, "channels.mjs"), "deploy", ...(save ? ["--save=channels-deploy"] : [])], { cwd: join(here, ".."), stdio: "inherit" })
       : null;
+  const besides = beside === null ? null : new Promise((done) => beside.on("error", () => done(1)).on("close", done));
   const ran = spawnSync(process.execPath, [join(here, script), ...words], { cwd: join(here, ".."), stdio: "inherit" });
   result.parts[name] = { passed: ran.status === 0, seconds: Math.round((Date.now() - began) / 1000) };
-  if (beside !== null) result.parts.deploy = { passed: (await beside) === 0, seconds: Math.round((Date.now() - began) / 1000) };
+  if (beside !== null) {
+    // Losses that failed may have deployed nothing: it is not waited
+    // for a new version that does not come.
+    if (ran.status !== 0) beside.kill();
+    result.parts.deploy = { passed: (await besides) === 0, seconds: Math.round((Date.now() - began) / 1000) };
+  }
 }
 result.passed = Object.values(result.parts).every((part) => part.passed);
 console.log(`\n${JSON.stringify(result, null, 2)}`);

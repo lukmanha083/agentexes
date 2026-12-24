@@ -1143,7 +1143,7 @@ Under `npx wrangler dev` (workerd on a laptop, 2026-12-24), seeds 7, 8 and 9:
 - **An object that is ended with an outbox sends it in its next life**: nothing had arrived when it was ended, nothing was asked of it, and everything had arrived a second later, which is the time its alarm was armed for.
 - **A shard that is not in memory takes a batch as the first event of its life**, with an actor to recover first: the sender was answered 0.15 s after the message that began it, and the shard was asked nothing. Before the pump looked for an input that came while it armed the alarm, that batch was taken and not run, and the sender gave the call up after 30 s; the part of the script for it was found to fail then.
 - **A channel that is cut and mended loses nothing** (the part `cut`, added with issue #169, seed 7): seven calls failed in the 4.1 s of the cut, nothing had arrived, and the sender named the shard as not reached since the first of them. Everything arrived 2.6 s after the cut was mended, once, with no record left and none dropped: the sender calls again by itself, after the wait its failures had come to, which is 30 seconds at most.
-- **A batch carries what the commits before it left.** 401 messages of a feed left in one call, a batch of 3.8 KB: a pump slice runs many turns before it commits (specification §9.5), so a turn for each message is not a call for each.
+- **A batch carries what the commits before it left.** (The feed of these figures and of the table below sent its numbers in one turn, as the burst did: §27.) 401 messages of a feed left in one call, a batch of 3.8 KB: a pump slice runs many turns before it commits (specification §9.5), so a turn for each message is not a call for each.
 
 In the preview of this change, a Worker on the platform, the same day, as a part of the remote suite (26 s of it; seed from the clock, 86 faults, eight objects ended, everything arrived):
 
@@ -1287,12 +1287,15 @@ Issue #201 has these.
 
 ## 27. Several shards in Durable Objects (issue #190)
 
-The exit criterion of M7 (specification §15) is two-shard and many-shard tests with injected RPC failures and duplicates, in which ordering and exactly-once application hold. It is held natively by the simulation of several shards (`engineering_setup.md` §6.3), and here in Durable Objects, in two ways that complete each other:
+The exit criterion of M7 (specification §15) is two-shard and many-shard tests with injected RPC failures and duplicates, in which ordering and exactly-once application hold. It is held natively by the simulation of several shards (`engineering_setup.md` §6.3), and here in Durable Objects, in three ways that complete each other:
 
 | What | How | The network | Held against |
 |---|---|---|---|
+| The cases across shards | `npm run conformance` | The script: every batch and answer is carried when both shards rest | What the line of each case says, and every answer of every call of the runtime without Wasm (`transcript -- conformance`) |
 | The plans of the simulation | `npm run plans` | The script: it gives a shard the batches and answers of the others as the plan has them | Every answer of every call, and the rows of every shard, of the runtime without Wasm (`transcript -- plan`) |
 | Shards whose objects call each other | `npm run channels` (§23) | The platform, with faults the sender makes | What each actor says at the end, of the runtime without Wasm (`transcript -- channels`) |
+
+**The cases across shards.** `crates/ravm-wasmtime/tests/suite/` is a suite in the manner of the semantic suite: a case is a function that is given the Pid of a partner of another shard and whose line says how it must end. `across.rasm` has what contract 08 §4 and contract 05 §4 say of two actors in two shards: a message, a monitor, a link and an exit signal, each with a partner that is there, that has ended (`noproc`) and that is lost with the memory of its shard (`shard_restart`), a relation that was removed, and an exit told from either side. `library.rasm` has the standard library across shards: `call:call/3` answered, to an actor that has ended, that ends first, that does not answer in time and that is lost; and a supervisor whose child is an actor of another shard. The runtime without Wasm and the module in Wasmtime run them in `ravm-wasmtime`'s `tests/wasm.rs`, held against each other by every call of both shards; `npm run conformance` replays the tape of each in two objects, after the suites of one shard (§19).
 
 **The plans.** A plan (`crates/ravm-core/tests/common/net.rs`) is what is done to each of several shards and what the network does with their batches and answers: lost, twice, late, into a cut that is mended, and with shards that lose their memory between two steps or at a write. Its tape is the calls of the boundary each shard was given, each with its shard, in the one order they were made. The script gives each shard an object and replays the tape: the steps of a shard up to those of another are one request. A life of a shard is many requests, so `POST /shard/NAME/script` takes `?life=first` and `?life=next`: the instance of a script is kept for the next, and `409 no_life` says that the object lost it meanwhile, after which the tape is replayed from its beginning in other objects. Where the plan loses a shard its object is ended. A tied plan, of two shards and of three, has actors that say what reached them and how often, messages, monitors and links; a wild one, of three, has the world of the simulation of one shard with Pids of every shard.
 
@@ -1309,12 +1312,13 @@ A `feed` of `far.rasm` and of the simulation's world sent its numbers in one tur
 
 ### 27.1 How to run it
 
-`npm run plans -- [FIRST [COUNT]] [--save]`, the seeds 0 to 9 without numbers; `npm run channels -- [lost] [limit] [cost] [deploy]`. The remote suite of a release (`npm run remote`) runs the plans of three seeds and every part of the channels, `deploy` beside the losses.
+`npm run conformance -- across` for the cases across shards alone; `npm run plans -- [FIRST [COUNT]] [--save]`, the seeds 0 to 9 without numbers; `npm run channels -- [lost] [limit] [cost] [deploy]`. The remote suite of a release (`npm run remote`) runs the plans of three seeds and every part of the channels, `deploy` beside the losses.
 
 ### 27.2 What was found
 
 Under `npx wrangler dev` (workerd on a laptop, 2026-12-25):
 
+- **Every case across shards ended as its line says, the same in two objects as natively**: 25 cases, 19 of the semantics and 6 of the library, 6,285 calls.
 - **Every plan was the same as the native run**: ten seeds, thirty plans, 135,064 calls in 4,156 requests, 219 lives of shards and 1,023 batches, in 22 s. Every answer and the rows of every shard at the end were those of the runtime without Wasm.
 - **A channel at its limit ends the sender that passes it, and keeps what was committed.** With every call cut, a sender of 12,000 messages in turns of its own ended at the 10,001st and the 10,000 before it arrived when the cut was mended, in 0.36 s and nine calls; one that sent 12,001 in one turn ended with none sent. Both as the runtime without Wasm.
 - **10,000 messages from one shard to another took 0.45 s** sent in turns of their own, in 11 calls, and 0.23 s sent in one turn, in one call of 102 KB: 22,000 and 44,000 a second, with the script's own requests in the time.
@@ -1324,7 +1328,8 @@ Under `npx wrangler dev` (workerd on a laptop, 2026-12-25):
 
 ### 27.3 What is not there yet
 
-- The cases of `tests/far.rs` and the supervisor with a child in another shard (`ravm-std`'s `tests/supervision.rs`) are run natively only. In objects the same relations are held by the actors of a tied plan and of `far.rasm`: a monitor and a link across shards, a target that is not there, a shard that is lost. A case for each line of contract 08 §4.2 in an object is not there.
+- The cases across shards are those two actors can show from inside. What needs a hand on the shard is native only (`ravm-core`'s `tests/far.rs`): a record for what is not there, a reason that does not decode, an exit cut into slices, a link that crosses an unlink. The trees of `ravm-std`'s `tests/supervision.rs` with faults injected are native only too; one supervisor with a child of another shard is a case.
+- A case that waits for a time is told that it has passed before anything was carried (`tests/suite/README.md`): the cases wait for messages, and what a timeout does beside a channel is not in them.
 - The network of a plan is the script. A call that the platform itself loses or repeats between two objects was not made to happen; the faults of `npm run channels` are the sender's.
 - A plan's shard that is lost at a write is, in an object, one whose store fails at that write and whose object is then ended (`fuse`): the platform losing an object in the middle of a transaction is §13's.
 - Two releases that differ in what they send were not there to deploy: the deploy of the test is the same code under another version. What a release may send the one before it is specification §11.4 and contract 08 §9.

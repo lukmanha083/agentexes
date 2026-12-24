@@ -169,8 +169,9 @@ function differing(steps, answers, at) {
  *  requests of one life (`?life=` of `script`); the object is ended at a
  *  step `end`. A request that fails, or an object that lost the life of
  *  a tape, is no answer of the runtime: the tape is replayed again from
- *  its beginning in other objects, as [`held`] does. */
-export async function heldAcross(of, steps) {
+ *  its beginning in other objects, as [`held`] does. `input` gives the
+ *  bytes of a step, in hexadecimal, if they are not on it. */
+export async function heldAcross(of, steps, input = (step) => step.input) {
   for (let tries = 0; ; tries += 1) {
     const base = shard(of);
     const at = (number) => `${base}-${number}`;
@@ -197,7 +198,7 @@ export async function heldAcross(of, steps) {
         const part = steps.slice(from, to);
         const answers = await ask(
           `${at(number)}/script?life=${life}`,
-          JSON.stringify(part.map((step) => ({ call: step.call, input: step.input, now: step.now, writes: step.writes }))),
+          JSON.stringify(part.map((step) => ({ call: step.call, input: input(step), now: step.now, writes: step.writes }))),
         );
         requests += 1;
         differences.push(...differing(part, answers, from));

@@ -188,8 +188,8 @@ func watcher/1 export locals 1 stack 1
     TAIL_CALL count/1
 end
 
-; Traps exits; links with Prey, unlinks and links again, each in a turn
-; of its own; and counts.
+; Traps exits; links with Prey, unlinks and links again, in one turn (a
+; yield ends none: the three are one commit); and counts.
 func fickle/1 export locals 1 stack 1
     ATOM true
     SET_TRAP_EXIT
@@ -205,8 +205,8 @@ func fickle/1 export locals 1 stack 1
     TAIL_CALL count/1
 end
 
-; Monitors Prey, takes the monitor away and monitors again, each in a
-; turn of its own; and counts.
+; Monitors Prey, takes the monitor away and monitors again, in one turn
+; as above; and counts.
 func peeker/1 export locals 1 stack 1
     LOAD_LOCAL 0
     MONITOR

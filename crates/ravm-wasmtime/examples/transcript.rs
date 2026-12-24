@@ -694,6 +694,40 @@ fn conformance() {
             cases.join(",\n  ")
         ));
     }
+    // The cases across shards: the steps of two shards, each with its
+    // shard, and a module wherever a life of either loads it.
+    let suite = common::conformance::across();
+    let first = files.len();
+    files.extend(suite.modules.iter().map(|module| hex(module)));
+    let mut cases = Vec::new();
+    for case in &suite.cases {
+        let tape = Tape::default();
+        let run = common::conformance::run_across(Side::Taped(&tape), &suite, case);
+        assert!(
+            run.ended.as_ref() == Some(&case.expected),
+            "across {}: {:?}, and not {:?}",
+            case.name,
+            run.ended,
+            case.expected
+        );
+        let mut steps = tape.steps();
+        for step in steps
+            .iter_mut()
+            .filter(|step| step.contains(r#""call": "load""#))
+        {
+            for (nth, file) in files[first..].iter().enumerate() {
+                let input = format!(r#""input": "{file}""#);
+                *step = step.replace(&input, &format!(r#""module": {}"#, first + nth));
+            }
+        }
+        cases.push(format!(
+            r#"{{"name": "{}", "how": {}, "steps": [{}]}}"#,
+            case.name,
+            case.expected.how,
+            steps.join(", ")
+        ));
+    }
+    let across = cases.join(",\n  ");
     let files: Vec<String> = files.iter().map(|file| format!(r#""{file}""#)).collect();
     let examples = [
         ("durable_counter", counter()),
@@ -706,7 +740,7 @@ fn conformance() {
         )
     });
     println!(
-        "{{\"modules\": [{}],\n\"suites\": [{}],\n\"examples\": [{}]}}",
+        "{{\"modules\": [{}],\n\"suites\": [{}],\n\"across\": [\n  {across}\n],\n\"examples\": [{}]}}",
         files.join(", "),
         suites.join(",\n"),
         examples.join(",\n")
@@ -893,7 +927,7 @@ fn channels(count: i64) {
         field("feed", &feed),
         field("burst", &burst),
         field("drip", &drip),
-        field("spin", &spawning("far", "spin", &[])),
+        field("spin", &spawning("far", "spin", &[Term::Integer(40)])),
         field("prey", &prey),
         field("stop", &stop[8..]),
         actors.join(", "),
@@ -923,9 +957,9 @@ fn main() {
                 Some("wild") => true,
                 _ => panic!("plan tied SEED SHARDS, or plan wild SEED SHARDS"),
             };
-            let mut number = || arguments.next().and_then(|word| word.parse().ok());
-            let seed = number().expect("a seed");
-            let shards = number().map_or(2, |shards: u64| usize::try_from(shards).expect("few"));
+            let seed = arguments.next().and_then(|word| word.parse().ok());
+            let shards = arguments.next().map_or(Some(2), |word| word.parse().ok());
+            let (seed, shards) = seed.zip(shards).expect("a seed, and how many shards");
             return planned(wild, seed, shards);
         }
         Some("pump") => return pump(),

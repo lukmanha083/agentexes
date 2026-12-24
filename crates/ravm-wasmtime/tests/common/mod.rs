@@ -588,6 +588,8 @@ pub struct Replay<'a> {
     /// reasons actors ended with.
     pub applied: Vec<(u32, (u64, u64))>,
     pub reasons: Vec<Vec<u8>>,
+    /// Each actor that ended: its serial, how, and the reason.
+    pub ended: Vec<(u64, u8, Option<Vec<u8>>)>,
 }
 
 impl<'a> Replay<'a> {
@@ -679,6 +681,7 @@ impl<'a> Replay<'a> {
             ends: [0; 12],
             applied: Vec::new(),
             reasons: Vec::new(),
+            ended: Vec::new(),
         };
         replay.activate();
         replay
@@ -773,6 +776,7 @@ impl<'a> Replay<'a> {
                 } => {
                     self.alive.remove(&serial);
                     self.ends[usize::from(how)] += 1;
+                    self.ended.push((serial, how, reason.clone()));
                     self.reasons.extend(reason);
                 }
                 News::Applied { peer, mark } => self.applied.push((peer, mark)),
