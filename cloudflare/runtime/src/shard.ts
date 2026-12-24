@@ -190,10 +190,15 @@ export interface Carried {
   turned_away: number;
 }
 
-/** A `uleb` at `at` of `bytes`: its value, and where the next thing is. */
+/** A number of a mark as an answer has it. */
+const DIGITS = /^[0-9]{1,20}$/;
+
+/** A `uleb` at `at` of `bytes`: its value, and where the next thing is.
+ *  Ten bytes of it at most are read, which a `u64` takes: the bytes may
+ *  be anyone's. */
 function uleb(bytes: Uint8Array, at: number): [bigint, number] {
   let value = 0n;
-  for (let shift = 0n; at < bytes.length; shift += 7n) {
+  for (let shift = 0n; at < bytes.length && shift < 70n; shift += 7n) {
     const byte = bytes[at]!;
     at += 1;
     value |= BigInt(byte & 0x7f) << shift;
@@ -322,6 +327,9 @@ export class Shard extends DurableObject<Env> {
   #runtime: Runtime | null = null;
   /** The pump, while it runs. */
   #pumping: Promise<void> | null = null;
+  /** How many inputs the shard has taken in this memory: the pump
+   *  that ends looks whether one came while it armed the alarm. */
+  #taken = 0;
   /** How many events wait for something of the shard. */
   #waiting = 0;
   /** Who waits for the next commit, for an actor to end, and for the
@@ -659,12 +667,19 @@ export class Shard extends DurableObject<Env> {
       for (;;) {
         const runtime = this.#opened ? this.#runtime : null;
         if (runtime === null) return;
-        const [length, batch] = runtime.batch(peer);
+        const name = this.#peer(peer);
+        const [length, batch] = name === undefined ? [1, new Uint8Array()] : runtime.batch(peer);
         if (length <= 0) {
           this.#guards.delete(peer);
+          // The alarm that was armed for the call is armed for what is
+          // due without it, so that it does not wake the object for
+          // nothing: when no pump runs, which arms it itself, and not
+          // an alarm for now, which a pump left for its work.
+          if (this.#pumping === null && this.#armed != null && this.#armed > Date.now()) {
+            await this.#arm(this.#due(runtime.next_timer()));
+          }
           return;
         }
-        const name = this.#peer(peer);
         if (name === undefined) {
           // The records stay, and the channel fills (contract 08 §6.4).
           if (!this.#unknown.has(peer)) console.error(`no object is known for the shard ${peer}: its channel is not carried`);
@@ -695,6 +710,9 @@ export class Shard extends DurableObject<Env> {
             const late = channel.late;
             channel.late = undefined;
             await within(channel.stub.deliver(late), CALL_MS);
+          }
+          if (answer.result === 0 && !(DIGITS.test(answer.incarnation ?? "") && DIGITS.test(answer.number ?? ""))) {
+            throw new Failed("an answer without its mark");
           }
         } catch (error) {
           // A stub that failed may be broken for good: the next call
@@ -753,7 +771,7 @@ export class Shard extends DurableObject<Env> {
   async deliver(batch: Uint8Array): Promise<Delivered> {
     // The head of a batch: two versions, and the sender (contract 08 §5.1).
     const from = Number(uleb(batch, 2)[0]);
-    if (this.#peer(from) === undefined && this.#peers!.size > 0) {
+    if (this.#peer(from) === undefined) {
       console.error(`a batch of the shard ${from}, which is none of the namespace`);
       this.carried.turned_away += 1;
       return { result: BAD_BATCH };
@@ -768,7 +786,7 @@ export class Shard extends DurableObject<Env> {
         if (result === BAD_BATCH) console.error(`a batch of the shard ${from} of ${batch.length} bytes is none`);
         return { result };
       }
-      await this.#wait<void>((waiter) => this.#applied.push(waiter));
+      await Promise.race([this.#wait<void>((waiter) => this.#applied.push(waiter)), scheduler.wait(Math.max(until - Date.now(), 0))]);
     }
     this.carried.taken += 1;
     const [incarnation, number] = await this.#wait<[bigint, bigint]>((waiter) => {
@@ -877,9 +895,14 @@ export class Shard extends DurableObject<Env> {
       else if (committed && !(this.#armed != null && this.#armed <= Date.now())) arming = this.#arm(Date.now());
       if (committed || result === 0) for (const waiter of this.#committed.splice(0)) waiter.resolve();
       if (result === 0) {
+        const taken = this.#taken;
         for (const waiter of [...this.#idle.splice(0), ...this.#applied.splice(0)]) waiter.resolve();
         await arming;
         if (this.#runtime !== runtime) return;
+        // Whoever was told here may have given an input while the alarm
+        // was armed, a batch that was held above all: its call of the
+        // pump found this one, which is not to end without running it.
+        if (this.#taken !== taken) continue;
         // A memory that has grown far past what is alive is given back:
         // the alarm ends the object when nothing waits for it, and one
         // that found something waiting is armed again here. Not while a
@@ -1006,7 +1029,10 @@ export class Shard extends DurableObject<Env> {
       output = new Uint8Array();
     }
     if (result === STOPPED || runtime.store.failed !== null) this.#drop(runtime.store.failed ?? "the shard has stopped");
-    if (result >= 0) return output;
+    if (result >= 0) {
+      this.#taken += 1;
+      return output;
+    }
     refused({ result, output: new Uint8Array() });
     return null;
   }
@@ -1414,6 +1440,11 @@ export class Shard extends DurableObject<Env> {
   async clear(): Promise<void> {
     this.#drop("the storage of the shard is deleted");
     this.#ballast.length = 0;
+    this.#peers = null;
+    this.#channels.clear();
+    this.#guards.clear();
+    this.#unknown.clear();
+    this.#faults = [];
     this.#armed = null;
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();

@@ -13,6 +13,8 @@
 // - `outbox`: a shard commits messages for another while none of its
 //   calls is made, and its object is ended. Nothing is asked of it
 //   after: its alarm brings it back, and its next life sends.
+//   Then a shard that is not in memory is sent a batch as the first
+//   event of its life, and nothing is asked of it either.
 // - `cost`: what a message between two shards costs, without faults: the
 //   time, the calls, and the rows each side wrote.
 //
@@ -45,13 +47,15 @@ function below(n) {
 }
 
 /** A request to the door that is made again when it fails: an object
- *  that was ended fails the calls that were under way. */
+ *  that was ended fails the calls that were under way. Each try has a
+ *  minute, and all of them two. */
 async function again(path, body, tries = 20) {
+  const until = Date.now() + 120_000;
   for (let tried = 1; ; tried += 1) {
     try {
-      return await ask(path, body);
+      return await ask(path, body, 60_000);
     } catch (error) {
-      if (tried === tries) throw error;
+      if (tried === tries || Date.now() >= until) throw error;
       await sleep(100 * tried);
     }
   }
@@ -145,17 +149,35 @@ async function arrived(net, actors, ms) {
   return differs;
 }
 
+/** What the actors say that is not what the runtime without Wasm gave,
+ *  asked once: for the end, when nothing is under way, so that what came
+ *  twice after an actor first said the right thing is seen. */
+async function settled(net, actors) {
+  const differs = {};
+  for (const actor of actors) {
+    const last = await said(net, actor);
+    if (last !== inputs.expected[actor.name]) differs[actor.name] = { said: last, expected: inputs.expected[actor.name] };
+  }
+  return differs;
+}
+
 /** Waits until no shard has anything for another, and gives what the
  *  channels of each memory did. */
 async function drained(net, ms = 60_000) {
   const until = Date.now() + ms;
   for (;;) {
     const watched = [];
+    const pending = [];
     for (const path of net.paths) {
       await again(`${path}/settle`);
       watched.push(await again(`${path}/watch`));
+      // The channels that hold records, as the shard itself names them:
+      // two numbers of what it dropped, and four bytes for each.
+      const named = bytes((await again(`${path}/call/channels`)).output);
+      let at = 0;
+      for (let numbers = 0; numbers < 2; numbers += 1) while (named[at++] >= 0x80);
+      pending.push((named.length - at) / 4);
     }
-    const pending = watched.map((watch) => watch.channels.peers.length);
     if (pending.every((count) => count === 0) || Date.now() >= until) {
       return {
         pending,
@@ -205,8 +227,9 @@ if (doing("carry")) {
       ended += 1;
     }
     for (const [at, serial] of preys) await stop(net, at, serial);
-    const differs = await arrived(net, inputs.actors, 120_000);
+    const first = await arrived(net, inputs.actors, 120_000);
     const rest = await drained(net);
+    const differs = { ...first, ...(await settled(net, inputs.actors)) };
     rest.carried.forEach(add);
     result.carry = { faults, ended, differs, pending: rest.pending, dropped: rest.dropped, carried: sum };
     if (Object.keys(differs).length > 0) wrong.push(`carry: ${JSON.stringify(differs)}`);
@@ -247,6 +270,34 @@ if (doing("outbox")) {
   }
 }
 
+// A shard that is not in memory, with an actor to recover, is sent a
+// batch as the first event of its life: nothing is asked of it, and the
+// sender is answered without waiting for a call to be given up.
+if (doing("outbox")) {
+  const net = await shards();
+  try {
+    const [actor] = inputs.actors;
+    const gather = await spawn(net, actor.at, actor.spawn);
+    const feeder = await spawn(net, actor.from, inputs.feed);
+    await again(`${net.paths[actor.at]}/settle`);
+    await again(`${net.paths[actor.at]}/end`);
+    const began = Date.now();
+    await tell(net, actor.from, feeder, actor.at, gather);
+    let answered = 0;
+    while (answered === 0 && Date.now() - began < 20_000) {
+      await sleep(50);
+      answered = (await again(`${net.paths[actor.from]}/watch`)).carried.answered;
+    }
+    const ms = Date.now() - began;
+    const differs = await arrived(net, [actor], 120_000);
+    result.asleep = { answered_after_ms: ms, differs };
+    if (answered === 0 || ms > 10_000) wrong.push(`asleep: the sender was not answered in time: ${ms} ms`);
+    if (Object.keys(differs).length > 0) wrong.push(`asleep: ${JSON.stringify(differs)}`);
+  } finally {
+    await clear(net);
+  }
+}
+
 if (doing("cost")) {
   result.cost = {};
   // A feed sends each number in a turn of its own, a burst all in one.
@@ -257,9 +308,10 @@ if (doing("cost")) {
       const first = await drained(net);
       const began = Date.now();
       await start(net, actor, nth);
-      const differs = await arrived(net, [actor], 120_000);
+      const early = await arrived(net, [actor], 120_000);
       const ms = Date.now() - began;
       const rest = await drained(net);
+      const differs = { ...early, ...(await settled(net, [actor])) };
       const [from, to] = [actor.from, actor.at];
       const wrote = (at, field) => rest.written[at][field] - first.written[at][field];
       result.cost[how] = {
