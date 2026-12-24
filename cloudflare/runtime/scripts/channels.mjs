@@ -215,12 +215,15 @@ if (doing("carry")) {
     };
     for (const at of net.paths.keys()) await fault(at);
     const preys = [];
+    let ended = 0;
     for (const [nth, actor] of inputs.actors.entries()) {
       const prey = await start(net, actor, nth);
       if (prey !== null) preys.push([actor.from, prey]);
-      if (below(3) === 0) await end(below(3));
+      if (below(3) === 0) {
+        await end(below(3));
+        ended += 1;
+      }
     }
-    let ended = 0;
     for (let round = 0; round < 8; round += 1) {
       await sleep(50 + below(300));
       await end(below(3));

@@ -1143,7 +1143,19 @@ Under `npx wrangler dev` (workerd on a laptop, 2026-12-24), seeds 7, 8 and 9:
 - **A shard that is not in memory takes a batch as the first event of its life**, with an actor to recover first: the sender was answered 0.15 s after the message that began it, and the shard was asked nothing. Before the pump looked for an input that came while it armed the alarm, that batch was taken and not run, and the sender gave the call up after 30 s; the part of the script for it was found to fail then.
 - **A batch carries what the commits before it left.** 401 messages of a feed left in one call, a batch of 3.8 KB: a pump slice runs many turns before it commits (specification §9.5), so a turn for each message is not a call for each.
 
-What a message between two shards costs in an object of a deployment, in time and in rows, is measured by the same script in the remote suite of a release; the figures of the preview of this change are in `cloudflare/runtime/results/channels.json` once they are kept.
+In the preview of this change, a Worker on the platform, the same day, as a part of the remote suite (26 s of it; seed from the clock, 86 faults, eight objects ended, everything arrived):
+
+| 401 messages of 1 to 2 bytes, one shard to another | Feed | Burst |
+|---|---|---|
+| Calls between the objects | 1 | 1 |
+| Bytes of the batch | 3,829 | 3,829 |
+| From the Pid given to the feed until the gather said it had all | 265 ms | 254 ms |
+| Rows the sender wrote, read; its commits | 825, 417; 5 | 825, 417; 5 |
+| Rows the receiver wrote, read; its commits | 27, 14; 5 | 27, 14; 5 |
+
+- **A message to another shard is two rows written by its sender** and 9.5 bytes of a batch: the row of `outbox` and its deletion when the answer comes (contract 08 §3). The receiver wrote 27 rows for all 401: a batch is applied in few transactions, and the messages of an actor that takes them in the same transaction leave no row of a mailbox.
+- **What is billed** is those rows (§22 has what a row costs) and one request between objects for a batch, not for a message.
+- The time is that of the script, with its own requests in it: the call of the herald, and a request to ask the gather. The outbox of an ended object arrived 1.2 s after, and a shard that was not in memory answered its sender in 0.24 s.
 
 ### 23.3 What is not there yet
 

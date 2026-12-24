@@ -14,7 +14,8 @@ const [g0, g1, g2, g3, g4, g5, g6, g7, w0, w1, w2, w3]
 
 ; Under Name, takes the numbers from 1 on, each the next, and then
 ; `done`. It ends with {gap, Last, Number} at a number that is not the
-; next: one that came twice, was left out or came out of its order.
+; next: one that came twice, was left out or came out of its order, and
+; any that comes after `done`.
 func gather/1 export locals 1 stack 3
     LOAD_LOCAL 0
     SELF
@@ -32,6 +33,8 @@ func took/2 locals 3 stack 4
     STORE_LOCAL 2
     LOAD_LOCAL 2
     IS_INT @other
+    LOAD_LOCAL 1
+    JUMP_IF_TRUE @gap
     LOAD_LOCAL 2
     LOAD_LOCAL 0
     INT 1

@@ -222,9 +222,26 @@ function ulebOf(n: bigint): number[] {
 /** `promise`, or a failure if it does not come within `ms`. */
 async function within<T>(promise: Promise<T>, ms: number): Promise<T> {
   const late = Symbol("late");
-  const first = await Promise.race([promise, scheduler.wait(ms).then(() => late)]);
+  const first = await before(promise, ms, late);
   if (first === late) throw new Failed(`no answer within ${ms} ms`);
   return first as T;
+}
+
+/** `promise`, or `late` if it does not come within `ms`; the wait is
+ *  ended with whichever came, so that no timer is left behind. */
+async function before<T, L>(promise: Promise<T>, ms: number, late: L): Promise<T | L> {
+  const ended = new AbortController();
+  try {
+    return await Promise.race([
+      promise,
+      scheduler.wait(ms, { signal: ended.signal }).then(
+        () => late,
+        () => late,
+      ),
+    ]);
+  } finally {
+    ended.abort();
+  }
 }
 
 /** How long an event runs slices before it ends and leaves the rest to
@@ -327,9 +344,9 @@ export class Shard extends DurableObject<Env> {
   #runtime: Runtime | null = null;
   /** The pump, while it runs. */
   #pumping: Promise<void> | null = null;
-  /** How many inputs the shard has taken in this memory: the pump
-   *  that ends looks whether one came while it armed the alarm. */
-  #taken = 0;
+  /** Whether the pump was asked for since its last slice began: one
+   *  that ends looks whether something came while it armed the alarm. */
+  #poked = false;
   /** How many events wait for something of the shard. */
   #waiting = 0;
   /** Who waits for the next commit, for an actor to end, and for the
@@ -597,7 +614,9 @@ export class Shard extends DurableObject<Env> {
     this.#peers = null;
     this.#unknown.clear();
     for (const channel of this.#channels.values()) channel.stub = null;
-    if (this.#runtime !== null && this.#opened) this.#carry(this.#runtime);
+    // A shard that is not in memory is activated for it: it may hold
+    // records for a shard it knew no object of, and no alarm for them.
+    if (this.#activate() && this.#opened) this.#carry(this.#runtime!);
   }
 
   /** What the alarm is to be armed for: the first timeout of the shard,
@@ -786,7 +805,11 @@ export class Shard extends DurableObject<Env> {
         if (result === BAD_BATCH) console.error(`a batch of the shard ${from} of ${batch.length} bytes is none`);
         return { result };
       }
-      await Promise.race([this.#wait<void>((waiter) => this.#applied.push(waiter)), scheduler.wait(Math.max(until - Date.now(), 0))]);
+      await before(
+        this.#wait<void>((waiter) => this.#applied.push(waiter)),
+        Math.max(until - Date.now(), 0),
+        undefined,
+      );
     }
     this.carried.taken += 1;
     const [incarnation, number] = await this.#wait<[bigint, bigint]>((waiter) => {
@@ -828,8 +851,11 @@ export class Shard extends DurableObject<Env> {
    *  waits for a timeout goes on at once. */
   #pump(): Promise<void> {
     this.#wake?.();
+    this.#poked = true;
     this.#pumping ??= this.#slices().finally(() => {
       this.#pumping = null;
+      // Asked for after its last look and before it was gone.
+      if (this.#poked && this.#runtime !== null) void this.#pump();
     });
     return this.#pumping;
   }
@@ -849,6 +875,7 @@ export class Shard extends DurableObject<Env> {
     /** The timeout that was last waited for here. */
     let waited = -1;
     for (let slices = 1; ; slices += 1) {
+      this.#poked = false;
       const runtime = this.#runtime;
       if (runtime === null) return;
       const store = runtime.store;
@@ -895,14 +922,13 @@ export class Shard extends DurableObject<Env> {
       else if (committed && !(this.#armed != null && this.#armed <= Date.now())) arming = this.#arm(Date.now());
       if (committed || result === 0) for (const waiter of this.#committed.splice(0)) waiter.resolve();
       if (result === 0) {
-        const taken = this.#taken;
         for (const waiter of [...this.#idle.splice(0), ...this.#applied.splice(0)]) waiter.resolve();
         await arming;
         if (this.#runtime !== runtime) return;
         // Whoever was told here may have given an input while the alarm
         // was armed, a batch that was held above all: its call of the
         // pump found this one, which is not to end without running it.
-        if (this.#taken !== taken) continue;
+        if (this.#poked) continue;
         // A memory that has grown far past what is alive is given back:
         // the alarm ends the object when nothing waits for it, and one
         // that found something waiting is armed again here. Not while a
@@ -1029,10 +1055,7 @@ export class Shard extends DurableObject<Env> {
       output = new Uint8Array();
     }
     if (result === STOPPED || runtime.store.failed !== null) this.#drop(runtime.store.failed ?? "the shard has stopped");
-    if (result >= 0) {
-      this.#taken += 1;
-      return output;
-    }
+    if (result >= 0) return output;
     refused({ result, output: new Uint8Array() });
     return null;
   }
