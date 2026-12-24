@@ -10,6 +10,11 @@ export const STOPPED = -1;
 export const BAD_STATE = -2;
 /** An input that is not the layout of its call. */
 export const BAD_INPUT = -3;
+/** `ravm_deliver`: another batch is not yet applied, or the shard
+ *  recovers (contract 08 §10.3). */
+export const BUSY = -10;
+/** `ravm_deliver`: the bytes are not a batch. */
+export const BAD_BATCH = -11;
 /** The result of a module the runtime does not take (contract 07 §3.7). */
 export const BAD_MODULE = -9;
 

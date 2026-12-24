@@ -1088,7 +1088,7 @@ At the documented prices beyond what the paid plan includes: 1 USD for a million
 |---|---|---|
 | `max_mailbox_messages` 10,000, `max_mailbox_bytes` 8 MiB (contract 05 §3.5) | Proposed until M6 | **Confirmed**: a full mailbox is within a sixth of the budget and 17 MiB of memory |
 | `max_turn_messages` 100,000, `max_turn_message_bytes` 8 MiB, `max_monitors` 10,000 | Proposed until M6 | **Set, without a measurement of their own**: what a turn has sent is held against the budget as a mailbox is (specification §7.6), and nothing measured speaks against them. They were not driven to their limits here |
-| `max_outbox_messages`, and `max_outbox_bytes`, which contract 08 §8 adds | Proposed until M6 | Proposed until M7, and **confirmed** there by a native measurement (`calibration.md` §13): a full channel is 8 MiB, a sixth of the budget, and leaves in three batches of at most 4 MiB, each far below the 32 MiB of a call. No object carries a batch yet: what one costs there is measured with the shards that send to each other in Durable Objects |
+| `max_outbox_messages`, and `max_outbox_bytes`, which contract 08 §8 adds | Proposed until M6 | Proposed until M7, and **confirmed** there by a native measurement (`calibration.md` §13): a full channel is 8 MiB, a sixth of the budget, and leaves in three batches of at most 4 MiB, each far below the 32 MiB of a call. What a batch costs between two objects is §23 |
 | `max_actors` 16,384 | A default | **Confirmed**, as the bound on the memory the budget does not count |
 | `shard_bytes` 48 MiB (specification §7.6) | Measured in §15 | **Kept**, with what it does not bound said: of small actors it counts a seventeenth of what they take, which `max_actors` bounds at some 23 MiB; and the memory of a full durable mailbox is 2.2 times its count, more than the 1.7 of §15. A shard with both at their worst, 16,384 actors and six such mailboxes, would be some 127 MiB by these figures: over the 128 MB that are documented for an isolate (122 MiB), and under the 192 MiB at which a reset came (§8.2). The guard against that is the count of what an actor takes beyond its terms, which is not built |
 | A shard's room (specification §10.6) | To have what M6 measures of storage | For actors that hold little, storage is far off: 500,001 waiting actors were 46.6 MiB of the 10 GB. For actors that store much it is the nearest bound: 16,384 actors of 600 KB each are the 10 GB, and an actor may store 8 MiB (`max_state_bytes`). So room is the count of actors, the budget and the bytes stored, which the object can read (`databaseSize`); how placement holds the last is decided with it, in M7 |
@@ -1103,3 +1103,67 @@ At the documented prices beyond what the paid plan includes: 1 USD for a million
 - Nothing bounds what a shard stores: a store that is full fails, and the shard stops (contract 06 §9.1). Placement is to count it (specification §10.6, M7).
 - The limits of a turn's messages and of monitors were not driven to; the outbox was driven to its limits natively only (`calibration.md` §13).
 - Throughput from outside, with many clients, is what §21 has (some 100 requests a second of eight clients in turn); how many requests a second one shard answers was not driven to its limit.
+
+## 23. Shards that send to each other (issue #187)
+
+A channel between two shards (contract 08) is, in Durable Objects, a call from one object to another. The module gives its host a batch and takes an answer (contract 08 §10); what the host does with them is contract 08 §11, and this is how the object does it.
+
+**Which object is which shard.** A shard names another by its index, and an object is found by its name. Each object has a table of its own (`h_peers`, contract 07 §6.3: a table of the host's) that gives the name of the object of every shard of the namespace, itself among them. `POST /shard/NAME/peers` writes it, and the bootstrap gives it to every shard of `deployment.json`, at every run. A shard that has a batch for an index the table does not have reports it once and keeps its records, which fill the channel to its limit (contract 08 §6.4, §8).
+
+**Sending.** After every commit, and when the pump finds nothing runnable, which is also where an activation leads, the object asks the module which channels hold records (`ravm_channels`). For each that has no call under way it begins one: it asks for the batch (`ravm_batch`), calls `deliver` of the other object through the one stub it keeps for that shard, and is answered with the mark. The answer is given to the module (`ravm_acked`) and its commit is waited for, as that of any input; then the next batch is asked for, until the channel holds none. So there is one call of a channel at a time, and the calls of different channels run beside each other and beside the pump. Nothing is waited for before a batch is sent: it holds committed records only, and the gate of the object holds the call until they are durable (§7.1).
+
+**Taking.** `deliver` reads the sender from the head of the batch and refuses one that is no shard of the table, which is every batch for an object that was not told its peers. That the caller is that shard it cannot see: a call between objects does not say who made it, and only the Worker of the namespace, and the door behind its token, can make one. It tells the shard the time, gives it the batch (`ravm_deliver`), and has the pump run until `ravm_take` gives the answer for that sender, which it returns; the gate holds the return until the transaction with the mark is durable. A batch that meets one that is not yet applied (`busy`) is held until that one is, for five seconds at most, and then its caller is told to come again.
+
+**When a call fails.** A call that throws, that is not answered in 30 seconds, or that is refused is made again, with a batch that is asked for anew: after 50 ms, and twice as long after each further failure, up to 30 seconds. After a call that threw, the stub is dropped and the next call has a new one: a stub whose object broke stays broken (§9.1). A batch that is refused as none (`bad_batch`) is reported by both objects, and tried again in the same manner.
+
+**When the object ends.** That a channel is tried again must not depend on another event coming (contract 08 §11.1). Before a call leaves, the object arms its alarm for the time by which the call is given up, unless an alarm is armed for no later; while a channel waits to try again for a second or more, the alarm is armed for that time. The alarm is the one the shard's timers have (§14): it is armed for whichever is first. An object that ends with a call under way, or with records it had no time to send, is brought back by it; the activation finds the records in `outbox`, and they are sent. An alarm that finds the call still under way is put off by a second. When a channel is empty and no pump runs, the alarm is armed again for what is due without it, so that the object is not woken for nothing half a minute after it sent.
+
+**What the shard dropped** of other shards' messages (contract 08 §6.3) is read with `ravm_channels` and written to the log when it grows.
+
+### 23.1 How to run it
+
+`npm run channels -- [carry] [outbox] [cost] [SEED] [--save]`. It makes three shards of its own, with the actors of `cloudflare/runtime/modules/far.rasm`: four gathers, each fed 400 numbers and then `done` from another shard and ending at a number that is not the next; and an actor that monitors a prey of another shard and one that is linked with one, which count what they are told when the prey is ended. All are durable. What each says at the end is held against what the runtime without Wasm gave for the same (`transcript -- channels 400`).
+
+An actor learns the Pid of an actor of another shard in a message, and a host has none to give (contract 07 §3.4). So the script sends the first in a batch of a shard of its own, which has no object: through `POST /shard/NAME/deliver`, which is the call another object makes.
+
+`POST /shard/NAME/network` gives the channels of one memory a list of faults, one for each of their next calls: `lose`, the call is not made; `forget`, its answer is dropped; `twice`, it is made twice; `late`, its batch is given once more after the next that was taken; `hold`, no call is made until the object ends.
+
+- `carry`: each shard is given faults from the seed, and again after each time its object is ended, which is some ten times while the actors send.
+- `outbox`: a shard that holds every call commits 401 messages for another, and its object is ended. Nothing is asked of it after that; the other shard is asked until everything has arrived. Then the other way: the object of a shard with a gather is ended, a feed of another shard is told its Pid, and only the sender is asked, until its call is answered.
+- `cost`: without faults, a feed, which sends each number in a turn of its own, and a burst, which sends all in one.
+
+It is a part of the remote suite (`npm run remote`).
+
+### 23.2 What was found
+
+Under `npx wrangler dev` (workerd on a laptop, 2026-12-24), seeds 7, 8 and 9:
+
+- **Everything arrived, each number the next**, with 107 to 124 faults given and eight to eleven objects ended in a run: of 16 to 24 calls 8 to 16 failed, 19 to 29 batches were taken, no channel was left with a record, and no shard dropped a message.
+- **An object that is ended with an outbox sends it in its next life**: nothing had arrived when it was ended, nothing was asked of it, and everything had arrived a second later, which is the time its alarm was armed for.
+- **A shard that is not in memory takes a batch as the first event of its life**, with an actor to recover first: the sender was answered 0.15 s after the message that began it, and the shard was asked nothing. Before the pump looked for an input that came while it armed the alarm, that batch was taken and not run, and the sender gave the call up after 30 s; the part of the script for it was found to fail then.
+- **A batch carries what the commits before it left.** 401 messages of a feed left in one call, a batch of 3.8 KB: a pump slice runs many turns before it commits (specification §9.5), so a turn for each message is not a call for each.
+
+In the preview of this change, a Worker on the platform, the same day, as a part of the remote suite (26 s of it; seed from the clock, 86 faults, eight objects ended, everything arrived):
+
+| 401 messages of 1 to 2 bytes, one shard to another | Feed | Burst |
+|---|---|---|
+| Calls between the objects | 1 | 1 |
+| Bytes of the batch | 3,829 | 3,829 |
+| From the Pid given to the feed until the gather said it had all | 265 ms | 254 ms |
+| Rows the sender wrote, read; its commits | 825, 417; 5 | 825, 417; 5 |
+| Rows the receiver wrote, read; its commits | 27, 14; 5 | 27, 14; 5 |
+
+- **A message to another shard is two rows written by its sender** and 9.5 bytes of a batch: the row of `outbox` and its deletion when the answer comes (contract 08 §3). The receiver wrote 27 rows for all 401: a batch is applied in few transactions, and the messages of an actor that takes them in the same transaction leave no row of a mailbox.
+- **What is billed** is those rows (§22 has what a row costs) and one request between objects for a batch, not for a message.
+- The time is that of the script, with its own requests in it: the call of the herald, and a request to ask the gather. The outbox of an ended object arrived 1.2 s after, and a shard that was not in memory answered its sender in 0.24 s.
+
+### 23.3 What is not there yet
+
+- The gateway's slot table still has every name on the shard `0` (§18): the second shard of `deployment.json` is opened and told its peers, and nothing reaches it by a name. Slots on several shards are #151.
+- A shard learns the Pid of an actor of another shard in a message only, and the first such message is the test's: names across shards and an actor started on another shard are #188 and #189.
+- A shard that never answers again keeps its senders trying every 30 seconds for good, each with an alarm: #169.
+- One stub for each shard an object sends to is kept for the life of its memory; an object that sends to very many shards holds as many.
+- The faults are made by the sender, in its memory: a call that the platform itself loses between two objects was not made to happen.
+- The alarm is written when a call begins and no alarm is armed for no later, and again when the channel is empty: two writes for a burst of batches. A shard that sends all the time keeps one armed.
+- An object that ends with a call under way is brought back by the alarm of that call, 31 s later: the script ends objects with calls under way, and does not wait for that alarm alone.
+

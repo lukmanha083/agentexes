@@ -460,7 +460,7 @@ Nothing is waited for before a batch is sent: it holds records of committed tran
 
 ### 11.2 Taking a batch
 
-1. **Only from a shard of its own namespace.** The host knows who calls it; the module does not. A batch whose `from` is not the shard that called is not given to the module.
+1. **Only from a shard of its own namespace.** The host knows who calls it; the module does not. A batch whose `from` is not the shard that called is not given to the module. A Durable Object is not told which object called it: there only objects of the namespace can call, and the host holds `from` against the shards the namespace has (`platform.md` §23).
 2. **The time first** (`ravm_advance`), as in every event (07 §6.2).
 3. **`ravm_deliver`, then `ravm_run`** until `ravm_take` gives the answer for that sender, which the host gives the caller, as the answer of the call or in a call of its own. It gives no answer before that.
 4. **On `busy`** it holds the batch and gives it again when the one before is applied, or tells the caller to come again.

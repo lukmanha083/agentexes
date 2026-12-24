@@ -16,6 +16,11 @@
 //                 each other; then again with the shard lost meanwhile:
 //                 its object ended and, with RUNTIME_WORKER, the Worker
 //                 deployed anew in the middle
+//   channels      three shards that send to each other, with calls that
+//                 fail, lose their answer, come twice and bring a batch
+//                 late, and objects that are ended meanwhile; an object
+//                 ended with an outbox that is not empty; and what a
+//                 message between two shards costs
 //   losses        the shard loses its memory in each way that was found,
 //                 an abort, a move, a reset, being left idle and, with
 //                 RUNTIME_WORKER, a deploy, and counts on from its last
@@ -26,7 +31,7 @@
 // Every part is run, also after one that failed. With --save the result
 // is kept as results/remote.json, and those of the conformance run, of
 // the clients and of the losses as results/conformance.json,
-// clients.json, clients-lose.json and losses.json. The clients need the
+// clients.json, clients-lose.json, channels.json and losses.json. The clients need the
 // deployment's shard open with its modules (`npm run bootstrap`).
 import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
@@ -53,6 +58,7 @@ const PARTS = [
   ["pump", ["pump.mjs", "lost"]],
   ["clients", ["clients.mjs", ...(save ? ["--save"] : [])]],
   ["clients-lose", ["clients.mjs", "--lose", ...(save ? ["--save"] : [])]],
+  ["channels", ["channels.mjs", ...(save ? ["--save"] : [])]],
   ["losses", ["losses.mjs", ...LOSSES, ...(save ? ["--save"] : [])]],
 ];
 
