@@ -1203,7 +1203,7 @@ In the preview of this change, a Worker on the platform, the same day: the relea
 
 ### 24.3 What is not there yet
 
-- Nobody is told of a new slot table: the gateway finds it within the age of its copy. A request in that time is sent by the table before. While every slot is on one shard and a name is never moved, that is no fault; when slots move (#151, specification §10.6) it is to be decided what a shard does with a request for a slot it no longer holds.
+- Nobody is told of a new slot table: the gateway finds it within the age of its copy, while the database answers. A request in that time is sent by the table before. While every slot is on one shard and a name is never moved, that is no fault; when slots move (#151, specification §10.6) it is to be decided what a shard does with a request for a slot it no longer holds.
 - A shard holds no slot table. It needs none until a name is found across shards (#151).
 - One namespace for a Worker. Several tenants are several Workers.
 - The registry does not say what a shard has: a module is given to a shard by the bootstrap, and a shard that runs keeps the module it has of a name (§16). Releases of actor code, and a shard that follows a release, are M8 and M9.
