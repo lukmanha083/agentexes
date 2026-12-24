@@ -1,7 +1,7 @@
 import { COUNTS, GIVES, TAKES } from "./module";
 
 import { answer, body, said } from "./http";
-import { gateway } from "./gateway";
+import { gateway, place } from "./gateway";
 import { keep, Refused, registered, wanted, write } from "./registry";
 import { FAULTS, hex, MODULE_BYTES, moduleKey, type Fault, type Step } from "./shard";
 
@@ -22,6 +22,8 @@ const CALLS: readonly string[] = [...TAKES, ...GIVES, ...COUNTS, "batch"];
  *    POST /gateway/NAME/start        a root actor spawned by its module and function, which registers NAME itself
  *    POST /gateway/NAME/send         a message to the actor that holds NAME (specification §10.7)
  *    POST /gateway/NAME/request      a request actor spawned, answered with how it ended
+ *    POST /gateway/start             a root actor without a name, on a shard that has room: its address (specification §10.6)
+ *    POST /gateway/ADDRESS/send      a message to the actor of an address, SHARD.SERIAL, and /request about it
  *    GET  /registry                  what the registry has: the shards, the slot table, the modules (specification §10.3)
  *    POST /registry                  `{"shards": […], "modules": […]}`, and `"slots": […]` for a slot table: a deployment, written to the registry
  *    POST /modules                   a module file, kept in R2 under its identity if the runtime takes it, and in the registry
@@ -80,6 +82,14 @@ export default {
         // The checks leave rows; a stub of its own, since one whose
         // object broke stays broken.
         await env.SHARD.get(id).clear();
+      }
+    }
+
+    if (url.pathname === "/gateway/start") {
+      try {
+        return await place(request, env.SHARD, env.REGISTRY);
+      } catch (error) {
+        return answer(500, { error: said(error) });
       }
     }
 

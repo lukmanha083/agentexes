@@ -19,6 +19,9 @@
 //   names         a name started through the gateway is on the shard of
 //                 its slot and found there; one registered in another
 //                 shard is not found from outside
+//   place         root actors without a name go to the fullest shard that
+//                 has room, and elsewhere from its mark on; they are
+//                 reached by their addresses
 //   channels      three shards that send to each other, with calls that
 //                 fail, lose their answer, come twice and bring a batch
 //                 late, and objects that are ended meanwhile; an object
@@ -34,7 +37,7 @@
 // Every part is run, also after one that failed. With --save the result
 // is kept as results/remote.json, and those of the conformance run, of
 // the clients and of the losses as results/conformance.json,
-// clients.json, clients-lose.json, names.json, channels.json and losses.json. The clients need the
+// clients.json, clients-lose.json, names.json, place.json, channels.json and losses.json. The clients need the
 // deployment's shard open with its modules (`npm run bootstrap`).
 import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
@@ -62,6 +65,7 @@ const PARTS = [
   ["clients", ["clients.mjs", ...(save ? ["--save"] : [])]],
   ["clients-lose", ["clients.mjs", "--lose", ...(save ? ["--save"] : [])]],
   ["names", ["names.mjs", ...(save ? ["--save"] : [])]],
+  ["place", ["place.mjs", ...(save ? ["--save"] : [])]],
   ["channels", ["channels.mjs", ...(save ? ["--save"] : [])]],
   ["losses", ["losses.mjs", ...LOSSES, ...(save ? ["--save"] : [])]],
 ];

@@ -1245,3 +1245,41 @@ Under `npx wrangler dev` (workerd on a laptop, 2026-12-24): all of it as above. 
 - **Nothing refuses a registration in the wrong shard.** An actor that registers a name whose slot is elsewhere is told nothing; it is found by Pids and by its shard's actors, and not from outside.
 - The names of a request are those the module knows as atoms (contract 02 §5), so the test has the names of `tally.rasm` and no others.
 
+## 26. Placement (issue #189)
+
+A root actor without a name is started on the fullest shard that has room, and is reached afterwards by its address (specification §10.6, decided with this).
+
+**The fill.** A shard's fill is the greatest of three shares, in thousandths: its actors of `max_actors`, what spawning is held against of `shard_bytes`, and what its object stores of 10 GB. The module gives the first two and their caps with `ravm_status`, with the shard's number (contract 07 §3.5; the boundary is number 7 with this), and the object reads `databaseSize`. After a commit and when it goes idle the object holds the fill against the one it last said, and says it to the registry when the two are 50 apart, or when the fill has reached the mark of 750 and the last said had not: one row of the table `fill` (`migrations/0002_fill.sql`), under the shard's number, written only for a shard the registry has under the name the object was told (`h_peers`), so the shards of a test write none. Nothing waits for the write. What was said last is kept in the object's database (`h_fill`), so a later life does not say the same again, and a shard that never said anything is taken as empty.
+
+**The placement.** `POST /gateway/start` takes what `start` takes. The gateway reads the shards and their fill from D1 into a copy that it uses for 10 seconds, orders those below the mark by their fill, the fullest first, and asks the first to place the actor (`Shard.place`). A shard that is at its mark by then refuses, is noted as full in the copy, and the next is asked; one that is not open is passed over. One that has stopped, or whose call fails, ends the placement with that (`503` `stopped` or `unknown`), since it may have spawned the actor first. A shard below its mark that refuses the actor itself (`system_limit`: arguments that do not fit, a durable actor on a shard that is not settled) ends the placement with that refusal. When none is below the mark, those that said they are full are asked, the least full first. At most eight shards are asked for one placement, and `503` `no_room` is the answer when none took it, `503` `no_shard` when none of them said that it is full. The answer to a placement is the serial, the number of the shard, and the address, `SHARD.SERIAL`.
+
+**The address.** `POST /gateway/SHARD.SERIAL/send` gives the message to the actor with that serial (`ravm_send`), and `/request` spawns the request actor with that serial after its arguments (`ravm_spawn` with `about`, contract 07 §3.4), so that its function is given the Pid first. The object of the shard is found by its number in the same copy of the shards, which is read again at once for a number that is not in it.
+
+`deployment.json` has a third shard for this, with 40 actors at most and no slot, marked `"test"`: the bootstrap takes it only with `--test-shards`, which a release passes for a preview and for staging and not for production, where it would be the first shard that root actors without a name go to. The file also has the module `modules/room.rasm`, whose `wait/0` is the root actor of the test and `ask/1` the request about it.
+
+### 26.1 How to run it
+
+`npm run place -- [--save]`, against a deployment whose shards are open, the small one among them (`npm run bootstrap -- --test-shards`). It gives the small shard four actors through the door, waits until every copy of the gateway has read that, and places actors until one goes elsewhere; then it asks and stops actors by their addresses, on both shards, and asks addresses that are of no actor and of no shard. Its actors are durable, since an object that is left idle loses what is in its memory only, and end by themselves after two minutes when a run has died. It is a part of the remote suite.
+
+### 26.2 What was found
+
+Under `npx wrangler dev` (workerd on a laptop, 2026-12-24):
+
+- With four actors the small shard said 100 of 1,000, and each of the next 26 placements went to it. The 31st actor went to another shard, as did the one after, and the registry had the small shard at 750.
+- An actor on either shard answered a request by its address. The address of an actor that was stopped was answered `404 no_actor`, for a request and for a message, as was a serial that never was; a shard that is none `404 no_shard`.
+- With its actors stopped the small shard said that it is empty.
+- A first version of the test had volatile actors, and lost the four of the door in the eleven seconds it waits: an object that is left idle for ten seconds is dropped from memory under workerd, and the next life had none of them. The count of the placements showed it.
+
+### 26.3 What is not there yet
+
+Issue #201 has these.
+
+- **An actor started on another shard from inside a group** is decided in outline and not built.
+- **No shard is added without a deploy.** When no shard has room a placement is refused.
+- **What a shard does is not in its fill**, only what it holds.
+- **A shard that lost its volatile actors with its memory says nothing until it is next in memory**, and is passed over while another has room. That costs nothing but the order; it is asked itself when no other has room.
+- **An isolate of the gateway may place by a copy that is up to 10 seconds old.** The mark is kept all the same, since the shard holds a placement against it; what an old copy costs is one call to a shard that refuses.
+- **A placement that is asked for again may be made twice.** When the call to a shard fails after the actor was spawned, the gateway asks no other shard and answers `503`; a client that sends the request again starts a second actor, and nobody has the address of the first. A durable one stays and counts in the fill. A request has nothing yet that says it is the same as one before.
+- **A report is written once whether the registry took it or not.** A shard the registry does not have under the name it was told says its fill to nobody and takes it as said; it says it again when the fill has moved by a step.
+- The fallback to shards that said they are full, and `no_room`, are not in the test: they need every shard of the deployment full.
+

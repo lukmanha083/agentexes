@@ -96,7 +96,10 @@ result.registry = { table_version: first.table_version, release: first.release, 
 
 // What the registry has is the deployment of the file. A shard keeps the
 // parameters it was first written with, so those are not held here.
-for (const { name, number } of deployment.shards) {
+// A shard of the file that is for a test is in a deployment that was
+// written with it only (`npm run bootstrap -- --test-shards`).
+for (const { name, number, test } of deployment.shards) {
+  if (test && !byNumber.has(number)) continue;
   expect(byNumber.get(number)?.name === name, `the registry has the shard ${number} as ${name}`);
 }
 // Slot by slot: the registry has neighbours of one shard as one range.

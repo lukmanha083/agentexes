@@ -36,7 +36,7 @@ All arguments and results of the functions are `i32` or `i64`. An `i32` that is 
 
 ### 1.2 The number of the boundary
 
-`ravm_abi() → i32` gives the number of this contract's boundary: **6**. A host calls it first and runs the module only if the number is the one the host was written for. The number is raised when a call is added, removed or changed; the host and the module of one build always agree, so a mismatch is a build that was put together wrongly, and is not something a deploy with two versions brings about (specification §11): each object has the module of its own version.
+`ravm_abi() → i32` gives the number of this contract's boundary: **7**. A host calls it first and runs the module only if the number is the one the host was written for. The number is raised when a call is added, removed or changed; the host and the module of one build always agree, so a mismatch is a build that was put together wrongly, and is not something a deploy with two versions brings about (specification §11): each object has the module of its own version.
 
 ## 2. How bytes cross
 
@@ -116,7 +116,7 @@ A host loads, before every `ravm_open`, every module it gave the shard in an ear
 
 | Export | Input | Output | |
 |---|---|---|---|
-| `ravm_spawn(len: i32) → i32` | `module: text`, `function: text`, `priority: u8` (0 max, 1 high, 2 normal), `durable: u8` (0 volatile, 1 durable), a `uleb` count of at most 255 and that many `term` | `serial: u64` of the new actor's Pid | An actor made from outside (contract 05 §5). A durable one is stored before this call returns: its rows are committed, and it is there in the next instance (contract 06 §6.2). Refused with `system_limit` if the shard is not settled or its continuation does not fit (contract 06 §4.5). A `durable` other than 0 or 1 is `bad_input` |
+| `ravm_spawn(len: i32) → i32` | `module: text`, `function: text`, `priority: u8` (0 max, 1 high, 2 normal), `durable: u8` (0 volatile, 1 durable), a `uleb` count of at most 255 and that many `term` | `serial: u64` of the new actor's Pid | An actor made from outside (contract 05 §5). A durable one is stored before this call returns: its rows are committed, and it is there in the next instance (contract 06 §6.2). Refused with `system_limit` if the shard is not settled or its continuation does not fit (contract 06 §4.5). A `durable` other than 0 or 1 is `bad_input`. The input may end with `about: u64` after the terms: then the Pid of the actor of this shard with that serial is the first argument of the function, before the terms, and the call is refused with `noproc` if the shard has no such actor (one that is in the store only is loaded for it). It is how a host that was given a serial has an actor of its making reach that actor (specification §10.6), since no term of an input holds a Pid. With it a function has at most 254 terms: the Pid is one of its 255 arguments. Looking for that actor loads it, as a message to it would, and one whose stored form cannot be read ends by that (contract 06 §9.3) whatever the call then answers: this is the one refusal after which the shard may not be as it was (§3.7) |
 | `ravm_send(len: i32) → i32` | `serial: u64`, `term` | | A message to the actor of this shard with that serial, which arrives at once (contract 05 §3) |
 | `ravm_whereis(len: i32) → i32` | `name: text` | `serial: u64`, or 0 if no actor has the name | The registry of the shard (contract 05 §6) |
 
@@ -126,7 +126,9 @@ An input is part of the open transaction and is durable when that is committed: 
 
 ### 3.5 What the shard is
 
-`ravm_status() → i32` gives, in the output buffer: `actors: uleb` (alive), `in_memory: uleb`, `runnable: u8`, `settled: u8`, `recovering: u8`, `held: uleb`. It changes nothing and reads no row.
+`ravm_status() → i32` gives, in the output buffer: `actors: uleb` (alive), `in_memory: uleb`, `runnable: u8`, `settled: u8`, `recovering: u8`, `held: uleb`, and then `admitted: uleb`, `max_actors: uleb`, `shard_bytes: uleb`, `shard: uleb`. It changes nothing and reads no row.
+
+`admitted` is the part of what the shard counts that spawning and sending are held against (specification §7.6), which does not depend on what is in memory; `max_actors` and `shard_bytes` are the parameters the shard was opened with (§3.2), and `shard` is its number. With `actors` they are what a host makes the fill of the shard of (specification §10.6): the module says the counts and the caps, and the host what share is too much.
 
 `held` is what the actors in memory and the channels to other shards hold, in bytes, as the shard counts it (specification §7.6): words as eight bytes, and messages, continuations and the terms of a channel's records as what they encode to. It is the same for every build of the module. How much memory the instance holds is not asked of the module: the host reads the size of `memory`, and holds the one against the other to see how much of the memory is not in use (specification §7.6).
 
@@ -157,7 +159,7 @@ A negative result is one of:
 | −3 | `bad_input` | The input is not the layout of the call, has bytes left over, or names a parameter that is not one |
 | −4 | `undef` | `ravm_spawn`: no such module, or it exports no such function with that many arguments |
 | −5 | `system_limit` | The shard admits no more actors; its budget (`shard_bytes`) has no room for the actor or the message (specification §7.6); the arguments of a spawn do not fit an actor's memory; a result is too long to be given |
-| −6 | `noproc` | `ravm_send`: no such actor is alive. The message is dropped (contract 05 §3.6) |
+| −6 | `noproc` | `ravm_send`: no such actor is alive. The message is dropped (contract 05 §3.6). `ravm_spawn` with `about`: no such actor is alive, and nothing is spawned |
 | −7 | `mailbox_full` | `ravm_send`: the mailbox is full. The message is dropped (contract 05 §3.5) |
 | −8 | `bad_term` | A `term` of the input does not decode as input from outside (contract 02 §8) |
 | −9 | `bad_module` | `ravm_load`: the bytes are not a valid module (contract 03 §6), or one with its name is loaded or is in the standard library, or, after `ravm_open`, its atoms do not fit the shard's table. `ravm_open`: a module that was loaded cannot be made ready for the shard (its atoms do not fit the atom table) |

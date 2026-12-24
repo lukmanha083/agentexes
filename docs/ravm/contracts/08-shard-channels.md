@@ -475,7 +475,7 @@ A batch is at most 4 MiB, so a call that carries one is within what one object m
 | | Comes with |
 |---|---|
 | A shard that never answers again: what becomes of its channels, and of the links and monitors with its actors | Issue #169 |
-| Which shard an actor is started in, an actor started on another shard from inside a group, a slot given to another shard | Specification §10.6; issues #168, #189. A name is never found across shards (specification §10.3) |
+| An actor started on another shard from inside a group, moving the actors of a slot | Specification §10.6; issues #168, #201. A name is never found across shards (specification §10.3) |
 | Capabilities in a message to another shard (02 §5) | M8 |
 | Several batches of one channel under way at once; a batch that is compressed | Later, each as a new version (§9) |
 | How a release learns that no shard of the release before is left | M9 |

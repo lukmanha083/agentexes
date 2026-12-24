@@ -163,7 +163,14 @@ fn what_a_call_refuses_it_refuses_in_wasm_as_without() {
             refusal(instance.whereis(&[9])),
         ]);
         assert_eq!(instance.whereis(&asking("door")), Ok(vec![0; 8]));
-        assert_eq!(instance.status(), Ok(vec![0, 0, 0, 1, 0, 0]));
+        // The counts, and after them what is held against the shard, its
+        // caps as it was opened, and its number.
+        assert_eq!(
+            instance.status(),
+            Ok(vec![
+                0, 0, 0, 1, 0, 0, 0, 255, 255, 255, 255, 15, 128, 128, 128, 24, 1
+            ])
+        );
         // A module is loaded into the shard that runs, and one of a name
         // that it has is refused.
         let fresh = assemble(
@@ -205,7 +212,12 @@ fn count(instance: &mut dyn Boundary) -> u64 {
         assert_eq!(instance.advance(time), Ok(0));
         rest(instance);
     }
-    assert_eq!(instance.status(), Ok(vec![1, 1, 0, 1, 0, 80]));
+    assert_eq!(
+        instance.status(),
+        Ok(vec![
+            1, 1, 0, 1, 0, 80, 0, 128, 128, 1, 128, 128, 128, 24, 1
+        ])
+    );
     serial
 }
 
@@ -240,14 +252,22 @@ fn a_durable_counter_leaves_the_rows_in_wasm_that_it_leaves_without() {
         instance.load(counter.as_bytes()).expect("loads");
         assert_eq!(instance.open(&opening(1, 20, &[])), Ok(vec![2, 1]));
         rest(&mut instance);
-        assert_eq!(instance.status(), Ok(vec![1, 0, 0, 1, 0, 0]));
+        assert_eq!(
+            instance.status(),
+            Ok(vec![1, 0, 0, 1, 0, 0, 0, 128, 128, 1, 128, 128, 128, 24, 1])
+        );
         assert_eq!(
             instance.whereis(&asking("counter")),
             Ok(serial.to_le_bytes().to_vec())
         );
         assert_eq!(instance.send(&sending(serial, &atom("inc"))), Ok(vec![]));
         rest(&mut instance);
-        assert_eq!(instance.status(), Ok(vec![1, 1, 0, 1, 0, 80]));
+        assert_eq!(
+            instance.status(),
+            Ok(vec![
+                1, 1, 0, 1, 0, 80, 0, 128, 128, 1, 128, 128, 128, 24, 1
+            ])
+        );
     }
 }
 

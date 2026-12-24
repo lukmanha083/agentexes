@@ -11,7 +11,10 @@
 // module it has of a name when the source of that module has changed
 // (releases of actor code are M9). To have the new, its storage is cleared.
 //
-//   RUNTIME_URL=… RUNTIME_TOKEN=… npm run bootstrap -- [--move-slots]
+//   RUNTIME_URL=… RUNTIME_TOKEN=… npm run bootstrap -- [--move-slots] [--test-shards]
+//
+// `--test-shards` takes the shards of the file that are marked `"test"`
+// too: the small shard of the placement test (`scripts/place.mjs`).
 //
 // A slot table that gives a slot to another shard than the one that
 // holds it is written only with `--move-slots`: the actors that hold the
@@ -45,6 +48,10 @@ const PROBE = new TextEncoder().encode("bootstrap");
 const LOADED = 32;
 
 const deployment = JSON.parse(readFileSync(new URL("../deployment.json", import.meta.url), "utf8"));
+// A shard the file has for a test is a shard of the deployment only
+// with `--test-shards`: one with few actors would be the first that
+// root actors without a name are placed on (specification §10.6).
+deployment.shards = deployment.shards.filter(({ test }) => !test || process.argv.slice(2).includes("--test-shards")).map(({ test, ...shard }) => shard);
 const modules = transcript("assemble", ...deployment.modules).modules.map(bytes);
 
 /** A `uleb` of `n` (contract 02 §2). */

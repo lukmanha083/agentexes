@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import module from "./built/ravm_cf.wasm";
 import { BAD_BATCH, BAD_INPUT, BAD_MODULE, BAD_STATE, BUSY, Failed, GIVES, Runtime, STOPPED, TAKES } from "./module";
+import { NAMESPACE } from "./registry";
 import { probe } from "./store";
 
 /** The most a module file is (contract 03 §4: 1 MiB). */
@@ -265,6 +266,32 @@ const NEAR_MS = 15;
  *  from elsewhere (issue #131). */
 const ACTIVATION = "h_activation";
 
+/** From which fill a shard takes no new root actor without a name, in
+ *  thousandths of its nearest cap (specification §10.6): the quarter
+ *  above it is for the groups the shard has, which spawn where they are
+ *  and cannot go elsewhere. A first mark. */
+export const ROOM = 750;
+/** By how much the fill has changed when the shard says it again. */
+const FILL_STEP = 50;
+/** What an object may store (`platform.md` §1): the cap of what the
+ *  shard stores. */
+const STORE_BYTES = 10 * 2 ** 30;
+/** The table of the object's database that holds the fill the shard
+ *  last said, so that a later life does not say the same again. */
+const FILL = "h_fill";
+/** The answer of [`Shard.place`] of a shard at its mark: not a result of
+ *  the module (contract 07 §3.7), which has no such number. */
+export const FULL = -100;
+
+/** What a shard says of its fill: the thousandths, and what they are of. */
+export interface Fill {
+  shard: number;
+  fill: number;
+  actors: number;
+  bytes: number;
+  stored: number;
+}
+
 /** When an object ends itself to give its Wasm memory back, which never
  *  shrinks (specification §7.6): when the memory is more than `floor`
  *  bytes and more than `ratio` times what the shard held when it was
@@ -399,6 +426,15 @@ export class Shard extends DurableObject<Env> {
   /** When the object ends itself, and whether it is to. */
   #mark: Mark = MARK;
   #restart = false;
+  /** The fill this shard last said to the registry: null for none, and
+   *  undefined before it is read from the object's database. */
+  #reported: number | null | undefined = undefined;
+  /** The time of the last report, which a later one is after, and the
+   *  time before which none is made: after one that failed. */
+  #said = 0;
+  #silent = 0;
+  /** The time of the report that the object's database has the fill of. */
+  #kept = 0;
   /** The mark of this memory. */
   readonly memory = crypto.randomUUID();
 
@@ -617,6 +653,82 @@ export class Shard extends DurableObject<Env> {
     // A shard that is not in memory is activated for it: it may hold
     // records for a shard it knew no object of, and no alarm for them.
     if (this.#activate() && this.#opened) this.#carry(this.#runtime!);
+  }
+
+  /** How full the shard is (specification §10.6): the greatest of its
+   *  actors of `max_actors`, of what spawning is held against of
+   *  `shard_bytes`, and of what it stores of what an object may store. */
+  #fill(runtime: Runtime): Fill | null {
+    const counted = runtime.counted();
+    if (counted === null) return null;
+    const stored = this.ctx.storage.sql.databaseSize;
+    const share = (part: number, whole: number): number => (whole > 0 ? Math.min(1000, Math.floor((part * 1000) / whole)) : 1000);
+    return {
+      shard: counted.shard,
+      fill: Math.max(share(counted.actors, counted.max_actors), share(counted.admitted, counted.shard_bytes), share(stored, STORE_BYTES)),
+      actors: counted.actors,
+      bytes: counted.admitted,
+      stored,
+    };
+  }
+
+  /** Says the fill to the registry when it has changed by a step since
+   *  it was last said, or has reached the mark: the gateway places by
+   *  what is there, and asks no shard (specification §10.6). Only a
+   *  shard that was told its namespace says it, under the name it has
+   *  there, and only a shard the registry has under that name is
+   *  written. Nothing waits for it, and a report that fails is made
+   *  again by the next commit. */
+  #report(runtime: Runtime): void {
+    let now: Fill | null;
+    try {
+      now = this.#fill(runtime);
+    } catch {
+      return;
+    }
+    if (now === null) return;
+    const sql = this.ctx.storage.sql;
+    if (this.#reported === undefined) {
+      const there = sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", FILL).toArray().length > 0;
+      this.#reported = there ? (sql.exec<{ fill: number }>(`SELECT fill FROM ${FILL}`).toArray()[0]?.fill ?? null) : null;
+    }
+    // A shard that never said anything is taken as empty.
+    const said = this.#reported ?? 0;
+    if (Math.abs(now.fill - said) < FILL_STEP && !(now.fill >= ROOM && said < ROOM)) return;
+    const name = this.#peer(now.shard);
+    if (name === undefined || Date.now() < this.#silent) return;
+    const { shard, fill, actors, bytes, stored } = now;
+    this.#reported = fill;
+    // No two reports of one life have the same time.
+    this.#said = Math.max(Date.now(), this.#said + 1);
+    const at = this.#said;
+    // A report that arrives after a later one is not written over it.
+    const written = this.env.REGISTRY.prepare(
+      "INSERT INTO fill (namespace, shard, fill, actors, bytes, stored, at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 " +
+        "WHERE EXISTS (SELECT 1 FROM shards WHERE namespace = ?1 AND number = ?2 AND object = ?8) " +
+        "ON CONFLICT (namespace, shard) DO UPDATE SET fill = excluded.fill, actors = excluded.actors, bytes = excluded.bytes, stored = excluded.stored, at = excluded.at " +
+        "WHERE excluded.at >= fill.at",
+    )
+      .bind(NAMESPACE, shard, fill, actors, bytes, stored, at, name)
+      .run()
+      .then(
+        () => {
+          // Not over what a later report came through with.
+          if (at < this.#kept) return;
+          this.#kept = at;
+          sql.exec(`CREATE TABLE IF NOT EXISTS ${FILL} (n INTEGER PRIMARY KEY, fill INTEGER NOT NULL)`);
+          sql.exec(`INSERT OR REPLACE INTO ${FILL} (n, fill) VALUES (0, ?1)`, fill);
+        },
+        () => {
+          // A database that fails is not asked again at every commit,
+          // and what was last said is read again: what the object's
+          // database has is what a report came through with.
+          this.#silent = Date.now() + 1_000;
+          this.#reported = undefined;
+        },
+      )
+      .catch(() => {});
+    this.ctx.waitUntil(written);
   }
 
   /** What the alarm is to be armed for: the first timeout of the shard,
@@ -910,6 +1022,7 @@ export class Shard extends DurableObject<Env> {
       if (committed || result === 0) {
         this.#carry(runtime);
         if (this.#runtime !== runtime) return;
+        this.#report(runtime);
       }
       // The alarm is armed before anybody is told of a commit, so that
       // it outlives an object that ends right after the answer
@@ -1080,6 +1193,36 @@ export class Shard extends DurableObject<Env> {
     return { result: output.length, output };
   }
 
+  /** A root actor without a name, placed here by the gateway (the input
+   *  of `ravm_spawn`): refused with [`FULL`] from the mark on, whatever
+   *  the gateway knew of this shard's fill (specification §10.6). An
+   *  actor that is spawned by another, or started under a name, is not
+   *  asked this. */
+  async place(input: Uint8Array): Promise<Given> {
+    // An activation that fails has spawned nothing, and says so: a call
+    // that fails at the gateway is one that may have.
+    let active: boolean;
+    try {
+      active = this.#activate() && this.#opened;
+    } catch {
+      return { result: BAD_STATE, output: new Uint8Array() };
+    }
+    const runtime = active ? this.#runtime : null;
+    if (runtime !== null) {
+      let fill: Fill | null = null;
+      try {
+        fill = this.#fill(runtime);
+      } catch {
+        // A shard that cannot say is asked to spawn, and says why not.
+      }
+      if (fill !== null && fill.fill >= ROOM) {
+        this.#report(runtime);
+        return { result: FULL, output: new Uint8Array() };
+      }
+    }
+    return this.give("spawn", input);
+  }
+
   /** A request: an actor is spawned from outside (the input of
    *  `ravm_spawn`), and the answer is how it ended, which is told when
    *  the transaction it ended in is committed. With it, how many slices
@@ -1197,6 +1340,8 @@ export class Shard extends DurableObject<Env> {
     memory_bytes: number;
     base: number;
     held: number | null;
+    fill: Fill | null;
+    reported: number | null;
     restart: boolean;
     carried: Carried;
     channels: { dropped: string; rejected: string; peers: number[]; guards: number };
@@ -1213,6 +1358,8 @@ export class Shard extends DurableObject<Env> {
       memory_bytes: this.#runtime?.memory_bytes() ?? 0,
       base: this.#base,
       held: runtime?.held() ?? null,
+      fill: runtime === null ? null : this.#fill(runtime),
+      reported: this.#reported ?? null,
       restart: this.#restart,
       carried: this.carried,
       channels: {
@@ -1468,6 +1615,7 @@ export class Shard extends DurableObject<Env> {
     this.#guards.clear();
     this.#unknown.clear();
     this.#faults = [];
+    this.#reported = undefined;
     this.#armed = null;
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();

@@ -5660,6 +5660,23 @@ impl Shard {
         Some(self.pid(holder))
     }
 
+    /// Whether this shard has an actor with the serial `serial`, for a
+    /// host that was given one: an actor that is in the store only is
+    /// loaded (contract 06 §8).
+    pub fn lives(&mut self, serial: NonZeroU64) -> bool {
+        self.present(serial);
+        self.alive(serial)
+    }
+
+    /// The most actors the shard has ([`Config::max_actors`]) and the
+    /// most bytes spawning and sending are held against
+    /// ([`Config::shard_bytes`]): what the first part of
+    /// [`Shard::memory`] and [`Shard::actors`] are a share of.
+    #[must_use]
+    pub fn caps(&self) -> (usize, u64) {
+        (self.config.max_actors, self.budget())
+    }
+
     /// Ends the actor `pid` of this shard from outside any actor: an exit
     /// signal with the reason `kill` (contract 05 §4.3), which cannot be
     /// trapped. The turn the actor is in, if it is in one, is aborted, and

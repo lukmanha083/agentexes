@@ -1,0 +1,53 @@
+; Root actors without a name, for the placement test of the remote suite
+; (`scripts/place.mjs`, specification §10.6): they are started through
+; the gateway on a shard that has room, and reached by the address the
+; gateway gave.
+module room abi 1
+
+; What a waiting actor is told from outside to end: a request holds no
+; atom that the shard does not know (contract 02 §5).
+const [stop]
+
+; Waits: answers {say, From} with `here`, and ends at any other message,
+; with that message. One that hears nothing for two minutes ends with
+; `timeout`: what a run that died has left is gone by itself.
+func wait/0 export locals 1 stack 3
+top:
+    INT 120000
+    RECEIVE @late
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    TEST_ARITY 2 @stop
+    LOAD_LOCAL 0
+    GET_ELEMENT 0
+    ATOM say
+    EQ
+    JUMP_IF_FALSE @stop
+    LOAD_LOCAL 0
+    GET_ELEMENT 1
+    ATOM here
+    SEND
+    JUMP @top
+stop:
+    LOAD_LOCAL 0
+    RAISE exit
+late:
+    ATOM timeout
+    RAISE exit
+end
+
+; A request about a waiting actor, whose Pid is given first: asks it,
+; and ends with its answer, or with `timeout` after five seconds.
+func ask/1 export locals 1 stack 3
+    LOAD_LOCAL 0
+    ATOM say
+    SELF
+    MAKE_TUPLE 2
+    SEND
+    INT 5000
+    RECEIVE @late
+    RAISE exit
+late:
+    ATOM timeout
+    RAISE exit
+end
