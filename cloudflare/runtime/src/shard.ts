@@ -173,7 +173,9 @@ interface Channel {
    *  answered. */
   failures: number;
   /** When the first of those calls was made: since when the other shard
-   *  has not been reached. */
+   *  has not taken a batch, as this memory knows it. A life after an
+   *  eviction counts from its own first call, and a shard that refuses
+   *  (`busy`, not open) counts as one that is not reached. */
   since?: number;
   /** For a test: a batch that is given once more, late. */
   late?: Uint8Array;
@@ -833,6 +835,7 @@ export class Shard extends DurableObject<Env> {
         // For a test: `cut` loses every call until the list is another,
         // and the others each one.
         const fault = this.#faults[0] === "cut" ? "lose" : this.#faults.shift();
+        const made = Date.now();
         let answer: Delivered | null = null;
         try {
           this.carried.calls += 1;
@@ -885,7 +888,7 @@ export class Shard extends DurableObject<Env> {
           if (answer.result === BAD_BATCH) console.error(`the shard ${peer} takes a batch of ${batch.length} bytes for none`);
         }
         channel.failures += 1;
-        channel.since ??= Date.now();
+        channel.since ??= made;
         const wait = Math.min(AGAIN_MS * 2 ** (channel.failures - 1), AGAIN_MOST_MS);
         if (wait >= AGAIN_ALARM_MS) await this.#guard(peer, Date.now() + wait);
         await scheduler.wait(wait);
@@ -1377,7 +1380,9 @@ export class Shard extends DurableObject<Env> {
         // The shards that were not reached by the last call, and since
         // when: how a disruption is seen from outside (specification
         // §10.4). Those no object is known for are not called at all.
-        stalled: [...this.#channels].flatMap(([peer, { since, failures }]) => (since === undefined ? [] : [{ peer, since, failures }])),
+        // A channel nothing is sent on is none of them: an instance
+        // that was dropped may have left it with nothing to send.
+        stalled: [...this.#channels].flatMap(([peer, { busy, since, failures }]) => (busy && since !== undefined ? [{ peer, since, failures }] : [])),
         unknown: [...this.#unknown],
       },
       written:

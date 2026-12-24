@@ -333,8 +333,8 @@ fn shard_of(rng: &mut Rng, shards: usize) -> usize {
 /// What the network does next, of any plan.
 fn carried(rng: &mut Rng, shards: usize) -> Step {
     match rng.below(42) {
-        // A cut holds for some forty steps of the network: long enough
-        // for a channel to fill, and for what waits to be asked again.
+        // A cut holds for some forty steps of the network: what is sent
+        // meanwhile waits, and is asked for again after it.
         40 => Step::Cut(shard_of(rng, shards), shard_of(rng, shards)),
         41 => Step::Mend(rng.next()),
         0..18 => Step::Fetch(shard_of(rng, shards), rng.next()),

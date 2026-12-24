@@ -41,6 +41,9 @@ const COUNT = 400;
 const inputs = transcript("channels", String(COUNT));
 const FAULTS = ["lose", "forget", "twice", "late"];
 
+/** How far the clock of an object may be from this one's. */
+const CLOCKS_MS = 10_000;
+
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
 /** Numbers from the seed, each below `below`. */
@@ -311,8 +314,8 @@ if (doing("cut")) {
   try {
     const [actor] = inputs.actors;
     const from = net.paths[actor.from];
-    await ask(`${from}/network`, JSON.stringify(["cut"]));
     const cut = Date.now();
+    await ask(`${from}/network`, JSON.stringify(["cut"]));
     await start(net, actor, 0);
     await again(`${from}/settle`);
     // Long enough for calls to fail, and to be made again.
@@ -320,7 +323,7 @@ if (doing("cut")) {
     const during = await again(`${from}/watch`);
     const held = await said(net, actor);
     const stalled = during.channels.stalled.find(({ peer }) => peer === actor.at + 1);
-    if (stalled === undefined || stalled.failures < 2 || stalled.since < cut || stalled.since > Date.now()) {
+    if (stalled === undefined || stalled.failures < 2 || stalled.since < cut - CLOCKS_MS || stalled.since > Date.now() + CLOCKS_MS) {
       wrong.push(`cut: the sender does not say that the other shard is not reached: ${JSON.stringify(during.channels.stalled)}`);
     }
     if (during.carried.answered !== 0) wrong.push("cut: a call was answered through the cut");

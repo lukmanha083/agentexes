@@ -1130,7 +1130,7 @@ An actor learns the Pid of an actor of another shard in a message, and a host ha
 
 - `carry`: each shard is given faults from the seed, and again after each time its object is ended, which is some ten times while the actors send.
 - `outbox`: a shard that holds every call commits 401 messages for another, and its object is ended. Nothing is asked of it after that; the other shard is asked until everything has arrived. Then the other way: the object of a shard with a gather is ended, a feed of another shard is told its Pid, and only the sender is asked, until its call is answered.
-- `cut` (issue #169): a shard whose every call is lost for four seconds commits 401 messages for another. The object says which shard it did not reach and since when (`channels.stalled` of `POST /shard/NAME/watch`: the shard, the time of the first call that failed, and how many have); then the calls go through again, of which the sender is told nothing.
+- `cut` (issue #169): a shard whose every call is lost for four seconds commits 401 messages for another. The object says which shard it did not reach and since when (`channels.stalled` of `POST /shard/NAME/watch`: the shard, the time of the first call that failed in this memory, and how many have; a shard that refuses a batch counts as one that is not reached); then the calls go through again, of which the sender is told nothing.
 - `cost`: without faults, a feed, which sends each number in a turn of its own, and a burst, which sends all in one.
 
 It is a part of the remote suite (`npm run remote`).

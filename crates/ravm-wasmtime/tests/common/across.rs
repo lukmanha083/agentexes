@@ -606,15 +606,15 @@ impl<'a> Net<'a> {
         }
     }
 
-    /// Brings everything to rest: what is under way is lost, and then
-    /// every shard runs until it has nothing to do, and every batch and
-    /// answer is carried at once, until no shard has a batch for
-    /// another and the herald is answered. Whether it came to that.
     /// Whether the network is cut between the two shards of `channel`.
     fn severed(&self, (from, to): Channel) -> bool {
         self.cut.contains(&(from.min(to), from.max(to)))
     }
 
+    /// Brings everything to rest: what is under way is lost, and then
+    /// every shard runs until it has nothing to do, and every batch and
+    /// answer is carried at once, until no shard has a batch for
+    /// another and the herald is answered. Whether it came to that.
     fn heal(&mut self) -> bool {
         self.cut.clear();
         self.flights.clear();

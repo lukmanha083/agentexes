@@ -552,6 +552,7 @@ fn plans_of_several_shards_through_the_module_are_those_without_wasm() {
             sum.heralded += tally.heralded;
             sum.got += tally.got;
             sum.losses += tally.losses;
+            sum.severed += tally.severed;
             // A tied plan always rests, or its run ends.
             rested += u64::from(plan.wild && tally.rested);
         }
@@ -564,7 +565,7 @@ fn plans_of_several_shards_through_the_module_are_those_without_wasm() {
     );
     // And the numbers of a tied plan arrived, each the next.
     assert!(
-        sum.busy > 20 && full >= 3 && sum.got > 300,
+        sum.busy > 20 && full >= 3 && sum.got > 300 && sum.severed >= 5,
         "{sum:?} {full}"
     );
     assert!(rested >= SEEDS, "{rested}");
