@@ -54,6 +54,12 @@ const url = new URL(process.env.RUNTIME_URL);
 /** The Worker that `--lose` deploys: the one that is asked, or the run
  *  is not begun. */
 const worker = lose ? process.env.RUNTIME_WORKER : undefined;
+if (worker && !process.env.RUNTIME_CONFIG) {
+  // The configuration of the repository names no database by its id: a
+  // deploy with it could bind the Worker to the registry of another.
+  console.error("RUNTIME_CONFIG is not set, the configuration the Worker was released with: nothing is run");
+  process.exit(2);
+}
 if (worker && !url.hostname.startsWith(`${worker}.`)) {
   console.error("RUNTIME_WORKER is not the Worker at RUNTIME_URL: nothing is run");
   process.exit(2);

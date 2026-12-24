@@ -9,12 +9,14 @@
 //   have, a shard under the number of another, a module that was not
 //   kept.
 // - The same deployment written again is no new version of anything.
-// - A new slot table, with the slot of one name on another shard: the
-//   gateway asks that shard for the name, in every place it answers
-//   from, within the time its copy of the table is good for. Then the
-//   table is put back. This needs two shards.
+// - With `--move`, a new slot table, with the slot of one name on another
+//   shard: the gateway asks that shard for the name, in every place it
+//   answers from, within the time its copy of the table is good for.
+//   Then the table is put back. This needs two shards, and is not for a
+//   deployment that others use: every name of that slot is asked of the
+//   other shard meanwhile.
 //
-//   RUNTIME_URL=… RUNTIME_TOKEN=… npm run registry -- [--save[=AS]]
+//   RUNTIME_URL=… RUNTIME_TOKEN=… npm run registry -- [--move] [--save[=AS]]
 //
 // The deployment's shards are open with their modules (`npm run
 // bootstrap`, which a release runs): this run opens nothing.
@@ -24,6 +26,7 @@ import { readFileSync } from "node:fs";
 import { about, ask, keep, saving } from "./door.mjs";
 
 const as = saving(process.argv.slice(2), "registry");
+const move = process.argv.slice(2).includes("--move");
 const deployment = JSON.parse(readFileSync(new URL("../deployment.json", import.meta.url), "utf8"));
 const url = new URL(process.env.RUNTIME_URL);
 
@@ -114,6 +117,9 @@ const refusals = {
   "a shard under the number of another": [{ ...held, shards: [{ name: "registry-test-other", number: some.number, config: {} }] }, 409],
   "a module that was not kept": [{ ...held, modules: ["00".repeat(32)] }, 422],
   "no shards": [{ ...held, shards: [] }, 400],
+  "a shard that is null": [{ ...held, shards: [null] }, 400],
+  "a range that is null": [{ ...held, slots: [null] }, 400],
+  "a table held against a version that is not the one": [{ ...held, if_table_version: first.table_version + 7 }, 409],
   "what is no deployment": [[1, 2, 3], 400],
 };
 result.refused = {};
@@ -128,15 +134,23 @@ expect(
   "a deployment that is refused changes nothing",
 );
 
-// The same again is no new version.
-const again = await write(held);
-expect(
-  again.status === 200 && again.answer.registry.table_version === first.table_version && again.answer.registry.release === first.release,
-  `the same deployment again is the same table and release: ${again.status}`,
-);
+// The same again is no new version, and neither is one without a table,
+// which keeps the one that holds.
+for (const [what, wanted] of [["the same deployment again", held], ["a deployment without a table", { shards: held.shards, modules: held.modules }]]) {
+  const again = await write(wanted);
+  expect(
+    again.status === 200 &&
+      again.answer.registry.table_version === first.table_version &&
+      again.answer.registry.release === first.release &&
+      JSON.stringify(again.answer.registry.slots) === JSON.stringify(first.slots),
+    `${what} is the same table and release: ${again.status}`,
+  );
+}
 
 // A new slot table, and the gateway by it.
-if (first.shards.length < 2) {
+if (!move) {
+  result.moved = "not asked for (--move)";
+} else if (first.shards.length < 2) {
   result.moved = "the deployment has one shard: no slot is moved";
 } else {
   const name = "registry-probe";
@@ -155,7 +169,7 @@ if (first.shards.length < 2) {
   const before = await chosen(name);
   expect(before.status === 404 && before.shard === from.name, `a name nobody holds is asked of the shard of its slot: ${before.status} ${before.shard}`);
   try {
-    const written = await write({ ...held, slots: moved });
+    const written = await write({ ...held, slots: moved, if_table_version: first.table_version });
     expect(written.status === 200 && written.answer.registry.table_version === first.table_version + 1, `a new table is a new version: ${written.status}`);
     const there = await routed(name, to.name);
     expect(there !== null, `the gateway asks ${to.name} for the name within ${WAIT_MS} ms of the new table`);
@@ -166,8 +180,19 @@ if (first.shards.length < 2) {
     expect(stayed.shard === home.name, `a name of another slot is asked where it was: ${stayed.shard}`);
     result.moved = { slot, from: from.name, to: to.name, used_after_ms: there };
   } finally {
-    const back = await write(held);
-    expect(back.status === 200 && JSON.stringify(back.answer.registry.slots) === JSON.stringify(first.slots), `the table is put back: ${back.status}`);
+    // Put back only over the table this run wrote: one that another
+    // wrote meanwhile is left. Tried again when the request fails, since
+    // nothing else puts the table back.
+    let back = { status: 0, answer: {} };
+    for (let tried = 1; tried <= 5 && back.status !== 200 && back.status !== 409; tried += 1) {
+      back = await write({ ...held, if_table_version: first.table_version + 1 }).catch((error) => ({ status: 0, answer: { error: error.message } }));
+      if (back.status !== 200 && back.status !== 409) await sleep(2000 * tried);
+    }
+    if (back.status !== 200) {
+      // Said in full, for whoever puts it back by hand.
+      console.error(`the slot table was not put back (${back.status}): it was ${JSON.stringify(first.slots)}, with the slot ${slot} moved to the shard ${to.number}`);
+    }
+    expect(back.status === 200 && JSON.stringify(back.answer.registry?.slots) === JSON.stringify(first.slots), `the table is put back: ${back.status}`);
     const home = await routed(name, from.name);
     expect(home !== null, "the gateway asks the first shard again after the table is put back");
     result.moved = { ...(typeof result.moved === "object" ? result.moved : {}), back_after_ms: home, table_version: back.answer.registry?.table_version };

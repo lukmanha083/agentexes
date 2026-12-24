@@ -21,6 +21,9 @@ export const TABLE_AGE_MS = 30_000;
 /** The most shards a deployment is written with. */
 const MOST_SHARDS = 1024;
 
+/** The most values one statement is bound with, which is D1's. */
+const MOST_BOUND = 100;
+
 /** The name of the object of a shard, as the door takes it. */
 const OBJECT = /^[a-z0-9_-]{1,64}$/;
 const IDENTITY = /^[0-9a-f]{64}$/;
@@ -38,15 +41,23 @@ export interface Range {
   shard: number;
 }
 
-/** What a deployment is written with. */
+/** What a deployment is written with. Without `slots` the table that
+ *  holds is kept, and a namespace that has none has none after: so the
+ *  shards of a table can be opened before a name is sent to them. With
+ *  `if_table_version` nothing is written unless that is the version of
+ *  the table that holds. */
 export interface Wanted {
   shards: ShardRow[];
-  slots: Range[];
+  slots: Range[] | null;
   modules: string[];
+  if_table_version?: number;
 }
 
 /** What the registry has. */
-export interface Registered extends Wanted {
+export interface Registered {
+  shards: ShardRow[];
+  slots: Range[];
+  modules: string[];
   namespace: string;
   slot_count: number;
   table_version: number;
@@ -88,10 +99,18 @@ export async function slotOf(name: string): Promise<number> {
 export async function shardOf(db: D1Database, name: string): Promise<string | null> {
   const now = Date.now();
   if (held === null || now - held.at >= TABLE_AGE_MS) {
-    const row = await db.prepare("SELECT table_version FROM namespaces WHERE name = ?1").bind(NAMESPACE).first<{ table_version: number }>();
-    const version = row?.table_version ?? 0;
-    if (held?.table?.version !== version) held = { table: version === 0 ? null : await table(db, version), at: now };
-    else held.at = now;
+    try {
+      const row = await db.prepare("SELECT table_version FROM namespaces WHERE name = ?1").bind(NAMESPACE).first<{ table_version: number }>();
+      const version = row?.table_version ?? 0;
+      const read = (held?.table?.version ?? 0) === version ? (held?.table ?? null) : version === 0 ? null : await table(db, version);
+      // Not over a newer table that another request read meanwhile.
+      if (held === null || (held.table?.version ?? 0) <= version) held = { table: read, at: now };
+    } catch (error) {
+      // A database that fails does not take the gateway with it while
+      // there is a table to go by: it is used for its time again.
+      if (held?.table == null) throw error;
+      held.at = now;
+    }
   }
   return held.table?.objects[await slotOf(name)] ?? null;
 }
@@ -120,19 +139,23 @@ async function table(db: D1Database, version: number): Promise<Table> {
   return { version, objects };
 }
 
-/** What the registry has; null for a namespace that was never written. */
+/** What the registry has; null for a namespace that was never written.
+ *  One transaction: the table and the modules are those of the versions
+ *  the namespace has in it. */
 export async function registered(db: D1Database): Promise<Registered | null> {
-  const namespace = await db
-    .prepare("SELECT slots, table_version, release FROM namespaces WHERE name = ?1")
-    .bind(NAMESPACE)
-    .first<{ slots: number; table_version: number; release: number }>();
-  if (namespace === null) return null;
-  const [shards, slots, modules, deployments] = await db.batch<Record<string, unknown>>([
+  const [namespaces, shards, slots, modules, deployments] = await db.batch<Record<string, unknown>>([
+    db.prepare("SELECT slots, table_version, release FROM namespaces WHERE name = ?1").bind(NAMESPACE),
     db.prepare("SELECT object, number, config FROM shards WHERE namespace = ?1 ORDER BY number").bind(NAMESPACE),
-    db.prepare("SELECT first, last, shard FROM slots WHERE namespace = ?1 AND version = ?2 ORDER BY first").bind(NAMESPACE, namespace.table_version),
-    db.prepare("SELECT identity FROM release_modules WHERE namespace = ?1 AND release = ?2 ORDER BY position").bind(NAMESPACE, namespace.release),
+    db
+      .prepare("SELECT first, last, shard FROM slots WHERE namespace = ?1 AND version = (SELECT table_version FROM namespaces WHERE name = ?1) ORDER BY first")
+      .bind(NAMESPACE),
+    db
+      .prepare("SELECT identity FROM release_modules WHERE namespace = ?1 AND release = (SELECT release FROM namespaces WHERE name = ?1) ORDER BY position")
+      .bind(NAMESPACE),
     db.prepare("SELECT worker_version, release, table_version, at FROM deployments WHERE namespace = ?1 ORDER BY id DESC LIMIT 5").bind(NAMESPACE),
   ]);
+  const namespace = namespaces!.results[0] as { slots: number; table_version: number; release: number } | undefined;
+  if (namespace === undefined) return null;
   return {
     namespace: NAMESPACE,
     slot_count: namespace.slots,
@@ -165,14 +188,16 @@ export function wanted(value: unknown): Wanted {
     throw new Refused(400, message);
   };
   const whole = (n: unknown, least: number, most: number): n is number => Number.isSafeInteger(n) && (n as number) >= least && (n as number) <= most;
-  const { shards, slots, modules } = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+  const { shards, slots = null, modules, if_table_version: held } = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
   if (!Array.isArray(shards) || shards.length === 0 || shards.length > MOST_SHARDS) bad(`shards are a list of 1 to ${MOST_SHARDS}`);
-  if (!Array.isArray(slots) || slots.length === 0 || slots.length > SLOTS) bad("slots are a list of ranges");
+  if (slots !== null && (!Array.isArray(slots) || slots.length === 0 || slots.length > SLOTS)) bad("slots are a list of ranges");
+  if (held !== undefined && !whole(held, 0, Number.MAX_SAFE_INTEGER)) bad("if_table_version is the version of a table");
   if (!Array.isArray(modules) || modules.length > 1024) bad("modules are a list of identities");
   const rows: ShardRow[] = [];
-  for (const shard of shards as Record<string, unknown>[]) {
-    const { name, number } = shard ?? {};
-    const config = shard?.config ?? {};
+  for (const shard of shards as (Record<string, unknown> | null)[]) {
+    if (typeof shard !== "object" || shard === null) bad("a shard is name, number and config");
+    const { name, number } = shard!;
+    const config = shard!.config ?? {};
     if (typeof name !== "string" || !OBJECT.test(name)) bad("the name of a shard is 1 to 64 of a-z, 0-9, _ and -");
     if (!whole(number, 1, 2 ** 32 - 1)) bad("the number of a shard is from 1 to 4294967295");
     if (typeof config !== "object" || config === null || Array.isArray(config)) bad("the config of a shard is an object");
@@ -185,10 +210,12 @@ export function wanted(value: unknown): Wanted {
     rows.push({ name: name as string, number: number as number, config: config as Record<string, number> });
   }
   const ranges: Range[] = [];
-  const sorted = [...(slots as Range[])].sort((a, b) => (a?.first ?? 0) - (b?.first ?? 0));
+  const given = (slots ?? []) as (Range | null)[];
+  if (given.some((range) => typeof range !== "object" || range === null || !whole(range.first, 0, SLOTS - 1))) bad("a range is first, last and shard");
+  const sorted = (given as Range[]).sort((a, b) => a.first - b.first);
   let next = 0;
   for (const range of sorted) {
-    const { first, last, shard } = range ?? {};
+    const { first, last, shard } = range;
     if (!whole(first, 0, SLOTS - 1) || !whole(last, first, SLOTS - 1) || !whole(shard, 1, 2 ** 32 - 1)) bad("a range is first, last and shard");
     if (first !== next) bad(`the ranges leave the slot ${next} out or have it twice`);
     next = last + 1;
@@ -196,23 +223,34 @@ export function wanted(value: unknown): Wanted {
     if (before?.shard === shard) before.last = last;
     else ranges.push({ first, last, shard });
   }
-  if (next !== SLOTS) bad(`the ranges end before the slot ${SLOTS - 1}`);
+  if (slots !== null && next !== SLOTS) bad(`the ranges end before the slot ${SLOTS - 1}`);
   for (const identity of modules as unknown[]) {
     if (typeof identity !== "string" || !IDENTITY.test(identity)) bad("the identity of a module is 64 hex digits");
   }
-  return { shards: rows, slots: ranges, modules: modules as string[] };
+  return {
+    shards: rows,
+    slots: slots === null ? null : ranges,
+    modules: modules as string[],
+    ...(held === undefined ? {} : { if_table_version: held as number }),
+  };
 }
 
 /** Writes a deployment (`want`, as [`wanted`] gave it), by the Worker of
  *  the version `worker`: shards that are new, a new version of the slot
- *  table if the ranges are not those that hold, and a new release if
- *  the modules are not those of the last. A shard that is there keeps
- *  its number, its object and its parameters: another number or object
- *  for it is refused, and other parameters are left out and said. All
- *  of it is one transaction. */
+ *  table if ranges are given that are not those that hold, and a new
+ *  release if the modules are not those of the last. A shard that is
+ *  there keeps its number, its object and its parameters: another
+ *  number or object for it is refused, and other parameters are left
+ *  out and said. All of it is one transaction, which fails as a whole
+ *  when another wrote the namespace since it was read here. */
 export async function write(db: D1Database, want: Wanted, worker: string): Promise<Registered & { kept_config: string[] }> {
   const now = Date.now();
   const before = await registered(db);
+  const tableBefore = before?.table_version ?? 0;
+  const releaseBefore = before?.release ?? 0;
+  if (want.if_table_version !== undefined && want.if_table_version !== tableBefore) {
+    throw new Refused(409, `the slot table is the version ${tableBefore}, not ${want.if_table_version}: nothing is written`);
+  }
   const known = new Map((before?.shards ?? []).map((shard) => [shard.number, shard]));
   const fresh: ShardRow[] = [];
   const kept: string[] = [];
@@ -224,59 +262,84 @@ export async function write(db: D1Database, want: Wanted, worker: string): Promi
     } else if (parameters(there.config) !== parameters(shard.config)) kept.push(shard.name);
   }
   const numbers = new Set([...known.keys(), ...fresh.map((shard) => shard.number)]);
-  for (const { shard } of want.slots) {
+  for (const { shard } of want.slots ?? []) {
     if (!numbers.has(shard)) throw new Refused(400, `a range is on the shard ${shard}, which the namespace does not have`);
   }
-  if (want.modules.length > 0) {
-    const marks = want.modules.map((_, at) => `?${at + 1}`).join(", ");
-    const found = await db.prepare(`SELECT identity FROM modules WHERE identity IN (${marks})`).bind(...want.modules).all<{ identity: string }>();
-    const have = new Set(found.results.map((row) => row.identity));
-    const absent = want.modules.find((identity) => !have.has(identity));
-    if (absent !== undefined) throw new Refused(422, `the module ${absent} was not kept: POST /modules first`);
+  const have = new Set<string>();
+  for (let at = 0; at < want.modules.length; at += MOST_BOUND) {
+    const some = want.modules.slice(at, at + MOST_BOUND);
+    const marks = some.map((_, nth) => `?${nth + 1}`).join(", ");
+    const found = await db.prepare(`SELECT identity FROM modules WHERE identity IN (${marks})`).bind(...some).all<{ identity: string }>();
+    for (const { identity } of found.results) have.add(identity);
   }
+  const absent = want.modules.find((identity) => !have.has(identity));
+  if (absent !== undefined) throw new Refused(422, `the module ${absent} was not kept: POST /modules first`);
   const same = <T>(a: T, b: T): boolean => JSON.stringify(a) === JSON.stringify(b);
-  const tableBefore = before?.table_version ?? 0;
-  const releaseBefore = before?.release ?? 0;
-  const tableVersion = tableBefore + (before !== null && same(before.slots, want.slots) ? 0 : 1);
+  const tableVersion = tableBefore + (want.slots === null || (before !== null && same(before.slots, want.slots)) ? 0 : 1);
   const release = releaseBefore + (before !== null && before.release > 0 && same(before.modules, want.modules) ? 0 : 1);
   const statements = [
     db.prepare("INSERT OR IGNORE INTO namespaces (name, slots, table_version, release, changed_at) VALUES (?1, ?2, 0, 0, ?3)").bind(NAMESPACE, SLOTS, now),
+    // Held against what was read: when another wrote the namespace
+    // since, this adds a row without its slots, which the table does
+    // not take, and the whole transaction fails with it.
+    db
+      .prepare(
+        "INSERT INTO namespaces (name, slots, table_version, release, changed_at) SELECT '', NULL, 0, 0, 0 " +
+          "WHERE NOT EXISTS (SELECT 1 FROM namespaces WHERE name = ?1 AND table_version = ?2 AND release = ?3)",
+      )
+      .bind(NAMESPACE, tableBefore, releaseBefore),
     ...fresh.map((shard) =>
       db
         .prepare("INSERT INTO shards (namespace, number, object, config, added_at) VALUES (?1, ?2, ?3, ?4, ?5)")
         .bind(NAMESPACE, shard.number, shard.name, parameters(shard.config), now),
     ),
   ];
-  if (tableVersion !== tableBefore) {
-    for (const { first, last, shard } of want.slots) {
-      statements.push(
-        db.prepare("INSERT INTO slots (namespace, version, first, last, shard) VALUES (?1, ?2, ?3, ?4, ?5)").bind(NAMESPACE, tableVersion, first, last, shard),
-      );
+  // Rows of one kind, as many in a statement as it may be bound with:
+  // two values that all of them share, and `each` of each row.
+  const rows = (insert: string, version: number, each: number, values: (string | number)[][]): void => {
+    const most = Math.floor((MOST_BOUND - 2) / each);
+    for (let at = 0; at < values.length; at += most) {
+      const some = values.slice(at, at + most);
+      const marks = some.map((_, nth) => `(?1, ?2, ${Array.from({ length: each }, (_, part) => `?${3 + nth * each + part}`).join(", ")})`);
+      statements.push(db.prepare(`${insert} VALUES ${marks.join(", ")}`).bind(NAMESPACE, version, ...some.flat()));
     }
+  };
+  if (tableVersion !== tableBefore) {
+    rows(
+      "INSERT INTO slots (namespace, version, first, last, shard)",
+      tableVersion,
+      3,
+      want.slots!.map(({ first, last, shard }) => [first, last, shard]),
+    );
   }
   if (release !== releaseBefore) {
-    for (const [position, identity] of want.modules.entries()) {
-      statements.push(
-        db.prepare("INSERT INTO release_modules (namespace, release, position, identity) VALUES (?1, ?2, ?3, ?4)").bind(NAMESPACE, release, position, identity),
-      );
-    }
+    rows(
+      "INSERT INTO release_modules (namespace, release, position, identity)",
+      release,
+      2,
+      want.modules.map((identity, position) => [position, identity]),
+    );
   }
   statements.push(
-    // Held against what was read: a writer that another came before
-    // changes nothing, and its transaction fails at the rows it adds.
-    db
-      .prepare("UPDATE namespaces SET table_version = ?2, release = ?3, changed_at = ?4 WHERE name = ?1 AND table_version = ?5 AND release = ?6")
-      .bind(NAMESPACE, tableVersion, release, now, tableBefore, releaseBefore),
+    db.prepare("UPDATE namespaces SET table_version = ?2, release = ?3, changed_at = ?4 WHERE name = ?1").bind(NAMESPACE, tableVersion, release, now),
     db
       .prepare("INSERT INTO deployments (namespace, worker_version, release, table_version, at) VALUES (?1, ?2, ?3, ?4, ?5)")
       .bind(NAMESPACE, worker, release, tableVersion, now),
   );
-  await db.batch(statements);
+  try {
+    await db.batch(statements);
+  } catch (error) {
+    // Nothing of it was written. If the namespace is no longer what was
+    // read, that is why.
+    const now = await registered(db);
+    if ((now?.table_version ?? 0) !== tableBefore || (now?.release ?? 0) !== releaseBefore) {
+      throw new Refused(409, "the registry was written by another meanwhile: nothing of this deployment is written");
+    }
+    throw error;
+  }
   forget();
   const after = await registered(db);
-  if (after === null || after.table_version !== tableVersion || after.release !== release) {
-    throw new Refused(409, "the registry was written by another meanwhile: nothing is sure of this deployment");
-  }
+  if (after === null) throw new Error("the registry has no namespace after it was written");
   return { ...after, kept_config: kept };
 }
 

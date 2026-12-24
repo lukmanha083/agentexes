@@ -73,15 +73,19 @@ for (const module of modules) {
   const kept = await ask("/modules", module);
   identities.push(kept.identity);
 }
-// The registry is written, and read: what it has is the deployment.
+// The registry is written, and read: what it has is the deployment. The
+// shards and the modules first, without the slot table: the table that
+// holds is kept until the shards of the new one are open, so that the
+// gateway sends no name to a shard that is not (specification §10.3).
 let registry;
 try {
-  ({ registry } = await ask("/registry", JSON.stringify({ shards: deployment.shards, slots: deployment.slots, modules: identities })));
+  ({ registry } = await ask("/registry", JSON.stringify({ shards: deployment.shards, modules: identities })));
 } catch (error) {
   console.error(`the registry was not written: ${error.brief ?? error.message}`);
   process.exit(1);
 }
-for (const name of registry.kept_config) wrong.push(`shard ${name} keeps the parameters the registry has of it, which are not those of deployment.json`);
+// Said at the end, and no reason to keep the slot table back.
+const keeping = registry.kept_config.map((name) => `shard ${name} keeps the parameters the registry has of it, which are not those of deployment.json`);
 const result = {
   modules: registry.modules,
   registry: { table_version: registry.table_version, release: registry.release, shards: registry.shards.length },
@@ -131,6 +135,20 @@ for (const { name } of registry.shards) {
   }
 }
 
+// The slot table, now that its shards are open; not after a shard that
+// failed, which a name would be sent to.
+if (wrong.length === 0) {
+  try {
+    ({ registry } = await ask("/registry", JSON.stringify({ shards: deployment.shards, slots: deployment.slots, modules: identities })));
+    result.registry.table_version = registry.table_version;
+  } catch (error) {
+    wrong.push(`the slot table was not written: ${error.brief ?? error.message}`);
+  }
+} else {
+  wrong.push("the slot table of deployment.json was not written: the table before holds");
+}
+
+wrong.push(...keeping);
 result.wrong = wrong;
 console.log(JSON.stringify(result, null, 2));
 if (wrong.length > 0) process.exit(1);

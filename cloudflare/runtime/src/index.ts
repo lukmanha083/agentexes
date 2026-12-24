@@ -23,7 +23,7 @@ const CALLS: readonly string[] = [...TAKES, ...GIVES, ...COUNTS, "batch"];
  *    POST /gateway/NAME/send         a message to the actor that holds NAME (specification §10.7)
  *    POST /gateway/NAME/request      a request actor spawned, answered with how it ended
  *    GET  /registry                  what the registry has: the shards, the slot table, the modules (specification §10.3)
- *    POST /registry                  `{"shards": […], "slots": […], "modules": […]}`: a deployment, written to the registry
+ *    POST /registry                  `{"shards": […], "modules": […]}`, and `"slots": […]` for a slot table: a deployment, written to the registry
  *    POST /modules                   a module file, kept in R2 under its identity if the runtime takes it, and in the registry
  *    POST /shard/NAME/module         the identity of a module in R2 (32 bytes), given to the shard
  *    POST /shard/NAME/call/EXPORT    one export; `?now=` for `advance`

@@ -64,6 +64,8 @@ for (const file of readdirSync(join(root, "migrations")).filter((file) => file.e
   }
 }
 
+// Read before anything is made: its comments are whole lines.
+const config = JSON.parse(readFileSync(join(root, "wrangler.jsonc"), "utf8").replace(/^\s*\/\/.*$/gm, ""));
 // The database of this Worker's registry: `ravm-registry` for the Worker
 // `ravm-runtime`, and with the same ending for another (`-staging`,
 // `-pr-N`). Found by its name, and made if there is none.
@@ -85,7 +87,6 @@ if (id === undefined) {
   if (id === undefined) fail(`the database ${database} is not found after it was made: nothing is deployed`);
   console.log(`made the database ${database}`);
 }
-const config = JSON.parse(readFileSync(join(root, "wrangler.jsonc"), "utf8").replace(/^\s*\/\/.*$/gm, ""));
 config.name = name;
 config.d1_databases = config.d1_databases.map((bound) => (bound.binding === "REGISTRY" ? { ...bound, database_name: database, database_id: id } : bound));
 writeFileSync(join(root, CONFIG), `${JSON.stringify(config, null, 2)}\n`);
@@ -183,9 +184,10 @@ if (check.status !== 0) {
   fail("the check failed");
 }
 
-// The registry, as the bootstrap left it, and the gateway by a new slot
-// table.
-const registry = spawnSync("node", ["scripts/registry.mjs"], against);
+// The registry, as the bootstrap left it; and, for a release that asks
+// for the suite, the gateway by a new slot table. Not for production: a
+// slot that is moved takes every name of it to another shard meanwhile.
+const registry = spawnSync("node", ["scripts/registry.mjs", ...(suite ? ["--move"] : [])], against);
 if (registry.status !== 0) {
   rollback("the registry check failed", before);
   fail("the registry check failed");
