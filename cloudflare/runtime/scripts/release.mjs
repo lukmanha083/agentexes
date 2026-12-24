@@ -69,7 +69,9 @@ const config = JSON.parse(readFileSync(join(root, "wrangler.jsonc"), "utf8").rep
 // The database of this Worker's registry: `ravm-registry` for the Worker
 // `ravm-runtime`, and with the same ending for another (`-staging`,
 // `-pr-N`). Found by its name, and made if there is none.
-const database = name.startsWith("ravm-runtime") ? `ravm-registry${name.slice("ravm-runtime".length)}` : `${name}-registry`;
+// A Worker of another name has a database no Worker `ravm-runtime…` has.
+const ours = name === "ravm-runtime" || name.startsWith("ravm-runtime-");
+const database = ours ? `ravm-registry${name.slice("ravm-runtime".length)}` : `registry-of-${name}`;
 const databaseId = () => {
   const listed = wrangler(["d1", "list", "--json"]);
   if (listed.status !== 0) fail("the databases cannot be listed: nothing is deployed");

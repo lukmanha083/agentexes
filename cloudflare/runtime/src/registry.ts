@@ -21,6 +21,10 @@ export const TABLE_AGE_MS = 30_000;
 /** The most shards a deployment is written with. */
 const MOST_SHARDS = 1024;
 
+/** The parameters of a shard that count reductions or time, and so are
+ *  not bounded as a size is (contract 07 §3.2). */
+const TIMES = [1, 2, 5, 14];
+
 /** The most values one statement is bound with, which is D1's. */
 const MOST_BOUND = 100;
 
@@ -103,6 +107,12 @@ export async function shardOf(db: D1Database, name: string): Promise<string | nu
       const row = await db.prepare("SELECT table_version FROM namespaces WHERE name = ?1").bind(NAMESPACE).first<{ table_version: number }>();
       const version = row?.table_version ?? 0;
       const read = (held?.table?.version ?? 0) === version ? (held?.table ?? null) : version === 0 ? null : await table(db, version);
+      // A namespace without a table is asked again by the next request:
+      // its first table is to be used as soon as it is written.
+      if (read === null) {
+        held = null;
+        return null;
+      }
       // Not over a newer table that another request read meanwhile.
       if (held === null || (held.table?.version ?? 0) <= version) held = { table: read, at: now };
     } catch (error) {
@@ -201,9 +211,13 @@ export function wanted(value: unknown): Wanted {
     if (typeof name !== "string" || !OBJECT.test(name)) bad("the name of a shard is 1 to 64 of a-z, 0-9, _ and -");
     if (!whole(number, 1, 2 ** 32 - 1)) bad("the number of a shard is from 1 to 4294967295");
     if (typeof config !== "object" || config === null || Array.isArray(config)) bad("the config of a shard is an object");
+    // As `ravm_open` takes them (contract 07 §3.2): a shard keeps its
+    // parameters, so none is stored that it could not be opened with.
     for (const [id, parameter] of Object.entries(config as object)) {
-      if (!/^(?:0|[1-9][0-9]{0,2})$/.test(id) || Number(id) > 255 || !whole(parameter, 0, Number.MAX_SAFE_INTEGER)) {
-        bad("a parameter is an id of one byte with a whole number");
+      const known = /^[1-9][0-9]?$/.test(id) && Number(id) <= 17;
+      const most = TIMES.includes(Number(id)) ? Number.MAX_SAFE_INTEGER : Number(id) === 6 ? 1 << 20 : 2 ** 32 - 1;
+      if (!known || !whole(parameter, Number(id) === 5 ? 1 : 0, most)) {
+        bad(`the parameter ${id} is none of contract 07 §3.2, or its value is not one it takes`);
       }
     }
     if (rows.some((row) => row.name === name || row.number === number)) bad("two shards have one name or one number");
@@ -330,9 +344,9 @@ export async function write(db: D1Database, want: Wanted, worker: string): Promi
     await db.batch(statements);
   } catch (error) {
     // Nothing of it was written. If the namespace is no longer what was
-    // read, that is why.
+    // read, its shards among it, that is why.
     const now = await registered(db);
-    if ((now?.table_version ?? 0) !== tableBefore || (now?.release ?? 0) !== releaseBefore) {
+    if ((now?.table_version ?? 0) !== tableBefore || (now?.release ?? 0) !== releaseBefore || !same(now?.shards ?? [], before?.shards ?? [])) {
       throw new Refused(409, "the registry was written by another meanwhile: nothing of this deployment is written");
     }
     throw error;

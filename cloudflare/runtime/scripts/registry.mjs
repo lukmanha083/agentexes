@@ -103,7 +103,9 @@ result.registry = { table_version: first.table_version, release: first.release, 
 for (const { name, number } of deployment.shards) {
   expect(byNumber.get(number)?.name === name, `the registry has the shard ${number} as ${name}`);
 }
-expect(JSON.stringify(first.slots) === JSON.stringify(deployment.slots), `the registry has the slot table of the file: ${JSON.stringify(first.slots)}`);
+// Slot by slot: the registry has neighbours of one shard as one range.
+const spread = (ranges) => ranges.flatMap(({ first, last, shard }) => Array.from({ length: last - first + 1 }, (_, nth) => `${first + nth}:${shard}`)).sort().join(" ");
+expect(spread(first.slots) === spread(deployment.slots), `the registry has the slot table of the file: ${JSON.stringify(first.slots)}`);
 expect(first.modules.length === deployment.modules.length, "the registry has a module for each of the file");
 expect(first.slot_count === 4096 && first.table_version >= 1 && first.release >= 1, "the namespace has its slots, a table and a release");
 expect(first.deployments.length >= 1 && typeof first.deployments[0].worker_version === "string", "the registry says which Worker wrote it");
@@ -168,8 +170,11 @@ if (!move) {
   });
   const before = await chosen(name);
   expect(before.status === 404 && before.shard === from.name, `a name nobody holds is asked of the shard of its slot: ${before.status} ${before.shard}`);
+  // Whether the table may be this run's: not after a move that was
+  // refused, which wrote nothing.
+  let written = { status: 0, answer: {} };
   try {
-    const written = await write({ ...held, slots: moved, if_table_version: first.table_version });
+    written = await write({ ...held, slots: moved, if_table_version: first.table_version });
     expect(written.status === 200 && written.answer.registry.table_version === first.table_version + 1, `a new table is a new version: ${written.status}`);
     const there = await routed(name, to.name);
     expect(there !== null, `the gateway asks ${to.name} for the name within ${WAIT_MS} ms of the new table`);
@@ -184,18 +189,24 @@ if (!move) {
     // wrote meanwhile is left. Tried again when the request fails, since
     // nothing else puts the table back.
     let back = { status: 0, answer: {} };
-    for (let tried = 1; tried <= 5 && back.status !== 200 && back.status !== 409; tried += 1) {
+    const refused = written.status >= 400 && written.status < 500;
+    for (let tried = 1; !refused && tried <= 5 && back.status !== 200 && back.status !== 409; tried += 1) {
       back = await write({ ...held, if_table_version: first.table_version + 1 }).catch((error) => ({ status: 0, answer: { error: error.message } }));
       if (back.status !== 200 && back.status !== 409) await sleep(2000 * tried);
     }
-    if (back.status !== 200) {
+    // What the table is now says whether it is back: a write whose
+    // answer was lost may have come through, and is then refused when
+    // it is made again.
+    const now = await ask("/registry").then(({ registry }) => registry.slots, () => null);
+    const restored = JSON.stringify(now) === JSON.stringify(first.slots);
+    if (!restored) {
       // Said in full, for whoever puts it back by hand.
-      console.error(`the slot table was not put back (${back.status}): it was ${JSON.stringify(first.slots)}, with the slot ${slot} moved to the shard ${to.number}`);
+      console.error(`the slot table is not the one before (${back.status}): that was ${JSON.stringify(first.slots)}, and this run moved the slot ${slot} to the shard ${to.number}`);
     }
-    expect(back.status === 200 && JSON.stringify(back.answer.registry?.slots) === JSON.stringify(first.slots), `the table is put back: ${back.status}`);
+    expect(restored, `the table is the one before: ${back.status}`);
     const home = await routed(name, from.name);
     expect(home !== null, "the gateway asks the first shard again after the table is put back");
-    result.moved = { ...(typeof result.moved === "object" ? result.moved : {}), back_after_ms: home, table_version: back.answer.registry?.table_version };
+    result.moved = { ...(typeof result.moved === "object" ? result.moved : {}), back_after_ms: home, table_version: back.answer.registry?.table_version ?? null };
   }
 }
 

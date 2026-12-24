@@ -84,8 +84,26 @@ try {
   console.error(`the registry was not written: ${error.brief ?? error.message}`);
   process.exit(1);
 }
-// Said at the end, and no reason to keep the slot table back.
+// Said at the end.
 const keeping = registry.kept_config.map((name) => `shard ${name} keeps the parameters the registry has of it, which are not those of deployment.json`);
+// A namespace that has no table, with shards that are all open: a
+// deployment from before the registry, whose gateway had its table in the
+// Worker. Its table is written at once, since the gateway answers no name
+// without one.
+const answering = async (name) => {
+  try {
+    return (await ask(`/shard/${name}/give/whereis`, Uint8Array.from([PROBE.length, ...PROBE]))).result !== BAD_STATE;
+  } catch {
+    return false;
+  }
+};
+if (registry.table_version === 0 && (await Promise.all(registry.shards.map(({ name }) => answering(name)))).every((open) => open)) {
+  try {
+    ({ registry } = await ask("/registry", JSON.stringify({ shards: deployment.shards, slots: deployment.slots, modules: identities })));
+  } catch (error) {
+    wrong.push(`the slot table was not written: ${error.brief ?? error.message}`);
+  }
+}
 const result = {
   modules: registry.modules,
   registry: { table_version: registry.table_version, release: registry.release, shards: registry.shards.length },
@@ -148,7 +166,8 @@ if (wrong.length === 0) {
   wrong.push("the slot table of deployment.json was not written: the table before holds");
 }
 
-wrong.push(...keeping);
+// No failure: a shard keeps what it was opened with (contract 07 §3.1).
+if (keeping.length > 0) result.kept = keeping;
 result.wrong = wrong;
 console.log(JSON.stringify(result, null, 2));
 if (wrong.length > 0) process.exit(1);

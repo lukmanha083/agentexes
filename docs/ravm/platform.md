@@ -595,7 +595,8 @@ cd cloudflare/runtime
 npm ci
 npm run check                                   # the module of ravm-cf, and types
 npx wrangler r2 bucket create ravm-modules      # once: the modules (§16)
-RUNTIME_TOKEN=$(openssl rand -hex 32) npm run release -- NAME   # prints the address (§24: the registry's database and its migrations first)
+export RUNTIME_TOKEN=$(openssl rand -hex 32)    # kept in the shell, for `.runtime.env` below
+npm run release -- NAME                         # prints the address (§24: the registry's database and its migrations first)
 ```
 
 Keep the address and the token in `cloudflare/runtime/.runtime.env`, which git ignores, as `RUNTIME_URL=…` and `RUNTIME_TOKEN=…`. Then:
@@ -1183,7 +1184,7 @@ What is administrative of a deployment is in a D1 database (specification §10.3
 
 **Who writes it.** `POST /modules` records a module it kept in R2. `POST /registry` takes a deployment, `{"shards", "modules"}` and, for a slot table, `"slots"`, and writes it in one transaction: shards that are new, a new version of the slot table if ranges are given that are not those that hold, a new release if the modules are not those of the last, and a row of `deployments`. Without `slots` the table that holds is kept. It refuses ranges that do not cover the slots once, a range on a shard the namespace does not have, a shard under the number or the object of another, and a module that was not kept; and, with `if_table_version`, a write when the table that holds is not that version. A shard that is there keeps its parameters: others for it are left out, and said. A transaction whose namespace another wrote since it was read fails as a whole. The bootstrap of a release is the one caller (`scripts/bootstrap.mjs`), and it writes twice: the shards and the modules of `deployment.json` first, then it opens the shards and gives them their modules from what the registry answered, and only when all are open the slot table, so that the gateway sends no name to a shard that is not open. So a deployment is what its registry has. Placement, which would add a shard, is not built (specification §10.6).
 
-**Who reads it.** The gateway, for the shard of a name: the slot of the name, and the object of the shard that holds it. It keeps the table in the memory of its isolate, and when that copy is older than 30 seconds it reads one row, the version; the table is read again only when the version is another. A request to the gateway answers with the object it chose (`Ravm-Shard`). A namespace that has no table is answered `503 no_namespace`. A database that fails is answered `503 no_registry` only by an isolate that has no table: one that has goes on with it. `GET /registry` gives what the registry has. A shard reads none of it: the bootstrap tells it which object is which shard (§23), and a message between two actors reads nothing (specification §10.3).
+**Who reads it.** The gateway, for the shard of a name: the slot of the name, and the object of the shard that holds it. It keeps the table in the memory of its isolate, and when that copy is older than 30 seconds it reads one row, the version; the table is read again only when the version is another. So a new table is used by every isolate within 30 seconds of its writing while the database answers; one that it does not answer goes on with the table it has. A request to the gateway answers with the object it chose (`Ravm-Shard`). A namespace that has no table is answered `503 no_namespace`. A database that fails is answered `503 no_registry` only by an isolate that has no table: one that has goes on with it. `GET /registry` gives what the registry has. A shard reads none of it: the bootstrap tells it which object is which shard (§23), and a message between two actors reads nothing (specification §10.3).
 
 **Migrations** are applied by a release before its deploy (`docs/engineering_setup.md` §7), to the database of its Worker, which it finds by its name or makes. A migration only adds, so the roll back of a release is that of the Worker alone.
 
@@ -1201,7 +1202,9 @@ Under `npx wrangler dev` (workerd on a laptop, 2026-12-24): the registry had the
 - A shard holds no slot table. It needs none until a name is found across shards (#151).
 - One namespace for a Worker. Several tenants are several Workers.
 - The registry does not say what a shard has: a module is given to a shard by the bootstrap, and a shard that runs keeps the module it has of a name (§16). Releases of actor code, and a shard that follows a release, are M8 and M9.
-- Nothing removes a shard, a module or an old version of the table.
+- Nothing removes a shard, a module or an old version of the table, and nothing changes the parameters of a shard: the bootstrap says when `deployment.json` has others than the registry.
+- A roll back leaves the slot table the release wrote. The table of `deployment.json` does not change yet; when it does, a release that fails after its bootstrap is to put the table before back.
+- From the first deploy of a Worker with the registry until its bootstrap has written the table, the gateway answers `503 no_namespace`: some seconds once for a deployment that served before (the bootstrap writes the table first when its shards are open already), and the time of the bootstrap for a new one.
 - A preview has a database of its own, made at its first release and deleted with it: an account has a bound on its databases (ten without a paid plan), which open pull requests count against.
 - The check of a migration is by its words (`DROP`, `RENAME`, `DELETE`, `UPDATE`), not by what it does to the Worker before.
 - What a read of D1 costs a request of the gateway was not measured by itself: it is one row every 30 seconds for an isolate.
