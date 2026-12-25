@@ -98,6 +98,59 @@ known_atoms! {
     DURABLE = "durable",
     PRIORITY = "priority",
     HIGH = "high",
+    // The host ABI (contract 09 §11): its functions, in the order of
+    // their numbers,
+    CLOCK_NOW = "clock.now",
+    RANDOM_BYTES = "random.bytes",
+    LOG_WRITE = "log.write",
+    HTTP_FETCH = "http.fetch",
+    R2_GET = "r2.get",
+    R2_PUT = "r2.put",
+    R2_DELETE = "r2.delete",
+    R2_LIST = "r2.list",
+    D1_QUERY = "d1.query",
+    SANDBOX_EXEC = "sandbox.exec",
+    SANDBOX_READ = "sandbox.read",
+    SANDBOX_WRITE = "sandbox.write",
+    CONTAINER_REQUEST = "container.request",
+    // what a call raises,
+    DENIED = "denied",
+    // the reasons of a reply,
+    INTERRUPTED = "interrupted",
+    NOT_FOUND = "not_found",
+    UNAVAILABLE = "unavailable",
+    INVALID = "invalid",
+    FAILED = "failed",
+    // the keys of its maps,
+    METHOD = "method",
+    URL = "url",
+    PATH = "path",
+    HEADERS = "headers",
+    BODY = "body",
+    STATUS = "status",
+    OFFSET = "offset",
+    LENGTH = "length",
+    FROM = "from",
+    LIMIT = "limit",
+    KEYS = "keys",
+    MORE = "more",
+    COLUMNS = "columns",
+    ROWS = "rows",
+    CHANGES = "changes",
+    CMD = "cmd",
+    STDIN = "stdin",
+    STDOUT = "stdout",
+    STDERR = "stderr",
+    CODE = "code",
+    TRUNCATED = "truncated",
+    // and their values.
+    DEBUG = "debug",
+    INFO = "info",
+    WARN = "warn",
+    BLOB = "blob",
+    EXITED = "exited",
+    SIGNALED = "signaled",
+    DEADLOCK = "deadlock",
 }
 
 /// The atoms of one shard.
@@ -246,6 +299,6 @@ mod tests {
     fn a_limit_below_the_pre_registered_atoms_leaves_no_room() {
         let mut table = AtomTable::new(0);
         assert_eq!(table.len(), PRE_REGISTERED.len());
-        assert_eq!(table.intern("more"), Err(AtomError::Limit));
+        assert_eq!(table.intern("another"), Err(AtomError::Limit));
     }
 }

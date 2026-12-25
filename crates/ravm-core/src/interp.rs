@@ -35,6 +35,7 @@ use crate::atoms::{AtomTable, known};
 use crate::budget::{Budget, Step};
 use crate::code::{Function, LoadedModule, Op, Operands, Release};
 use crate::gc::Collection;
+use crate::host;
 use crate::ops::{Compare, Copy};
 use crate::rtf::{Decode, DecodeFailure, Encode, EncodeError};
 use crate::shard::{Bond, Effect, Priority, Reason, Turn};
@@ -55,6 +56,10 @@ const FRAME_WORDS: usize = 4;
 const MIN_YOUNG_WORDS: usize = 4096;
 /// Words allocated for one reduction, beyond an instruction's own.
 const WORDS_PER_REDUCTION: usize = 16;
+/// What a host call costs besides its instruction (specification §9.3).
+const HOST_REDUCTIONS: u64 = 4;
+/// Bytes a host call gives or takes for one reduction.
+const HOST_BYTES_PER_REDUCTION: usize = 64;
 /// What making an actor costs besides its arguments and its first frame:
 /// its memory, its place in the shard, and taking both away when it ends
 /// (specification §9.3).
@@ -1413,8 +1418,106 @@ impl Process {
                 None => Err(Stop::Unsupported(opcode)),
             },
 
-            // Host calls: M8.
-            O::HostCall => Err(Stop::Unsupported(opcode)),
+            // A host call needs a shard too: its resources and its host.
+            O::HostCall => match turn {
+                Some(turn) => self.host_call(budget, module, op, turn),
+                None => Err(Stop::Unsupported(opcode)),
+            },
+        }
+    }
+
+    /// `HOST_CALL` (contract 09 §3): the checks in their order, and then
+    /// the function. The operands stay on the stack until the result
+    /// exists, so the instruction runs again after a collection; the host
+    /// is then asked again, which an immediate call allows (contract 05
+    /// §9).
+    #[inline(never)]
+    fn host_call(
+        &mut self,
+        budget: &mut Budget,
+        module: &LoadedModule,
+        op: &Op,
+        turn: &mut Turn<'_>,
+    ) -> Result<Next, Stop> {
+        let Operands::Two(index, _) = op.operands else {
+            return Err(Stop::Fault("HOST_CALL without its operands"));
+        };
+        let function = module
+            .host(index)
+            .ok_or(Stop::Fault("HOST_CALL of a function the module has not"))?;
+        budget.charge(HOST_REDUCTIONS);
+        let allowed = |process: &Self, turn: &Turn<'_>, capability: Word| {
+            let View::Capability(id) = process.arena.view(capability) else {
+                return Err(error(known::BADARG));
+            };
+            Ok(id.shard == process.arena.shard()
+                && turn.grants.allows(id.serial.get(), function.kind()))
+        };
+        let denied = error(known::DENIED);
+        match function {
+            host::Function::ClockNow => {
+                if !allowed(self, turn, self.one()?)? {
+                    return Err(denied);
+                }
+                let now = i64::try_from(turn.serials.now()).unwrap_or(i64::MAX);
+                let word = self.arena.integer(now).map_err(built)?;
+                self.replace(1, word)
+            }
+            host::Function::RandomBytes => {
+                let (capability, count) = self.two()?;
+                let allowed = allowed(self, turn, capability)?;
+                let count = self
+                    .integer(count)
+                    .and_then(|count| usize::try_from(count).ok())
+                    .filter(|count| *count <= host::MAX_RANDOM_BYTES)
+                    .ok_or(error(known::BADARG))?;
+                budget.charge(u64::try_from(count / HOST_BYTES_PER_REDUCTION).unwrap_or(u64::MAX));
+                if !allowed {
+                    return Err(denied);
+                }
+                let mut bytes = [0u8; host::MAX_RANDOM_BYTES];
+                let bytes = bytes.get_mut(..count).ok_or(error(known::BADARG))?;
+                turn.grants
+                    .host()
+                    .ok_or(Stop::Fault("a capability without a host"))?
+                    .random(bytes);
+                let word = self.arena.binary(bytes).map_err(built)?;
+                self.replace(2, word)
+            }
+            host::Function::LogWrite => {
+                let (capability, level, text) = self.three()?;
+                let allowed = allowed(self, turn, capability)?;
+                let level = match self.arena.view(level) {
+                    View::Atom(known::DEBUG) => host::Level::Debug,
+                    View::Atom(known::INFO) => host::Level::Info,
+                    View::Atom(known::WARN) => host::Level::Warn,
+                    View::Atom(known::ERROR) => host::Level::Error,
+                    _ => return Err(error(known::BADARG)),
+                };
+                let View::Binary(text) = self.arena.view(text) else {
+                    return Err(error(known::BADARG));
+                };
+                if text.len() > host::MAX_LOG_BYTES {
+                    return Err(error(known::BADARG));
+                }
+                budget.charge(
+                    u64::try_from(text.len() / HOST_BYTES_PER_REDUCTION).unwrap_or(u64::MAX),
+                );
+                let mut line = [0u8; host::MAX_LOG_BYTES];
+                let line = line.get_mut(..text.len()).ok_or(error(known::BADARG))?;
+                for (byte, from) in line.iter_mut().zip(text.iter()) {
+                    *byte = from;
+                }
+                let line = core::str::from_utf8(line).map_err(|_| error(known::BADARG))?;
+                if !allowed {
+                    return Err(denied);
+                }
+                turn.grants
+                    .host()
+                    .ok_or(Stop::Fault("a capability without a host"))?
+                    .log(level, line);
+                self.replace(3, Word::atom(known::OK))
+            }
         }
     }
 

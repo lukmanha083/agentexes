@@ -64,7 +64,7 @@ Inside a function:
 | A class | `error`, `exit` or `throw` | `RAISE error` |
 | A count and a label | Both | `TEST_ARITY 2 @no` |
 | A function and a count | Both | `MAKE_CLOSURE add/2 1` |
-| A host call and a count | Both | `HOST_CALL clock.now 0` |
+| A host call and a count | Both | `HOST_CALL clock.now 1` |
 | Switch entries | `value @label,` for each, then `_ @label` for the default | `SWITCH_ATOM ok @a, error @b, _ @c` |
 
 Switch entries may be written in any order; the assembler sorts them.

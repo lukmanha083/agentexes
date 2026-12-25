@@ -10,6 +10,7 @@ use common::vm::*;
 use proptest::collection::vec;
 use proptest::prelude::*;
 use ravm_core::budget::Budget;
+use ravm_core::host::{Kind, Resource, Seeded};
 use ravm_core::interp::{Class, Outcome};
 use ravm_core::shard::{Config, Exit, Priority, Progress, Record, Shard};
 use ravm_format::instr::{Instr, Opcode};
@@ -33,14 +34,27 @@ const SOURCES: &[(&str, &str)] = &[
     ("types", include_str!("suite/types.rasm")),
     ("control", include_str!("suite/control.rasm")),
     ("actors", include_str!("suite/actors.rasm")),
+    ("hosts", include_str!("suite/hosts.rasm")),
 ];
 
 /// The module whose cases are actors: they run in a shard.
 const ACTORS: &str = "actors";
+/// The module of the host calls (contract 09), whose cases are actors
+/// too. One of arity 1 is started with the resources of [`RESOURCES`]
+/// granted.
+const HOSTS: &str = "hosts";
+/// What the cases of [`HOSTS`] are granted, and a name no deployment
+/// declares.
+const RESOURCES: [(&str, Kind); 3] = [
+    ("clock", Kind::Clock),
+    ("random", Kind::Random),
+    ("log", Kind::Log),
+];
 
 struct Case {
     module: &'static str,
-    /// Whether the case takes the Pid of an actor of another shard.
+    /// Whether the case takes an argument: of [`ACTORS`] the Pid of an
+    /// actor of another shard, of [`HOSTS`] the map of its capabilities.
     far: bool,
     function: String,
     expected: Res,
@@ -105,7 +119,7 @@ fn cases() -> Vec<Case> {
             // An actor of arity 1 that says what it does is a case that
             // is given the Pid of an actor of another shard.
             let far = arity == "1"
-                && *module == ACTORS
+                && [ACTORS, HOSTS].contains(module)
                 && comment.is_some_and(|comment| comment.starts_with(['=', '!']));
             if !(arity == "0" || far) || words.next() != Some("export") {
                 continue;
@@ -135,7 +149,14 @@ fn suite() -> &'static (Vm, Vec<Case>) {
 /// How the actor that runs `function` of the actors' module ends, in a
 /// shard of its own with slices of `actor_slice` reductions. With
 /// `collect`, every actor is asked to collect before every shard slice.
-fn actor(vm: &Vm, function: &str, far: bool, actor_slice: u64, collect: bool) -> Res {
+fn actor(
+    vm: &Vm,
+    module: &'static str,
+    function: &str,
+    far: bool,
+    actor_slice: u64,
+    collect: bool,
+) -> Res {
     let config = Config {
         actor_slice,
         // One actor slice in a shard slice, so that what is asked between
@@ -145,16 +166,46 @@ fn actor(vm: &Vm, function: &str, far: bool, actor_slice: u64, collect: bool) ->
         ..Config::default()
     };
     let mut shard = Shard::new(SHARD, config, vm.atoms.clone(), vm.release.clone());
-    let module = shard.atoms().lookup(ACTORS).expect("module atom");
+    let hosts = module == HOSTS;
+    let module = shard.atoms().lookup(module).expect("module atom");
     let name = shard.atoms().lookup(function).expect("function atom");
-    // An actor of another shard, which no host carries anything to.
-    let far: Vec<Term> = far
-        .then(|| Term::Pid(Id::new(SHARD + 1, 1).expect("a serial")))
-        .into_iter()
-        .collect();
-    let root = shard
-        .spawn(module, name, &far, Priority::Normal)
-        .expect("spawns");
+    let root = if hosts {
+        let resources = RESOURCES
+            .iter()
+            .map(|(name, kind)| Resource::plain(name, *kind))
+            .collect();
+        let (host, _) = Seeded::new(7);
+        shard
+            .resources(resources, Box::new(host))
+            .expect("resources");
+        if far {
+            let (root, left_out) = shard
+                .start(
+                    module,
+                    name,
+                    &[],
+                    Priority::Normal,
+                    false,
+                    &["clock", "random", "log", "absent"],
+                )
+                .expect("starts");
+            assert_eq!(left_out, 1, "{function}");
+            root
+        } else {
+            shard
+                .spawn(module, name, &[], Priority::Normal)
+                .expect("spawns")
+        }
+    } else {
+        // An actor of another shard, which no host carries anything to.
+        let far: Vec<Term> = far
+            .then(|| Term::Pid(Id::new(SHARD + 1, 1).expect("a serial")))
+            .into_iter()
+            .collect();
+        shard
+            .spawn(module, name, &far, Priority::Normal)
+            .expect("spawns")
+    };
     let mut records = Vec::new();
     // Until nothing is runnable and no timeout is left.
     loop {
@@ -211,13 +262,20 @@ fn every_case_does_what_its_line_says() {
     let (vm, cases) = suite();
     assert!(cases.len() >= 210, "{} cases", cases.len());
     for case in cases {
-        if case.module == ACTORS {
+        if [ACTORS, HOSTS].contains(&case.module) {
             // An actor of its own shard: in whole slices, cut at every
             // reduction, cut every seven, and with collections between.
             for (actor_slice, collect) in
                 [(2_000, false), (1, false), (7, false), (1, true), (3, true)]
             {
-                let result = actor(vm, &case.function, case.far, actor_slice, collect);
+                let result = actor(
+                    vm,
+                    case.module,
+                    &case.function,
+                    case.far,
+                    actor_slice,
+                    collect,
+                );
                 assert_eq!(
                     result, case.expected,
                     "{}:{} in slices of {actor_slice}, collecting: {collect}",
@@ -246,10 +304,9 @@ fn the_suite_has_every_instruction_and_every_error() {
             }
         }
     }
-    // `HOST_CALL` has no host to call until M8.
     let missing: Vec<&str> = Opcode::ALL
         .iter()
-        .filter(|opcode| **opcode != Opcode::HostCall && !present.contains(&opcode.byte()))
+        .filter(|opcode| !present.contains(&opcode.byte()))
         .map(|opcode| opcode.name())
         .collect();
     assert!(missing.is_empty(), "not in the suite: {missing:?}");
@@ -267,6 +324,7 @@ fn the_suite_has_every_instruction_and_every_error() {
         "badarity",
         "undef",
         "system_limit",
+        "denied",
     ] {
         assert!(raised(Class::Error, reason), "no case raises {reason}");
     }
@@ -302,7 +360,10 @@ proptest! {
         let (vm, cases) = suite();
         // A process alone: the cases that are actors are cut in the test
         // above and in `tests/simulation.rs`.
-        let alone: Vec<&Case> = cases.iter().filter(|case| case.module != ACTORS).collect();
+        let alone: Vec<&Case> = cases
+            .iter()
+            .filter(|case| ![ACTORS, HOSTS].contains(&case.module))
+            .collect();
         let case = *pick.get(&alone);
         let (mut process, atoms) = vm.start(case.module, &case.function, &[], LIMIT);
         let mut step = 0;

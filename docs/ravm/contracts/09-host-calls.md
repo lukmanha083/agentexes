@@ -9,7 +9,7 @@ Until M8 a program cannot reach anything outside its shard: `HOST_CALL` is an in
 
 Contract 05 §9 fixed how a host call fits into a turn and stands: an immediate call gives its result in the turn, an asynchronous one gives a Reference, is an effect of the turn, and is answered by exactly one `{host_reply, Ref, Result}`. Contract 03 §2.5 fixed how a module declares the functions it calls, and contract 04 the instruction. This contract is the **host ABI, version 1**, which a module names in its Meta section (03 §2.2).
 
-No code comes with this document. The issues of M8 that build it are named where they begin.
+The issues of M8 that build it are named where they begin. Built so far (issue #209, `ravm-core`): the immediate functions of §4.1, the checks at load and at the instruction (§3.1, §3.2), and the capabilities of a shard as long as its memory lasts. A capability has no row yet (§7.1), so one that an actor kept across the loss of its shard is `denied` in the next life until the rows come with issue #211; the boundary (§9) has none of this yet either.
 
 ---
 
@@ -342,7 +342,7 @@ Per-namespace parameters, as those of 05 §3.5. **Proposed.**
 
 The arguments of a request and a result are each at most `max_message_bytes` (02 §6). How many requests a host acts on at once is the host's, by what its platform lets it hold open; the others wait with it, and their time runs.
 
-**Charges.** `HOST_CALL` is of class W (04 §2). An immediate call is charged a fixed amount, and `random.bytes` and `log.write` by their bytes besides. An asynchronous call is charged like a `SEND` of its arguments, which it encodes, and a fixed amount for the request. The amounts are set with the code and written into specification §9.3, as every charge is.
+**Charges.** `HOST_CALL` is of class W (04 §2). An immediate call is charged a fixed amount, and `random.bytes` and `log.write` by their bytes besides. An asynchronous call is charged like a `SEND` of its arguments, which it encodes, and a fixed amount for the request. The amounts are set with the code and written into specification §9.3, as every charge is: an immediate call is 4, and 1 for every 64 bytes it gives or writes.
 
 **The budget.** A shard holds its unanswered requests in memory, those of durable actors too, as it holds the records of its channels (specification §10.2): they are work under way, not part of an actor, and an actor that is dropped from memory leaves them there. `max_request_bytes` bounds them as `max_outbox_bytes` bounds a channel. A request of a volatile actor counts for the memory of its shard by the bytes of its arguments, and is part of what admission is held against (specification §7.6). A stored request counts as a stored record of a channel does (08 §8): not for admission.
 

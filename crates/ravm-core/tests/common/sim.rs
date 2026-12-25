@@ -35,6 +35,7 @@ use std::rc::Rc;
 
 use ravm_core::atoms::AtomTable;
 use ravm_core::code::{LoadedModule, Release};
+use ravm_core::host::{Kind, Resource, Seeded};
 use ravm_core::interp::Class;
 use ravm_core::shard::{
     AckError, Config, DeliverError, Exit, OpenError, Priority, Progress, Record, SendError, Shard,
@@ -54,6 +55,10 @@ module w abi 1
 const #{}
 const #{priority => high}
 const #{durable => true}
+const <<99,108,111,99,107>>             ; the resources of `stamp`: clock,
+const <<114,97,110,100,111,109>>        ; random,
+const <<108,111,103>>                   ; log
+const <<115,116,97,109,112,101,100>>    ; a line of the log
 
 ; Takes messages for ever.
 func sink/0 export locals 0 stack 1
@@ -403,6 +408,44 @@ next:
     JUMP @next
 done:
     LOAD_LOCAL 2
+    RAISE exit
+end
+
+; Is started with the capabilities of a clock, of randomness and of the
+; log (contract 09): reads the time, draws twice, writes a line, and
+; ends with {stamped, Time}. What it draws is no part of what it ends
+; with: a turn that runs again draws again (contract 05 §9).
+func stamp/1 export locals 1 stack 4
+    LOAD_LOCAL 0
+    CONST 3
+    MAP_GET @none
+    HOST_CALL clock.now 1
+    STORE_LOCAL 1
+    LOAD_LOCAL 0
+    CONST 4
+    MAP_GET @none
+    INT 12
+    HOST_CALL random.bytes 2
+    POP
+    LOAD_LOCAL 0
+    CONST 4
+    MAP_GET @none
+    INT 12
+    HOST_CALL random.bytes 2
+    POP
+    LOAD_LOCAL 0
+    CONST 5
+    MAP_GET @none
+    ATOM info
+    CONST 6
+    HOST_CALL log.write 3
+    POP
+    ATOM stamped
+    LOAD_LOCAL 1
+    MAKE_TUPLE 2
+    RAISE exit
+none:
+    ATOM none
     RAISE exit
 end
 
@@ -790,13 +833,53 @@ pub fn memory(store: &MemoryStore) -> impl FnMut() -> Box<dyn Store> + use<> {
 
 /// Spawns `w:function` on `arguments` from outside.
 pub fn spawn(shard: &mut Shard, function: &str, arguments: &[Term]) -> Result<Id, SpawnError> {
+    if GRANTED.contains(&function) {
+        return start(shard, function, arguments);
+    }
     let module = shard.atoms().lookup("w").expect("module atom");
     let function = shard.atoms().lookup(function).expect("function atom");
     shard.spawn(module, function, arguments, Priority::Normal)
 }
 
+/// The functions of the world that are started with resources granted
+/// (contract 09 §2.6), and what they are granted.
+pub const GRANTED: [&str; 1] = ["stamp"];
+const RESOURCES: [(&str, Kind); 3] = [
+    ("clock", Kind::Clock),
+    ("random", Kind::Random),
+    ("log", Kind::Log),
+];
+
+/// Starts `w:function` with the resources of the world granted. The
+/// shard is given its resources here, whoever made it, with a host
+/// whose bytes follow from nothing but their order: what an actor draws
+/// is no part of a commit sequence.
+///
+/// Always a volatile actor: a capability is good for the life of a
+/// shard's memory until its row is stored, so a durable actor that was
+/// granted one would end differently by where its shard was lost.
+fn start(shard: &mut Shard, function: &str, arguments: &[Term]) -> Result<Id, SpawnError> {
+    let resources = RESOURCES
+        .iter()
+        .map(|(name, kind)| Resource::plain(name, *kind))
+        .collect();
+    let (host, _) = Seeded::new(0);
+    shard
+        .resources(resources, Box::new(host))
+        .expect("resources");
+    let module = shard.atoms().lookup("w").expect("module atom");
+    let function = shard.atoms().lookup(function).expect("function atom");
+    let names: Vec<&str> = RESOURCES.iter().map(|(name, _)| *name).collect();
+    shard
+        .start(module, function, arguments, Priority::Normal, false, &names)
+        .map(|(pid, _)| pid)
+}
+
 /// Spawns `w:function` on `arguments` from outside, as a durable actor.
 pub fn adopt(shard: &mut Shard, function: &str, arguments: &[Term]) -> Result<Id, SpawnError> {
+    if GRANTED.contains(&function) {
+        return start(shard, function, arguments);
+    }
     let module = shard.atoms().lookup("w").expect("module atom");
     let function = shard.atoms().lookup(function).expect("function atom");
     shard.spawn_durable(module, function, arguments, Priority::Normal, true)
@@ -1220,6 +1303,16 @@ fn log(seed: u64, durable: bool) -> Log {
             _ => Event::Register(rng.pick(&NAMES), 1 + rng.below(SERIALS)),
         })
         .collect();
+    // Actors that call the host (contract 09), in two logs of three.
+    // They come after the events that are drawn, and are not drawn
+    // with them, so that a log is what it was before there were any up
+    // to here.
+    let mut events: Vec<Event> = events;
+    for _ in 0..seed % 3 {
+        events.push(Event::Spawn("stamp", vec![]));
+        events.push(Event::Advance(3));
+        events.push(Event::Run(2));
+    }
     Log { config, events }
 }
 
