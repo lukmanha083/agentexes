@@ -645,5 +645,5 @@ This contract does not end that loop. BEAM's answer to a failure that repeats is
 |---|---|
 | M6 | The Durable Object adapter; alarms from `due`; what an eviction looks like to the host; what a host does when activations fail one after another (§9.4) |
 | M7 | `outbox` and `inbox`; relations with actors of other shards, and telling them of a lost volatile actor (specification §8.4 step 4). Written as contract 08 §7 |
-| M8 | `host_call` and `module`; capabilities and their serials beyond the reserved bound; reading a continuation of an older release (specification §11) |
+| M8 | `host_call` and `module`; capabilities and their serials beyond the reserved bound; reading a continuation of an older release (specification §11). `host_call` and the table `capability` are written as contract 09 §7 |
 | Later | Writing only what changed of a continuation; state beyond `max_state_bytes` in R2 (specification §8.3); an engine other than SQLite under the store (§2.5); how programs reach their tables, and the engines written on them (§2.6) |

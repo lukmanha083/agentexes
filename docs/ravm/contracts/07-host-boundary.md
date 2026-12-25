@@ -24,7 +24,7 @@ The aim is that **a host can be written from this document alone**, and that two
 | H7 | **The boundary has a number**, which the host asks for before anything else. A host and a module with different numbers do not run together | §1.2 |
 | H8 | **What leaves a shard is given only for transactions that are committed.** The module holds back what the open transaction did; a host cannot let it out by mistake | §5.5 |
 
-What is not here yet, and by which issue it comes: releases and host calls (M8). Messages to and from other shards came with M7: their calls are contract 08 §10 and are named in §3.8 here, and they raised the number to 6. Each adds calls and raises the number of §1.2; none changes a call defined here.
+What is not here yet, and by which issue it comes: releases and host calls (M8). Host calls are contract 09, whose §9 has what this boundary gets for them: among it two imports that are not the store's, so H3 is changed when they are built. Messages to and from other shards came with M7: their calls are contract 08 §10 and are named in §3.8 here, and they raised the number to 6. Each adds calls and raises the number of §1.2; none changes a call defined here.
 
 ## 1. The module
 

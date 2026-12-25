@@ -557,7 +557,7 @@ The store is an ordered key-value store with named tables: a key and a value are
 | `due` | Time, actor | Nothing: the actor has something to do then |
 | `quarantine` | Local id | An actor whose stored state could not be read |
 | `outbox`, `inbox` | Peer, position; peer | Channels to other shards (M7): the records a shard holds for another, and the position up to which it applied another's (contract 08 §7) |
-| `host_call`, `module` | — | Host calls and cached modules (M8) |
+| `host_call`, `module` | — | Host calls and cached modules (M8). `host_call`, and a table `capability`, are `contracts/09-host-calls.md` §7 |
 | `db_…` | — | The tables of programs (§8.7) |
 
 ### 8.7 The tables of programs, and storage engines
@@ -819,6 +819,8 @@ M6a found how a deploy reaches the shards (§18, fact 10). The Worker is new wit
 | **Asynchronous** | HTTP fetch, R2 get/put, D1 query, Container request, AI model call | Returns a reference; does not end the turn. Request committed as an effect. Result arrives as a message tagged with that reference |
 
 No host call blocks the scheduler.
+
+The host ABI of M8 (`contracts/09-host-calls.md` §4) has of these: time, random bytes and the log; fetch, R2, D1, a sandbox and a Container. Introspection comes with M9, and a model is reached through fetch until it needs a kind of its own.
 
 ### 12.2 Capabilities
 

@@ -581,7 +581,7 @@ The host ABI — which functions exist, their arguments, and how capabilities au
 
 | Kind | `HOST_CALL` returns | When the host acts |
 |---|---|---|
-| **Immediate** | The result, in the same turn | During the instruction. It must not act on anything outside the shard |
+| **Immediate** | The result, in the same turn | During the instruction. It must not act on anything outside the shard; the one thing it may leave there is a line of the operator's log, which no program reads (contract 09 §4.1) |
 | **Asynchronous** | A new Reference | After the turn commits |
 
 An asynchronous call does **not** end the turn (this refines specification §6.4). The request is an effect. It is identified by the **idempotency key** (the actor's Pid, the turn number, the call's index among the turn's asynchronous calls, counted from 0), which the host passes to the outside service so that a request re-issued after a restart is recognised.

@@ -2,7 +2,7 @@
 
 **Status:** Proposed
 **Milestone:** RAVM M8
-**Refines:** `specification.md` §10.7, §12, §13
+**Refines:** `specification.md` §10.7, §12
 **Depends on:** contracts 01 (terms), 02 (RTF), 03 (module format), 04 (instructions), 05 (execution), 06 (persistence), 07 (the host boundary), 08 (shard channels)
 
 Until M8 a program cannot reach anything outside its shard: `HOST_CALL` is an instruction no host answers, and a Capability is a term nothing makes. This document says which host functions there are, what each takes and gives, what a capability is and where one comes from, what is promised of a call when the shard or the service is lost in the middle of it, what is stored, and what crosses the boundary.
@@ -20,9 +20,9 @@ They are binding like the rest of the contract. Values marked **Proposed** stand
 | # | Choice | Section |
 |---|---|---|
 | A1 | **Every host function takes a capability as its first argument**, the clock and the log too. There is no host function a program can call by its declaration alone, so what a function can reach is what it was handed | §3 |
-| A2 | **A capability names a resource of the deployment.** The deployment declares its resources by name (a bucket and a key prefix, a URL prefix, a database, sandboxes and Containers by a prefix of their names); a shard has one capability for each, the same term in every life. A program cannot make one, and cannot narrow one | §2 |
+| A2 | **A capability names a resource of the deployment.** The deployment declares its resources by name (a bucket and a key prefix, a URL prefix, a database, sandboxes and Containers by a prefix of their names); a shard has one capability for each that it has granted, the same term in every life. A program cannot make one, and cannot narrow one | §2 |
 | A3 | **To hold the term is to hold the right.** A capability is passed like any term: in the arguments of a spawn, in a message within the shard, in the state of a durable actor. There is no table of which actor holds what | §2.3 |
-| A4 | **A resource that the deployment takes away is revoked everywhere at once.** Its capability stays a term and names nothing: a call with it is `denied` | §2.4 |
+| A4 | **A resource that the deployment takes away is revoked for every holder.** Its capability stays a term and names nothing: a call with it is `denied`, by the host as soon as the host has the new list, and by a shard from its next life | §2.4 |
 | A5 | **A capability does not cross shards**, in version 1 as before. It can be added without a change to what is here | §2.5 |
 | A6 | **Everything of a call is checked at the instruction**: the capability, its kind, its rights, its scope and the shape of the arguments. A call that fails a check raises there and no request is made | §3.2 |
 | A7 | **A call has a class that says what may happen twice**: one that can be made again is made again; one whose service knows the key of the request is asked again with the key; one that is neither is marked as begun before it is made, and after a loss in the middle it is answered `interrupted` and not made again | §5 |
@@ -58,24 +58,26 @@ A deployment declares a list of resources. Each has:
 | `kind` | One of the kinds of §1 |
 | `rights` | A set of `read` and `write`. What each allows is in the tables of §4 |
 | `scope` | Bytes, by the kind: see below. At most 1,024 |
-| `keyed` | Whether the service behind it recognises the key of a request (§5.2). Only for `http` and `container` |
+| `keyed` | Whether the service behind it recognises the key of a request (§5.2). Only for `http`, `container` and `sandbox` |
 
 | Kind | Scope | A call is inside it when |
 |---|---|---|
 | `clock`, `random`, `log`, `d1` | Empty | Always |
-| `http` | A URL: `https://`, a host, and a path that ends with `/` | The URL of the request begins with the scope's bytes. A URL of a request is absolute, is `https`, has no user part and no fragment, and is at most 8,192 bytes |
+| `http` | A URL: `https://`, a host in lower case, and a path that ends with `/` | The URL of the request begins with the scope's bytes. A URL of a request is absolute, is `https`, has no user part and no fragment, is at most 8,192 bytes, and its path has no segment that is `.` or `..`, written out or with `%2e` in any case, and no backslash. A URL that is not so is `badarg` |
 | `r2` | A prefix of keys, which may be empty | The key begins with it |
 | `sandbox`, `container` | A prefix of names, which may be empty | The name begins with it |
 
-The scope of `http` ends with `/` so that a prefix cannot be continued into another host or another directory. Which bucket, database, sandbox class or Container class stands behind a name is the host's to know (a binding of the Worker) and is no part of what the shard is told.
+The scope of `http` ends with `/` so that a prefix cannot be continued into another host or another directory, and a path has no dot segment so that nothing a service or a library resolves leads out of it. The host sends the URL with the bytes that were checked, and does not send one that its platform would change (§9.4). Which bucket, database, sandbox class or Container class stands behind a name is the host's to know (a binding of the Worker) and is no part of what the shard is told.
 
-The host gives the shard the list before it opens it, in every life (§9.1). The list is the deployment's as it is then.
+A resource of kind `http` or `container` may also have **headers that the host adds** to every request made through it: a credential of the service. They are the host's, kept as its secrets are, and are no part of what the shard is told; a program neither sees them nor can set a header of the same name (§4.2). So a program holds the right to use a service and never the secret that proves it.
+
+The host gives the shard the list before it opens it, in every life (§9.1). The list is the deployment's as it is then; where a deployment keeps it is the host's (the issue of capabilities says where, for a Durable Object). A deployment that points a name at another thing of the same kind does so for every holder, and for requests that are under way: it is the deployment's to give the other thing another name.
 
 ### 2.2 The capability of a resource
 
-A Capability is `(shard, serial)` (01 §1.3). A shard has **one capability for each name of a resource it was ever given**, and keeps which serial belongs to which name in the table `capability` (§7.1). The serial is taken from the counter of capabilities (05 §7) when the name is first seen, at an activation, and is never given to another name.
+A Capability is `(shard, serial)` (01 §1.3). A shard has **one capability for each name of a resource it has ever granted** (§2.6), and keeps which serial belongs to which name in the table `capability` (§7.1). The serial is taken from the counter of capabilities (05 §7) when the name is first granted, and is never given to another name.
 
-So a capability is the same term in every life of its shard, a durable actor finds its capabilities good after a recovery, and the table grows only with the names a deployment has ever used: at most `max_capabilities` (§6), beyond which a shard does not open.
+So a capability is the same term in every life of its shard, a durable actor finds its capabilities good after a recovery, and the table grows only with the names a shard has ever granted: at most `max_capabilities` (§6). A name beyond that is not granted (§2.6), and the shard runs on.
 
 What a capability allows is what its resource says **now**: kind, rights and scope are read from the list of the life that runs, not stored. A deployment that widens or narrows a resource does so for every holder.
 
@@ -92,6 +94,8 @@ There is no way to ask for a capability: no instruction and no host function giv
 ### 2.4 A resource that is gone
 
 A capability whose name is not in the list of the life that runs is **revoked**. It is still a term, it is equal to itself, and `IS_CAP` holds of it. A call with it raises `denied` (§3.2). If the deployment declares the name again, the capability is good again, with what the resource then says.
+
+A shard has the list it was opened with for as long as it lives, and a host has the deployment's. So when a resource is taken away or narrowed, an asynchronous call is refused from then on, by the host before it acts (§9.4), and an immediate call from the shard's next life. A host that must have it sooner ends the instance (07 §6.4). A resource that is added or widened is there from the next life.
 
 ### 2.5 Other shards
 
@@ -113,7 +117,7 @@ An actor that is started from outside cannot be handed a term by its caller: inp
 | `durable` | Whether the actor is durable |
 | `grants` | Names of resources, at most 32 |
 
-A start through an entry gives the function one argument before those of the request: a **Map from the name of each granted resource, as a Binary, to its capability**. A resource that is named and not declared is left out of the map. The keys are Binaries and not Atoms so that a deployment's names never touch the atom table.
+A start through an entry gives the function one argument before those of the request: a **Map from the name of each granted resource, as a Binary, to its capability**. A resource that is named and not declared is left out of the map, and so is one that would be the shard's first grant of a name past `max_capabilities`; the host is told how many were left out (§9.1), for the operator. The keys are Binaries and not Atoms so that a deployment's names never touch the atom table.
 
 Which entries a caller may use is §8. A start that names a module and a function directly, as before M8, is still there for a caller with the right to it (§8) and grants nothing.
 
@@ -139,7 +143,9 @@ Made at the instruction, in this order. The first that fails decides, and then n
 | The resource has the right the call needs (§4) | `denied` |
 | The call is inside the scope (§2.1) | `denied` |
 | For an asynchronous call: the arguments, encoded, are at most `max_message_bytes` (02 §6) | `system_limit` |
-| For an asynchronous call: the actor has fewer than `max_actor_requests` requests, and the shard fewer than `max_requests` (§6) | `system_limit` |
+| For an asynchronous call: the actor has fewer than `max_actor_requests` requests, and the shard fewer than `max_requests` (§6), and the arguments of the shard's requests are less than `max_request_bytes`, each counted with the asynchronous calls this turn has made already | `system_limit` |
+
+The limits of the shard are held against the requests that are committed when the instruction runs. Turns of several actors that are under way at once can so take a shard past them, by no more than those turns ask; they are bounds of what a shard is asked to hold, not of a count that is exact.
 
 `denied` is an error of class `error` like `badarg`, and can be caught. A program cannot tell a capability that was revoked from one of the wrong kind or the wrong scope; a deployment can, from its own list.
 
@@ -168,7 +174,10 @@ For every request exactly one message arrives at the actor that made it, if it s
 | `not_found` | The thing asked for is not there: an object, a file |
 | `too_large` | The result does not fit `max_message_bytes` (05 §9) |
 | `unavailable` | The service could not be reached, or refused for a reason that is not the request's: it was not acted on |
-| `{failed, Text}` | The service acted and reports a failure: `Text` is a Binary of at most 1,024 bytes that says what, for a person to read |
+| `invalid` | The host cannot make the request as it was asked: a header or a method its platform does not send, a value it cannot give a service. It was not acted on |
+| `{failed, Text}` | The service acted and reports a failure, or gave what is no term (a number that is no Float of contract 01): `Text` is a Binary of at most 1,024 bytes that says what, for a person to read |
+
+The limit of `max_message_bytes` is held of `{ok, Value}` or `{error, Reason}`, as 05 §9 says; the message around it may be the few bytes of its tag and Reference larger.
 
 The reply is a message like any other: it counts for the mailbox, is never refused by a full one (as `'DOWN'` is not, 05 C23), and brings a durable actor that was dropped from memory back like any message (06 §8.3).
 
@@ -180,7 +189,7 @@ When an actor exits, its requests end with it: nothing arrives for them (05 §4.
 
 ## 4. The functions
 
-`Cap` is the capability. A Binary that is said to be text must be UTF-8. `Opts` is a Map that may be empty; its one key in version 1 is `timeout`, an Integer of milliseconds from 1 to the function's greatest (§5.4). A Map with a key that is not named is `badarg`.
+`Cap` is the capability. A Binary that is said to be text must be UTF-8. `Opts` is a Map that may be empty; its one key in version 1 is `timeout`, an Integer of milliseconds from 1 to the function's greatest (§5.4). A Map with a key that is not named is `badarg`. An Integer that counts or measures (`offset`, `length`, `limit`) is not negative. Where no bound is given, a Binary is bounded by what the arguments of a call may be together (§3.2).
 
 ### 4.1 Immediate
 
@@ -188,7 +197,7 @@ When an actor exits, its requests end with it: nothing arrives for them (05 §4.
 |---|---|---|---|---|
 | `clock.now` | `Cap` | An Integer: milliseconds since 1970 | — | The time the shard was last told (05 §3.4). It does not move within a slice, and never goes back |
 | `random.bytes` | `Cap`, `N`: 0 to 1,024 | A Binary of `N` bytes | — | From the host's source of randomness, fit for secrets |
-| `log.write` | `Cap`, `Level`: `debug`, `info`, `warn` or `error`; `Text`: a Binary of text, at most 4,096 bytes | `ok` | — | A line for the operator. It is written when the instruction runs, so a turn that aborts leaves its lines, and a turn that runs again writes them again. Nothing of it can be read back by a program |
+| `log.write` | `Cap`, `Level`: `debug`, `info`, `warn` or `error`; `Text`: a Binary of text, at most 4,096 bytes | `ok` | — | A line for the operator. It is written when the instruction runs, so a turn that aborts leaves its lines, and a turn that runs again writes them again. Nothing of it can be read back by a program. A host keeps `Text` as data of the line and never as lines of its own: a program cannot write what looks like the line of another |
 
 The clock is the shard's own time, so a log of events replays it without a record of its own. The other two reach the host during the instruction (§9.2) and are what a deterministic host records.
 
@@ -204,7 +213,9 @@ The clock is the shard's own time, so a log of events replays it without a recor
 
 - A redirect is not followed: it would leave the scope. It is given as its status.
 - Any status is `{ok, …}`: the service answered. `unavailable` is for no answer.
-- For a method that needs `write` the host adds the header `Idempotency-Key` with the key of §5.1. A program cannot set that header.
+- For a method that needs `write` the host adds the header `Idempotency-Key` with the key of §5.1.
+- A `Request` with a header named `Idempotency-Key`, or named as a header the resource adds (§2.1), in any case of letters and whatever the method, is `badarg` at the instruction. The shard is told the names of the headers a resource adds, never their values (§9.1).
+- A header's name and value have no byte below `0x20` and not `0x7F`: otherwise `badarg`.
 
 ### 4.3 `r2`
 
@@ -212,7 +223,7 @@ The clock is the shard's own time, so a log of events replays it without a recor
 |---|---|---|---|
 | `r2.get` | `Cap`, `Key`, `Opts` | A Binary | `read` |
 | `r2.put` | `Cap`, `Key`, `Bytes`, `Opts` | `true` | `write` |
-| `r2.delete` | `Cap`, `Key`, `Opts` | `true` if there was an object, else `false` | `write` |
+| `r2.delete` | `Cap`, `Key`, `Opts` | `true`, whether or not there was an object: a request that is made again finds none | `write` |
 | `r2.list` | `Cap`, `Prefix`, `Opts` | A Map: `keys` (a list of Binaries, in order, at most 1,000), `more` (`false`, or the key to go on from) | `read` |
 
 `Key` and `Prefix` are Binaries of text of at most 1,024 bytes, inside the scope. `Opts` of `r2.get` may also have `offset` and `length` (Integers), for a part of an object that does not fit a message; `Opts` of `r2.list` may have `from` (a key to go on from) and `limit` (1 to 1,000).
@@ -239,7 +250,7 @@ A sandbox is a Linux user space in an object of its own, with files that last an
 
 `Name` is a Binary of 1 to 64 bytes of letters, digits, `_` and `-`, inside the scope. `Request` is a Map: `cmd` (a Binary of text, required), `stdin` (a Binary), `limit` (an Integer: the most instructions the command may run).
 
-A `status` of `timeout` is the sandbox's own: the command reached `limit`. It is an answer and comes as `{ok, …}`. `{failed, Text}` with the texts `out_of_memory` and `no_room` says the work does not fit a sandbox (it belongs in a Container).
+`Path` is a Binary of text of at most 1,024 bytes. A `status` of `timeout` is the sandbox's own: the command reached `limit`. It is an answer and comes as `{ok, …}`. `{failed, Text}` with the texts `out_of_memory` and `no_room` says the work does not fit a sandbox (it belongs in a Container).
 
 ### 4.6 `container`
 
@@ -247,7 +258,9 @@ A `status` of `timeout` is the sandbox's own: the command reached `limit`. It is
 |---|---|---|---|
 | `container.request` | `Cap`, `Name`, `Request`, `Opts` | As of `http.fetch` | `read` for `GET` and `HEAD`; `write` for every other |
 
-`Name` is as a sandbox's and names an instance of the resource's Container class, which is started when it is not running. `Request` is as of `http.fetch` with `path` (a Binary of text that begins with `/`) in place of `url`. Nothing in a Container lasts (specification §12.3).
+`Name` is as a sandbox's and names an instance of the resource's Container class, which is started when it is not running. `Request` is as of `http.fetch` with `path` (a Binary of text that begins with `/`, at most 8,192 bytes, under the rule of §2.1 for the segments of a path) in place of `url`. A `keyed` Container is given the key in the header `Idempotency-Key`, as a service of `http` is. Nothing in a Container lasts (specification §12.3).
+
+The exit criterion of M8, a call to a Container that survives the loss of its shard (specification §15), is of a request that is made or asked again: a `GET`, or any method of a `keyed` resource. One of the class Once is answered `interrupted` after such a loss, which is the promise of that class and not a survival.
 
 ---
 
@@ -261,7 +274,7 @@ A request has the idempotency key of 05 §9: the Pid of its actor, the number of
 s<shard>.a<serial>.t<turn>.c<index>
 ```
 
-with the numbers in decimal. The host puts the name of the deployment before it where a service is shared by several. A Pid is never used again (01 §1.3), so a key is never used again.
+with the numbers in decimal. A Pid is never used again in its store (01 §1.3), so this is never used again in its store. A host **always** puts before it what makes it unique among every store that can reach the same service: for a Durable Object the id of the object, which no other deployment, preview or namespace has. A store that is emptied is not used again under the same id.
 
 ### 5.2 Classes
 
@@ -278,21 +291,22 @@ with the numbers in decimal. The host puts the name of the deployment before it 
 | `r2.get`, `r2.list`, `sandbox.read` | Again |
 | `r2.put`, `r2.delete`, `sandbox.write` | Again: the same bytes under the same key, or nothing under it, twice |
 | `d1.query` | Once |
-| `sandbox.exec` | Keyed |
+| `sandbox.exec` | Keyed if the resource is `keyed`, else Once |
 
 Two things follow and are a program's to know:
 
 - An **Again** write that is made a second time is made later. If another actor wrote the same key in between, the second making puts the first value back. A program that shares keys between writers orders them itself.
 - A **Keyed** service may answer that it does not know what came of a request it began: a command of a sandbox that was lost while it ran and had already changed files is such. That is `interrupted`.
+- A deployment declares a resource `keyed` only when its service keeps that promise. The sandbox does not know a key until the issue that joins it to RAVM has given it one; until then its resources are not `keyed`, and a command is of the class Once.
 
-The class is decided by the shard at the instruction, from the function, the method and the resource as it is then, and is part of the request.
+The class is decided by the shard at the instruction, from the function, the method and the resource as it is then, and is part of the request. A deployment may change `keyed` while a request is under way: a host that is given a request of the class Keyed for a resource that is not `keyed` any more does not act, and answers `interrupted`, since it cannot know whether the request was made before (§9.4).
 
 ### 5.3 Begun
 
 A request of the class Once is made in two steps. The host first tells the shard that it is about to make it (§9.3), the shard marks the request **begun** in its store, and only when that is committed does the host act. So for such a request the store always says whether a service may have seen it:
 
 - not begun: no service saw it. After a loss it is given to the host like a new one;
-- begun and unanswered after a loss: the shard answers it `{error, interrupted}` itself, in its recovery, and the host is not given it.
+- begun and unanswered after a loss: the shard answers it `{error, interrupted}` itself, in its recovery, and the host is not given it. This comes before its time is looked at (§5.4): `interrupted` says more than `timeout`.
 
 This costs a commit for each request of the class Once, and nothing for the others. A host takes the two steps for every such request and need not know whose it is; for one of a volatile actor the mark is in memory only, as the request is, and both are lost with the actor (§7.2).
 
@@ -308,9 +322,9 @@ A request has a time by which it must be answered: the time the shard knew at th
 | `sandbox.exec` | 60 s | 600 s |
 | `container.request` | 60 s | 900 s |
 
-**Proposed.** When the shard is told a time at or past it, the request is answered `{error, timeout}`, and the host is told that it is no longer wanted. A result that comes later is dropped. The times of requests count for the time a shard reports as its next (07 §3.3), so an object that has only requests is brought back for them.
+**Proposed.** When the shard is told a time at or past it, the request is answered `{error, timeout}`, and the host is told that it is no longer wanted. A result that comes later is dropped. The times of requests count for the time a shard reports as its next (07 §3.3), so an object that has only requests is brought back for them. A shard that holds a request the host has not been given, as after a recovery, reports the time it knows as its next: the host is brought back at once to take it.
 
-The shard's time stands still while its object is out of memory, and is told again at the next life: a request that was unanswered across a loss is timed out then, before it would be made or asked again.
+The shard's time stands still while its object is out of memory, and is told again at the next life, before anything else (07 §6.2). A request whose time has passed by then is timed out before it would be made or asked again; one whose time has not is given to the host (§5.2).
 
 ---
 
@@ -323,12 +337,13 @@ Per-namespace parameters, as those of 05 §3.5. **Proposed.**
 | `max_capabilities`: names of resources a shard has ever been given | 1,024 |
 | `max_actor_requests`: requests of one actor that are unanswered | 16 |
 | `max_requests`: requests of a shard that are unanswered | 1,024 |
+| `max_request_bytes`: the encoded arguments of a shard's unanswered requests, together | 8 MiB |
 
 The arguments of a request and a result are each at most `max_message_bytes` (02 §6). How many requests a host acts on at once is the host's, by what its platform lets it hold open; the others wait with it, and their time runs.
 
 **Charges.** `HOST_CALL` is of class W (04 §2). An immediate call is charged a fixed amount, and `random.bytes` and `log.write` by their bytes besides. An asynchronous call is charged like a `SEND` of its arguments, which it encodes, and a fixed amount for the request. The amounts are set with the code and written into specification §9.3, as every charge is.
 
-**The budget.** A request of a volatile actor counts for the memory of its shard by the bytes of its arguments, and is part of what admission is held against (specification §7.6). A stored request counts as a stored record of a channel does (08 §8): not for admission.
+**The budget.** A shard holds its unanswered requests in memory, those of durable actors too, as it holds the records of its channels (specification §10.2): they are work under way, not part of an actor, and an actor that is dropped from memory leaves them there. `max_request_bytes` bounds them as `max_outbox_bytes` bounds a channel. A request of a volatile actor counts for the memory of its shard by the bytes of its arguments, and is part of what admission is held against (specification §7.6). A stored request counts as a stored record of a channel does (08 §8): not for admission.
 
 ---
 
@@ -340,7 +355,7 @@ The arguments of a request and a result are each at most `max_message_bytes` (02
 |---|---|---|
 | `capability` | `serial:u64be` | `name: text` |
 
-One row for each name of a resource the shard was ever given, written in the transaction of the activation that first saw the name. A row is never deleted and never changed. At activation the shard reads the table whole, which `max_capabilities` bounds.
+One row for each name of a resource the shard has ever granted, written in the transaction of the first start that was granted it (§2.6). A row is never deleted and never changed. At activation the shard reads the table whole, which `max_capabilities` bounds.
 
 ### 7.2 `host_call`
 
@@ -352,7 +367,7 @@ One row for each unanswered request of a **durable** actor (the table 06 §5 kep
 
 A request of a volatile actor is in memory only. A loss of memory takes the actor (06 §7.2) and its requests with it; what was asked of a service may have happened.
 
-A recovery reads the table whole, as it reads `outbox` (08 §7.4): what is in it is work under way, which `max_requests` bounds. It answers the begun requests of the class Once (§5.3) and holds the others for the host.
+A recovery reads the table whole, as the runtime reads `outbox` at the end of a recovery (specification §10.2): what is in it is work under way, which `max_requests` and `max_request_bytes` bound. It answers the begun requests of the class Once (§5.3) and holds the others for the host.
 
 ### 7.3 A capability in a continuation
 
@@ -362,7 +377,7 @@ Nothing new: a Capability is a term of the Storage context (02 §5) and is encod
 
 A store that holds a row of `capability` or of `host_call` has the format **3** (06 §5.1), written in the first transaction that writes such a row. A build of this contract reads 1, 2 and 3; a build of M7 refuses 3.
 
-A shard gets format 3 at the first activation at which its deployment declares a resource. So a deployment that declares none stays readable by the release before, and a release is kept before resources are declared (specification §11).
+A shard gets format 3 with the first root actor that is granted a resource, or the first request of a durable actor: never by a deploy alone. So a release can be rolled back for as long as no entry with a grant is used, and a deployment gives its entries grants in a step after the release is kept (specification §11). A release's own check starts nothing through such an entry.
 
 ---
 
@@ -373,16 +388,18 @@ Until M8 one bearer token opens everything (specification §10.7). In its place 
 | Right | Allows |
 |---|---|
 | `start` | Starting a root actor through the entries it lists (§2.6) |
-| `reach` | Asking, sending to and stopping the actors under the names that begin with the prefixes it lists |
-| `address` | Asking, sending to and stopping an actor by an address the gateway gave (specification §10.6) |
-| `admin` | Everything else: the door of a shard, the registry, the modules, and a start without an entry |
+| `reach` | Sending to the actors under the names that begin with the prefixes it lists, and a request of them through the entries it lists |
+| `address` | The same of an actor by its address (specification §10.6) |
+| `admin` | Everything: what the three rights above allow, for every entry, name and address, and the door of a shard, the registry, the modules, and a start without an entry |
 
 - A request is held against the key whose secret it carries, in the gateway, before any shard is asked. One that goes beyond the key is answered `403` and reaches no shard.
 - A secret is never in the repository or in the registry, which may hold a digest of it.
+- A **request** (specification §10.7) starts a function in the shard of the actor it asks, and a function can find, send to and end any actor of its shard. So a key without `admin` makes a request only through an entry it lists, which fixes the module and the function; the entry's grants are given as at a start. A key with `admin` names any function, as today.
+- An address is no secret and can be guessed (specification §10.6): the right `address` is the right to every actor of the namespace, by the entries the key lists. A deployment gives it to callers it trusts with that.
 - A key says nothing of resources. What a root actor may reach is its entry's (A9): a caller chooses among the entries its key lists and gets what those grant.
 - The token of the deployment as it is today is the key with `admin`, and stays the one the scripts and the pipeline use.
 
-What a caller sends and is given is unchanged: terms without identity (02 §5). A capability is never given to a caller; in an answer it is shown as contract 02 §10 shows it and cannot come back.
+What a caller sends and is given is unchanged: terms without identity (02 §5). A capability that is in an answer is of no use to a caller: nothing a caller sends can hold one (02 §5).
 
 ---
 
@@ -394,10 +411,10 @@ What contract 07 gets for this contract, with the issue that builds each. Each r
 
 | Export | Input | |
 |---|---|---|
-| `ravm_resources(len: i32) → i32` | A `uleb` count, and for each: `name: text`, `kind: u8`, `rights: u8`, `keyed: u8`, `scope: bytes` | Before `ravm_open`, like the modules (07 §3.1). Names in ascending order, each once. A second call replaces the first |
-| `ravm_start(len: i32) → i32` | As `ravm_spawn` (07 §3.4) without `about`, then a `uleb` count of at most 32 and that many `name: text` | A root actor with the map of §2.6 as its first argument. Output as of `ravm_spawn` |
+| `ravm_resources(len: i32) → i32` | A `uleb` count, and for each: `name: text`, `kind: u8`, `rights: u8`, `keyed: u8`, `scope: bytes`, a `uleb` count of at most 16 and that many `text`: the names of the headers the resource adds | Before `ravm_open`, like the modules (07 §3.1), and refused after it (`bad_state`). Names in ascending order, each once. A second call replaces the first |
+| `ravm_start(len: i32) → i32` | `module: text`, `function: text`, `priority: u8`, `durable: u8`, a `uleb` count of at most 253 and that many `term`, a `uleb` count of at most 32 and that many `name: text`, and it may end with `about: u64` (all as of `ravm_spawn`, 07 §3.4) | A root actor, or the actor of a request through an entry (§8), whose function is given: the Pid of `about` if there is one, then the map of §2.6, then the terms. Output as of `ravm_spawn`, then `left_out: uleb`: how many of the names are not in the map |
 
-`kind` is 1 `clock`, 2 `random`, 3 `log`, 4 `http`, 5 `r2`, 6 `d1`, 7 `sandbox`, 8 `container`. `rights` is 1 for `read`, 2 for `write`, 3 for both. A list that is not well formed is `bad_input`; one that would take the table past `max_capabilities` fails `ravm_open` with `system_limit`.
+`kind` is 1 `clock`, 2 `random`, 3 `log`, 4 `http`, 5 `r2`, 6 `d1`, 7 `sandbox`, 8 `container`. `rights` is 1 for `read`, 2 for `write`, 3 for both. A list that is not well formed is `bad_input`.
 
 The entries and the keys of §8 are the host's and the gateway's and do not cross the boundary: a host turns an entry into a call of `ravm_start`.
 
@@ -408,7 +425,7 @@ The entries and the keys of §8 are the host's and the gateway's and do not cros
 | `random(at, len: i32) → i32` | 0. Fills `len` bytes of the module's memory at `at` |
 | `log(level, at, len: i32) → i32` | 0. Takes a line: `level` 0 `debug` to 3 `error` |
 
-Both return in the call (07 §6.1), do not fail and do not touch the store. They are the first imports that are not the store's (07 H3). `clock.now` needs none.
+Both return in the call (07 §6.1), do not fail and do not touch the store. They are the first imports that are not the store's: 07 H3 and 07 §7, which say the module imports the store alone and gets no new import, are changed with them. The line of a log is also the one thing an immediate call leaves outside the shard, which 05 §9 says with this document. `clock.now` needs none.
 
 ### 9.3 Requests (the issue of host calls through the boundary)
 
@@ -423,15 +440,15 @@ New records of `ravm_take` (07 §3.6), given like the others only for what is co
 
 | Export | Input | |
 |---|---|---|
-| `ravm_begun(len: i32) → i32` | `ref: u64` | Marks a request of the class Once begun (§5.3). An input (07 §3.4): the host follows it with `ravm_run` or `ravm_persist` and acts only when nothing is left open. 0 if there is no such request |
+| `ravm_begun(len: i32) → i32` | `ref: u64` | Marks a request of the class Once begun (§5.3). An input (07 §3.4): the host follows it with `ravm_run` or `ravm_persist` and acts only when nothing is left open. 0 if there is no such request any more (it timed out, or its actor ended): the host then does not act |
 | `ravm_result(len: i32) → i32` | `ref: u64`, `term` | The result, `{ok, Value}` or `{error, Reason}`, decoded as input from outside (02 §5). 1 if a reply was delivered, 0 if the request is not there any more. A result for a request of the class Once that is not begun is `bad_input` |
 
 ### 9.4 What a host does
 
 1. It gives the resources before it opens the shard, from the deployment as it is.
 2. It makes a request only after it took it with `ravm_take`, which is after its commit (07 §6.2).
-3. For the class Once it calls `ravm_begun`, has it committed, and then acts.
-4. It checks the request against the resource as it has it (kind, rights, scope) before it acts, and answers `denied` if it does not hold: the shard checked against the list it was given, and the host is the one that reaches the service.
+3. For the class Once it calls `ravm_begun`, has it committed, and then acts; it does not act when `ravm_begun` gave 0.
+4. It checks the request against the resource as it has it (kind, rights, scope) before it acts, and answers `denied` if it does not hold: the shard checked against the list it was given, and the host is the one that reaches the service. It sends a URL as the bytes that were checked; where its platform would send other bytes (a host or a path it writes differently), it answers `denied`. For the class Keyed it holds `keyed` against the resource too (§5.2).
 5. It gives each result once, as an input, and follows it with a commit.
 6. It drops what it holds of a request it is told is no longer wanted, and ends what it can of it.
 7. It need keep nothing of a request across the loss of its instance: the next life is given what is still to do.
@@ -444,11 +461,11 @@ New records of `ravm_take` (07 §3.6), given like the others only for what is co
 |---|---|
 | Contract 02 §5 | A capability stays out of the Channel context; the sentence that M8 would decide points to §2.5 here |
 | Contract 03 §5.2 | The check of the number of arguments of a `HOST_CALL` at load (§3.1) |
-| Contract 05 §5.1, §9 | The grant at spawn is the arguments (§2.3); the ABI is this contract |
+| Contract 05 §5.1, §9 | The grant at spawn is the arguments (§2.3); the ABI is this contract; a line of the log is what an immediate call may leave outside the shard |
 | Contract 05 §11 | The atoms of §11 here, with the code |
-| Contract 06 §5 | `capability` and `host_call`, and the format 3 (§7) |
-| Contract 07 | The exports, imports and records of §9, each with its code |
-| Specification §10.7, §12, §13 | Keys in place of the one token; the functions and the classes |
+| Contract 06 §2.6, §5, §10 | `capability` and `host_call`, and the format 3 (§7). The tables of programs are not of M8 any more (§12): that is a change of plan, not a pointer |
+| Contract 07 | The exports, imports and records of §9, each with its code; H3 and §7 when the first import that is not the store's is built |
+| Specification §8.6, §10.7, §12 | Keys in place of the one token; the functions and the classes; what §12.1 names and version 1 has not |
 
 The pointers are changed with this document. What needs code to be true is changed with the code.
 
@@ -462,7 +479,7 @@ Pre-registered in every shard with the code of this contract (05 §11), so that 
 |---|---|
 | Functions, in the order of their numbers | `clock.now`, `random.bytes`, `log.write`, `http.fetch`, `r2.get`, `r2.put`, `r2.delete`, `r2.list`, `d1.query`, `sandbox.exec`, `sandbox.read`, `sandbox.write`, `container.request` |
 | Raised | `denied` |
-| Reasons | `interrupted`, `not_found`, `unavailable`, `failed` (with `timeout` and `too_large`, which are there) |
+| Reasons | `interrupted`, `not_found`, `unavailable`, `invalid`, `failed` (with `timeout` and `too_large`, which are there) |
 | Keys | `method`, `url`, `path`, `headers`, `body`, `status`, `offset`, `length`, `from`, `limit`, `keys`, `more`, `columns`, `rows`, `changes`, `cmd`, `stdin`, `stdout`, `stderr`, `code`, `truncated` |
 | Values | `debug`, `info`, `warn`, `blob`, `exited`, `signaled`, `deadlock` |
 
@@ -472,6 +489,7 @@ Pre-registered in every shard with the code of this contract (05 §11), so that 
 
 | | Why, or when |
 |---|---|
+| Looking for a function a request may name by something other than an entry (a list of functions for a key) | An entry does it |
 | A capability that allows less than another, made by a program | It would need rows that are made at run time and a rule for when one is dropped. A deployment narrows by declaring another resource |
 | A capability in a message to another shard | §2.5 |
 | The tables of programs (06 §2.6): how a program reads and writes them | A contract of its own, after M8 |
