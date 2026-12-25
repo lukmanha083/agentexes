@@ -63,7 +63,7 @@ A deployment declares a list of resources. Each has:
 | Kind | Scope | A call is inside it when |
 |---|---|---|
 | `clock`, `random`, `log`, `d1` | Empty | Always |
-| `http` | A URL: `https://`, a host in lower case, and a path that ends with `/` | The URL of the request begins with the scope's bytes. A URL of a request is absolute, is `https`, has no user part and no fragment, is at most 8,192 bytes, and its path has no segment that is `.` or `..`, written out or with `%2e` in any case, and no backslash. A URL that is not so is `badarg` |
+| `http` | A URL: `https://`, a host in lower case, and a path that ends with `/` | The URL of the request begins with the scope's bytes. A URL of a request is absolute, is `https`, has no user part and no fragment, is at most 8,192 bytes, and its path has no segment that is `.` or `..`, no backslash, and none of `%2e`, `%2f` and `%5c` in any case of their letters: nothing a service could decode into a dot segment or into another boundary of the path. A URL that is not so is `badarg` |
 | `r2` | A prefix of keys, which may be empty | The key begins with it |
 | `sandbox`, `container` | A prefix of names, which may be empty | The name begins with it |
 
@@ -295,6 +295,7 @@ with the numbers in decimal. A Pid is never used again in its store (01 §1.3), 
 
 Two things follow and are a program's to know:
 
+- A deployment gives a resource of `http` or `container` the right `read` only when `GET` and `HEAD` of its service may be made twice, as HTTP asks of them. A service that changes something at a `GET` is declared without `read`, and is then reached by another method, under `write` and its class.
 - An **Again** write that is made a second time is made later. If another actor wrote the same key in between, the second making puts the first value back. A program that shares keys between writers orders them itself.
 - A **Keyed** service may answer that it does not know what came of a request it began: a command of a sandbox that was lost while it ran and had already changed files is such. That is `interrupted`.
 - A deployment declares a resource `keyed` only when its service keeps that promise. The sandbox does not know a key until the issue that joins it to RAVM has given it one; until then its resources are not `keyed`, and a command is of the class Once.
@@ -464,7 +465,7 @@ New records of `ravm_take` (07 §3.6), given like the others only for what is co
 | Contract 05 §5.1, §9 | The grant at spawn is the arguments (§2.3); the ABI is this contract; a line of the log is what an immediate call may leave outside the shard |
 | Contract 05 §11 | The atoms of §11 here, with the code |
 | Contract 06 §2.6, §5, §10 | `capability` and `host_call`, and the format 3 (§7). The tables of programs are not of M8 any more (§12): that is a change of plan, not a pointer |
-| Contract 07 | The exports, imports and records of §9, each with its code; H3 and §7 when the first import that is not the store's is built |
+| Contract 07 | The exports, imports and records of §9, each with its code; H3 and §7 when the first import that is not the store's is built; `ravm_next_timer` counts the times of requests (§5.4) |
 | Specification §8.6, §10.7, §12 | Keys in place of the one token; the functions and the classes; what §12.1 names and version 1 has not |
 
 The pointers are changed with this document. What needs code to be true is changed with the code.
