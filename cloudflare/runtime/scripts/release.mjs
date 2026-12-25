@@ -125,21 +125,35 @@ const rollback = (why, before) => {
   console.error(back.status === 0 ? `rolled back to ${before}` : "the roll back failed: look at the Worker by hand");
 };
 
-// An address answers once the Worker serves it: 401 without the token.
-// A new address does so from some places and not from others for minutes
-// after its first deploy (a placeholder page, 404 with error 1042, 500):
-// measured in December 2026, one request in ten still failed four minutes
-// after the deploy. So a new Worker is waited for until it has answered
-// thirty times in a row, a second apart, and one that served before five
-// times. Any other status starts the count again; ten minutes at most
-// for a new Worker, and three for one that served before.
+// An address answers once the Worker serves it with its token: 401
+// without the token, and 200 with it, which says the secret has reached
+// the version that serves. A new address does so from some places and not
+// from others for minutes after its first deploy (a placeholder page, 404
+// with error 1042, 500): measured in December 2026, one request in ten
+// still failed four minutes after the deploy. So a new Worker is waited
+// for until it has answered thirty times in a row, a second apart, and one
+// that served before five times. Any other status starts the count again;
+// ten minutes at most for a new Worker, and three for one that served
+// before.
+//
+// A Worker that has a version before is not always one that served: a
+// first release that failed leaves one (the deploy made the Worker and
+// then failed, or the bootstrap met the placeholder page). So an address
+// that gives anything else once it has been asked is held to what a new
+// one is, from then on.
 const ready = async (url, fresh) => {
-  const needed = fresh ? 30 : 5;
-  const until = Date.now() + (fresh ? 600_000 : 180_000);
+  const asked = async (headers) =>
+    (await fetch(url, { headers, signal: AbortSignal.timeout(10_000) }).catch(() => undefined))?.status;
+  let needed = fresh ? 30 : 5;
+  let until = Date.now() + (fresh ? 600_000 : 180_000);
   let row = 0;
   while (row < needed && Date.now() < until) {
-    const answer = await fetch(url, { signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
-    row = answer?.status === 401 ? row + 1 : 0;
+    const served = (await asked({})) === 401 && (await asked({ Authorization: `Bearer ${token}` })) === 200;
+    if (!served && needed < 30) {
+      needed = 30;
+      until = Date.now() + 600_000;
+    }
+    row = served ? row + 1 : 0;
     await new Promise((resolve) => setTimeout(resolve, row > 0 ? 1000 : 3000));
   }
   return row >= needed;
@@ -153,8 +167,21 @@ const built = spawnSync("cargo", ["build", "--quiet", "--locked", "--release", "
 if (built.status !== 0) fail("the transcript was not built: nothing is deployed");
 
 const before = await serving();
-const deployed = wrangler(["deploy", "--name", name, "--config", CONFIG]);
-process.stdout.write(deployed.stdout ?? "");
+const deploy = () => {
+  const deployed = wrangler(["deploy", "--name", name, "--config", CONFIG]);
+  process.stdout.write(deployed.stdout ?? "");
+  return deployed;
+};
+let deployed = deploy();
+if (deployed.status !== 0 && before === undefined) {
+  // The first deploy of a Worker can fail after the upload, at its
+  // address ("This Worker does not exist on your account", code 10007,
+  // seen in December 2026): the Worker is not everywhere yet. Once more,
+  // after a while; there is still no version to go back to.
+  console.error("the first deploy of a new Worker failed: once more in 15 seconds");
+  await new Promise((resolve) => setTimeout(resolve, 15_000));
+  deployed = deploy();
+}
 if (deployed.status !== 0) {
   // The upload may already serve 100% of traffic before a route or trigger
   // fails: go back to the version before in that case too.
