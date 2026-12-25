@@ -499,7 +499,7 @@ dependencies = [
 
 [[package]]
 name = "edge-cli"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "edge-core",
  "edge-proto",
@@ -507,14 +507,14 @@ dependencies = [
 
 [[package]]
 name = "edge-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "sha2 0.11.3",
 ]
 
 [[package]]
 name = "edge-proto"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "sha2 0.11.3",
 ]
@@ -1027,7 +1027,7 @@ dependencies = [
 
 [[package]]
 name = "ravm-cf"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "ravm-core",
  "ravm-format",
@@ -1036,7 +1036,7 @@ dependencies = [
 
 [[package]]
 name = "ravm-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "criterion",
  "proptest",
@@ -1047,7 +1047,7 @@ dependencies = [
 
 [[package]]
 name = "ravm-format"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "proptest",
  "sha2 0.11.3",
@@ -1056,7 +1056,7 @@ dependencies = [
 
 [[package]]
 name = "ravm-host"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "criterion",
  "ravm-core",
@@ -1067,7 +1067,7 @@ dependencies = [
 
 [[package]]
 name = "ravm-std"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "ravm-core",
  "ravm-format",
@@ -1075,7 +1075,7 @@ dependencies = [
 
 [[package]]
 name = "ravm-wasmtime"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "ravm-cf",
  "ravm-core",
