@@ -222,7 +222,7 @@ One versioned encoding used for cross-shard messages, persisted state, external 
 - Canonical: one term has exactly one encoding (map keys in term order, shortest integer form). This allows content hashing and deterministic tests.
 - Atoms are encoded as strings. PIDs are encoded in full (§10.1).
 - Closures are encoded as module hash, function index and captured terms. The module is resolved when the closure is called, not when it is decoded.
-- Each input has a context (storage, shard channel, external, module constant) that fixes which term types it may contain. Nothing from outside the cluster can contain a PID, reference, capability or closure. Capabilities do not cross shards in v1; delegation is decided with host calls in M8.
+- Each input has a context (storage, shard channel, external, module constant) that fixes which term types it may contain. Nothing from outside the cluster can contain a PID, reference, capability or closure. Capabilities do not cross shards in v1 (`contracts/09-host-calls.md` §2.5).
 - Decoding is a security boundary: size limits and an explicit work stack instead of native recursion. There is no separate nesting-depth limit.
 - There are two decoders. The toolchain decoder in `ravm-format` runs in one call and produces an owned term. The arena decoder in `ravm-core` is the one actors use, and is built with the first thing that needs it, messages (M3; it was not part of M2): it is resumable, so that a large decode is charged in reductions. Both must accept and reject exactly the same inputs.
 - Shared subterms are not preserved: the encoding is a tree, so a term can be far larger encoded than in memory. A term whose encoding would exceed the applicable size limit is not encodable; the send raises `system_limit`, or the durable actor's turn is aborted and it exits (`contracts/01-terms.md` §5).
@@ -557,7 +557,7 @@ The store is an ordered key-value store with named tables: a key and a value are
 | `due` | Time, actor | Nothing: the actor has something to do then |
 | `quarantine` | Local id | An actor whose stored state could not be read |
 | `outbox`, `inbox` | Peer, position; peer | Channels to other shards (M7): the records a shard holds for another, and the position up to which it applied another's (contract 08 §7) |
-| `host_call`, `module` | — | Host calls and cached modules (M8) |
+| `host_call`, `module` | — | Host calls and cached modules (M8). `host_call`, and a table `capability`, are `contracts/09-host-calls.md` §7 |
 | `db_…` | — | The tables of programs (§8.7) |
 
 ### 8.7 The tables of programs, and storage engines
@@ -780,7 +780,7 @@ A message, or the arguments of a request or a start, that holds a Pid, a referen
 
 **Order.** Requests in a row, each awaited before the next, are answered in their order: each one is committed before its answer leaves (§8.3). Requests that are sent at once are delivered in the order the shard takes them, and that order is not promised beyond it.
 
-**Who may call.** A bearer token of the deployment, as the door has it (`Authorization: Bearer`). Capabilities of the callers come with M8.
+**Who may call.** A bearer token of the deployment, as the door has it (`Authorization: Bearer`). With M8 a deployment has keys, each with the entries it may start and the names it may reach (`contracts/09-host-calls.md` §8); the one token of today is the key that may do everything.
 
 Nothing of a request or an answer is in the repository: the token is a secret of the deployment.
 
@@ -820,9 +820,13 @@ M6a found how a deploy reaches the shards (§18, fact 10). The Worker is new wit
 
 No host call blocks the scheduler.
 
+The host ABI of M8 (`contracts/09-host-calls.md` §4) has of these: time, random bytes and the log; fetch, R2, D1, a sandbox and a Container. Introspection comes with M9, and a model is reached through fetch until it needs a kind of its own.
+
 ### 12.2 Capabilities
 
 A module declares the host calls it uses. An actor additionally needs a capability term for each resource (a specific bucket, a specific URL prefix, a specific Container class). Capabilities are granted at spawn by the spawner, or by the deployment for root actors.
+
+Decided for M8 in `contracts/09-host-calls.md`, which is the host ABI: every host function takes a capability, the clock and the log too; a capability names a resource the deployment declares, is the same term in every life of its shard, and is revoked when the deployment takes the resource away; whoever holds the term may use it, so a spawner grants by the arguments of the spawn; and a request that cannot be made twice is marked as begun before it is made, so that after a loss in the middle it is answered `interrupted` and not made again.
 
 ### 12.3 Containers
 

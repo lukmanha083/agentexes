@@ -138,7 +138,7 @@ Reasons:
 
 - **External input cannot forge identity.** No Reference, Pid, Capability or Closure can enter from outside, so the unforgeability rule of contract 01 §1.3 holds at the boundary. An outside caller addresses an actor by name through the gateway, never by presenting a Pid.
 - **External input cannot grow the atom table.** In the External context an atom is accepted only if the shard already knows it (it is pre-registered or appears in a loaded module); otherwise the document is rejected as `unknown_atom`. Outside callers can therefore never exhaust the table.
-- **Capabilities do not cross shards in v1.** A Capability names an entry in the issuing shard's capability table. How a capability may be delegated to another shard is decided with host calls in M8; until then the Channel context rejects it.
+- **Capabilities do not cross shards in v1.** A Capability names an entry in the issuing shard's capability table. Contract 09 §2.5 decided, with host calls, that this stays in version 1, and says how it can be lifted later; the Channel context rejects it.
 - **Constants are plain data.** A closure cannot be a constant, because it would have to contain the hash of the module that contains it.
 
 ### 5.1 The same rules on the sending side
@@ -152,7 +152,7 @@ An encoder is also given the context it is encoding for, and refuses a term cont
 
 A message can break this rule and the size limit of §6 at once. The encoder walks the term in encoding order (the order of the bytes of §3) and reports the **first** violation it reaches: `badarg` if a forbidden type's tag would be written while the size is still within the limit, `system_limit` if the limit is passed first. The encoder stops there; it never walks past the size limit looking for a forbidden type.
 
-This is the one place where sending depends on where the receiver lives. It is accepted for v1 and removed when capability delegation is defined.
+This is the one place where sending depends on where the receiver lives. It is accepted for v1 (contract 09 §2.5).
 
 ### 5.2 Closures and their modules
 

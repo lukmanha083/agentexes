@@ -24,7 +24,7 @@ The aim is that **a host can be written from this document alone**, and that two
 | H7 | **The boundary has a number**, which the host asks for before anything else. A host and a module with different numbers do not run together | §1.2 |
 | H8 | **What leaves a shard is given only for transactions that are committed.** The module holds back what the open transaction did; a host cannot let it out by mistake | §5.5 |
 
-What is not here yet, and by which issue it comes: releases and host calls (M8). Messages to and from other shards came with M7: their calls are contract 08 §10 and are named in §3.8 here, and they raised the number to 6. Each adds calls and raises the number of §1.2; none changes a call defined here.
+What is not here yet, and by which issue it comes: releases and host calls (M8). Host calls are contract 09, whose §9 has what this boundary gets for them: among it two imports that are not the store's, so H3 is changed when they are built, and the times of requests, which `ravm_next_timer` (§3.3) then counts with the timeouts of actors (contract 09 §5.4): a shard with an unanswered request and no actor that waits does not answer −1. Messages to and from other shards came with M7: their calls are contract 08 §10 and are named in §3.8 here, and they raised the number to 6. Each adds calls and raises the number of §1.2; none changes a call defined here but as this paragraph says.
 
 ## 1. The module
 
@@ -273,7 +273,7 @@ The host then drops the instance and everything it took from it that it has not 
 | | Comes with |
 |---|---|
 | An actor that waits for a module; a release, and a module in place of another | M8 |
-| Host calls and their results | M8 |
+| Host calls and their results | M8: the exports, imports and records are contract 09 §9, and come here with their code |
 | The slices of a trace (`Record::Slice`), and reading an actor's state for introspection | M9 |
 
 Each is an addition: new exports, new records of `ravm_take` with tags above `0x03`, new writes of `commit` never. A host of version 1 that meets a record it does not know has met a module of another number, which §1.2 rules out.

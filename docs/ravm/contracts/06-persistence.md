@@ -154,7 +154,7 @@ Programs have tables of their own, in two tiers like the tiers of actors (P17):
 
 A memory table is the in-memory database of a shard: reads and writes at the speed of memory, for what may be lost or can be built again. It is not in an actor's memory for three reasons: terms there are never changed (contract 01), so a table held as a term is copied where it is changed and walked whole by every collection; a durable actor's memory is written whole at every turn (§4.4); and an actor's memory ends with the actor, where a table must not. A program that wants memory speed and durability reads a memory table and writes both, or relies on the host's keeping stored rows in memory.
 
-They are what a storage engine written in RAVM is built on: a log-structured merge tree with its log, its sorted segments and its manifest, and on that a wide-column database, a queue, a stream. How a program reaches them (instructions or host calls, what they are charged, how much one turn may write, who may use which table) is a later contract, with the host interface (M8). What is fixed here is what such a table is, so that the store of M5 does not change when they come:
+They are what a storage engine written in RAVM is built on: a log-structured merge tree with its log, its sorted segments and its manifest, and on that a wide-column database, a queue, a stream. How a program reaches them (instructions or host calls, what they are charged, how much one turn may write, who may use which table) is a later contract, after the host interface (contract 09 §12 leaves them out of M8). What is fixed here is what such a table is, so that the store of M5 does not change when they come:
 
 - **It has the operations and limits of §2.1**, whichever its tier. A stored table is a table of the shard's store; the core neither reads nor writes it, and a build that finds a table it does not know leaves it alone. `format` (§5.1) does not cover it: what is kept in it carries a version of its own.
 - **It belongs to the shard, not to an actor.** No actor's exit deletes a row of it. A recovery leaves all of a stored table and nothing of a memory table (§7.4); otherwise a row is gone only when a program deletes it.
@@ -323,7 +323,7 @@ Integers **in keys** are big-endian and of fixed width, so that the order of the
 
 `serial` is always the serial of a Pid of this shard.
 
-The names `outbox`, `inbox`, `host_call` and `module` are kept for M7 and M8 (specification §8.6) and are not defined here. `outbox` and `inbox` are defined by contract 08 §7, with one more kind of row in `relation` and the format 2 of a store that holds any of them. A build of M5 or M6 neither reads nor writes them.
+The names `outbox`, `inbox`, `host_call` and `module` are kept for M7 and M8 (specification §8.6) and are not defined here. `outbox` and `inbox` are defined by contract 08 §7, with one more kind of row in `relation` and the format 2 of a store that holds any of them. `host_call`, and a table `capability` beside it, are defined by contract 09 §7, with the format 3. A build of M5 or M6 neither reads nor writes them.
 
 ### 5.1 `meta`
 
@@ -645,5 +645,5 @@ This contract does not end that loop. BEAM's answer to a failure that repeats is
 |---|---|
 | M6 | The Durable Object adapter; alarms from `due`; what an eviction looks like to the host; what a host does when activations fail one after another (§9.4) |
 | M7 | `outbox` and `inbox`; relations with actors of other shards, and telling them of a lost volatile actor (specification §8.4 step 4). Written as contract 08 §7 |
-| M8 | `host_call` and `module`; capabilities and their serials beyond the reserved bound; reading a continuation of an older release (specification §11) |
+| M8 | `host_call` and `module`; capabilities and their serials beyond the reserved bound; reading a continuation of an older release (specification §11). `host_call` and the table `capability` are written as contract 09 §7 |
 | Later | Writing only what changed of a continuation; state beyond `max_state_bytes` in R2 (specification §8.3); an engine other than SQLite under the store (§2.5); how programs reach their tables, and the engines written on them (§2.6) |

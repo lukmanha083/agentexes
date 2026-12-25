@@ -485,7 +485,7 @@ A shard is declared gone from outside the shards, by an operator, and for good; 
 | `durable` | `true`, `false` | `false` |
 | `priority` | `normal`, `high` | `normal` |
 
-Granting capabilities to the child is defined with host calls in M8.
+A spawner grants a capability to the child by passing it among `args`, like any term; `opts` has no key for it (contract 09 §2.3).
 
 The child is always created in the spawner's shard and bound to the spawner's release.
 
@@ -577,11 +577,11 @@ Corruption of the shard's own metadata is a shard-level failure, outside this co
 
 ## 9. Host calls
 
-The host ABI — which functions exist, their arguments, and how capabilities authorise them — is defined in M8. This section fixes only how host calls fit into turns.
+The host ABI — which functions exist, their arguments, and how capabilities authorise them — is contract 09. This section fixes only how host calls fit into turns.
 
 | Kind | `HOST_CALL` returns | When the host acts |
 |---|---|---|
-| **Immediate** | The result, in the same turn | During the instruction. It must not act on anything outside the shard |
+| **Immediate** | The result, in the same turn | During the instruction. It must not act on anything outside the shard; the one thing it may leave there is a line of the operator's log, which no program reads (contract 09 §4.1) |
 | **Asynchronous** | A new Reference | After the turn commits |
 
 An asynchronous call does **not** end the turn (this refines specification §6.4). The request is an effect. It is identified by the **idempotency key** (the actor's Pid, the turn number, the call's index among the turn's asynchronous calls, counted from 0), which the host passes to the outside service so that a request re-issued after a restart is recognised.
@@ -596,7 +596,7 @@ where `Result` is `{ok, Value}` or `{error, Reason}`. The Reference is at index 
 
 The outside action may be attempted more than once (after an eviction); the reply is delivered once.
 
-An immediate call's result is not part of the committed state. (A deterministic test host records such results as inputs, so that a run can be replayed; that is a property of the host, not of this contract.) A turn that is lost before commit runs again and may see a different value (a later clock reading, for example); this is unobservable because nothing from the lost turn escaped.
+An immediate call's result is not part of the committed state. (A deterministic test host records such results as inputs, so that a run can be replayed; that is a property of the host, not of this contract.) A turn that is lost before commit runs again and may see a different value (a later clock reading, for example); this is unobservable because nothing from the lost turn escaped, but the lines it wrote to the operator's log, which the turn that runs again writes again and no program reads (contract 09 §4.1).
 
 ---
 
@@ -630,7 +630,7 @@ Contract 01 §1.2 pre-registers some atoms in every shard and refers here for th
 | Message tags | `EXIT`, `DOWN`, `host_reply`, `too_large`, `invalid_reason` |
 | Spawn options | `durable`, `priority`, `high` |
 
-They count against `max_atoms` like any other atom. The host ABI (M8) adds the names of its functions.
+They count against `max_atoms` like any other atom. The host ABI adds the names of its functions and the atoms of its results, with its code (contract 09 §11).
 
 ---
 
