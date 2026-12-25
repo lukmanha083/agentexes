@@ -22,6 +22,7 @@ use ravm_format::wire::Reader;
 
 use crate::arena::Arena;
 use crate::atoms::AtomTable;
+use crate::host;
 use crate::word::Word;
 
 /// Why a module could not be made ready.
@@ -39,6 +40,14 @@ pub enum LoadError {
     /// The release already has a module of this name.
     #[error("duplicate_module")]
     Duplicate,
+    /// The module was built for a host ABI this shard has not (contract
+    /// 03 §5.2).
+    #[error("unsupported_abi")]
+    UnsupportedAbi,
+    /// The module names a host function this shard has not, or calls one
+    /// with a number of arguments it does not take (contract 09 §3.1).
+    #[error("unknown_host_call")]
+    UnknownHostCall,
 }
 
 /// The operands of an instruction, with labels as instruction positions and
@@ -105,6 +114,8 @@ pub struct LoadedModule {
     constant_terms: Vec<Word>,
     imports: Vec<Import>,
     functions: Vec<Function>,
+    /// The host functions of the module's table, in its order.
+    hosts: Vec<host::Function>,
     /// Every function by name and arity, and whether it is exported.
     by_name: BTreeMap<(u32, u8), (u32, bool)>,
 }
@@ -114,6 +125,18 @@ impl LoadedModule {
     /// `atoms`.
     pub fn load(module: &Module, shard: u32, atoms: &mut AtomTable) -> Result<Self, LoadError> {
         let parts = module.parts();
+        if parts.abi_version != host::ABI {
+            return Err(LoadError::UnsupportedAbi);
+        }
+        let mut hosts = Vec::with_capacity(parts.host_calls.len());
+        for name in &parts.host_calls {
+            let function = usize::try_from(*name)
+                .ok()
+                .and_then(|index| parts.atoms.get(index))
+                .and_then(|atom| host::Function::named(atom.as_str()))
+                .ok_or(LoadError::UnknownHostCall)?;
+            hosts.push(function);
+        }
         // The module's atom indices, as indices of the shard's table.
         let mut atom_map = Vec::with_capacity(parts.atoms.len());
         for atom in &parts.atoms {
@@ -158,7 +181,7 @@ impl LoadedModule {
                 (atom(function.name)?, function.arity),
                 (index, function.exported),
             );
-            functions.push(decode(parts, function, &atom)?);
+            functions.push(decode(parts, function, &atom, &hosts)?);
         }
         Ok(Self {
             name: atom(parts.name)?,
@@ -167,6 +190,7 @@ impl LoadedModule {
             constant_terms,
             imports,
             functions,
+            hosts,
             by_name,
         })
     }
@@ -203,6 +227,11 @@ impl LoadedModule {
         self.functions.get(usize::try_from(function).ok()?)
     }
 
+    /// The host function at `index` of the module's table.
+    pub(crate) fn host(&self, index: u32) -> Option<host::Function> {
+        self.hosts.get(usize::try_from(index).ok()?).copied()
+    }
+
     pub(crate) fn import(&self, index: u32) -> Option<Import> {
         self.imports.get(usize::try_from(index).ok()?).copied()
     }
@@ -219,6 +248,7 @@ fn decode(
     parts: &ModuleParts,
     function: &ravm_format::module::Function,
     atom: &impl Fn(u32) -> Result<u32, LoadError>,
+    hosts: &[host::Function],
 ) -> Result<Function, LoadError> {
     let under = stack_heights(parts, function).map_err(|_| LoadError::Code)?;
     let mut reader = Reader::new(&function.code);
@@ -249,6 +279,17 @@ fn decode(
             (_, Args::One(value)) => Operands::One(*value),
             (Layout::CountLabel, Args::Two(count, label)) => {
                 Operands::Two(*count, position(*label)?)
+            }
+            (Layout::HostCount, Args::Two(index, count)) => {
+                // A call passes what its function takes (contract 09 §3.1).
+                let function = usize::try_from(*index)
+                    .ok()
+                    .and_then(|index| hosts.get(index))
+                    .ok_or(LoadError::Code)?;
+                if function.arity() != *count {
+                    return Err(LoadError::UnknownHostCall);
+                }
+                Operands::Two(*index, *count)
             }
             (_, Args::Two(first, second)) => Operands::Two(*first, *second),
             (_, Args::Int(value)) => Operands::Int(*value),

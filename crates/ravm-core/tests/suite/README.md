@@ -27,12 +27,21 @@ they spawn takes an argument, so that it is not a case itself. Each is run in
 whole slices, one reduction at a time, seven at a time, and with every actor
 collecting before every shard slice; all must agree.
 
-The suite must contain every instruction of contract 04 except `HOST_CALL`
-(there is no host to call until M8), every error an instruction raises, and
+The cases of `hosts.rasm` are actors too, of a shard that has the resources
+`clock`, `random` and `log` and a host whose random bytes follow from a seed
+(`ravm_core::host::Seeded`). One of arity 1 is started with those three
+granted (contract 09 §2.6), and with a name the shard does not declare,
+which is left out: its argument is the map from their names to their
+capabilities. One of arity 0 is granted nothing.
+
+The suite must contain every instruction of contract 04, every error an
+instruction raises (`denied` of a host call among them), and
 an actor ended by a signal, by a full mailbox and by a full channel to
 another shard; a test checks that. The cases that take a Pid of another
 shard are not among those a host of the boundary runs
 (`crates/ravm-wasmtime/tests/common/conformance.rs`): no call of the
-boundary gives an actor such a Pid. The
+boundary gives an actor such a Pid. Nor are
+those of `hosts.rasm`, until the boundary has the calls that give a shard
+its resources (issue #211). The
 ends that need a second actor at the right moment or millions of reductions
 (`name_conflict`, `turn_limit`) are in `tests/names.rs` and `tests/shard.rs`.

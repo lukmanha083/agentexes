@@ -45,6 +45,36 @@ fn the_same_log_gives_the_same_commit_sequence() {
     assert!(reached, "{ends:?}");
 }
 
+#[test]
+fn an_actor_of_the_world_that_calls_the_host_ends_with_the_time() {
+    // Two logs of three have such actors behind their drawn events
+    // (contract 09): one reads the clock, draws twice, writes a line,
+    // and ends with the time, whatever it drew.
+    let mut stamped = 0;
+    for seed in 0..SEEDS {
+        let log = sim::generate(seed);
+        let asked = log
+            .events
+            .iter()
+            .filter(|event| matches!(event, sim::Event::Spawn("stamp", _)))
+            .count();
+        assert_eq!(asked as u64, seed % 3, "seed {seed}");
+        let run = sim::run(&log);
+        let ended = run
+            .exits
+            .iter()
+            .filter(|(_, reason)| {
+                matches!(reason, Some(Term::Tuple(tuple))
+                    if tuple.elements().first() == Some(&atom("stamped")))
+            })
+            .count();
+        // One that the shard had no room for was not started.
+        assert!(ended <= asked, "seed {seed}");
+        stamped += ended;
+    }
+    assert!(stamped > 40, "{stamped}");
+}
+
 fn atom(name: &str) -> Term {
     Term::atom(name).expect("an atom")
 }

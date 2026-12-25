@@ -34,6 +34,7 @@ pub mod channel;
 pub mod code;
 pub mod conformance;
 mod gc;
+pub mod host;
 pub mod interp;
 pub mod ops;
 pub mod pending;

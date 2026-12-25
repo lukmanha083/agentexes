@@ -217,13 +217,14 @@ use ravm_format::module::Module;
 use ravm_format::rtf::{
     AtomTable as _, Context, DecodeOptions, VERSION, decode_document, encode_document, encode_term,
 };
-use ravm_format::term::{Id, Term, TermType};
+use ravm_format::term::{Binary, Id, Map, Term, TermType};
 
 use crate::arena::Arena;
 use crate::atoms::{AtomError, AtomTable, known};
 use crate::budget::{Budget, Step};
 use crate::channel::{self, BatchError, Body, Position};
 use crate::code::{LoadError, LoadedModule, Release};
+use crate::host::{Grants, Host, MAX_GRANTS, Resource, ResourceError};
 use crate::interp::{
     Class, Outcome, Persist, Place, Process, Restore, RestoreError, Restored, Settle, SettleError,
     Timeout,
@@ -415,6 +416,7 @@ impl Serials {
         match kind {
             Kind::Pid => &mut self.pids,
             Kind::Reference => &mut self.references,
+            Kind::Capability => &mut self.capabilities,
         }
     }
 
@@ -434,6 +436,7 @@ impl Serials {
 enum Kind {
     Pid,
     Reference,
+    Capability,
 }
 
 /// Where serials come from, for a turn or for an input: the counters, and
@@ -458,6 +461,15 @@ impl Issuer<'_> {
 
     pub(crate) fn reference(&mut self) -> Option<NonZeroU64> {
         self.issue(Kind::Reference)
+    }
+
+    fn capability(&mut self) -> Option<NonZeroU64> {
+        self.issue(Kind::Capability)
+    }
+
+    /// The time the shard was last told.
+    pub(crate) fn now(&self) -> u64 {
+        self.now
     }
 
     /// Whether the store has failed, here or before: then there is no
@@ -814,6 +826,8 @@ pub(crate) struct Turn<'a> {
     /// the actor may hold, less those it held when the slice began.
     pub(crate) monitored: &'a mut usize,
     pub(crate) max_monitored: usize,
+    /// The resources of the shard, its capabilities and its host.
+    pub(crate) grants: &'a mut Grants,
 }
 
 /// The actors of a shard and its registry of names (contract 05 §6), in
@@ -1914,6 +1928,9 @@ pub struct Shard {
     /// How many messages of other shards were dropped: at a full mailbox
     /// or budget, and because they did not decode (contract 08 §6.3).
     dropped: (u64, u64),
+    /// The resources of the deployment, the capabilities granted, and
+    /// the host (contract 09).
+    grants: Grants,
 }
 
 impl Shard {
@@ -1958,6 +1975,7 @@ impl Shard {
             channels: BTreeMap::new(),
             incoming: None,
             dropped: (0, 0),
+            grants: Grants::default(),
         }
     }
 
@@ -2428,6 +2446,107 @@ impl Shard {
             return Err(SpawnError::Stopped);
         }
         Ok(self.pid(serial))
+    }
+
+    /// Gives the shard the resources of its deployment as they are now
+    /// (contract 09 §2.1), and the host its immediate calls reach. A host
+    /// gives them before the shard runs, in every life; a second list
+    /// replaces the first, and a capability whose name is not in it names
+    /// nothing until the name is there again (09 §2.4).
+    ///
+    /// # Errors
+    ///
+    /// [`ResourceError::Malformed`] for a list that is not one; the shard
+    /// keeps the list it had.
+    pub fn resources(
+        &mut self,
+        resources: Vec<Resource>,
+        host: Box<dyn Host>,
+    ) -> Result<(), ResourceError> {
+        self.grants.set(resources, host)
+    }
+
+    /// Starts a root actor that is granted resources (contract 09 §2.6):
+    /// as [`Shard::spawn_durable`], with one argument before `arguments`,
+    /// a map from the name of each granted resource, as a binary, to its
+    /// capability. Returns the Pid, and how many of `grants` are not in
+    /// the map: a name the deployment does not declare, and one that
+    /// would be the shard's first grant past
+    /// [`crate::host::MAX_CAPABILITIES`].
+    ///
+    /// The capability of a name is made when the name is first granted
+    /// and is the same from then on. One that is made for a start that
+    /// is then refused stays the name's.
+    ///
+    /// # Errors
+    ///
+    /// As [`Shard::spawn_durable`]; [`SpawnError::BadArg`] for more than
+    /// 32 names or 254 arguments; and [`SpawnError::SystemLimit`] when a
+    /// capability must be made and the shard cannot reserve its serial
+    /// now.
+    pub fn start(
+        &mut self,
+        module: u32,
+        function: u32,
+        arguments: &[Term],
+        priority: Priority,
+        durable: bool,
+        grants: &[&str],
+    ) -> Result<(Id, usize), SpawnError> {
+        if self.storage.stopped.get().is_some() {
+            return Err(SpawnError::Stopped);
+        }
+        if grants.len() > MAX_GRANTS {
+            return Err(SpawnError::BadArg);
+        }
+        let mut pairs: Vec<(Term, Term)> = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut left_out = 0;
+        for name in grants {
+            if !seen.insert(*name) {
+                continue;
+            }
+            if !self.grants.declares(name) {
+                left_out += 1;
+                continue;
+            }
+            let serial = match self.grants.serial(name) {
+                Some(serial) => serial,
+                None if !self.grants.has_room() => {
+                    left_out += 1;
+                    continue;
+                }
+                None => {
+                    let settled = self.is_settled();
+                    let serial = Issuer {
+                        serials: &mut self.serials,
+                        storage: &mut self.storage,
+                        atoms: &self.atoms,
+                        now: self.now,
+                        records: self.records.len(),
+                        settled,
+                    }
+                    .capability();
+                    if self.storage.stopped.get().is_some() {
+                        return Err(SpawnError::Stopped);
+                    }
+                    let serial = serial.ok_or(SpawnError::SystemLimit)?.get();
+                    self.grants.grant(name, serial);
+                    serial
+                }
+            };
+            let key = Binary::new(name.as_bytes().to_vec()).ok_or(SpawnError::BadArg)?;
+            let capability = Id::new(self.id, serial).ok_or(SpawnError::SystemLimit)?;
+            pairs.push((Term::Binary(key), Term::Capability(capability)));
+        }
+        let map = Map::new(pairs).ok_or(SpawnError::BadArg)?;
+        let mut all = Vec::new();
+        all.try_reserve(arguments.len().saturating_add(1))
+            .map_err(|_| SpawnError::SystemLimit)?;
+        all.push(Term::Map(map));
+        all.extend_from_slice(arguments);
+        let pid = self.spawn_durable(module, function, &all, priority, durable)?;
+        Ok((pid, left_out))
     }
 
     /// Makes an actor part of the shard and runnable.
@@ -3600,6 +3719,7 @@ impl Shard {
                     .config
                     .max_monitors
                     .saturating_sub(actor.monitors.len()),
+                grants: &mut self.grants,
             };
             // A durable actor whose turn has reached its receive writes its
             // continuation, which is still part of the turn.
@@ -6693,6 +6813,7 @@ end
             max_sent: (usize::MAX, usize::MAX),
             monitored: &mut 0,
             max_monitored: usize::MAX,
+            grants: &mut Grants::default(),
         };
         let outcome = process.run_in(release, atoms, &mut Budget::new(1 << 20), &mut turn);
         match outcome {
@@ -6818,6 +6939,7 @@ end
                 max_sent: (usize::MAX, usize::MAX),
                 monitored: &mut 0,
                 max_monitored: usize::MAX,
+                grants: &mut Grants::default(),
             };
             let outcome = process.run_in(&release, &atoms, &mut Budget::new(1 << 20), &mut turn);
             (outcome, storage.stopped.get())

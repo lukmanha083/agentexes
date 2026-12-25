@@ -1,0 +1,237 @@
+module hosts abi 1
+const <<99,108,111,99,107>>    ; "clock"
+const <<114,97,110,100,111,109>>    ; "random"
+const <<108,111,103>>    ; "log"
+const <<97,32,108,105,110,101>>    ; "a line"
+const #{}
+const <<97,98,115,101,110,116>>    ; "absent"
+const <<255,254>>
+
+; Host calls (contract 09). A case of arity 1 is started with a map from
+; the names of the resources `clock`, `random` and `log` to their
+; capabilities, and one of arity 0 with nothing.
+
+; The capability of the resource named by constant K of the map.
+func cap/2 locals 0 stack 2
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    MAP_GET @absent
+    RETURN
+absent:
+    ATOM absent
+    RAISE exit
+end
+
+func a_capability_is_one/1 export locals 0 stack 2     ; ! exit true
+    LOAD_LOCAL 0
+    CONST 0
+    CALL cap/2
+    IS_CAP @no
+    ATOM true
+    RAISE exit
+no:
+    ATOM false
+    RAISE exit
+end
+func a_capability_is_the_same_each_time/1 export locals 0 stack 3  ; ! exit true
+    LOAD_LOCAL 0
+    CONST 0
+    CALL cap/2
+    LOAD_LOCAL 0
+    CONST 0
+    CALL cap/2
+    EQ
+    RAISE exit
+end
+func a_name_that_is_not_declared_is_left_out/1 export locals 0 stack 2  ; ! exit absent
+    LOAD_LOCAL 0
+    CONST 5
+    CALL cap/2
+    RAISE exit
+end
+
+func clock_now_is_the_time_of_the_shard/1 export locals 0 stack 2   ; ! exit 0
+    LOAD_LOCAL 0
+    CONST 0
+    CALL cap/2
+    HOST_CALL clock.now 1
+    RAISE exit
+end
+func clock_now_moves_with_a_timeout/1 export locals 1 stack 3   ; ! exit 25
+    INT 25
+    RECEIVE @late
+    RAISE exit
+late:
+    LOAD_LOCAL 0
+    CONST 0
+    CALL cap/2
+    HOST_CALL clock.now 1
+    RAISE exit
+end
+func clock_now_without_a_capability/0 export locals 0 stack 1   ; ! error badarg
+    INT 7
+    HOST_CALL clock.now 1
+    RAISE exit
+end
+func clock_now_with_another_kind/1 export locals 0 stack 2      ; ! error denied
+    LOAD_LOCAL 0
+    CONST 1
+    CALL cap/2
+    HOST_CALL clock.now 1
+    RAISE exit
+end
+func denied_can_be_caught/1 export locals 0 stack 2     ; ! exit {error, denied}
+try:
+    LOAD_LOCAL 0
+    CONST 2
+    CALL cap/2
+    HOST_CALL clock.now 1
+    RAISE exit
+caught:
+    MAKE_TUPLE 2
+    RAISE exit
+    handler @try @caught @caught
+end
+
+func random_bytes_gives_as_many_as_asked/1 export locals 0 stack 2  ; ! exit 16
+    LOAD_LOCAL 0
+    CONST 1
+    CALL cap/2
+    INT 16
+    HOST_CALL random.bytes 2
+    SIZE
+    RAISE exit
+end
+func random_bytes_of_none/1 export locals 0 stack 2     ; ! exit <<>>
+    LOAD_LOCAL 0
+    CONST 1
+    CALL cap/2
+    INT 0
+    HOST_CALL random.bytes 2
+    RAISE exit
+end
+func random_bytes_differ/1 export locals 0 stack 3      ; ! exit false
+    LOAD_LOCAL 0
+    CONST 1
+    CALL cap/2
+    INT 32
+    HOST_CALL random.bytes 2
+    LOAD_LOCAL 0
+    CONST 1
+    CALL cap/2
+    INT 32
+    HOST_CALL random.bytes 2
+    EQ
+    RAISE exit
+end
+func random_bytes_at_its_most/1 export locals 0 stack 2     ; ! exit 1024
+    LOAD_LOCAL 0
+    CONST 1
+    CALL cap/2
+    INT 1024
+    HOST_CALL random.bytes 2
+    SIZE
+    RAISE exit
+end
+func random_bytes_past_its_most/1 export locals 0 stack 2   ; ! error badarg
+    LOAD_LOCAL 0
+    CONST 1
+    CALL cap/2
+    INT 1025
+    HOST_CALL random.bytes 2
+    RAISE exit
+end
+func random_bytes_of_less_than_none/1 export locals 0 stack 2   ; ! error badarg
+    LOAD_LOCAL 0
+    CONST 1
+    CALL cap/2
+    INT -1
+    HOST_CALL random.bytes 2
+    RAISE exit
+end
+; The shape of the arguments is held before the right (09 §3.2).
+func random_bytes_badarg_comes_before_denied/1 export locals 0 stack 2  ; ! error badarg
+    LOAD_LOCAL 0
+    CONST 0
+    CALL cap/2
+    ATOM many
+    HOST_CALL random.bytes 2
+    RAISE exit
+end
+func random_bytes_with_another_kind/1 export locals 0 stack 2   ; ! error denied
+    LOAD_LOCAL 0
+    CONST 0
+    CALL cap/2
+    INT 8
+    HOST_CALL random.bytes 2
+    RAISE exit
+end
+
+func log_write_gives_ok/1 export locals 0 stack 3       ; ! exit ok
+    LOAD_LOCAL 0
+    CONST 2
+    CALL cap/2
+    ATOM info
+    CONST 3
+    HOST_CALL log.write 3
+    RAISE exit
+end
+func log_write_at_every_level/1 export locals 0 stack 3     ; ! exit ok
+    LOAD_LOCAL 0
+    CONST 2
+    CALL cap/2
+    ATOM debug
+    CONST 3
+    HOST_CALL log.write 3
+    POP
+    LOAD_LOCAL 0
+    CONST 2
+    CALL cap/2
+    ATOM warn
+    CONST 3
+    HOST_CALL log.write 3
+    POP
+    LOAD_LOCAL 0
+    CONST 2
+    CALL cap/2
+    ATOM error
+    CONST 3
+    HOST_CALL log.write 3
+    RAISE exit
+end
+func log_write_of_a_level_that_is_none/1 export locals 0 stack 3    ; ! error badarg
+    LOAD_LOCAL 0
+    CONST 2
+    CALL cap/2
+    ATOM loud
+    CONST 3
+    HOST_CALL log.write 3
+    RAISE exit
+end
+func log_write_of_what_is_no_text/1 export locals 0 stack 3     ; ! error badarg
+    LOAD_LOCAL 0
+    CONST 2
+    CALL cap/2
+    ATOM info
+    CONST 6
+    HOST_CALL log.write 3
+    RAISE exit
+end
+func log_write_of_what_is_no_binary/1 export locals 0 stack 3   ; ! error badarg
+    LOAD_LOCAL 0
+    CONST 2
+    CALL cap/2
+    ATOM info
+    INT 3
+    HOST_CALL log.write 3
+    RAISE exit
+end
+func log_write_with_another_kind/1 export locals 0 stack 3      ; ! error denied
+    LOAD_LOCAL 0
+    CONST 1
+    CALL cap/2
+    ATOM info
+    CONST 3
+    HOST_CALL log.write 3
+    RAISE exit
+end
