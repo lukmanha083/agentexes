@@ -77,16 +77,15 @@ export class Runtime {
     this.store = new Store(storage, () => new Uint8Array(this.#exports.memory.buffer));
     const draw = seed === undefined ? null : seeded(seed);
     // The two imports that are not the store's (contract 09 §9.2): they
-    // return in the call, do not fail and do not touch the store.
+    // return in the call and do not touch the store. Random bytes that
+    // cannot be given (an address that is not in the memory, a platform
+    // that has none) are not answered as given: what is thrown ends the
+    // instance, as a trap does (contract 07 §6.4).
     const random = (at: number, length: number): number => {
-      try {
-        const into = new Uint8Array(this.#exports.memory.buffer, at >>> 0, length >>> 0);
-        if (draw !== null) draw(into);
-        // The platform gives 65,536 bytes a call at most.
-        else for (let from = 0; from < into.length; from += 65_536) crypto.getRandomValues(into.subarray(from, from + 65_536));
-      } catch {
-        // An address that is not in the memory: a defect of the module.
-      }
+      const into = new Uint8Array(this.#exports.memory.buffer, at >>> 0, length >>> 0);
+      if (draw !== null) draw(into);
+      // The platform gives 65,536 bytes a call at most.
+      else for (let from = 0; from < into.length; from += 65_536) crypto.getRandomValues(into.subarray(from, from + 65_536));
       return 0;
     };
     const log = (level: number, at: number, length: number): number => {
@@ -97,7 +96,7 @@ export class Runtime {
         // The text is data of the line, and never lines of its own.
         console[LEVELS[level] ?? "error"](JSON.stringify({ actor_log: text }));
       } catch {
-        // As above.
+        // A line that cannot be read is lost, and nothing else.
       }
       return 0;
     };

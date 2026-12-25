@@ -552,10 +552,10 @@ export class Shard extends DurableObject<Env> {
       return this.#runtime !== null;
     }
     // An instance that was made and never opened gives way to the shard,
-    // unless a host is loading modules into it to open it itself: then
+    // unless a host is giving it modules or resources to open it itself: then
     // the event fails, and is not run over another activation.
     if (this.#runtime !== null) {
-      if (this.#given.length > 0) throw new Failed("a host is activating the shard");
+      if (this.#given.length > 0 || this.#resources !== null) throw new Failed("a host is activating the shard");
       this.#drop("an instance that was not opened gives way to the shard");
     }
     const kept = sql

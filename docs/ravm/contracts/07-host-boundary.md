@@ -249,7 +249,7 @@ The bytes of a transaction are in the module's memory twice while `commit` runs,
 | `random(at, len: i32) → i32` | 0. Fills `len` bytes of the module's memory at `at` with random bytes, fit for secrets |
 | `log(level, at, len: i32) → i32` | 0. Takes a line of the log, `len` bytes of UTF-8 at `at`: `level` is 0 `debug`, 1 `info`, 2 `warn`, 3 `error` |
 
-They are called while an actor runs an immediate host call (contract 09 §4.1, §9.2), so within `ravm_run`. Both return in the call (§6.1), do not fail and do not touch the store. A host keeps the bytes of a line as data of the line, and never as lines of its own. A host that is to give the same run for the same calls, as a test is, gives random bytes that follow from a seed; a host of a deployment never does.
+They are called while an actor runs an immediate host call (contract 09 §4.1, §9.2), so within `ravm_run`. Both return in the call (§6.1), do not fail and do not touch the store. A host that cannot give random bytes does not answer as if it had: it ends the instance (§6.4). A host keeps the bytes of a line as data of the line, and never as lines of its own. A host that is to give the same run for the same calls, as a test is, gives random bytes that follow from a seed; a host of a deployment never does.
 
 ## 5. What the bytes of the store are
 
