@@ -149,7 +149,7 @@ A hundred durable actors (`commit-spawn_100.json`, `-drop_100`, `-load_100`, `-r
 | Each loaded by a message, one turn each | 801 | 301 | 600 | 3 written, 6 read |
 | Recovered by a shard activated over them | 81 | 4 | 77 | none: see below |
 
-The last line was 583 operations and 579 rows read until a recovery loaded no actor that it does not need (issue #121; measured again on 19 December 2026, with the lines above it). The 77 rows that are still read are the shard's own: its atoms, of which this world has 52, its `meta` rows, and a look or two into each table. None is a row of an actor, and the number does not grow with the actors (`tests/recovery.rs` of `ravm-core` holds that). The one row that dropping now reads is the look for a `due` row whose time has come, of an actor that is not in memory.
+The last line was 583 operations and 579 rows read until a recovery loaded no actor that it does not need (issue #121; measured again on 19 December 2026, with the lines above it). The 77 rows that are still read are the shard's own: its atoms, of which this world had 52 when this was measured (since issue #209 a shard has 52 atoms more of its own, those of contract 09 §11, so every number of rows read at an activation here is 52 higher now), its `meta` rows, and a look or two into each table. None is a row of an actor, and the number does not grow with the actors (`tests/recovery.rs` of `ravm-core` holds that). The one row that dropping now reads is the look for a `due` row whose time has come, of an actor that is not in memory.
 
 What follows:
 
@@ -619,7 +619,7 @@ Run on 20 December 2026 with compatibility date 2026-12-01 and `wrangler` 4.176.
 - **The checks every store must pass hold in a Durable Object** (`ravm_core::conformance`, through `ravm_check_store` and the imports): 40 rows written and 33 read in 3 commits.
 - **The same calls give the same bytes.** Every answer of the 33 calls, and the rows after each of the 6 steps at which they are compared, are those of the runtime without Wasm over a store in memory (contract 07 §5).
 - **A durable turn writes two rows and reads none**, in one commit: the continuation and the shard's clock, as §5.2 found with the writes replayed. The three turns before the object is ended and the one after it cost the same.
-- **The first activation writes 170 rows** in one commit and reads 2: the atoms of the standard library and of the module, once for a shard. Spawning the counter and running it to its first receive writes 13 and reads 4.
+- **The first activation writes 170 rows** (52 more since issue #209, as every activation reads 52 more: the atoms of contract 09 §11; the numbers here are as they were measured) in one commit and reads 2: the atoms of the standard library and of the module, once for a shard. Spawning the counter and running it to its first receive writes 13 and reads 4.
 - **An object that is ended with `abort` goes on at its last commit.** The next instance opens as incarnation 2, recovering; the counter is found under its name with the same serial, and takes the next message. That activation writes 5 rows in 2 commits and reads 177, nearly all of them the atoms; the first message to the counter then reads 6 rows, the actor that was not in memory, and `whereis` one.
 - **The instance is 1,245,184 bytes of Wasm memory** with the counter loaded, and the database 32,768 bytes.
 

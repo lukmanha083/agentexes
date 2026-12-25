@@ -128,6 +128,16 @@ fn programs() -> String {
             0,
             "    LOAD_LOCAL 2\n    HOST_CALL clock.now 1\n    POP",
         ),
+        looping(
+            "skips",
+            2,
+            "    LOAD_LOCAL 2\n    INT 128\n    POP\n    POP",
+        ),
+        looping(
+            "draws",
+            2,
+            "    LOAD_LOCAL 2\n    INT 128\n    HOST_CALL random.bytes 2\n    POP",
+        ),
         looping("drops_nothing", 1, &line(5, false)),
         looping("writes_nothing", 1, &line(5, true)),
         looping("drops_a_line", 1, &line(4, false)),
@@ -451,18 +461,26 @@ fn a_module_of_another_host_abi_is_refused() {
     );
 }
 
+/// What `function` is charged for `count` rounds of its loop.
+fn cost(function: &str, count: i64) -> u64 {
+    let (mut shard, _) = shard();
+    let (actor, _) = start(&mut shard, function, &[Term::Integer(count)], &NAMES);
+    let (end, charged) = ended(&mut shard, actor);
+    assert_eq!(end, Ok(atom("normal")), "{function}");
+    charged
+}
+
 /// What one more round of the loop of `function` is charged.
 fn each(function: &str) -> u64 {
-    let cost = |count: i64| {
-        let (mut shard, _) = shard();
-        let (actor, _) = start(&mut shard, function, &[Term::Integer(count)], &NAMES);
-        let (end, charged) = ended(&mut shard, actor);
-        assert_eq!(end, Ok(atom("normal")), "{function}");
-        charged
-    };
-    let (few, many) = (cost(100), cost(300));
+    let (few, many) = (cost(function, 100), cost(function, 300));
     assert_eq!((many - few) % 200, 0, "{function} is not linear");
     (many - few) / 200
+}
+
+/// The same of its first round: of a loop that fills the actor's memory,
+/// before a collection is charged with it.
+fn first(function: &str) -> u64 {
+    cost(function, 1) - cost(function, 0)
 }
 
 #[test]
@@ -470,8 +488,102 @@ fn a_host_call_costs_four_and_one_for_every_sixty_four_bytes() {
     // `HOST_CALL` between the two instructions of `holds`: itself, and 4
     // for the call (specification §9.3).
     assert_eq!(each("reads"), each("holds") + 1 + 4);
+    // In place of a `POP`: the 4, and 2 for 128 bytes drawn.
+    assert_eq!(first("draws"), first("skips") + 4 + 2);
     // In place of two `POP`s: one instruction less, and the 4.
     assert_eq!(each("writes_nothing") + 1, each("drops_nothing") + 4);
     // And one for the 64 bytes of a line.
     assert_eq!(each("writes_a_line") + 1, each("drops_a_line") + 4 + 1);
+}
+
+/// A module whose `f/1` writes a text of `bytes` bytes through the
+/// capability of `log`, or of `clock` when `through` says so, at a level
+/// that is `level`.
+fn writing(bytes: usize, through: &str, level: &str) -> String {
+    let text = vec!["120"; bytes].join(",");
+    let key: Vec<String> = through.bytes().map(|byte| byte.to_string()).collect();
+    format!(
+        "module x abi 1
+const <<{}>>
+const <<{text}>>
+func f/1 export locals 0 stack 3
+    LOAD_LOCAL 0
+    CONST 0
+    MAP_GET @none
+    {level}
+    CONST 1
+    HOST_CALL log.write 3
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+",
+        key.join(",")
+    )
+}
+
+/// How `x:f` of `source` ends, started with every resource granted.
+fn runs(source: &str) -> Result<Term, (Class, Term)> {
+    let (mut shard, _) = shard();
+    let module = assemble(source, DEFAULT_MAX_MODULE_BYTES).expect("assembles");
+    shard.add_module(&module).expect("loads");
+    let module = shard.atoms().lookup("x").expect("module atom");
+    let function = shard.atoms().lookup("f").expect("function atom");
+    let (actor, _) = shard
+        .start(module, function, &[], Priority::Normal, false, &NAMES)
+        .expect("starts");
+    ended(&mut shard, actor).0
+}
+
+#[test]
+fn a_line_is_of_four_thousand_and_ninety_six_bytes_at_most() {
+    assert_eq!(runs(&writing(4096, "log", "ATOM info")), Ok(atom("ok")));
+    assert_eq!(
+        runs(&writing(4097, "log", "ATOM info")),
+        Err((Class::Error, atom("badarg")))
+    );
+}
+
+#[test]
+fn a_line_that_is_none_is_badarg_before_its_capability_is_looked_at() {
+    // Through the clock's capability: `denied`, when the line is one.
+    assert_eq!(
+        runs(&writing(6, "clock", "ATOM info")),
+        Err((Class::Error, atom("denied")))
+    );
+    assert_eq!(
+        runs(&writing(6, "clock", "ATOM loud")),
+        Err((Class::Error, atom("badarg")))
+    );
+    assert_eq!(
+        runs(&writing(4097, "clock", "ATOM info")),
+        Err((Class::Error, atom("badarg")))
+    );
+}
+
+#[test]
+fn a_capability_of_another_shard_is_denied() {
+    // The same serial as this shard's capability of `clock`, under the
+    // number of another shard: `later` finds it under the name.
+    let (mut shard, _) = shard();
+    let (actor, _) = start(&mut shard, "gives", &[], &["clock"]);
+    let Ok(Term::Capability(clock)) = ended(&mut shard, actor).0 else {
+        panic!("no capability");
+    };
+    let other = Id::new(SHARD + 1, clock.serial.get()).expect("a serial");
+    let granted = |capability: Id| {
+        let key = Term::binary(b"clock".to_vec()).expect("a binary");
+        Term::map(vec![(key, Term::Capability(capability))]).expect("a map")
+    };
+    let mut ends = |capability: Id| {
+        let module = shard.atoms().lookup("h").expect("module atom");
+        let function = shard.atoms().lookup("later").expect("function atom");
+        let actor = shard
+            .spawn(module, function, &[granted(capability)], Priority::Normal)
+            .expect("spawns");
+        ended(&mut shard, actor).0
+    };
+    assert!(matches!(ends(clock), Ok(Term::Integer(_))));
+    assert_eq!(ends(other), Err((Class::Error, atom("denied"))));
 }

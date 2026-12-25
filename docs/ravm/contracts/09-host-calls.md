@@ -9,7 +9,7 @@ Until M8 a program cannot reach anything outside its shard: `HOST_CALL` is an in
 
 Contract 05 §9 fixed how a host call fits into a turn and stands: an immediate call gives its result in the turn, an asynchronous one gives a Reference, is an effect of the turn, and is answered by exactly one `{host_reply, Ref, Result}`. Contract 03 §2.5 fixed how a module declares the functions it calls, and contract 04 the instruction. This contract is the **host ABI, version 1**, which a module names in its Meta section (03 §2.2).
 
-The issues of M8 that build it are named where they begin. Built so far (issue #209, `ravm-core`): the immediate functions of §4.2, the checks at load and at the instruction (§3.1, §3.2), and the capabilities of a shard as long as its memory lasts. A capability has no row yet (§7.1), so one that an actor kept across the loss of its shard is `denied` in the next life until the rows come with issue #211; the boundary (§9) has none of this yet either.
+The issues of M8 that build it are named where they begin. Built so far (issue #209, `ravm-core`): the immediate functions of §4.1, the checks at load and at the instruction (§3.1, §3.2), and the capabilities of a shard as long as its memory lasts. A capability has no row yet (§7.1), so one that an actor kept across the loss of its shard is `denied` in the next life until the rows come with issue #211; the boundary (§9) has none of this yet either.
 
 ---
 

@@ -162,7 +162,7 @@ A negative result is one of:
 | −6 | `noproc` | `ravm_send`: no such actor is alive. The message is dropped (contract 05 §3.6). `ravm_spawn` with `about`: no such actor is alive, and nothing is spawned |
 | −7 | `mailbox_full` | `ravm_send`: the mailbox is full. The message is dropped (contract 05 §3.5) |
 | −8 | `bad_term` | A `term` of the input does not decode as input from outside (contract 02 §8) |
-| −9 | `bad_module` | `ravm_load`: the bytes are not a valid module (contract 03 §6), or one with its name is loaded or is in the standard library, or, after `ravm_open`, its atoms do not fit the shard's table. `ravm_open`: a module that was loaded cannot be made ready for the shard (its atoms do not fit the atom table) |
+| −9 | `bad_module` | `ravm_load`: the bytes are not a valid module (contract 03 §6), or its host ABI is not the shard's or it names a host function the shard has not or with another number of arguments (contract 09 §3.1), or one with its name is loaded or is in the standard library, or, after `ravm_open`, its atoms do not fit the shard's table. `ravm_open`: a module that was loaded cannot be made ready for the shard (its atoms do not fit the atom table) |
 | −10 | `busy` | `ravm_deliver`: another batch is not yet applied, or the shard recovers (contract 08 §10.3) |
 | −11 | `bad_batch` | `ravm_deliver`: the bytes are not a batch |
 | −12 | `bad_version` | `ravm_deliver`: the batch is of a version the build does not read |

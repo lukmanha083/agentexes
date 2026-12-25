@@ -388,8 +388,7 @@ impl Counter {
     }
 }
 
-/// The shard's serial numbers for Pids, References and Capabilities. No
-/// capability is made yet (M8); its counter is reserved like the others.
+/// The shard's serial numbers for Pids, References and Capabilities.
 #[derive(Debug)]
 pub(crate) struct Serials {
     pids: Counter,

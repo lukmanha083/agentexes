@@ -1471,6 +1471,7 @@ impl Process {
                     .and_then(|count| usize::try_from(count).ok())
                     .filter(|count| *count <= host::MAX_RANDOM_BYTES)
                     .ok_or(error(known::BADARG))?;
+                budget.charge(u64::try_from(count / HOST_BYTES_PER_REDUCTION).unwrap_or(u64::MAX));
                 if !allowed {
                     return Err(denied);
                 }
@@ -1480,7 +1481,6 @@ impl Process {
                     .host()
                     .ok_or(Stop::Fault("a capability without a host"))?
                     .random(bytes);
-                budget.charge(u64::try_from(count / HOST_BYTES_PER_REDUCTION).unwrap_or(u64::MAX));
                 let word = self.arena.binary(bytes).map_err(built)?;
                 self.replace(2, word)
             }
@@ -1500,6 +1500,9 @@ impl Process {
                 if text.len() > host::MAX_LOG_BYTES {
                     return Err(error(known::BADARG));
                 }
+                budget.charge(
+                    u64::try_from(text.len() / HOST_BYTES_PER_REDUCTION).unwrap_or(u64::MAX),
+                );
                 let mut line = [0u8; host::MAX_LOG_BYTES];
                 let line = line.get_mut(..text.len()).ok_or(error(known::BADARG))?;
                 for (byte, from) in line.iter_mut().zip(text.iter()) {
@@ -1509,9 +1512,6 @@ impl Process {
                 if !allowed {
                     return Err(denied);
                 }
-                budget.charge(
-                    u64::try_from(line.len() / HOST_BYTES_PER_REDUCTION).unwrap_or(u64::MAX),
-                );
                 turn.grants
                     .host()
                     .ok_or(Stop::Fault("a capability without a host"))?

@@ -415,7 +415,7 @@ end
 ; log (contract 09): reads the time, draws twice, writes a line, and
 ; ends with {stamped, Time}. What it draws is no part of what it ends
 ; with: a turn that runs again draws again (contract 05 §9).
-func stamp/1 export locals 3 stack 4
+func stamp/1 export locals 1 stack 4
     LOAD_LOCAL 0
     CONST 3
     MAP_GET @none
@@ -426,15 +426,13 @@ func stamp/1 export locals 3 stack 4
     MAP_GET @none
     INT 12
     HOST_CALL random.bytes 2
-    STORE_LOCAL 2
+    POP
     LOAD_LOCAL 0
     CONST 4
     MAP_GET @none
     INT 12
     HOST_CALL random.bytes 2
-    LOAD_LOCAL 2
-    EQ
-    JUMP_IF_TRUE @none
+    POP
     LOAD_LOCAL 0
     CONST 5
     MAP_GET @none

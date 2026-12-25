@@ -26,6 +26,7 @@ use libfuzzer_sys::fuzz_target;
 use ravm_core::atoms::AtomTable;
 use ravm_core::channel::{self, Body};
 use ravm_core::code::{LoadedModule, Release};
+use ravm_core::host::{Kind, Resource, Seeded};
 use ravm_core::shard::{AckError, Config, Exit, Priority, Progress, Record, Shard};
 use ravm_core::store::MemoryStore;
 use ravm_format::module::Module;
@@ -128,6 +129,7 @@ impl World<'_> {
                 .expect("a new store")
         };
         shard.trace_slices(true);
+        resources(&mut shard);
         let mut sequence = Vec::new();
         let mut slices = 0;
         let note = |shard: &mut Shard, sequence: &mut Vec<u64>| {
@@ -191,6 +193,7 @@ impl World<'_> {
             *shard = Shard::open(SHARD, self.config, atoms, release, Box::new(store.clone()))
                 .expect("the store of this shard");
             shard.trace_slices(true);
+            resources(shard);
             first.set(shard.next_serials()[0]);
         };
         for (index, [kind, to]) in self.events.iter().enumerate() {
@@ -221,8 +224,30 @@ impl World<'_> {
                         .collect();
                     // Bit 6 of `to` makes the actor durable (contract 06 §6.2).
                     let durable = (to >> 6) & 1 == 1;
-                    let spawned =
-                        shard.spawn_durable(module, entry.name, &arguments, Priority::Normal, durable);
+                    // Bit 5 without bit 6 starts it with the resources
+                    // of the shard granted, as its first argument
+                    // (contract 09 §2.6): a volatile actor, since a
+                    // capability lasts as long as the shard's memory.
+                    let spawned = if (to >> 5) & 1 == 1 && !durable && entry.arity > 0 {
+                        shard
+                            .start(
+                                module,
+                                entry.name,
+                                &arguments[1..],
+                                Priority::Normal,
+                                false,
+                                &GRANTED,
+                            )
+                            .map(|(pid, _)| pid)
+                    } else {
+                        shard.spawn_durable(
+                            module,
+                            entry.name,
+                            &arguments,
+                            Priority::Normal,
+                            durable,
+                        )
+                    };
                     spawned.map_or(0, |pid| pid.serial.get())
                 }
                 1 => u64::from(shard.send(pid(serial), &message(*to)).is_ok()),
@@ -378,3 +403,18 @@ fuzz_target!(|data: &[u8]| {
     // A shard that is built again from its store holds together.
     world.replay(Life::Lives).expect("it loaded before");
 });
+
+/// The resources of the shard, by the names the world of the simulation
+/// and the suite ask for, and one name no shard declares.
+const GRANTED: [&str; 4] = ["clock", "random", "log", "absent"];
+
+/// Gives the shard its resources and a host whose bytes follow from a
+/// seed, as every activation does (contract 09 §2.6).
+fn resources(shard: &mut Shard) {
+    let list = [("clock", Kind::Clock), ("random", Kind::Random), ("log", Kind::Log)]
+        .iter()
+        .map(|(name, kind)| Resource::plain(name, *kind))
+        .collect();
+    let (host, _) = Seeded::new(0);
+    shard.resources(list, Box::new(host)).expect("resources");
+}

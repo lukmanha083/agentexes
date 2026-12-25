@@ -408,7 +408,7 @@ The limits of contract 08 §8 are confirmed by it and stay: a full channel is ca
 
 ## 15. Immediate host calls (M8, issue #209)
 
-`HOST_CALL` of an immediate function (contract 09 §4.2) is charged 4 and its own 1, and `random.bytes` and `log.write` 1 for every 64 bytes besides (specification §9.3). These are set, not measured: no workload of `calibrate` calls a host, because what a call costs is its host's, and the host of a deployment is not built yet (issue #212). They are held to what is measured beside them:
+`HOST_CALL` of an immediate function (contract 09 §4.1) is charged 4 and its own 1, and `random.bytes` and `log.write` 1 for every 64 bytes besides (specification §9.3). These are set, not measured: no workload of `calibrate` calls a host, because what a call costs is its host's, and the host of a deployment is not built yet (issue #212). They are held to what is measured beside them:
 
 - The 4 is what the instruction does in the shard before the host is asked: it reads its operands, looks the capability up among the shard's, and holds the resource's kind against the function's. That is a lookup in a map of at most 1,024 entries and no loop over anything an actor gives, of the order of a `MAP_GET`.
 - 1 for 64 bytes is the charge of a block that is moved (§3): the bytes are filled or read once, and checked as UTF-8 once.
