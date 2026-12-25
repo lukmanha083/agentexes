@@ -10,6 +10,10 @@
  *    float            {"float": 1.5}: finite, and not −0.0
  *    map              {"map": [[key, value], …]}: the pairs in any order, no key twice
  *
+ *  Within the Worker a binary may also be a `Uint8Array`, which JSON does
+ *  not have: what a host call takes and gives is bytes (`decode` with
+ *  `raw`), and is not written as text of twice its length.
+ *
  *  Pids, references, capabilities and closures are refused in input: a
  *  request from outside holds none of them (contract 02 §5). An answer is
  *  decoded whatever it holds, in the forms of contract 02 §10. */
@@ -114,8 +118,9 @@ type View =
   | { is: "list"; items: unknown[] }
   // As it came: a text, or bytes in hexadecimal. Its bytes are made when
   // it is written, and not each time it is compared.
-  | { is: "binary"; text: string; hex: null }
-  | { is: "binary"; text: null; hex: string };
+  | { is: "binary"; text: string; hex: null; raw?: undefined }
+  | { is: "binary"; text: null; hex: string; raw?: undefined }
+  | { is: "binary"; text: null; hex: null; raw: Uint8Array };
 
 const NONE: unknown[] = [];
 
@@ -128,6 +133,7 @@ function view(value: unknown): View {
     return whole(BigInt(value));
   }
   if (typeof value === "string") return { is: "binary", text: value, hex: null };
+  if (value instanceof Uint8Array) return { is: "binary", text: null, hex: null, raw: value };
   if (Array.isArray(value)) return value.length === 0 ? { is: "nil" } : { is: "list", items: value };
   if (typeof value === "object" && value !== null) {
     const keys = Object.keys(value);
@@ -346,7 +352,8 @@ function textual(a: string, b: string): number {
 }
 
 /** The bytes of a binary: of its text, or of its hexadecimal. */
-function binary(term: { text: string; hex: null } | { text: null; hex: string }): Uint8Array {
+function binary(term: Extract<View, { is: "binary" }>): Uint8Array {
+  if (term.raw !== undefined) return term.raw;
   if (term.text !== null) return utf8(term.text);
   return Uint8Array.from(term.hex.match(/../g) ?? [], (pair) => parseInt(pair, 16));
 }
@@ -422,11 +429,11 @@ type Step = { done: unknown } | { frame: Frame };
  *  the runtime writes is read: the encoding is trusted, and a document
  *  that does not decode is a failure of the runtime, which the caller
  *  answers as one. The work is done with an explicit stack of frames. */
-export function decode(document: Uint8Array): unknown {
+export function decode(document: Uint8Array, raw = false): unknown {
   if (document[0] !== VERSION) throw new Error(`a document of version ${document[0]}`);
   const reader = new Reader(document, 1);
   const frames: Frame[] = [];
-  let next = begin(reader);
+  let next = begin(reader, raw);
   for (;;) {
     if ("frame" in next) {
       frames.push(next.frame);
@@ -446,12 +453,13 @@ export function decode(document: Uint8Array): unknown {
         value = top.build(top.items);
       }
     }
-    next = begin(reader);
+    next = begin(reader, raw);
   }
 }
 
-/** The first part of a term: its tag, and what its tag says. */
-function begin(reader: Reader): Step {
+/** The first part of a term: its tag, and what its tag says. With `raw`
+ *  a binary is its bytes, a copy of them. */
+function begin(reader: Reader, raw: boolean): Step {
   const tag = reader.byte();
   switch (tag) {
     case TAG.integer: {
@@ -492,6 +500,7 @@ function begin(reader: Reader): Step {
       }));
     case TAG.binary: {
       const bytes = reader.take(reader.count());
+      if (raw) return { done: bytes.slice() };
       try {
         return { done: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes) };
       } catch {

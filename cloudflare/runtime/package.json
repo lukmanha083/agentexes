@@ -28,6 +28,7 @@
     "gateway": "node scripts/gateway.mjs",
     "registry": "node scripts/registry.mjs",
     "names": "node scripts/names.mjs",
+    "hosts": "node scripts/hosts.mjs",
     "place": "node scripts/place.mjs",
     "terms": "node scripts/terms.mjs"
   },

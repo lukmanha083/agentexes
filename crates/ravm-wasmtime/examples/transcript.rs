@@ -475,6 +475,81 @@ fn memory() {
     );
 }
 
+/// The actor of `cloudflare/runtime/modules/calls.rasm` in the runtime
+/// without Wasm, with the results a Durable Object gave its own
+/// (`scripts/hosts.mjs`): the resources, the start of the actor, the
+/// request that reads its replies, and a result for each of its
+/// requests in their order, all in hexadecimal. Prints what was asked
+/// for, each as its class and the name of its resource, and what the
+/// reader ended with.
+fn hosts(mut words: impl Iterator<Item = String>) {
+    let unhex = |text: &str| -> Vec<u8> {
+        (0..text.len() / 2)
+            .map(|at| u8::from_str_radix(&text[2 * at..2 * at + 2], 16).expect("hexadecimal"))
+            .collect()
+    };
+    let mut word = || {
+        unhex(
+            &words
+                .next()
+                .expect("usage: hosts RESOURCES START READ RESULT…"),
+        )
+    };
+    let (resources, start, read) = (word(), word(), word());
+    let results: Vec<Vec<u8>> = words.map(|word| unhex(&word)).collect();
+    let mut shard = Native::new(Box::new(MemoryStore::new()));
+    shard
+        .load(&assembled(include_str!(
+            "../../../cloudflare/runtime/modules/calls.rasm"
+        )))
+        .expect("loads");
+    shard.resources(&resources).expect("takes the resources");
+    shard.open(&opening(1, 0, &[])).expect("opens");
+    shard.start(&start).expect("starts");
+    let mut asked = Vec::new();
+    let mut results = results.iter();
+    let mut ended = None;
+    let mut reading = false;
+    while ended.is_none() {
+        while shard.run().expect("runs") > 0 {}
+        shard.persist().expect("persists");
+        let mut given = false;
+        for news in news(&shard.take().expect("takes")) {
+            match news {
+                News::Requested {
+                    reference,
+                    class,
+                    name,
+                } => {
+                    asked.push(format!(r#""{class}:{name}""#));
+                    let reference = reference.to_le_bytes();
+                    if class == 2 {
+                        shard.begun(&reference).expect("begins");
+                        shard.persist().expect("persists");
+                    }
+                    let result = results.next().expect("a result for every request");
+                    let mut input = reference.to_vec();
+                    ravm_format::wire::write_uleb(&mut input, result.len() as u64);
+                    input.extend_from_slice(result);
+                    shard.result(&input).expect("takes the result");
+                    given = true;
+                }
+                News::Ended { reason, .. } if reading => ended = reason,
+                _ => {}
+            }
+        }
+        if !given && !reading {
+            shard.spawn(&read).expect("spawns the reader");
+            reading = true;
+        }
+    }
+    println!(
+        r#"{{"asked": [{}], "replies": "{}"}}"#,
+        asked.join(", "),
+        hex(&ended.expect("a reason"))
+    );
+}
+
 /// The inputs of the workloads that are measured in a Durable Object:
 /// the modules; an opening, and one with room for a million actors; for
 /// each state of `durable.rs` an actor that holds it and counts its
@@ -967,6 +1042,7 @@ fn main() {
         Some("memory") => return memory(),
         Some("assemble") => return assembling(arguments),
         Some("measure") => return measure(),
+        Some("hosts") => return hosts(arguments),
         Some("conformance") => return conformance(),
         Some("channels") => {
             let count = arguments.next().and_then(|text| text.parse().ok());

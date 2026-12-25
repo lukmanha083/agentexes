@@ -46,7 +46,7 @@
 // Every part is run, also after one that failed. With --save the result
 // is kept as results/remote.json, and those of the conformance run, of
 // the clients and of the losses as results/conformance.json,
-// clients.json, clients-lose.json, plans.json, names.json, place.json, channels.json, channels-deploy.json and losses.json. The clients need the
+// clients.json, clients-lose.json, plans.json, names.json, place.json, channels.json, channels-deploy.json, hosts.json and losses.json. The clients need the
 // deployment's shard open with its modules (`npm run bootstrap`).
 import { spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
@@ -77,6 +77,7 @@ const PARTS = [
   ["names", ["names.mjs", ...(save ? ["--save"] : [])]],
   ["place", ["place.mjs", ...(save ? ["--save"] : [])]],
   ["channels", ["channels.mjs", ...(save ? ["--save"] : [])]],
+  ["hosts", ["hosts.mjs", ...(save ? ["--save"] : [])]],
   ["losses", ["losses.mjs", ...LOSSES, ...(save ? ["--save"] : [])]],
 ];
 

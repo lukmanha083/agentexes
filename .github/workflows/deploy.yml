@@ -114,26 +114,28 @@ jobs:
             -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
             "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$name?force=true")
           test "$code" = 200 -o "$code" = 404
-      - name: Delete the database of the preview's registry
+      - name: Delete the databases of the preview
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        # After the Worker that was bound to it. A preview that never had
-        # one has nothing to remove; a list that cannot be read fails the
-        # step, so that no database is left unseen.
+        # After the Worker that was bound to them: that of its registry,
+        # and that behind its resources of kind `d1`. A preview that never
+        # had one has nothing to remove; a list that cannot be read fails
+        # the step, so that no database is left unseen.
         run: |
           set -euo pipefail
-          database="ravm-registry-pr-$PR_NUMBER"
           npx wrangler d1 list --json > "$RUNNER_TEMP/databases.json"
-          found=$(DATABASE="$database" node -e '
-            const text = require("fs").readFileSync(process.argv[1], "utf8");
-            const listed = JSON.parse(text.slice(text.indexOf("[")));
-            console.log(listed.some((entry) => entry.name === process.env.DATABASE) ? "yes" : "no");
-          ' "$RUNNER_TEMP/databases.json")
-          if [ "$found" = yes ]; then
-            npx wrangler d1 delete "$database" --skip-confirmation
-          fi
+          for database in "ravm-registry-pr-$PR_NUMBER" "ravm-data-pr-$PR_NUMBER"; do
+            found=$(DATABASE="$database" node -e '
+              const text = require("fs").readFileSync(process.argv[1], "utf8");
+              const listed = JSON.parse(text.slice(text.indexOf("[")));
+              console.log(listed.some((entry) => entry.name === process.env.DATABASE) ? "yes" : "no");
+            ' "$RUNNER_TEMP/databases.json")
+            if [ "$found" = yes ]; then
+              npx wrangler d1 delete "$database" --skip-confirmation
+            fi
+          done
 
   # A merge to main: the staging Worker, checked by the gateway and by the
   # remote suite. Its check

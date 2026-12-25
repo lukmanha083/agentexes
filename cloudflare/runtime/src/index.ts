@@ -1,11 +1,37 @@
+import { WorkerEntrypoint } from "cloudflare:workers";
+import type { Bound } from "./calls";
 import { COUNTS, GIVES, TAKES } from "./module";
 
 import { answer, body, said } from "./http";
 import { gateway, place } from "./gateway";
 import { keep, Refused, registered, wanted, write } from "./registry";
-import { FAULTS, hex, MODULE_BYTES, moduleKey, type Fault, type Step } from "./shard";
+import { FAULTS, hex, MISHAPS, MODULE_BYTES, moduleKey, type Fault, type Mishap, type Step } from "./shard";
 
 export { Shard } from "./shard";
+
+/** A service for the tests of `http.fetch`, which a resource names by
+ *  its binding (`ctx.exports.Echo`) and nothing reaches from outside:
+ *  it answers with what it was asked, and with whether the header the
+ *  host adds for it was the secret of the Worker. `/status/N` answers
+ *  with that status, and `/away` with a redirect. */
+export class Echo extends WorkerEntrypoint<Env> {
+  override async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const status = /\/status\/([1-5][0-9]{2})$/.exec(url.pathname);
+    if (status !== null) return new Response(null, { status: Number(status[1]) });
+    if (url.pathname.endsWith("/away")) return new Response(null, { status: 302, headers: { Location: "https://elsewhere.example/" } });
+    const body = new TextDecoder().decode(await request.arrayBuffer());
+    const said = {
+      method: request.method,
+      path: url.pathname + url.search,
+      key: /^[0-9a-f]{64}\.s[0-9]+\.a[0-9]+\.t[0-9]+\.c[0-9]+$/.test(request.headers.get("Idempotency-Key") ?? "") ? "a key" : "none",
+      secret: request.headers.get("X-Echo-Secret") === `Bearer ${this.env.RUNTIME_TOKEN}`,
+      asked: request.headers.get("X-Asked"),
+      body,
+    };
+    return new Response(JSON.stringify(said), { status: 200, headers: { "X-Echo": "said" } });
+  }
+}
 
 /** The name of the object of a shard. */
 const SHARD_NAME = /^[a-z0-9_-]{1,64}$/;
@@ -29,7 +55,7 @@ const CALLS: readonly string[] = [...TAKES, ...GIVES, ...COUNTS, "batch"];
  *    POST /modules                   a module file, kept in R2 under its identity if the runtime takes it, and in the registry
  *    POST /shard/NAME/module         the identity of a module in R2 (32 bytes), given to the shard
  *    POST /shard/NAME/call/EXPORT    one export; `?now=` for `advance`
- *    POST /shard/NAME/give/INPUT     spawn, send or whereis of a shard the pump runs; `?end` ends the object after it, for a test
+ *    POST /shard/NAME/give/INPUT     spawn, start, send or whereis of a shard the pump runs; `?end` ends the object after it, for a test
  *    POST /shard/NAME/request        a spawn, answered with how the actor ended
  *    POST /shard/NAME/settle         waits until no actor is runnable
  *    POST /shard/NAME/script         a tape of calls, and of `rows` between them, for a test
@@ -42,6 +68,8 @@ const CALLS: readonly string[] = [...TAKES, ...GIVES, ...COUNTS, "batch"];
  *    POST /shard/NAME/peers          `{"INDEX": "NAME", …}`: which object is which shard of the namespace
  *    POST /shard/NAME/deliver        a batch of another shard, answered with the mark when it is applied (contract 08 §11.2)
  *    POST /shard/NAME/network        `["lose", "twice", …]`: what its next calls to other shards do, for a test; `["cut"]` loses every one until another list
+ *    POST /shard/NAME/bind           `{"NAME": {"binding": …, "headers": …}, …}`: what stands behind the names of its resources, before it is opened
+ *    POST /shard/NAME/mishaps        `["fail", "end-begun", …]`: what happens to the next requests of its actors to the host, for a test
  *    POST /shard/NAME/rows           the rows of its store
  *    POST /shard/NAME/end            ends the object
  *    POST /shard/NAME/clear          deletes its storage
@@ -112,7 +140,7 @@ export default {
       }
     }
 
-    const asked = /^\/shard\/([a-z0-9_-]{1,64})\/((?:call|give)\/([a-z_]+)|request|settle|script|measure|fuse|watch|ring|mark|bloat|module|peers|deliver|network|rows|end|clear)$/.exec(url.pathname);
+    const asked = /^\/shard\/([a-z0-9_-]{1,64})\/((?:call|give)\/([a-z_]+)|request|settle|script|measure|fuse|watch|ring|mark|bloat|module|peers|deliver|network|bind|mishaps|rows|end|clear)$/.exec(url.pathname);
     if (asked === null) return answer(404, { error: "POST /shard/NAME/call/EXPORT" });
     const [, name, what, call] = asked;
     const shard = env.SHARD.get(env.SHARD.idFromName(name!));
@@ -162,6 +190,19 @@ export default {
         await shard.network(faults as Fault[]);
         return answer(200, { faults: faults.length });
       }
+      if (what === "bind") {
+        const bound: unknown = await request.json().catch(() => null);
+        if (typeof bound !== "object" || bound === null || Array.isArray(bound)) return answer(400, { error: "an object of the names of resources" });
+        return answer(200, { bound: await shard.bind(bound as Record<string, Bound>) });
+      }
+      if (what === "mishaps") {
+        const mishaps: unknown = await request.json().catch(() => null);
+        if (!Array.isArray(mishaps) || mishaps.length > 1_000 || !mishaps.every((mishap) => (MISHAPS as readonly unknown[]).includes(mishap))) {
+          return answer(400, { error: `mishaps are a list of ${MISHAPS.join(", ")}` });
+        }
+        await shard.mishaps(mishaps as Mishap[]);
+        return answer(200, { mishaps: mishaps.length });
+      }
       if (what === "ring") {
         const text = url.searchParams.get("in");
         const ms = Number(text);
@@ -210,8 +251,8 @@ export default {
       }
       if (what === "request" || what!.startsWith("give/")) {
         const input = new Uint8Array(await request.arrayBuffer());
-        if (what !== "request" && call !== "spawn" && call !== "send" && call !== "whereis") {
-          return answer(404, { error: "give/spawn, give/send or give/whereis" });
+        if (what !== "request" && call !== "spawn" && call !== "start" && call !== "send" && call !== "whereis") {
+          return answer(404, { error: "give/spawn, give/start, give/send or give/whereis" });
         }
         let given;
         if (what === "request") given = await shard.request(input);

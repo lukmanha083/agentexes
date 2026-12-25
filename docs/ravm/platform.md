@@ -1360,3 +1360,61 @@ In the preview of this change, a Worker on the platform, 2026-12-24, as parts of
 - How many messages a second a channel carries was measured with one sender and one receiver, on one day. Many channels of one shard at once, and a receiver that is busy, were not.
 - `max_turn_messages` and `max_monitors` were not driven to in an object (§22.5).
 
+
+---
+
+## 28. Host calls in a Durable Object (issue #212)
+
+An actor reaches what is outside its shard by a host call through a capability (contract 09). The shard only says what is to be done: a request is a record of `ravm_take` once the turn that asked is committed, and the object makes it and gives the result back as an input (contract 09 §9.4; `cloudflare/runtime/src/calls.ts`, and `#begin` and `#request` of `shard.ts`).
+
+**The resources.** An object is told its resources before it is opened, as the input of `ravm_resources`, and what stands behind their names, which the shard is not told: `POST /shard/NAME/bind` takes `{"NAME": {"binding": …, "headers": {"Header": {"secret": …, "prefix": …}}}}`. A binding is one of the Worker (an R2 bucket, a D1 database, or for `http` a service that is called in the place of the network; one that is left out is the network), and a header the host adds is a secret of the Worker after a prefix. Both are kept in the object's database beside what it activates itself from (`h_resources`: row 0 the input, row 1 the bindings), in the commit of its opening, and every life is given them. Where a deployment keeps them, and who gives them to its shards, is issue #211: until then a shard of `deployment.json` has none. The Worker has a database for the resources of kind `d1`, apart from that of the registry (the binding `DATA`, `ravm-data`), which a release finds or makes as it does the registry's.
+
+**A request.** The pump takes the records after every commit. A request waits in the object until it is one of the six that are under way at once (what the platform lets an event hold open of connections; the others wait, and their time runs), and then:
+
+1. The alarm is armed for two seconds on, unless one is armed for no later: an object that ends with the request under way is brought back by it, activates the shard, and is given the request again by the first `ravm_take`. Without it the object would come back at the request's time, which the shard's next timer counts.
+2. A request that is made once at most (`d1.query`, and `http.fetch` with a method that writes to a resource that is not `keyed`) is marked begun (`ravm_begun`), and the commit of the mark is waited for.
+3. The request is held against the resource as the object has it (kind, rights, scope), and made. `http.fetch` sends the URL only if the platform writes it as the bytes that were checked, does not follow a redirect, adds `Idempotency-Key` to a method that writes (the id of the object, then the key of contract 09 §5.1) and the headers of the resource; `r2.*` and `d1.query` are calls of the binding.
+4. The result is an input (`ravm_result`), and its commit is waited for. One the shard does not take as a term is given again as `{failed, …}`, so that the actor is not left without its reply.
+
+A request the shard says is no longer wanted (its actor ended, or its time passed) is dropped: a fetch is aborted, and the result of anything else is not given. An instance that is dropped takes its requests along; nothing of a request is kept by the object itself.
+
+**What the platform makes of the contract.**
+
+- D1 gives the rows of a statement as objects, so `columns` are the names of the first row: a statement that gave no row has no columns, and two columns of one name are one. A number of a row that is whole is an Integer, whatever the type of its column.
+- What D1 throws is `{failed, Text}` with what it said, whether it refused the statement or could not run it: nothing tells the two apart, and what was asked may have happened.
+- An answer of `http.fetch` or an object of `r2.get` past 16 MiB is `too_large` without being read; one below that and past `max_message_bytes` is so by the shard.
+- A binding that is not there, and a header whose secret is not set, are `unavailable`: the service was not asked.
+
+### 28.1 How to run it
+
+`npm run hosts -- [--save[=AS]]`, against `npx wrangler dev` or a deployment; it is a part of `npm run remote`. Its shards are its own (`hosts-…`), opened with three resources: `data` (the binding `DATA`), `files` (the bucket of the modules, under `hosts/RUN/`) and `web` (the entrypoint `Echo` of the Worker, `ctx.exports.Echo`, with a header from `RUNTIME_TOKEN`; it answers with what it was asked and is reached by nothing from outside). Its actors are of `modules/calls.rasm`: started with `ravm_start`, durable, each makes the calls it is told one after the other and keeps the replies, which a request reads. `POST /shard/NAME/mishaps` has the object do something to the next requests, for the test: answer without the service, wait 400 ms before it, give the result a second time, and end itself at a step.
+
+### 28.2 What was found
+
+Against `npx wrangler dev` on a laptop, 2026-12-25:
+
+- **The replies are what the services gave.** An object written, read whole and in part, listed whole, with a limit and from a key, deleted, and then `not_found`; a row written with an Integer, a Float, a text, a blob and NULL and read back the same, and a statement the database refuses as `{failed, …}`; a `GET` sent as asked without a key, a `POST` with its body and a key, both with the header of the resource, a 404 and a redirect each as its status. 19 requests, of which 6 were begun first.
+- **The runtime without Wasm, given the same results, ends with the same replies** (`transcript -- hosts`, for the requests of the bucket) and asks for the same.
+- **One reply each**: `unavailable` for a service that was not reached; one reply for a result given twice, the second answered 0; `timeout` for an answer that came 300 ms after its time, with the request dropped by the object.
+- **The object ended at every step of a request, and its alarm brought it back** some 2.1 s after the start, with nothing asking it meanwhile. A request that may be made again (`r2.put`, then `r2.get`) was made again and answered, wherever the object ended: when it was taken, when the service had answered, when the result was given and not committed, and when it was. A statement of `d1.query` was made in the next life when the object ended before the mark, and answered `interrupted` when it ended at any step after it; its row was there once when the service had been asked, and not at all when the object ended between the mark and the call.
+- **Sixteen requests of eight actors, each held back 400 ms**: six under way at most, the others waiting, all answered.
+
+| One request, of twenty in a row by one actor | By the clock of the script (ms) | Commits | Rows written |
+|---|---|---|---|
+| `r2.put` of 1 KiB | 4.9 | 1.2 | 5.6 |
+| `r2.get` | 3.8 | 1.2 | 4.5 |
+| `r2.delete` | 2.9 | 1.2 | 4.5 |
+| `d1.query` (`SELECT 1`) | 3.0 | 2.2 | 5.6 |
+| `http.fetch` of the entrypoint | 5.4 | 1.2 | 4.6 |
+
+- **A request is one commit, and one that is made once is two**: the turn that takes a reply asks for the next, so its commit is that of the result too, and the mark of a request that is made once is a commit of its own before the service is asked. The fifth of a commit more is the start and the reading. The rows are those of the durable actor and of its request (`host_call`, contract 09 §7.2), written and deleted.
+- The times are those of a laptop, where a service is a file: what they say is that the object adds a few milliseconds of its own.
+
+### 28.3 What is not there yet
+
+- Where a deployment keeps its resources and who gives them to its shards (issue #211). A shard of `deployment.json` is given none.
+- A service that knows keys (`keyed`): no request was of the class Keyed, and what the host does with one whose resource is not `keyed` any more (`interrupted`) was not run.
+- `http.fetch` over the network: the service of the test is an entrypoint of the Worker, by a binding. A URL the platform would write otherwise, and a body past the bound, were not sent.
+- A request that is under way when a release replaces the object is one that ends with its object, as at any step above; it was not run beside a deploy.
+- The window between the commit of a turn and the alarm that guards its requests: an object lost in it comes back at the time of the request, or with the next event, and not after two seconds.
+- `sandbox.*` and `container.request` (contract 09 §4.5, §4.6), with their issues.
