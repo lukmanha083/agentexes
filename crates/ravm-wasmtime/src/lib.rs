@@ -49,6 +49,12 @@ pub trait Boundary {
     /// As every call: what the module refused, or that the instance
     /// failed.
     fn load(&mut self, input: &[u8]) -> Result<Vec<u8>>;
+    /// `ravm_resources` (contract 09 §9.1).
+    ///
+    /// # Errors
+    ///
+    /// As [`Boundary::load`].
+    fn resources(&mut self, input: &[u8]) -> Result<Vec<u8>>;
     /// `ravm_open`.
     ///
     /// # Errors
@@ -85,6 +91,24 @@ pub trait Boundary {
     ///
     /// As [`Boundary::load`].
     fn spawn(&mut self, input: &[u8]) -> Result<Vec<u8>>;
+    /// `ravm_start` (contract 09 §9.1).
+    ///
+    /// # Errors
+    ///
+    /// As [`Boundary::load`].
+    fn start(&mut self, input: &[u8]) -> Result<Vec<u8>>;
+    /// `ravm_begun` (contract 09 §9.3).
+    ///
+    /// # Errors
+    ///
+    /// As [`Boundary::load`].
+    fn begun(&mut self, input: &[u8]) -> Result<Vec<u8>>;
+    /// `ravm_result` (contract 09 §9.3).
+    ///
+    /// # Errors
+    ///
+    /// As [`Boundary::load`].
+    fn result(&mut self, input: &[u8]) -> Result<Vec<u8>>;
     /// `ravm_send`.
     ///
     /// # Errors

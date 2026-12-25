@@ -9,7 +9,7 @@ Until M8 a program cannot reach anything outside its shard: `HOST_CALL` is an in
 
 Contract 05 §9 fixed how a host call fits into a turn and stands: an immediate call gives its result in the turn, an asynchronous one gives a Reference, is an effect of the turn, and is answered by exactly one `{host_reply, Ref, Result}`. Contract 03 §2.5 fixed how a module declares the functions it calls, and contract 04 the instruction. This contract is the **host ABI, version 1**, which a module names in its Meta section (03 §2.2).
 
-The issues of M8 that build it are named where they begin. Built so far, in `ravm-core`: the immediate functions of §4.1, the checks at load and at the instruction (§3.1, §3.2) and the capabilities of a shard (issue #209); the asynchronous functions of §4.2 to §4.4 with their requests, replies, classes and times (§3.4, §3.5, §5), the limits and charges of §6, and the rows of §7 with the format 3 (issue #210). The functions of §4.5 and §4.6 come with their issues, and a module that names one is refused at load until then. The boundary (§9) has none of this yet: a shard behind it is given no resources, so none of its actors holds a capability.
+The issues of M8 that build it are named where they begin. Built so far, in `ravm-core`: the immediate functions of §4.1, the checks at load and at the instruction (§3.1, §3.2) and the capabilities of a shard (issue #209); the asynchronous functions of §4.2 to §4.4 with their requests, replies, classes and times (§3.4, §3.5, §5), the limits and charges of §6, and the rows of §7 with the format 3 (issue #210). The functions of §4.5 and §4.6 come with their issues, and a module that names one is refused at load until then. The boundary (§9) has all of it since the number 8 of contract 07: the resources, the start of an actor that is granted some, the two imports of the immediate calls, and the requests with their results, in `ravm-cf` and on both sides of `ravm-wasmtime`. A Durable Object gives its instance the two imports and replays those calls for the tests; what it does with a request (fetch, R2, D1; §9.4) and where a deployment keeps its resources and entries come with the issue of host calls in the Durable Object, and the keys of §8 with the issue of capabilities.
 
 ---
 
@@ -407,43 +407,45 @@ What a caller sends and is given is unchanged: terms without identity (02 §5). 
 
 ## 9. The boundary
 
-What contract 07 gets for this contract, with the issue that builds each. Each raises the number of the boundary when it is built (07 §1.2). The layouts are in the words of 07 §2.3.
+What contract 07 has for this contract (07 §3.9, §4.4), which raised the number of the boundary to 8 (07 §1.2). The layouts are in the words of 07 §2.3.
 
-### 9.1 Resources (the issue of capabilities)
+### 9.1 Resources
 
 | Export | Input | |
 |---|---|---|
 | `ravm_resources(len: i32) → i32` | A `uleb` count, and for each: `name: text`, `kind: u8`, `rights: u8`, `keyed: u8`, `scope: bytes`, a `uleb` count of at most 16 and that many `text`: the names of the headers the resource adds | Before `ravm_open`, like the modules (07 §3.1), and refused after it (`bad_state`). Names in ascending order, each once. A second call replaces the first |
-| `ravm_start(len: i32) → i32` | `module: text`, `function: text`, `priority: u8`, `durable: u8`, a `uleb` count of at most 253 and that many `term`, a `uleb` count of at most 32 and that many `name: text`, and it may end with `about: u64` (all as of `ravm_spawn`, 07 §3.4) | A root actor, or the actor of a request through an entry (§8), whose function is given: the Pid of `about` if there is one, then the map of §2.6, then the terms. Output as of `ravm_spawn`, then `left_out: uleb`: how many of the names are not in the map |
+| `ravm_start(len: i32) → i32` | `module: text`, `function: text`, `priority: u8`, `durable: u8`, a `uleb` count of at most 253 and that many `term`, a `uleb` count of at most 32 and that many `name: text`, and it may end with `about: u64` (all as of `ravm_spawn`, 07 §3.4) | A root actor, or the actor of a request through an entry (§8), whose function is given: the Pid of `about` if there is one, then the map of §2.6, then the terms. Output as of `ravm_spawn`, then `left_out: uleb`: how many of the names are not in the map. A name that is there twice is granted once. Refused as `ravm_spawn` is (07 §3.7) |
 
-`kind` is 1 `clock`, 2 `random`, 3 `log`, 4 `http`, 5 `r2`, 6 `d1`, 7 `sandbox`, 8 `container`. `rights` is 1 for `read`, 2 for `write`, 3 for both. A list that is not well formed is `bad_input`.
+`kind` is 1 `clock`, 2 `random`, 3 `log`, 4 `http`, 5 `r2`, 6 `d1`, 7 `sandbox`, 8 `container`. `rights` is 1 for `read`, 2 for `write`, 3 for both, and 0 for a kind that needs none. `keyed` is 0 or 1. A list that is not well formed (§2.1) is `bad_input`, and the list before it stays. A shard that is opened without the call has no resources: a capability it granted in an earlier life names nothing (§2.4).
 
 The entries and the keys of §8 are the host's and the gateway's and do not cross the boundary: a host turns an entry into a call of `ravm_start`.
 
-### 9.2 Immediate calls (the issue of immediate host calls)
+### 9.2 Immediate calls
 
 | Import | |
 |---|---|
 | `random(at, len: i32) → i32` | 0. Fills `len` bytes of the module's memory at `at` |
 | `log(level, at, len: i32) → i32` | 0. Takes a line: `level` 0 `debug` to 3 `error` |
 
-Both return in the call (07 §6.1), do not fail and do not touch the store. They are the first imports that are not the store's: 07 H3 and 07 §7, which say the module imports the store alone and gets no new import, are changed with them. The line of a log is also the one thing an immediate call leaves outside the shard, which 05 §9 says with this document. `clock.now` needs none.
+Both return in the call (07 §6.1), do not fail and do not touch the store. They are the imports that are not the store's (07 H3, §4.4). The line of a log is also the one thing an immediate call leaves outside the shard, which 05 §9 says with this document. `clock.now` needs none.
 
-### 9.3 Requests (the issue of host calls through the boundary)
+### 9.3 Requests
 
 New records of `ravm_take` (07 §3.6), given like the others only for what is committed:
 
 | Record | Layout |
 |---|---|
-| A request to make | `0x04`, `ref: u64`, `actor: u64`, `turn: uleb`, `index: uleb`, `function: u8`, `class: u8`, `until: i64`, `name: text`, a `uleb` count and that many `term`: the arguments after the capability |
+| A request to make | `0x04`, `ref: u64`, `actor: u64`, `turn: uleb`, `index: uleb`, `function: u8`, `class: u8`, `until: i64`, `name: text`, `count: uleb`, `arguments: bytes`: the `count` arguments after the capability |
 | A request that is no longer wanted | `0x05`, `ref: u64` |
 
-`function` is the place of the function in the order of §11, from 1. `class` is 0 Again, 1 Keyed, 2 Once. After a recovery the first `ravm_take` gives every request the shard holds for the host again.
+`ref` and `actor` are the serials of the Reference and of the Pid, and with `turn` and `index` and the shard's number they are the key of §5.1. `function` is the place of the function in the order of §11, from 1. `class` is 0 Again, 1 Keyed, 2 Once. `until` is the time of §5.4, and `name` the resource. The `arguments` are terms of the External context (02 §5) as the shard holds them: each without the byte of the version a document begins with (02 §3.1), one after the other, so a host reads `count` terms from them and finds nothing after the last. After a recovery the first `ravm_take` that follows a commit gives every request the shard holds for the host again.
 
 | Export | Input | |
 |---|---|---|
-| `ravm_begun(len: i32) → i32` | `ref: u64` | Marks a request of the class Once begun (§5.3). An input (07 §3.4): the host follows it with `ravm_run` or `ravm_persist` and acts only when nothing is left open. 0 if there is no such request any more (it timed out, or its actor ended): the host then does not act |
-| `ravm_result(len: i32) → i32` | `ref: u64`, `term` | The result, `{ok, Value}` or `{error, Reason}`, decoded as input from outside (02 §5). 1 if a reply was delivered, 0 if the request is not there any more. A result for a request of the class Once that is not begun is `bad_input` |
+| `ravm_begun(len: i32) → i32` | `ref: u64` | Marks a request of the class Once begun (§5.3). An input (07 §3.4): the host follows it with `ravm_run` or `ravm_persist` and acts only when nothing is left open. Output `there: u8`: 0 if there is no such request any more (it timed out, or its actor ended), and the host then does not act; 1 otherwise, of any class |
+| `ravm_result(len: i32) → i32` | `ref: u64`, `term` | The result, `{ok, Value}` or `{error, Reason}`, decoded as input from outside (02 §5): what does not decode is `bad_term`, so an atom of a result is one of §11 or one the shard knows. Output `delivered: u8`: 1 if the reply was delivered, 0 if the request is not there any more. A term that is neither of the two, and a result for a request of the class Once that is not begun, is `bad_input`. A `term` longer than `max_message_bytes` is taken as `{error, too_large}` (§3.4), whatever it holds |
+
+A request the host of this life was not given is not there for it: one whose time had passed when the shard recovered (§5.4), and one of the class Once that was begun in an earlier life (§5.3).
 
 ### 9.4 What a host does
 
@@ -466,7 +468,7 @@ New records of `ravm_take` (07 §3.6), given like the others only for what is co
 | Contract 05 §5.1, §9 | The grant at spawn is the arguments (§2.3); the ABI is this contract; a line of the log is what an immediate call may leave outside the shard |
 | Contract 05 §11 | The atoms of §11 here, with the code |
 | Contract 06 §2.6, §5, §10 | `capability` and `host_call`, and the format 3 (§7). The tables of programs are not of M8 any more (§12): that is a change of plan, not a pointer |
-| Contract 07 | The exports, imports and records of §9, each with its code; H3 and §7 when the first import that is not the store's is built; `ravm_next_timer` counts the times of requests (§5.4) |
+| Contract 07 | The exports, imports and records of §9 (07 §3.9, §4.4), and the number 8; H3 and §7, since the module imports more than the store; `ravm_next_timer` counts the times of requests (§5.4) |
 | Specification §8.6, §10.7, §12 | Keys in place of the one token; the functions and the classes; what §12.1 names and version 1 has not |
 
 The pointers are changed with this document. What needs code to be true is changed with the code.

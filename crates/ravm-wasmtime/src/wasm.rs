@@ -29,6 +29,10 @@ struct Exports {
     output: Gives,
     load: Takes,
     open: Takes,
+    resources: Takes,
+    start: Takes,
+    begun: Takes,
+    result: Takes,
     advance: TypedFunc<i64, i32>,
     run: Gives,
     persist: Gives,
@@ -182,6 +186,39 @@ impl Module {
                 }
             },
         )?;
+        linker.func_wrap(
+            HOST,
+            "random",
+            |mut caller: Caller<'_, Backing>, at: i32, len: i32| {
+                let Some((memory, backing)) = reach(&mut caller) else {
+                    return -1;
+                };
+                let (at, len) = (at.cast_unsigned() as usize, len.cast_unsigned() as usize);
+                match memory.get_mut(at..).and_then(|rest| rest.get_mut(..len)) {
+                    Some(into) => {
+                        backing.random(into);
+                        0
+                    }
+                    None => -1,
+                }
+            },
+        )?;
+        linker.func_wrap(
+            HOST,
+            "log",
+            |mut caller: Caller<'_, Backing>, level: i32, at: i32, len: i32| {
+                let Some((memory, backing)) = reach(&mut caller) else {
+                    return -1;
+                };
+                match span(memory, at, len) {
+                    Some(line) => {
+                        backing.log(level, line);
+                        0
+                    }
+                    None => -1,
+                }
+            },
+        )?;
         Ok(linker)
     }
 
@@ -225,6 +262,10 @@ impl Module {
             output: export!("ravm_output"),
             load: export!("ravm_load"),
             open: export!("ravm_open"),
+            resources: export!("ravm_resources"),
+            start: export!("ravm_start"),
+            begun: export!("ravm_begun"),
+            result: export!("ravm_result"),
             advance: export!("ravm_advance"),
             run: export!("ravm_run"),
             persist: export!("ravm_persist"),
@@ -336,6 +377,22 @@ impl Boundary for Instance {
 
     fn open(&mut self, input: &[u8]) -> Result<Vec<u8>> {
         self.takes(|exports| &exports.open, input)
+    }
+
+    fn resources(&mut self, input: &[u8]) -> Result<Vec<u8>> {
+        self.takes(|exports| &exports.resources, input)
+    }
+
+    fn start(&mut self, input: &[u8]) -> Result<Vec<u8>> {
+        self.takes(|exports| &exports.start, input)
+    }
+
+    fn begun(&mut self, input: &[u8]) -> Result<Vec<u8>> {
+        self.takes(|exports| &exports.begun, input)
+    }
+
+    fn result(&mut self, input: &[u8]) -> Result<Vec<u8>> {
+        self.takes(|exports| &exports.result, input)
     }
 
     fn advance(&mut self, now: i64) -> Result<i32> {

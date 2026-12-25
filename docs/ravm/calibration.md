@@ -423,4 +423,4 @@ The limits of contract 08 §8 are confirmed by it and stay: a full channel is ca
 - The encoding is that of `SEND` (§3, §8.1), with the same pieces: arguments of a megabyte are encoded over several slices.
 - The 16 is beside the 10 of `SEND` for a message kept until its commit and placed in a mailbox: a request is kept until its reply, which is a message placed in a mailbox too, and for a durable actor it has a row that is written and deleted. The row itself is part of the commit, as the rows of a continuation are (§11).
 
-`tests/requests.rs` pins the charge. What a request costs in a Durable Object is measured when requests go through the boundary (issue #212).
+`tests/requests.rs` pins the charge. What a request costs in a Durable Object is measured when the object makes requests (issue #212).

@@ -2648,6 +2648,27 @@ impl Shard {
         durable: bool,
         grants: &[&str],
     ) -> Result<(Id, usize), SpawnError> {
+        self.start_about(module, function, None, arguments, priority, durable, grants)
+    }
+
+    /// [`Shard::start`], with `about` as the argument before the map if
+    /// there is one: the Pid of the actor a request through an entry is
+    /// about (contract 09 §9.1), which no term from outside can hold.
+    ///
+    /// # Errors
+    ///
+    /// As [`Shard::start`], which has one argument more to give.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_about(
+        &mut self,
+        module: u32,
+        function: u32,
+        about: Option<Id>,
+        arguments: &[Term],
+        priority: Priority,
+        durable: bool,
+        grants: &[&str],
+    ) -> Result<(Id, usize), SpawnError> {
         if self.storage.stopped.get().is_some() {
             return Err(SpawnError::Stopped);
         }
@@ -2703,8 +2724,9 @@ impl Shard {
         }
         let map = Map::new(pairs).ok_or(SpawnError::BadArg)?;
         let mut all = Vec::new();
-        all.try_reserve(arguments.len().saturating_add(1))
+        all.try_reserve(arguments.len().saturating_add(2))
             .map_err(|_| SpawnError::SystemLimit)?;
+        all.extend(about.map(Term::Pid));
         all.push(Term::Map(map));
         all.extend_from_slice(arguments);
         let pid = self.spawn_durable(module, function, &all, priority, durable)?;

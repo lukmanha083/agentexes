@@ -12,6 +12,7 @@
 
 use std::fmt::Write as _;
 
+use ravm_core::host::{Kind, Resource};
 use ravm_core::store::MemoryStore;
 use ravm_format::module::DEFAULT_MAX_MODULE_BYTES;
 use ravm_format::rasm::assemble;
@@ -19,7 +20,7 @@ use ravm_format::rtf::{Context, DecodeOptions, decode_document};
 use ravm_format::term::Term;
 use ravm_wasmtime::Error;
 
-use super::{News, Side, across, news, opening, spawning};
+use super::{News, Side, across, news, opening, resourcing, spawning, starting};
 
 /// The module that runs the cases which return: for each a function
 /// that calls it and ends with `{run_case_returned, Value}`, because a
@@ -73,6 +74,29 @@ const SEMANTIC: &[(&str, &str)] = &[
         include_str!("../../../ravm-core/tests/suite/actors.rasm"),
     ),
 ];
+
+/// The cases of the host calls (contract 09), which are actors too. One
+/// of arity 1 is started with the resources of [`RESOURCES`] granted,
+/// and a name no deployment declares.
+const HOSTS: &[(&str, &str)] = &[(
+    "hosts",
+    include_str!("../../../ravm-core/tests/suite/hosts.rasm"),
+)];
+
+/// What a shard of those cases is given, as in `ravm-core`'s
+/// `tests/semantic.rs`: the name, the kind, the rights and the scope.
+const RESOURCES: [(&str, Kind, u8, &str); 6] = [
+    ("clock", Kind::Clock, 0, ""),
+    ("random", Kind::Random, 0, ""),
+    ("log", Kind::Log, 0, ""),
+    ("bucket", Kind::R2, 3, "k"),
+    ("base", Kind::D1, 2, ""),
+    ("web", Kind::Http, 3, "https://api.example/v1/"),
+];
+
+/// What a case of arity 1 is started with: the resources, and a name
+/// that is left out.
+const GRANTS: [&str; 7] = ["clock", "random", "log", "bucket", "base", "web", "absent"];
 
 /// The suite of the standard library, which the runtime holds itself.
 const LIBRARY: &[(&str, &str)] = &[
@@ -129,6 +153,9 @@ pub struct Case {
     /// What a host spawns to run it.
     pub module: String,
     pub function: String,
+    /// Whether it is started with the resources of its suite granted
+    /// (`ravm_start`), and takes the map of them.
+    pub granted: bool,
     pub expected: Ended,
 }
 
@@ -139,6 +166,8 @@ pub struct Suite {
     pub modules: Vec<Vec<u8>>,
     /// The parameters of the opening.
     pub config: Vec<(u8, u64)>,
+    /// The input of `ravm_resources`, if the shard is given any.
+    pub resources: Option<Vec<u8>>,
     pub cases: Vec<Case>,
 }
 
@@ -206,10 +235,12 @@ fn module_name(source: &str) -> &str {
 }
 
 /// Every exported function of arity 0 of `source`, with the comment of
-/// its line. The cases of arity 1 of the actors, which take the Pid of
-/// an actor of another shard, are left out: no call of the boundary
+/// its line, and whether it is one of arity 1 instead: those are taken
+/// with `granted`, as the cases that are started with a map of
+/// capabilities. The cases of arity 1 of the actors, which take the Pid
+/// of an actor of another shard, are left out: no call of the boundary
 /// gives an actor one.
-fn functions(source: &str) -> Vec<(&str, &str)> {
+fn functions(source: &str, granted: bool) -> Vec<(&str, &str, bool)> {
     let mut all = Vec::new();
     for line in source.lines() {
         let Some(rest) = line.trim_start().strip_prefix("func ") else {
@@ -224,12 +255,14 @@ fn functions(source: &str) -> Vec<(&str, &str)> {
             .next()
             .and_then(|word| word.split_once('/'))
             .expect("name/arity");
-        if arity != "0" || words.next() != Some("export") {
+        let takes = arity == "1" && granted;
+        if !(arity == "0" || takes) || words.next() != Some("export") {
             continue;
         }
         all.push((
             name,
             comment.unwrap_or_else(|| panic!("{name} does not say what it does")),
+            takes,
         ));
     }
     all
@@ -243,6 +276,7 @@ fn suite(
     sources: &[(&str, &str)],
     actors: &[&str],
     config: Vec<(u8, u64)>,
+    resources: Option<Vec<u8>>,
 ) -> Suite {
     let mut modules = Vec::new();
     let mut cases = Vec::new();
@@ -254,7 +288,7 @@ fn suite(
         });
         modules.push(module.as_bytes().to_vec());
         let of = module_name(source);
-        for (function, comment) in functions(source) {
+        for (function, comment, granted) in functions(source, resources.is_some()) {
             let expected = expectation(comment);
             let name = format!("{file}:{function}");
             if actors.contains(file) {
@@ -262,6 +296,7 @@ fn suite(
                     name,
                     module: of.to_string(),
                     function: function.to_string(),
+                    granted,
                     expected,
                 });
                 continue;
@@ -276,6 +311,7 @@ fn suite(
                 name,
                 module: RUNNER.to_string(),
                 function: runner,
+                granted: false,
                 expected,
             });
         }
@@ -286,6 +322,7 @@ fn suite(
         name,
         modules,
         config,
+        resources,
         cases,
     }
 }
@@ -293,8 +330,27 @@ fn suite(
 /// The suites, with every case of them.
 pub fn suites() -> Vec<Suite> {
     vec![
-        suite("semantic", SEMANTIC, &["actors"], vec![(4, SEMANTIC_WORDS)]),
-        suite("library", LIBRARY, &[], Vec::new()),
+        suite(
+            "semantic",
+            SEMANTIC,
+            &["actors"],
+            vec![(4, SEMANTIC_WORDS)],
+            None,
+        ),
+        suite("library", LIBRARY, &[], Vec::new(), None),
+        suite(
+            "hosts",
+            HOSTS,
+            &["hosts"],
+            vec![(4, SEMANTIC_WORDS)],
+            Some(resourcing(&RESOURCES.map(|(name, kind, rights, scope)| {
+                Resource {
+                    rights,
+                    scope: scope.as_bytes().to_vec(),
+                    ..Resource::plain(name, kind)
+                }
+            }))),
+        ),
     ]
 }
 
@@ -442,11 +498,26 @@ pub fn run(side: Side<'_>, suite: &Suite, case: &Case) -> Run {
         let loaded = instance.load(module);
         bytes(&mut sequence, loaded);
     }
+    if let Some(resources) = &suite.resources {
+        let given = instance.resources(resources);
+        bytes(&mut sequence, given);
+    }
     let opened = instance.open(&opening(1, 0, &suite.config));
     bytes(&mut sequence, opened);
-    let spawned = instance.spawn(&spawning(&case.module, &case.function, &[]));
+    let spawned = if case.granted {
+        instance.start(&starting(&case.module, &case.function, &[], false, &GRANTS))
+    } else {
+        instance.spawn(&spawning(&case.module, &case.function, &[]))
+    };
     let serial = bytes(&mut sequence, spawned);
-    let root = u64::from_le_bytes(serial[..].try_into().expect("a serial"));
+    // A start says after the serial how many names it left out.
+    assert_eq!(
+        serial[8..],
+        [1][..usize::from(case.granted)],
+        "{}",
+        case.name
+    );
+    let root = u64::from_le_bytes(serial[..8].try_into().expect("a serial"));
     let mut ended = None;
     for _ in 0..ROUNDS {
         let ran = instance

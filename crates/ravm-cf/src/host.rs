@@ -1,4 +1,5 @@
-//! What the module imports (contract 07 §4), and the store made of it.
+//! What the module imports (contract 07 §4), and the store made of the
+//! imports that are a store's.
 
 use ravm_core::store::{MAX_KEY_BYTES, MAX_VALUE_BYTES, Row, Store, StoreError};
 use ravm_format::wire::write_uleb;
@@ -37,6 +38,12 @@ pub trait Host {
     /// Does the writes of a whole transaction and commits it. 0 if all
     /// of them are in the store, and anything else if none is.
     fn commit(&self, writes: &[u8]) -> i32;
+    /// Fills `into` with random bytes, fit for secrets (contract 09
+    /// §9.2). It does not fail.
+    fn random(&self, into: &mut [u8]);
+    /// Takes a line of the log: `level` is 0 `debug` to 3 `error`, and
+    /// `line` is UTF-8, data of the line and never lines of its own.
+    fn log(&self, level: u8, line: &[u8]);
 }
 
 /// The store behind the imports: reads go to the host at once, and

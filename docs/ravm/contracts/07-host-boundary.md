@@ -17,14 +17,14 @@ The aim is that **a host can be written from this document alone**, and that two
 |---|---|---|
 | H1 | **Plain exports and imports of the Wasm module**, with integers as arguments. No binding generator, no component model, no dependency for it: the other side is written by hand, in TypeScript for a Durable Object and in Rust for Wasmtime | §1 |
 | H2 | **Bytes cross through buffers the module owns.** The host writes its input into the module's memory where the module says, and reads results from where the module says. The module never reads memory through an address a host gave it | §2 |
-| H3 | **The module imports the store and nothing else**: three reads, and one write that takes a whole transaction. It has no clock, no randomness and no I/O of its own | §4 |
+| H3 | **The module imports the store, and the two things an immediate host call reaches**: three reads and one write that takes a whole transaction, random bytes, and a line of the log (contract 09 §9.2). It has no clock and no other I/O of its own | §4 |
 | H4 | **A commit crosses the boundary as one call** with every write of the transaction in it. That it is whole is then a property of one call of the host, not of a sequence of calls | §4.3 |
 | H5 | **An instance is one shard, for one life.** After a failure of the store, a stop of the shard or a trap, the instance is dropped and a new one is activated over the store. Nothing is repaired in place | §6.4 |
 | H6 | **No call is made while another is under way.** An import does not call an export, and an import does not wait: every export returns in the event it was called in | §6.1 |
 | H7 | **The boundary has a number**, which the host asks for before anything else. A host and a module with different numbers do not run together | §1.2 |
 | H8 | **What leaves a shard is given only for transactions that are committed.** The module holds back what the open transaction did; a host cannot let it out by mistake | §5.5 |
 
-What is not here yet, and by which issue it comes: releases and host calls (M8). Host calls are contract 09, whose §9 has what this boundary gets for them: among it two imports that are not the store's, so H3 is changed when they are built, and the times of requests, which `ravm_next_timer` (§3.3) then counts with the timeouts of actors (contract 09 §5.4): a shard with an unanswered request and no actor that waits does not answer −1. Messages to and from other shards came with M7: their calls are contract 08 §10 and are named in §3.8 here, and they raised the number to 6. Each adds calls and raises the number of §1.2; none changes a call defined here but as this paragraph says.
+What is not here yet, and by which issue it comes: releases (M8). Host calls are contract 09, whose §9 defines what this boundary has for them, named in §3.9 here: the resources of a deployment and the start of an actor that is granted some, two imports that are not the store's (§4.4), and the requests of asynchronous calls with their results. They raised the number to 8. The times of requests count for `ravm_next_timer` (§3.3) with the timeouts of actors (contract 09 §5.4): a shard with an unanswered request and no actor that waits does not answer −1. Messages to and from other shards came with M7: their calls are contract 08 §10 and are named in §3.8 here, and they raised the number to 6. Each adds calls and raises the number of §1.2; none changes a call defined here but as this paragraph says.
 
 ## 1. The module
 
@@ -36,7 +36,7 @@ All arguments and results of the functions are `i32` or `i64`. An `i32` that is 
 
 ### 1.2 The number of the boundary
 
-`ravm_abi() → i32` gives the number of this contract's boundary: **7**. A host calls it first and runs the module only if the number is the one the host was written for. The number is raised when a call is added, removed or changed; the host and the module of one build always agree, so a mismatch is a build that was put together wrongly, and is not something a deploy with two versions brings about (specification §11): each object has the module of its own version.
+`ravm_abi() → i32` gives the number of this contract's boundary: **8**. A host calls it first and runs the module only if the number is the one the host was written for. The number is raised when a call is added, removed or changed; the host and the module of one build always agree, so a mismatch is a build that was put together wrongly, and is not something a deploy with two versions brings about (specification §11): each object has the module of its own version.
 
 ## 2. How bytes cross
 
@@ -75,9 +75,9 @@ Inside the buffers, as in the other contracts: fixed integers are little-endian;
 |---|---|---|---|
 | `ravm_abi() → i32` | | | §1.2 |
 | `ravm_load(len: i32) → i32` | The bytes of a module file (contract 03) | Its identity, 32 bytes (contract 03 §3) | Decodes and validates the module and adds it to the release the shard will run, or to that of the shard that runs. The modules of the standard library are in the runtime and are not loaded |
-| `ravm_open(len: i32) → i32` | `shard: u32`, `now: u64`, `config` (§3.2) | `incarnation: uleb`, `recovering: u8` | Activates the shard over the store (contract 06 §7.1), at the time `now`. Once, after every `ravm_load` |
+| `ravm_open(len: i32) → i32` | `shard: u32`, `now: u64`, `config` (§3.2) | `incarnation: uleb`, `recovering: u8` | Activates the shard over the store (contract 06 §7.1), at the time `now`. Once, after every `ravm_load` and after `ravm_resources` (§3.9) |
 
-Every export of §3.3 to §3.6 and of §3.8 before `ravm_open` has succeeded is refused (`bad_state`).
+Every export of §3.3 to §3.6, of §3.8 and of §3.9 but `ravm_resources` before `ravm_open` has succeeded is refused (`bad_state`).
 
 `ravm_load` after `ravm_open` adds the module to the release of the shard that runs. A module is only added: what an actor runs does not change, and one of a name the release has is refused (`bad_module`), whatever its bytes. Its atoms that the shard's table does not hold are added to it and written with the next commit (contract 06 §5.2). Nothing in the shard waits for a module: a host gives a module before it gives what needs it, and a spawn of a function of a module that is not there is `undef`, as is a `CALL_EXT` to one (contract 05 §8.3). Which module a name means, and a module in place of another, are a release's (specification §11), which comes with M8.
 
@@ -110,7 +110,7 @@ A host loads, before every `ravm_open`, every module it gave the shard in an ear
 | `ravm_advance(now: i64) → i32` | How many timeouts fired; negative as §3.7 | Tells the shard the time, in milliseconds (contract 05 §3.4). A time before the one it has is taken as the one it has |
 | `ravm_run() → i32` | 0: no actor is runnable. 1: actors are still runnable, or a batch of another shard is not yet applied (§3.8). Negative: §3.7 | One shard slice. If it leaves the shard settled, the open transaction is committed before the call returns (contract 06 §6.1) |
 | `ravm_persist() → i32` | 1: nothing is left open. 0: the shard is not settled, and its transaction stays open. Negative: §3.7 | Ends the open transaction if the shard is settled. A host calls it after an input it gave between two runs, before it tells anybody that the input was taken |
-| `ravm_next_timer() → i64` | The time at which the first timeout expires; −1 if no actor waits with one, and also when there is no shard that runs (before `ravm_open`, or after the end of the instance) | What the host sets its alarm by (specification §9.6) |
+| `ravm_next_timer() → i64` | The time at which the first timeout expires, of an actor or of a request (contract 09 §5.4); −1 if there is none, and also when there is no shard that runs (before `ravm_open`, or after the end of the instance) | What the host sets its alarm by (specification §9.6) |
 
 ### 3.4 Inputs from outside
 
@@ -141,6 +141,8 @@ An input is part of the open transaction and is durable when that is committed: 
 | An actor began | `0x01`, `serial: u64`, `parent: u64` (0 if it was spawned from outside), `priority: u8`, `durable: u8` |
 | An actor ended | `0x02`, `serial: u64`, `how: u8`, and for `how` 1 to 3 and 8 the reason as a `term` |
 | A batch was applied | `0x03`, `peer: u32`, `incarnation: uleb`, `number: uleb`: the answer to a batch of that shard (§3.8; contract 08 §6.5, §10.2) |
+| A request to make | `0x04`, and what contract 09 §9.3 says of it (§3.9) |
+| A request that is no longer wanted | `0x05`, `ref: u64` (contract 09 §9.3) |
 
 `how` is: 0 its function returned (`normal`); 1, 2, 3 an exception of class `error`, `exit`, `throw` that was not caught; 4 `heap_limit`; 5 `turn_limit`; 6 `mailbox_full`; 7 `name_conflict`; 8 an exit signal; 9 `system_limit`; 10 a defect of the runtime (an instruction it does not run, or a fault), which a host reports and does not hide; 11 `outbox_full` (contract 08 §8).
 
@@ -166,7 +168,7 @@ A negative result is one of:
 | −10 | `busy` | `ravm_deliver`: another batch is not yet applied, or the shard recovers (contract 08 §10.3) |
 | −11 | `bad_batch` | `ravm_deliver`: the bytes are not a batch |
 | −12 | `bad_version` | `ravm_deliver`: the batch is of a version the build does not read |
-| −16 to −31 | | `ravm_open` did not activate the shard (contract 06 §9.2): −16 the store has a format the build does not read, −17 it is another shard's, −18 a row of the shard itself is missing or cannot be read, −19 a stored atom is not one, −20 there are more stored atoms than the table takes |
+| −16 to −31 | | `ravm_open` did not activate the shard (contract 06 §9.2): −16 the store has a format the build does not read, −17 it is another shard's, −18 a row of the shard itself is missing or cannot be read, −19 a stored atom is not one, −20 there are more stored atoms than the table takes, −21 a row of the capabilities cannot be read (contract 09 §7.1) |
 
 Only `stopped` and a failed `ravm_open` end the life of the instance (§6.4). A second `ravm_open` is not one: it is refused, and the shard that runs is as it was. After any other error the shard is as it was before the call.
 
@@ -183,9 +185,22 @@ What a shard has for other shards and what they have for it crosses in four expo
 
 The answer to a batch is a record of `ravm_take` (§3.6). `ravm_acked` and `ravm_deliver` are inputs: they are part of the open transaction (§3.4), and a host follows them with `ravm_run` or `ravm_persist` (§6.2).
 
+### 3.9 Host calls
+
+What a shard has for the host calls of its actors crosses in four exports and two records of `ravm_take`, which contract 09 §9 defines with their layouts, and a host does with them what its §9.4 says:
+
+| Export | |
+|---|---|
+| `ravm_resources(len: i32) → i32` | The resources of the deployment as they are now. Before `ravm_open`, in every life; refused after it (`bad_state`) |
+| `ravm_start(len: i32) → i32` | An actor made from outside that is granted resources: `ravm_spawn` with the names of the resources, and a map of their capabilities as an argument |
+| `ravm_begun(len: i32) → i32` | The host is about to make a request that is made once at most |
+| `ravm_result(len: i32) → i32` | The result of a request, which is the one reply to the actor that asked |
+
+`ravm_start`, `ravm_begun` and `ravm_result` are inputs: they are part of the open transaction (§3.4), and a host follows them with `ravm_run` or `ravm_persist` (§6.2). A request is given by `ravm_take` when the turn that asked is committed, and again by the first `ravm_take` after the recovery of a later life, for as long as it is unanswered.
+
 ## 4. What the module imports
 
-From the module name `ravm_host`. These are the operations of a store (contract 06 §2.1) as the module needs them: it keeps the open transaction in its own memory (`ravm_core::pending`, contract 06 §2.4), so it only reads the store, and gives it whole transactions.
+From the module name `ravm_host`. Those of §4.1 to §4.3 are the operations of a store (contract 06 §2.1) as the module needs them: it keeps the open transaction in its own memory (`ravm_core::pending`, contract 06 §2.4), so it only reads the store, and gives it whole transactions. The two of §4.4 are what an immediate host call reaches.
 
 A `table` is the name of a table (contract 06 §2.1), given as an address and a length in the module's memory; so is a key or a bound. The host reads them during the call and keeps no address.
 
@@ -227,6 +242,15 @@ The module gives the writes of each table together: the ranges first, then the d
 
 The bytes of a transaction are in the module's memory twice while `commit` runs, as it holds them and as it gives them. A host counts this against the shard's budget (specification §7.6); a transaction is bounded by what a shard writes between two points at which it is settled.
 
+### 4.4 Random bytes and the log
+
+| Import | |
+|---|---|
+| `random(at, len: i32) → i32` | 0. Fills `len` bytes of the module's memory at `at` with random bytes, fit for secrets |
+| `log(level, at, len: i32) → i32` | 0. Takes a line of the log, `len` bytes of UTF-8 at `at`: `level` is 0 `debug`, 1 `info`, 2 `warn`, 3 `error` |
+
+They are called while an actor runs an immediate host call (contract 09 §4.1, §9.2), so within `ravm_run`. Both return in the call (§6.1), do not fail and do not touch the store. A host keeps the bytes of a line as data of the line, and never as lines of its own. A host that is to give the same run for the same calls, as a test is, gives random bytes that follow from a seed; a host of a deployment never does.
+
 ## 5. What the bytes of the store are
 
 The module asks for tables, keys and values; how a host keeps them is the adapter's (contract 06 §2.4). What this contract fixes is that **the same calls give the same rows**: a store that was written through one host is read through another, and a shard that is moved from a SQLite file under Wasmtime to a Durable Object finds itself.
@@ -238,7 +262,7 @@ The module asks for tables, keys and values; how a host keeps them is the adapte
 ### 6.1 One call at a time
 
 - No export is called while an export or an import is under way. An import does not call an export.
-- An import returns in the call it was made in. It may read and write the store with calls that are done when they return, as SQLite's are and a Durable Object's `sql.exec` and `transactionSync`; it does not wait for a promise, a timer or anything else that would let another event run. So every export returns in the event it was called in, and no other event of the host runs inside one.
+- An import returns in the call it was made in. An import of the store may read and write the store with calls that are done when they return, as SQLite's are and a Durable Object's `sql.exec` and `transactionSync`; it does not wait for a promise, a timer or anything else that would let another event run. So every export returns in the event it was called in, and no other event of the host runs inside one.
 - Between two exports a host may wait, and other events may run and call exports.
 
 ### 6.2 The order in an event
@@ -273,7 +297,7 @@ The host then drops the instance and everything it took from it that it has not 
 | | Comes with |
 |---|---|
 | An actor that waits for a module; a release, and a module in place of another | M8 |
-| Host calls and their results | M8: the exports, imports and records are contract 09 §9, and come here with their code |
+| The host functions of a sandbox and of a Container (contract 09 §4.5, §4.6) | M8, with their issues: they are requests like the others, and add no call |
 | The slices of a trace (`Record::Slice`), and reading an actor's state for introspection | M9 |
 
-Each is an addition: new exports, new records of `ravm_take` with tags above `0x03`, new writes of `commit` never. A host of version 1 that meets a record it does not know has met a module of another number, which §1.2 rules out.
+Each is an addition: new exports, new records of `ravm_take` with tags above `0x05`, new writes of `commit` never. A host of version 1 that meets a record it does not know has met a module of another number, which §1.2 rules out.

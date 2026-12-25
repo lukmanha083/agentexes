@@ -16,17 +16,19 @@ use std::process::Command;
 /// between them (contract 08 §4), 654,246 with the limits of a channel
 /// (§8) and 668,394 with the calls of the boundary for channels (§10);
 /// and to 800,000 with the host calls of M8 (contract 09), where it was
-/// 676,031 bytes with the immediate ones and is 743,809 with the
-/// requests of the asynchronous ones, their checks and their rows.
+/// 676,031 bytes with the immediate ones, 743,809 with the requests of
+/// the asynchronous ones, their checks and their rows, and is 769,444
+/// with the calls of the boundary for them (contract 09 §9).
 const MAX_BYTES: usize = 800_000;
 
 /// The functions the module exports (contract 07 §2.1, §3, §5; contract
 /// 08 §10).
-const EXPORTS: [&str; 19] = [
+const EXPORTS: [&str; 23] = [
     "ravm_abi",
     "ravm_acked",
     "ravm_advance",
     "ravm_batch",
+    "ravm_begun",
     "ravm_channels",
     "ravm_check_store",
     "ravm_deliver",
@@ -36,16 +38,19 @@ const EXPORTS: [&str; 19] = [
     "ravm_open",
     "ravm_output",
     "ravm_persist",
+    "ravm_resources",
+    "ravm_result",
     "ravm_run",
     "ravm_send",
     "ravm_spawn",
+    "ravm_start",
     "ravm_status",
     "ravm_take",
     "ravm_whereis",
 ];
 
 /// The functions it imports from `ravm_host` (contract 07 §4).
-const IMPORTS: [&str; 5] = ["commit", "get", "next", "prev", "take"];
+const IMPORTS: [&str; 7] = ["commit", "get", "log", "next", "prev", "random", "take"];
 
 /// The globals the toolchain exports beside what the contract names.
 const TOOLCHAIN: [&str; 2] = ["__data_end", "__heap_base"];

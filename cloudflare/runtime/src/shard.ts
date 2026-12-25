@@ -127,6 +127,10 @@ const BEGAN = 0x01;
 /** The tag of the record of a batch that was applied (contract 08
  *  §10.2): the answer to its sender. */
 const APPLIED = 0x03;
+/** The tags of the records of a request to make, and of one that is no
+ *  longer wanted (contract 09 §9.3). */
+const REQUESTED = 0x04;
+const UNWANTED = 0x05;
 
 /** How long a call that carries a batch may take before it is given up
  *  and made again (contract 08 §11.1). */
@@ -266,7 +270,8 @@ const NEAR_MS = 15;
 
 /** The table of the host's own (contract 07 §6.3) that holds what the
  *  shard was activated with: row 0 the input of `ravm_open`, and the
- *  module files after it in the order they were loaded. It is what an
+ *  module files after it in the order they were loaded; row −1 the
+ *  input of `ravm_resources`, if the shard was given resources. It is what an
  *  object activates itself from in a later life, until its modules come
  *  from elsewhere (issue #131). */
 const ACTIVATION = "h_activation";
@@ -391,8 +396,9 @@ export class Shard extends DurableObject<Env> {
   slices = 0;
   ended = 0;
   /** The module files this instance was given by `call`, for the
-   *  activation that is kept when it is opened. */
+   *  activation that is kept when it is opened, and the resources. */
   #given: Uint8Array[] = [];
+  #resources: Uint8Array | null = null;
   /** Whether the instance in memory has opened its shard: one that a
    *  test or a caller made has not until its `open`. */
   #opened = false;
@@ -468,8 +474,8 @@ export class Shard extends DurableObject<Env> {
       // What the shard is opened with is kept in the commit of its
       // activation, for the lives after this one.
       if (name === "open") {
-        const modules = this.#given;
-        store.beside = () => this.#keep(input, modules);
+        const [modules, resources] = [this.#given, this.#resources];
+        store.beside = () => this.#keep(input, modules, resources);
       }
       const called = exported(runtime, name, () => input, now);
       if (called === null) throw new TypeError(`no export ${name}`);
@@ -484,6 +490,10 @@ export class Shard extends DurableObject<Env> {
         } else this.#given.push(input);
         this.#loaded.add(hex(output));
       }
+      // The resources a host gives before the opening are kept with
+      // what the shard is activated with: every life is given them
+      // (contract 09 §9.4).
+      if (name === "resources" && result >= 0) this.#resources = input;
       if (name === "open" && result >= 0) {
         this.#opened = true;
         this.#base = runtime.memory_bytes();
@@ -521,10 +531,11 @@ export class Shard extends DurableObject<Env> {
 
   /** Writes down what the shard is activated with, in the transaction
    *  it is called in. */
-  #keep(open: Uint8Array, modules: Uint8Array[]): void {
+  #keep(open: Uint8Array, modules: Uint8Array[], resources: Uint8Array | null): void {
     const sql = this.ctx.storage.sql;
     sql.exec(`CREATE TABLE IF NOT EXISTS ${ACTIVATION} (n INTEGER PRIMARY KEY, bytes BLOB NOT NULL)`);
     sql.exec(`DELETE FROM ${ACTIVATION}`);
+    if (resources !== null) sql.exec(`INSERT INTO ${ACTIVATION} (n, bytes) VALUES (-1, ?1)`, resources);
     for (const [n, bytes] of [open, ...modules].entries()) {
       sql.exec(`INSERT INTO ${ACTIVATION} (n, bytes) VALUES (?1, ?2)`, n, bytes);
     }
@@ -547,10 +558,12 @@ export class Shard extends DurableObject<Env> {
       if (this.#given.length > 0) throw new Failed("a host is activating the shard");
       this.#drop("an instance that was not opened gives way to the shard");
     }
-    const [open, ...modules] = sql
-      .exec<{ bytes: ArrayBuffer }>(`SELECT bytes FROM ${ACTIVATION} ORDER BY n`)
+    const kept = sql
+      .exec<{ n: number; bytes: ArrayBuffer }>(`SELECT n, bytes FROM ${ACTIVATION} ORDER BY n`)
       .toArray()
-      .map(({ bytes }) => new Uint8Array(bytes));
+      .map(({ n, bytes }) => ({ n, bytes: new Uint8Array(bytes) }));
+    const resources = kept.find(({ n }) => n === -1)?.bytes ?? null;
+    const [open, ...modules] = kept.filter(({ n }) => n >= 0).map(({ bytes }) => bytes);
     if (open === undefined) return false;
     let why: string | null = null;
     try {
@@ -560,6 +573,10 @@ export class Shard extends DurableObject<Env> {
         const [result, identity] = runtime.takes("load", file);
         if (result < 0) why ??= `a module was refused: ${result}`;
         else this.#loaded.add(hex(identity));
+      }
+      if (why === null && resources !== null) {
+        const [result] = runtime.takes("resources", resources);
+        if (result < 0) why = `the resources were refused: ${result}`;
       }
       if (why === null) {
         const [result] = runtime.takes("open", open);
@@ -1107,6 +1124,25 @@ export class Shard extends DurableObject<Env> {
         for (const waiter of this.#applied.splice(0)) waiter.resolve();
         continue;
       }
+      if (records[at] === UNWANTED) {
+        at += 9;
+        continue;
+      }
+      if (records[at] === REQUESTED) {
+        // A request of an actor to the host (contract 09 §9.3). The
+        // object makes none yet (issue #212): the shard answers it
+        // `timeout` at its time, which its next timer counts. Its
+        // Reference and its actor, the turn and the index, the function
+        // and the class, the time, and then the name and the arguments
+        // after their lengths.
+        const [, index] = uleb(records, at + 17);
+        const [, fixed] = uleb(records, index);
+        const [name, named] = uleb(records, fixed + 10);
+        const [, counted] = uleb(records, named + Number(name));
+        const [length, begins] = uleb(records, counted);
+        at = begins + Number(length);
+        continue;
+      }
       const serial = view.getBigUint64(at + 1, true);
       if (records[at] === BEGAN) {
         at += 19;
@@ -1138,6 +1174,7 @@ export class Shard extends DurableObject<Env> {
     this.#runtime = null;
     this.#opened = false;
     this.#given = [];
+    this.#resources = null;
     this.#loaded.clear();
     this.#wake?.();
     const lost = new Failed(why);
@@ -1445,7 +1482,8 @@ export class Shard extends DurableObject<Env> {
     const kept = life === "next" ? this.#scripted : null;
     this.#scripted = null;
     if (life === "next" && kept === null) return null;
-    const runtime = kept ?? new Runtime(module, this.ctx.storage);
+    // The random bytes of a tape are those of the runtime without Wasm.
+    const runtime = kept ?? new Runtime(module, this.ctx.storage, 0n);
     const store = runtime.store;
     const tested = (store.probe ??= probe());
     if (life !== undefined) this.#scripted = runtime;

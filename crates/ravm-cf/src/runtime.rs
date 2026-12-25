@@ -9,11 +9,12 @@ use std::num::NonZeroU64;
 
 use ravm_core::atoms::AtomTable;
 use ravm_core::code::{LoadedModule, Release};
+use ravm_core::host::{self, Kind, Level, Resource};
 use ravm_core::interp::Class;
 use ravm_core::pending::Pending;
 use ravm_core::shard::{
-    AckError, Config, DeliverError, Exit, OpenError, Priority, Progress, Record, SendError, Shard,
-    SpawnError,
+    AckError, Config, DeliverError, Exit, OpenError, Priority, Progress, Record, ResultError,
+    SendError, Shard, SpawnError,
 };
 use ravm_core::store::{Store, StoreError};
 use ravm_format::module::{DEFAULT_MAX_MODULE_BYTES, Module};
@@ -34,6 +35,17 @@ pub const ENDED: u8 = 0x02;
 /// The tag of the record of a batch that was applied (contract 08
 /// §10.2).
 pub const APPLIED: u8 = 0x03;
+/// The tag of the record of a request to make (contract 09 §9.3).
+pub const REQUESTED: u8 = 0x04;
+/// The tag of the record of a request that is no longer wanted.
+pub const UNWANTED: u8 = 0x05;
+
+/// The most headers a resource adds (contract 09 §9.1).
+const MAX_HEADERS: u64 = 16;
+/// The most resources a start names, and the most terms it gives: with
+/// the map and a Pid they are the 255 arguments of a function.
+const MAX_GRANTS: u64 = 32;
+const MAX_START_TERMS: u64 = 253;
 
 /// Why an export did not do what it was called for (contract 07 §3.7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +85,8 @@ pub enum Refusal {
     Atom,
     /// There are more stored atoms than the table takes.
     Atoms,
+    /// A row of the capabilities cannot be read.
+    Capability,
 }
 
 impl Refusal {
@@ -97,6 +111,7 @@ impl Refusal {
             Self::Meta => -18,
             Self::Atom => -19,
             Self::Atoms => -20,
+            Self::Capability => -21,
         }
     }
 }
@@ -107,9 +122,8 @@ impl From<OpenError> for Refusal {
             OpenError::Store(_) => Self::Stopped,
             OpenError::Format(_) => Self::Format,
             OpenError::Shard(_) => Self::Shard,
-            // A capability has no refusal of its own before the boundary
-            // has resources (contract 09 §9): the shard's rows are unreadable.
-            OpenError::Meta(_) | OpenError::Capability => Self::Meta,
+            OpenError::Meta(_) => Self::Meta,
+            OpenError::Capability => Self::Capability,
             OpenError::Atom => Self::Atom,
             OpenError::Atoms => Self::Atoms,
         }
@@ -119,8 +133,9 @@ impl From<OpenError> for Refusal {
 /// What an instance is at a moment.
 #[derive(Debug)]
 enum State {
-    /// Before `ravm_open`: the modules that were loaded.
-    Before(Vec<Module>),
+    /// Before `ravm_open`: the modules that were loaded, and the
+    /// resources the shard will be given.
+    Before(Vec<Module>, Vec<Resource>),
     /// The shard, and the most a term of an input may encode to.
     Running(Box<Shard>, usize),
     /// Its life is over, and every call is answered with this.
@@ -158,6 +173,85 @@ fn text<'a>(input: &mut Reader<'a>) -> Result<&'a str, Refusal> {
 /// A `u64`, little-endian.
 fn number(input: &mut Reader<'_>) -> Result<u64, Refusal> {
     read(input.array()).map(u64::from_le_bytes)
+}
+
+/// A flag: 0 or 1.
+fn flag(input: &mut Reader<'_>) -> Result<bool, Refusal> {
+    match read(input.u8())? {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(Refusal::BadInput),
+    }
+}
+
+/// The imports of the host that an immediate host call reaches
+/// (contract 09 §9.2), as the shard asks for them.
+#[derive(Debug)]
+struct Outside<H>(H);
+
+impl<H: Host + core::fmt::Debug> host::Host for Outside<H> {
+    fn random(&mut self, out: &mut [u8]) {
+        self.0.random(out);
+    }
+
+    fn log(&mut self, level: Level, text: &str) {
+        self.0.log(level as u8, text.as_bytes());
+    }
+}
+
+/// What a spawn and a start begin with: the module and the function,
+/// the priority, and whether the actor is durable (contract 07 §3.4).
+fn head<'a>(input: &mut Reader<'a>) -> Result<(&'a str, &'a str, Priority, bool), Refusal> {
+    let module = text(input)?;
+    let function = text(input)?;
+    let priority = match read(input.u8())? {
+        0 => Priority::Max,
+        1 => Priority::High,
+        2 => Priority::Normal,
+        _ => return Err(Refusal::BadInput),
+    };
+    Ok((module, function, priority, flag(input)?))
+}
+
+/// A count of at most `most`, and that many `bytes`.
+fn listed<'a>(input: &mut Reader<'a>, most: u64) -> Result<Vec<&'a [u8]>, Refusal> {
+    let count = read(input.uleb64())?;
+    if count > most {
+        return Err(Refusal::BadInput);
+    }
+    (0..count).map(|_| bytes(input)).collect()
+}
+
+/// The serial of the actor an input is about, if it ends with one, and
+/// nothing after it.
+fn about(input: &mut Reader<'_>) -> Result<Option<u64>, Refusal> {
+    let about = if input.remaining() == 0 {
+        None
+    } else {
+        Some(number(input)?)
+    };
+    ended(input)?;
+    Ok(about)
+}
+
+/// The Pid of the actor of `shard` with the serial `about`, if it is
+/// alive: one that is in the store only is loaded for it.
+fn pid(shard: &mut Shard, about: u64) -> Option<Id> {
+    let serial = NonZeroU64::new(about).filter(|serial| shard.lives(*serial))?;
+    Some(Id {
+        shard: shard.id(),
+        serial,
+    })
+}
+
+/// What a spawn or a start came to, as its refusal.
+fn spawned<T>(made: Result<T, SpawnError>) -> Result<T, Refusal> {
+    made.map_err(|error| match error {
+        SpawnError::Undefined => Refusal::Undef,
+        SpawnError::BadArg => Refusal::BadInput,
+        SpawnError::SystemLimit => Refusal::SystemLimit,
+        SpawnError::Stopped => Refusal::Stopped,
+    })
 }
 
 /// Nothing is left of the input.
@@ -301,9 +395,29 @@ fn record(out: &mut Vec<u8>, record: Record, atoms: &AtomTable) {
             write_uleb(out, mark.0);
             write_uleb(out, mark.1);
         }
-        // The boundary gives a shard no resources yet (contract 09 §9), so
-        // none of its actors has a capability to ask the host with.
-        Record::Slice { .. } | Record::Requested(_) | Record::Unwanted { .. } => {}
+        Record::Requested(request) => {
+            out.push(REQUESTED);
+            out.extend_from_slice(&request.reference.serial.get().to_le_bytes());
+            out.extend_from_slice(&request.actor.serial.get().to_le_bytes());
+            write_uleb(out, request.turn);
+            write_uleb(out, u64::from(request.index));
+            out.push(request.function);
+            out.push(request.class as u8);
+            let until = i64::try_from(request.until).unwrap_or(i64::MAX);
+            out.extend_from_slice(&until.to_le_bytes());
+            write_uleb(out, request.name.len() as u64);
+            out.extend_from_slice(request.name.as_bytes());
+            // The arguments as the shard holds them: terms without the
+            // byte of the version, one after the other.
+            write_uleb(out, u64::from(request.arguments()));
+            write_uleb(out, request.arguments.len() as u64);
+            out.extend_from_slice(&request.arguments);
+        }
+        Record::Unwanted { reference } => {
+            out.push(UNWANTED);
+            out.extend_from_slice(&reference.serial.get().to_le_bytes());
+        }
+        Record::Slice { .. } => {}
     }
 }
 
@@ -313,7 +427,7 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
     pub fn new(host: H) -> Self {
         Self {
             host,
-            state: State::Before(Vec::new()),
+            state: State::Before(Vec::new(), Vec::new()),
             held: Vec::new(),
             ready: Vec::new(),
         }
@@ -327,7 +441,7 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
     /// The shard, if there is one that runs.
     fn shard(&mut self) -> Result<(&mut Shard, usize), Refusal> {
         match &mut self.state {
-            State::Before(_) => Err(Refusal::BadState),
+            State::Before(..) => Err(Refusal::BadState),
             State::Running(shard, most) => Ok((shard, *most)),
             State::Over(refusal) => Err(*refusal),
         }
@@ -378,14 +492,14 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
     /// table cannot take; after `ravm_open`, also what a shard that has
     /// stopped or failed refuses.
     pub fn load(&mut self, input: &[u8]) -> Result<Vec<u8>, Refusal> {
-        if !matches!(self.state, State::Before(_)) {
+        if !matches!(self.state, State::Before(..)) {
             let (shard, _) = self.shard()?;
             let module =
                 Module::decode(input, DEFAULT_MAX_MODULE_BYTES).map_err(|_| Refusal::BadModule)?;
             shard.add_module(&module).map_err(|_| Refusal::BadModule)?;
             return Ok(module.hash().to_vec());
         }
-        let State::Before(modules) = &mut self.state else {
+        let State::Before(modules, _) = &mut self.state else {
             return Err(Refusal::BadState);
         };
         let module =
@@ -401,6 +515,56 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
         Ok(identity)
     }
 
+    /// `ravm_resources`: the resources of the deployment as they are
+    /// now (contract 09 §9.1), which the shard is given when it is
+    /// opened. A second list replaces the first.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::BadInput`] for a list that is not well formed, which
+    /// changes nothing; after `ravm_open`, [`Refusal::BadState`], or
+    /// what ended the instance.
+    pub fn resources(&mut self, input: &[u8]) -> Result<Vec<u8>, Refusal> {
+        let State::Before(_, kept) = &mut self.state else {
+            return Err(self.shard().err().unwrap_or(Refusal::BadState));
+        };
+        let mut input = Reader::new(input);
+        let mut resources: Vec<Resource> = Vec::new();
+        for _ in 0..read(input.uleb64())? {
+            let name = text(&mut input)?;
+            // In ascending order, so each once.
+            if resources
+                .last()
+                .is_some_and(|last| last.name.as_str() >= name)
+            {
+                return Err(Refusal::BadInput);
+            }
+            let kind = Kind::from_number(read(input.u8())?).ok_or(Refusal::BadInput)?;
+            let rights = read(input.u8())?;
+            let keyed = flag(&mut input)?;
+            let scope = bytes(&mut input)?.to_vec();
+            let headers = listed(&mut input, MAX_HEADERS)?
+                .into_iter()
+                .map(|name| read(core::str::from_utf8(name)).map(String::from))
+                .collect::<Result<Vec<String>, Refusal>>()?;
+            let resource = Resource {
+                name: String::from(name),
+                kind,
+                rights,
+                keyed,
+                scope,
+                headers,
+            };
+            if !resource.is_well_formed() {
+                return Err(Refusal::BadInput);
+            }
+            resources.push(resource);
+        }
+        ended(&input)?;
+        *kept = resources;
+        Ok(Vec::new())
+    }
+
     /// `ravm_open`: activates the shard over the store, and gives its
     /// incarnation and whether it recovers.
     ///
@@ -411,7 +575,7 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
     /// that is not the layout, a module the shard cannot take, a store
     /// that cannot be read or is not this shard's.
     pub fn open(&mut self, input: &[u8]) -> Result<Vec<u8>, Refusal> {
-        if !matches!(self.state, State::Before(_)) {
+        if !matches!(self.state, State::Before(..)) {
             return Err(self.shard().err().unwrap_or(Refusal::BadState));
         }
         match self.activate(input) {
@@ -443,9 +607,11 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
         let library = ravm_std::MODULES.iter().map(|module| {
             Module::decode(module.bytes, DEFAULT_MAX_MODULE_BYTES).map_err(|_| Refusal::BadModule)
         });
-        let loaded = match &mut self.state {
-            State::Before(modules) => core::mem::take(modules),
-            _ => Vec::new(),
+        let (loaded, resources) = match &mut self.state {
+            State::Before(modules, resources) => {
+                (core::mem::take(modules), core::mem::take(resources))
+            }
+            _ => (Vec::new(), Vec::new()),
         };
         for module in library.chain(loaded.into_iter().map(Ok)) {
             let module =
@@ -453,6 +619,10 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
             release.add(module).map_err(|_| Refusal::BadModule)?;
         }
         let mut shard = Shard::open(id, config, atoms, release, self.store())?;
+        // The resources as they are in this life, and the imports an
+        // immediate call reaches, before anything runs (contract 09
+        // §9.4).
+        read(shard.resources(resources, Box::new(Outside(self.host.clone()))))?;
         shard.advance(now);
         shard.persist();
         let mut output = Vec::new();
@@ -530,46 +700,17 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
     pub fn spawn(&mut self, input: &[u8]) -> Result<Vec<u8>, Refusal> {
         let (shard, most) = self.shard()?;
         let mut input = Reader::new(input);
-        let module = text(&mut input)?;
-        let function = text(&mut input)?;
-        let priority = match read(input.u8())? {
-            0 => Priority::Max,
-            1 => Priority::High,
-            2 => Priority::Normal,
-            _ => return Err(Refusal::BadInput),
-        };
-        let durable = match read(input.u8())? {
-            0 => false,
-            1 => true,
-            _ => return Err(Refusal::BadInput),
-        };
-        let count = read(input.uleb64())?;
-        if count > 255 {
-            return Err(Refusal::BadInput);
-        }
-        let mut arguments = Vec::new();
-        for _ in 0..count {
-            arguments.push(bytes(&mut input)?);
-        }
-        // The serial of the actor the new one is about, if there is one.
-        let about = if input.remaining() == 0 {
-            None
-        } else {
-            Some(number(&mut input)?)
-        };
-        ended(&input)?;
+        let (module, function, priority, durable) = head(&mut input)?;
+        let arguments = listed(&mut input, 255)?;
+        let about = about(&mut input)?;
         let mut arguments = arguments
             .into_iter()
             .map(|document| term(document, shard.atoms(), most))
             .collect::<Result<Vec<Term>, Refusal>>()?;
-        if let Some(serial) = about {
-            let Some(serial) = NonZeroU64::new(serial).filter(|serial| shard.lives(*serial)) else {
+        if let Some(about) = about {
+            let Some(pid) = pid(shard, about) else {
                 self.stopped()?;
                 return Err(Refusal::NoProc);
-            };
-            let pid = Id {
-                shard: shard.id(),
-                serial,
             };
             arguments.insert(0, Term::Pid(pid));
         }
@@ -578,18 +719,116 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
         else {
             return Err(Refusal::Undef);
         };
-        let spawned = shard.spawn_durable(module, function, &arguments, priority, durable);
+        let made = shard.spawn_durable(module, function, &arguments, priority, durable);
         self.stopped()?;
         // A durable spawn is committed, so its record is taken now.
-        if durable && spawned.is_ok() {
+        if durable && made.is_ok() {
             self.news()?;
         }
-        match spawned {
-            Ok(pid) => Ok(pid.serial.get().to_le_bytes().to_vec()),
-            Err(SpawnError::Undefined) => Err(Refusal::Undef),
-            Err(SpawnError::BadArg) => Err(Refusal::BadInput),
-            Err(SpawnError::SystemLimit) => Err(Refusal::SystemLimit),
-            Err(SpawnError::Stopped) => Err(Refusal::Stopped),
+        Ok(spawned(made)?.serial.get().to_le_bytes().to_vec())
+    }
+
+    /// `ravm_start`: an actor made from outside that is granted
+    /// resources (contract 09 §2.6, §9.1): its function is given the
+    /// Pid of the actor it is about, if there is one, then a map from
+    /// the name of each granted resource to its capability, then the
+    /// terms. Gives its serial, and how many of the names are not in
+    /// the map.
+    ///
+    /// # Errors
+    ///
+    /// As [`Runtime::spawn`].
+    pub fn start(&mut self, input: &[u8]) -> Result<Vec<u8>, Refusal> {
+        let (shard, most) = self.shard()?;
+        let mut input = Reader::new(input);
+        let (module, function, priority, durable) = head(&mut input)?;
+        let arguments = listed(&mut input, MAX_START_TERMS)?;
+        let names = listed(&mut input, MAX_GRANTS)?
+            .into_iter()
+            .map(|name| read(core::str::from_utf8(name)))
+            .collect::<Result<Vec<&str>, Refusal>>()?;
+        let about = about(&mut input)?;
+        let arguments = arguments
+            .into_iter()
+            .map(|document| term(document, shard.atoms(), most))
+            .collect::<Result<Vec<Term>, Refusal>>()?;
+        let about = match about {
+            None => None,
+            Some(about) => {
+                let Some(pid) = pid(shard, about) else {
+                    self.stopped()?;
+                    return Err(Refusal::NoProc);
+                };
+                Some(pid)
+            }
+        };
+        let (Some(module), Some(function)) =
+            (shard.atoms().lookup(module), shard.atoms().lookup(function))
+        else {
+            return Err(Refusal::Undef);
+        };
+        let made = shard.start_about(
+            module, function, about, &arguments, priority, durable, &names,
+        );
+        self.stopped()?;
+        // A durable start is committed, so its record is taken now.
+        if durable && made.is_ok() {
+            self.news()?;
+        }
+        let (pid, left_out) = spawned(made)?;
+        let mut output = pid.serial.get().to_le_bytes().to_vec();
+        write_uleb(&mut output, left_out as u64);
+        Ok(output)
+    }
+
+    /// `ravm_begun`: the host is about to make a request (contract 09
+    /// §5.3, §9.3). Gives 1, or 0 if there is no such request any more.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::BadInput`], and those of every call after `ravm_open`.
+    pub fn begun(&mut self, input: &[u8]) -> Result<Vec<u8>, Refusal> {
+        let (shard, _) = self.shard()?;
+        let mut input = Reader::new(input);
+        let reference = number(&mut input)?;
+        ended(&input)?;
+        let begun = Id::new(shard.id(), reference).is_some_and(|reference| shard.begun(reference));
+        self.stopped()?;
+        Ok(vec![u8::from(begun)])
+    }
+
+    /// `ravm_result`: the result of a request, `{ok, Value}` or
+    /// `{error, Reason}` (contract 09 §9.3). Gives 1 if the reply was
+    /// delivered, and 0 if the request is not there any more. A result
+    /// that is longer than a message may be is taken as `{error,
+    /// too_large}`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::BadInput`], also for a term that is no result and for
+    /// one of a request of the class Once that is not begun;
+    /// [`Refusal::BadTerm`]; and those of every call after `ravm_open`.
+    pub fn result(&mut self, input: &[u8]) -> Result<Vec<u8>, Refusal> {
+        let (shard, most) = self.shard()?;
+        let mut input = Reader::new(input);
+        let reference = number(&mut input)?;
+        let document = bytes(&mut input)?;
+        ended(&input)?;
+        let result = if document.len().saturating_sub(1) > most {
+            let too_large = || Term::tuple(vec![Term::atom("error")?, Term::atom("too_large")?]);
+            too_large().ok_or(Refusal::SystemLimit)?
+        } else {
+            term(document, shard.atoms(), most)?
+        };
+        let Some(reference) = Id::new(shard.id(), reference) else {
+            return Ok(vec![0]);
+        };
+        let given = shard.result(reference, &result);
+        self.stopped()?;
+        match given {
+            Ok(delivered) => Ok(vec![u8::from(delivered)]),
+            Err(ResultError::BadInput) => Err(Refusal::BadInput),
+            Err(ResultError::Stopped) => Err(Refusal::Stopped),
         }
     }
 
@@ -766,7 +1005,7 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
     ///
     /// [`Refusal::BadState`] after `ravm_open`.
     pub fn check_store(&mut self) -> Result<Vec<u8>, Refusal> {
-        if !matches!(self.state, State::Before(_)) {
+        if !matches!(self.state, State::Before(..)) {
             return Err(self.shard().err().unwrap_or(Refusal::BadState));
         }
         self.state = State::Over(Refusal::BadState);

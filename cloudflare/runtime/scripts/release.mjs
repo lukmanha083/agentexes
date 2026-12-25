@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 // The most the module may weigh once compressed, as the Worker is sent.
 // Measured at 199,774 bytes in December 2026, and at 249,832 with the
 // host calls of M8 (contract 09), for which the bound was raised from
-// 250,000.
+// 250,000; 258,582 with the calls of the boundary for them.
 const MAX_GZIP_BYTES = 300_000;
 
 const here = dirname(fileURLToPath(import.meta.url));

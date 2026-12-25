@@ -8,7 +8,9 @@
 //! - [`host`]: the imports as a trait ([`host::Host`]), and the store
 //!   that is made of them ([`host::HostStore`]). The shard uses it under
 //!   `ravm_core::pending`, which keeps the open transaction in memory
-//!   and gives it to the host whole (contract 07 §4.3).
+//!   and gives it to the host whole (contract 07 §4.3). The two imports
+//!   that are not a store's are what an immediate host call reaches
+//!   (contract 09 §9.2).
 //! - `abi`, for `wasm32-unknown-unknown` only: the exports and imports
 //!   themselves, the two buffers, and the one instance. It is the only
 //!   place of the workspace where `unsafe` is written: a function is
@@ -24,4 +26,4 @@ pub mod host;
 pub mod runtime;
 
 /// The number of the boundary (contract 07 §1.2).
-pub const ABI: i32 = 7;
+pub const ABI: i32 = 8;

@@ -148,6 +148,33 @@ impl Resource {
             headers: Vec::new(),
         }
     }
+
+    /// Whether it is a resource a deployment can declare (09 §2.1):
+    /// its name, rights, scope and headers are within their bounds, and
+    /// its scope is one of its kind.
+    #[must_use]
+    pub fn is_well_formed(&self) -> bool {
+        let has_key = matches!(self.kind, Kind::Http | Kind::Container | Kind::Sandbox);
+        !self.name.is_empty()
+            && self.name.len() <= MAX_NAME_BYTES
+            && self.rights <= 3
+            && self.scope.len() <= MAX_SCOPE_BYTES
+            && self.headers.len() <= MAX_HEADERS
+            && (has_key || !self.keyed)
+            // A prefix of URLs that cannot be continued into another
+            // host or another directory (09 §2.1).
+            && match self.kind {
+                Kind::Http => {
+                    is_url(&self.scope)
+                        && self.scope.ends_with(b"/")
+                        && !self.scope.contains(&b'?')
+                        && !self.scope.iter().any(u8::is_ascii_uppercase)
+                }
+                // Kinds that have no scope.
+                Kind::Clock | Kind::Random | Kind::Log | Kind::D1 => self.scope.is_empty(),
+                _ => true,
+            }
+    }
 }
 
 /// Why a list of resources is not one (09 §9.1).
@@ -287,27 +314,7 @@ impl Grants {
     ) -> Result<(), ResourceError> {
         let mut list = BTreeMap::new();
         for resource in resources {
-            let has_key = matches!(resource.kind, Kind::Http | Kind::Container | Kind::Sandbox);
-            if resource.name.is_empty()
-                || resource.name.len() > MAX_NAME_BYTES
-                || resource.rights > 3
-                || resource.scope.len() > MAX_SCOPE_BYTES
-                || resource.headers.len() > MAX_HEADERS
-                || (resource.keyed && !has_key)
-                // A prefix of URLs that cannot be continued into
-                // another host or another directory (09 §2.1).
-                || !match resource.kind {
-                    Kind::Http => {
-                        is_url(&resource.scope)
-                            && resource.scope.ends_with(b"/")
-                            && !resource.scope.contains(&b'?')
-                            && !resource.scope.iter().any(u8::is_ascii_uppercase)
-                    }
-                    // Kinds that have no scope.
-                    Kind::Clock | Kind::Random | Kind::Log | Kind::D1 => resource.scope.is_empty(),
-                    _ => true,
-                }
-            {
+            if !resource.is_well_formed() {
                 return Err(ResourceError::Malformed);
             }
             if list.insert(resource.name.clone(), resource).is_some() {
