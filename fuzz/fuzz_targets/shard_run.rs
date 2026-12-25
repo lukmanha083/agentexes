@@ -132,6 +132,10 @@ impl World<'_> {
         resources(&mut shard);
         let mut sequence = Vec::new();
         let mut slices = 0;
+        // The requests the host was given and has not answered: it
+        // loses them with the shard, and is given those of durable
+        // actors again.
+        let asked = std::cell::RefCell::new(Vec::<Id>::new());
         let note = |shard: &mut Shard, sequence: &mut Vec<u64>| {
             for record in shard.take_records() {
                 match record {
@@ -167,6 +171,28 @@ impl World<'_> {
                     Record::Applied { peer, mark } => {
                         sequence.extend([4, u64::from(peer), mark.0, mark.1]);
                     }
+                    // What the host is asked (contract 09 §3.4), and
+                    // what it need not do any more.
+                    Record::Requested(request) => {
+                        assert_eq!(request.reference.shard, SHARD);
+                        sequence.extend([
+                            5,
+                            request.reference.serial.get(),
+                            request.actor.serial.get(),
+                            u64::from(request.function),
+                            request.class as u64,
+                            request.until,
+                            request.arguments.len() as u64,
+                        ]);
+                        asked.borrow_mut().push(request.reference);
+                    }
+                    Record::Unwanted { reference } => {
+                        sequence.extend([6, reference.serial.get()]);
+                        let mut asked = asked.borrow_mut();
+                        let before = asked.len();
+                        asked.retain(|one| *one != reference);
+                        assert_eq!(asked.len() + 1, before, "not wanted, and never asked");
+                    }
                 }
             }
             // A shard that has stopped is to be dropped: nothing of it
@@ -189,6 +215,7 @@ impl World<'_> {
         let first = std::cell::Cell::new(1);
         let revive = |shard: &mut Shard| {
             store.lose();
+            asked.borrow_mut().clear();
             let (atoms, release) = load().expect("it loaded before");
             *shard = Shard::open(SHARD, self.config, atoms, release, Box::new(store.clone()))
                 .expect("the store of this shard");
@@ -198,7 +225,7 @@ impl World<'_> {
         };
         for (index, [kind, to]) in self.events.iter().enumerate() {
             if life == Life::Lives {
-                match kind / 9 {
+                match kind / 11 {
                     _ if index == self.events.len() / 2 => revive(&mut shard),
                     1 => revive(&mut shard),
                     2 => store.fail_after(u64::from(to % 16)),
@@ -207,7 +234,7 @@ impl World<'_> {
             }
             let from = if to & 0x80 == 0 { 1 } else { first.get() };
             let serial = from + u64::from(*to) % SERIALS;
-            let came_to = match kind % 9 {
+            let came_to = match kind % 11 {
                 0 if !entries.is_empty() => {
                     let entry = &entries[usize::from(*to) % entries.len()];
                     let arguments: Vec<Term> = (0..entry.arity)
@@ -224,18 +251,16 @@ impl World<'_> {
                         .collect();
                     // Bit 6 of `to` makes the actor durable (contract 06 §6.2).
                     let durable = (to >> 6) & 1 == 1;
-                    // Bit 5 without bit 6 starts it with the resources
-                    // of the shard granted, as its first argument
-                    // (contract 09 §2.6): a volatile actor, since a
-                    // capability lasts as long as the shard's memory.
-                    let spawned = if (to >> 5) & 1 == 1 && !durable && entry.arity > 0 {
+                    // Bit 5 starts it with the resources of the shard
+                    // granted, as its first argument (contract 09 §2.6).
+                    let spawned = if (to >> 5) & 1 == 1 && entry.arity > 0 {
                         shard
                             .start(
                                 module,
                                 entry.name,
                                 &arguments[1..],
                                 Priority::Normal,
-                                false,
+                                durable,
                                 &GRANTED,
                             )
                             .map(|(pid, _)| pid)
@@ -307,6 +332,39 @@ impl World<'_> {
                             // The store may fail under the answer.
                             assert_ne!(shard.acked(PEER, mark), Err(AckError::BadInput));
                             batch.records.len() as u64
+                        }
+                        None => 0,
+                    }
+                }
+                9 | 10 => {
+                    // The host says that it makes one of its requests,
+                    // and with 10 gives its result: one in four a
+                    // failure, and one in eight a term that is none.
+                    let reference = {
+                        let asked = asked.borrow();
+                        asked.get(usize::from(*to) % asked.len().max(1)).copied()
+                    };
+                    match reference {
+                        Some(reference) => {
+                            let begun = shard.begun(reference);
+                            if kind % 11 == 10 {
+                                let atom = |name: &str| Term::atom(name).expect("an atom");
+                                let pair = |tag: &str, value: Term| {
+                                    Term::tuple(vec![atom(tag), value]).expect("a tuple")
+                                };
+                                let result = match to % 8 {
+                                    7 => message(*to),
+                                    0 | 1 => pair("error", atom("unavailable")),
+                                    _ => pair("ok", message(*to)),
+                                };
+                                let given = shard.result(reference, &result);
+                                if to % 8 != 7 {
+                                    asked.borrow_mut().retain(|one| *one != reference);
+                                }
+                                2 + u64::from(begun) + 2 * u64::from(given == Ok(true))
+                            } else {
+                                u64::from(begun)
+                            }
                         }
                         None => 0,
                     }
@@ -391,6 +449,10 @@ fuzz_target!(|data: &[u8]| {
             passivate_after: if small(2) { 0 } else { u64::MAX },
             // So little that spawns and sends are refused, or no limit.
             shard_bytes: if small(4) { 4 << 10 } else { usize::MAX },
+            // An actor that may ask twice, and a shard five times.
+            max_actor_requests: if small(6) { 2 } else { 16 },
+            max_requests: if small(7) { 5 } else { 1_024 },
+            max_request_bytes: if small(5) { 96 } else { 8 << 20 },
         },
         events: events.as_chunks().0,
     };
@@ -406,15 +468,26 @@ fuzz_target!(|data: &[u8]| {
 
 /// The resources of the shard, by the names the world of the simulation
 /// and the suite ask for, and one name no shard declares.
-const GRANTED: [&str; 4] = ["clock", "random", "log", "absent"];
+const GRANTED: [&str; 7] = ["clock", "random", "log", "bucket", "base", "web", "absent"];
 
 /// Gives the shard its resources and a host whose bytes follow from a
 /// seed, as every activation does (contract 09 §2.6).
 fn resources(shard: &mut Shard) {
-    let list = [("clock", Kind::Clock), ("random", Kind::Random), ("log", Kind::Log)]
-        .iter()
-        .map(|(name, kind)| Resource::plain(name, *kind))
-        .collect();
+    let list = [
+        ("clock", Kind::Clock, 0, ""),
+        ("random", Kind::Random, 0, ""),
+        ("log", Kind::Log, 0, ""),
+        ("bucket", Kind::R2, 3, ""),
+        ("base", Kind::D1, 2, ""),
+        ("web", Kind::Http, 3, "https://a.example/"),
+    ]
+    .iter()
+    .map(|(name, kind, rights, scope)| Resource {
+        rights: *rights,
+        scope: scope.as_bytes().to_vec(),
+        ..Resource::plain(name, *kind)
+    })
+    .collect();
     let (host, _) = Seeded::new(0);
     shard.resources(list, Box::new(host)).expect("resources");
 }

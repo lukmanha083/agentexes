@@ -398,6 +398,7 @@ fn a_list_that_is_none_is_refused_and_the_one_before_stays() {
     let mut service = Resource::plain(&"n".repeat(64), Kind::Http);
     service.keyed = true;
     service.rights = 3;
+    service.scope = b"https://api.example/v1/".to_vec();
     let (host, _) = Seeded::new(9);
     let mut fresh = self::shard().0;
     assert!(fresh.resources(vec![service], Box::new(host)).is_ok());
@@ -431,7 +432,7 @@ fn a_module_names_only_what_the_host_has_with_the_arguments_it_takes() {
     let calling = |name: &str, count: usize| {
         let loads = "    LOAD_LOCAL 0\n".repeat(count);
         format!(
-            "module m abi 1\nfunc f/1 export locals 0 stack 3\n{loads}    HOST_CALL {name} {count}\n    RETURN\nend\n"
+            "module m abi 1\nfunc f/1 export locals 0 stack 4\n{loads}    HOST_CALL {name} {count}\n    RETURN\nend\n"
         )
     };
     assert!(load(&calling("clock.now", 1)).is_ok());
@@ -441,11 +442,15 @@ fn a_module_names_only_what_the_host_has_with_the_arguments_it_takes() {
     // Another number of arguments than the function takes.
     assert_eq!(load(&calling("clock.now", 2)).err(), unknown);
     assert_eq!(load(&calling("log.write", 2)).err(), unknown);
+    assert!(load(&calling("http.fetch", 3)).is_ok());
+    assert!(load(&calling("r2.put", 4)).is_ok());
+    assert!(load(&calling("d1.query", 4)).is_ok());
+    assert_eq!(load(&calling("r2.put", 3)).err(), unknown);
     // A function no host has, and one this build has not yet.
     assert_eq!(load(&calling("clock.set", 1)).err(), unknown);
-    assert_eq!(load(&calling("http.fetch", 3)).err(), unknown);
+    assert_eq!(load(&calling("sandbox.exec", 3)).err(), unknown);
     // Declared and never called is held the same.
-    assert_eq!(load("module m abi 1\nhost r2.get\n").err(), unknown);
+    assert_eq!(load("module m abi 1\nhost container.exec\n").err(), unknown);
     assert!(load("module m abi 1\nhost clock.now\n").is_ok());
 }
 

@@ -989,6 +989,11 @@ impl<'a> Replay<'a> {
                 self.fuse.fail_after(*writes);
                 self.side.fused(*writes);
             }
+            // The boundary gives a shard no resources yet (contract 09
+            // §9), so nothing is asked of a host of it: a spawn of an
+            // actor that would ask is refused, and there is nothing to
+            // begin or to answer.
+            Event::Begin(_) | Event::Answer(..) => {}
         }
     }
 

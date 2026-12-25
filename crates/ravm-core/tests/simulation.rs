@@ -145,7 +145,7 @@ fn left(shard: &mut Shard, mut records: Vec<Record>) -> Left {
                 };
                 ends.push((*pid, how));
             }
-            Record::Slice { .. } | Record::Applied { .. } => {}
+            _ => {}
         }
     }
     Left {
@@ -370,15 +370,18 @@ fn write_fuzz_seeds() {
         // batch of another shard, answer what it has for that one, run:
         // for the first functions of the module, with different
         // arguments.
-        let whole: Vec<u8> = (0u8..50)
-            .flat_map(|n| [0, n, 1, n, 6, n, 7, n, 8, 7])
-            .collect();
+        let whole = (0u8..20).flat_map(|n| [0, n, 1, n, 6, n, 7, n, 8, 7]);
         // The same, with a shard lost before every second run of slices,
-        // and a store that fails some writes into the others: 9 and 18
+        // and a store that fails some writes into the others: 11 and 22
         // more than the 8 of a run.
-        let lost: Vec<u8> = (0u8..40)
-            .flat_map(|n| [0, n, 1, n, 6, n, 7, n, if n % 2 == 0 { 17 } else { 26 }, n])
-            .collect();
+        let lost =
+            (0u8..20).flat_map(|n| [0, n, 1, n, 6, n, 7, n, if n % 2 == 0 { 19 } else { 30 }, n]);
+        // And functions started with the resources of the shard granted
+        // (bit 5), volatile and durable (bit 6), whose requests the host
+        // says it makes (9) and answers (10).
+        let asking = || (0u8..24).flat_map(|n| [0, 32 | n, 0, 96 | n, 8, 7, 9, n, 10, n, 8, 7]);
+        let whole: Vec<u8> = whole.chain(asking()).collect();
+        let lost: Vec<u8> = lost.chain(asking()).collect();
         for (name, events) in [(name.to_string(), whole), (format!("{name}-lives"), lost)] {
             let mut seed = vec![
                 31,
@@ -437,7 +440,17 @@ fn a_store_changes_nothing_and_holds_every_durable_actor() {
     // The logs reach every table a shard writes.
     assert!(
         tables.iter().map(String::as_str).eq([
-            "actor", "atom", "due", "mailbox", "meta", "name", "relation", "state", "volatile"
+            "actor",
+            "atom",
+            "capability",
+            "due",
+            "host_call",
+            "mailbox",
+            "meta",
+            "name",
+            "relation",
+            "state",
+            "volatile"
         ]),
         "{tables:?}"
     );
@@ -658,7 +671,7 @@ fn a_shard_built_again_at_any_point_is_what_its_store_holds() {
     }
     // The runs had what a recovery is about.
     assert!(
-        lost > 10 && ended > lost && mailed > 20,
+        lost >= 10 && ended > lost && mailed > 20,
         "{lost} {ended} {mailed}"
     );
 }

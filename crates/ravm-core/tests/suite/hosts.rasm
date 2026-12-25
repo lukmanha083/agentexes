@@ -6,10 +6,20 @@ const <<97,32,108,105,110,101>>    ; "a line"
 const #{}
 const <<97,98,115,101,110,116>>    ; "absent"
 const <<255,254>>
+const <<98,117,99,107,101,116>>    ; "bucket"
+const <<98,97,115,101>>    ; "base"
+const <<119,101,98>>    ; "web"
+const <<107,49>>    ; "k1"
+const #{url => <<104,116,116,112,115,58,47,47,97,112,105,46,101,120,97,109,112,108,101,47,118,49,47,105,116,101,109,115>>}
+const #{url => <<104,116,116,112,115,58,47,47,97,112,105,46,101,120,97,109,112,108,101,47,118,50,47,105,116,101,109,115>>}
+const <<115,101,108,101,99,116,32,49>>    ; "select 1"
 
 ; Host calls (contract 09). A case of arity 1 is started with a map from
 ; the names of the resources `clock`, `random` and `log` to their
-; capabilities, and one of arity 0 with nothing.
+; capabilities, and one of arity 0 with nothing. The map has `bucket` (a
+; bucket of the keys that begin with `k`), `base` (a database) and `web`
+; (the service below `https://api.example/v1/`) too. No host answers a
+; request here: one that is waited for times out.
 
 ; The capability of the resource named by constant K of the map.
 func cap/2 locals 0 stack 2
@@ -233,5 +243,183 @@ func log_write_with_another_kind/1 export locals 0 stack 3      ; ! error denied
     ATOM info
     CONST 3
     HOST_CALL log.write 3
+    RAISE exit
+end
+
+; Asynchronous calls (contract 09 §3.4, §4.2 to §4.4): each gives a
+; Reference, and its request is made when the turn commits.
+func r2_get_gives_a_reference/1 export locals 0 stack 5   ; ! exit true
+    LOAD_LOCAL 0
+    CONST 7
+    CALL cap/2
+    CONST 10
+    CONST 4
+    HOST_CALL r2.get 3
+    IS_REF @no
+    ATOM true
+    RAISE exit
+no:
+    ATOM false
+    RAISE exit
+end
+func r2_put_gives_a_reference/1 export locals 0 stack 5   ; ! exit true
+    LOAD_LOCAL 0
+    CONST 7
+    CALL cap/2
+    CONST 10
+    CONST 3
+    CONST 4
+    HOST_CALL r2.put 4
+    IS_REF @no
+    ATOM true
+    RAISE exit
+no:
+    ATOM false
+    RAISE exit
+end
+func r2_delete_gives_a_reference/1 export locals 0 stack 5   ; ! exit true
+    LOAD_LOCAL 0
+    CONST 7
+    CALL cap/2
+    CONST 10
+    CONST 4
+    HOST_CALL r2.delete 3
+    IS_REF @no
+    ATOM true
+    RAISE exit
+no:
+    ATOM false
+    RAISE exit
+end
+func r2_list_gives_a_reference/1 export locals 0 stack 5   ; ! exit true
+    LOAD_LOCAL 0
+    CONST 7
+    CALL cap/2
+    CONST 10
+    CONST 4
+    HOST_CALL r2.list 3
+    IS_REF @no
+    ATOM true
+    RAISE exit
+no:
+    ATOM false
+    RAISE exit
+end
+func d1_query_gives_a_reference/1 export locals 0 stack 5   ; ! exit true
+    LOAD_LOCAL 0
+    CONST 8
+    CALL cap/2
+    CONST 13
+    NIL
+    CONST 4
+    HOST_CALL d1.query 4
+    IS_REF @no
+    ATOM true
+    RAISE exit
+no:
+    ATOM false
+    RAISE exit
+end
+func http_fetch_gives_a_reference/1 export locals 0 stack 5   ; ! exit true
+    LOAD_LOCAL 0
+    CONST 9
+    CALL cap/2
+    CONST 11
+    CONST 4
+    HOST_CALL http.fetch 3
+    IS_REF @no
+    ATOM true
+    RAISE exit
+no:
+    ATOM false
+    RAISE exit
+end
+func a_request_that_is_not_answered_times_out/1 export locals 0 stack 5   ; ! exit {error, timeout}
+    LOAD_LOCAL 0
+    CONST 7
+    CALL cap/2
+    CONST 10
+    CONST 4
+    HOST_CALL r2.get 3
+    ATOM infinity
+    RECEIVE_REF @none
+    GET_ELEMENT 2
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+func r2_get_of_a_key_outside_the_scope/1 export locals 0 stack 5   ; ! error denied
+    LOAD_LOCAL 0
+    CONST 7
+    CALL cap/2
+    CONST 3
+    CONST 4
+    HOST_CALL r2.get 3
+    RAISE exit
+end
+func r2_get_of_what_is_no_key/1 export locals 0 stack 5   ; ! error badarg
+    LOAD_LOCAL 0
+    CONST 7
+    CALL cap/2
+    INT 3
+    CONST 4
+    HOST_CALL r2.get 3
+    RAISE exit
+end
+func r2_get_with_another_kind/1 export locals 0 stack 5   ; ! error denied
+    LOAD_LOCAL 0
+    CONST 0
+    CALL cap/2
+    CONST 10
+    CONST 4
+    HOST_CALL r2.get 3
+    RAISE exit
+end
+func r2_put_of_what_is_no_binary/1 export locals 0 stack 5   ; ! error badarg
+    LOAD_LOCAL 0
+    CONST 7
+    CALL cap/2
+    CONST 10
+    ATOM body
+    CONST 4
+    HOST_CALL r2.put 4
+    RAISE exit
+end
+func d1_query_of_what_is_no_list/1 export locals 0 stack 5   ; ! error badarg
+    LOAD_LOCAL 0
+    CONST 8
+    CALL cap/2
+    CONST 13
+    ATOM none
+    CONST 4
+    HOST_CALL d1.query 4
+    RAISE exit
+end
+func http_fetch_outside_the_scope/1 export locals 0 stack 5   ; ! error denied
+    LOAD_LOCAL 0
+    CONST 9
+    CALL cap/2
+    CONST 12
+    CONST 4
+    HOST_CALL http.fetch 3
+    RAISE exit
+end
+func http_fetch_of_what_is_no_request/1 export locals 0 stack 5   ; ! error badarg
+    LOAD_LOCAL 0
+    CONST 9
+    CALL cap/2
+    CONST 10
+    CONST 4
+    HOST_CALL http.fetch 3
+    RAISE exit
+end
+func a_request_badarg_comes_before_denied/1 export locals 0 stack 5   ; ! error badarg
+    LOAD_LOCAL 0
+    CONST 0
+    CALL cap/2
+    INT 3
+    CONST 4
+    HOST_CALL r2.get 3
     RAISE exit
 end

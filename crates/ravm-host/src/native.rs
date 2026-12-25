@@ -225,7 +225,12 @@ fn tell(shard: &mut Shard, out: &mut Vec<u8>) -> Result<(), HostError> {
                 other => writeln!(out, "exited {} {other:?}", pid.serial)?,
             },
             // A shard of this host is alone: nobody gives it a batch.
-            Record::Slice { .. } | Record::Applied { .. } => {}
+            // Nor has it resources (contract 09), so no actor of it
+            // holds a capability to ask the host with.
+            Record::Slice { .. }
+            | Record::Applied { .. }
+            | Record::Requested(_)
+            | Record::Unwanted { .. } => {}
         }
     }
     Ok(())

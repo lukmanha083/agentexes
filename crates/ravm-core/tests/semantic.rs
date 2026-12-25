@@ -45,10 +45,13 @@ const ACTORS: &str = "actors";
 const HOSTS: &str = "hosts";
 /// What the cases of [`HOSTS`] are granted, and a name no deployment
 /// declares.
-const RESOURCES: [(&str, Kind); 3] = [
-    ("clock", Kind::Clock),
-    ("random", Kind::Random),
-    ("log", Kind::Log),
+const RESOURCES: [(&str, Kind, u8, &str); 6] = [
+    ("clock", Kind::Clock, 0, ""),
+    ("random", Kind::Random, 0, ""),
+    ("log", Kind::Log, 0, ""),
+    ("bucket", Kind::R2, 3, "k"),
+    ("base", Kind::D1, 2, ""),
+    ("web", Kind::Http, 3, "https://api.example/v1/"),
 ];
 
 struct Case {
@@ -172,7 +175,11 @@ fn actor(
     let root = if hosts {
         let resources = RESOURCES
             .iter()
-            .map(|(name, kind)| Resource::plain(name, *kind))
+            .map(|(name, kind, rights, scope)| Resource {
+                rights: *rights,
+                scope: scope.as_bytes().to_vec(),
+                ..Resource::plain(name, *kind)
+            })
             .collect();
         let (host, _) = Seeded::new(7);
         shard
@@ -186,7 +193,7 @@ fn actor(
                     &[],
                     Priority::Normal,
                     false,
-                    &["clock", "random", "log", "absent"],
+                    &["clock", "random", "log", "bucket", "base", "web", "absent"],
                 )
                 .expect("starts");
             assert_eq!(left_out, 1, "{function}");

@@ -107,7 +107,9 @@ impl From<OpenError> for Refusal {
             OpenError::Store(_) => Self::Stopped,
             OpenError::Format(_) => Self::Format,
             OpenError::Shard(_) => Self::Shard,
-            OpenError::Meta(_) => Self::Meta,
+            // A capability has no refusal of its own before the boundary
+            // has resources (contract 09 §9): the shard's rows are unreadable.
+            OpenError::Meta(_) | OpenError::Capability => Self::Meta,
             OpenError::Atom => Self::Atom,
             OpenError::Atoms => Self::Atoms,
         }
@@ -299,7 +301,9 @@ fn record(out: &mut Vec<u8>, record: Record, atoms: &AtomTable) {
             write_uleb(out, mark.0);
             write_uleb(out, mark.1);
         }
-        Record::Slice { .. } => {}
+        // The boundary gives a shard no resources yet (contract 09 §9), so
+        // none of its actors has a capability to ask the host with.
+        Record::Slice { .. } | Record::Requested(_) | Record::Unwanted { .. } => {}
     }
 }
 

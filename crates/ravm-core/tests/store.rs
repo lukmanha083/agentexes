@@ -606,10 +606,23 @@ fn a_store_that_cannot_be_the_shards_is_refused_and_not_written() {
     let good = store.rows();
     // What is done to the store, and what the activation says of it.
     type Damage = fn(&mut MemoryStore);
-    let cases: [(Damage, OpenError); 10] = [
+    let cases: [(Damage, OpenError); 12] = [
         (
-            |store| store.put("meta", b"format", &[3]).expect("put"),
-            OpenError::Format(3),
+            |store| store.put("meta", b"format", &[4]).expect("put"),
+            OpenError::Format(4),
+        ),
+        (
+            // A capability whose name is no text, and one of no name.
+            |store| {
+                store
+                    .put("capability", &rows::actor(1), &[0xff])
+                    .expect("put")
+            },
+            OpenError::Capability,
+        ),
+        (
+            |store| store.put("capability", &rows::actor(1), b"").expect("put"),
+            OpenError::Capability,
         ),
         (
             |store| store.delete("meta", b"format").expect("delete"),
@@ -675,6 +688,7 @@ fn a_store_that_cannot_be_the_shards_is_refused_and_not_written() {
         handle.delete_range("meta", b"", None).expect("range");
         handle.delete_range("atom", b"", None).expect("range");
         handle.delete_range("actor", b"", None).expect("range");
+        handle.delete_range("capability", b"", None).expect("range");
         for (table, key, value) in &good {
             handle.put(table, key, value).expect("put");
         }

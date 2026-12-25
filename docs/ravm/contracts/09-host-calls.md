@@ -9,7 +9,7 @@ Until M8 a program cannot reach anything outside its shard: `HOST_CALL` is an in
 
 Contract 05 §9 fixed how a host call fits into a turn and stands: an immediate call gives its result in the turn, an asynchronous one gives a Reference, is an effect of the turn, and is answered by exactly one `{host_reply, Ref, Result}`. Contract 03 §2.5 fixed how a module declares the functions it calls, and contract 04 the instruction. This contract is the **host ABI, version 1**, which a module names in its Meta section (03 §2.2).
 
-The issues of M8 that build it are named where they begin. Built so far (issue #209, `ravm-core`): the immediate functions of §4.1, the checks at load and at the instruction (§3.1, §3.2), and the capabilities of a shard as long as its memory lasts. A capability has no row yet (§7.1), so one that an actor kept across the loss of its shard is `denied` in the next life until the rows come with issue #211; the boundary (§9) has none of this yet either.
+The issues of M8 that build it are named where they begin. Built so far, in `ravm-core`: the immediate functions of §4.1, the checks at load and at the instruction (§3.1, §3.2) and the capabilities of a shard (issue #209); the asynchronous functions of §4.2 to §4.4 with their requests, replies, classes and times (§3.4, §3.5, §5), the limits and charges of §6, and the rows of §7 with the format 3 (issue #210). The functions of §4.5 and §4.6 come with their issues, and a module that names one is refused at load until then. The boundary (§9) has none of this yet: a shard behind it is given no resources, so none of its actors holds a capability.
 
 ---
 
@@ -142,6 +142,7 @@ Made at the instruction, in this order. The first that fails decides, and then n
 | The capability is of this shard, has a resource in this life (§2.4), and the resource is of the function's kind | `denied` |
 | The resource has the right the call needs (§4) | `denied` |
 | The call is inside the scope (§2.1) | `denied` |
+| For an asynchronous call: the arguments after the capability are terms that mean something outside the shard (the External context of 02 §5: no Pid, Reference, Closure or Capability among them) | `badarg` |
 | For an asynchronous call: the arguments, encoded, are at most `max_message_bytes` (02 §6) | `system_limit` |
 | For an asynchronous call: the actor has fewer than `max_actor_requests` requests, and the shard fewer than `max_requests` (§6), and the arguments of the shard's requests are less than `max_request_bytes`, each counted with the asynchronous calls this turn has made already | `system_limit` |
 
@@ -175,7 +176,7 @@ For every request exactly one message arrives at the actor that made it, if it s
 | `too_large` | The result does not fit `max_message_bytes` (05 §9) |
 | `unavailable` | The service could not be reached, or refused for a reason that is not the request's: it was not acted on |
 | `invalid` | The host cannot make the request as it was asked: a header or a method its platform does not send, a value it cannot give a service. It was not acted on |
-| `{failed, Text}` | The service acted and reports a failure, or gave what is no term (a number that is no Float of contract 01): `Text` is a Binary of at most 1,024 bytes that says what, for a person to read |
+| `{failed, Text}` | The service acted and reports a failure, or gave what is no term (a number that is no Float of contract 01): `Text` is a Binary of at most 1,024 bytes that says what, for a person to read. The shard gives `{failed, <<"atom_limit">>}` itself for a result with more new atoms than its table has room for (02 §7.5) |
 
 The limit of `max_message_bytes` is held of `{ok, Value}` or `{error, Reason}`, as 05 §9 says; the message around it may be the few bytes of its tag and Reference larger.
 
@@ -189,7 +190,7 @@ When an actor exits, its requests end with it: nothing arrives for them (05 §4.
 
 ## 4. The functions
 
-`Cap` is the capability. A Binary that is said to be text must be UTF-8. `Opts` is a Map that may be empty; its one key in version 1 is `timeout`, an Integer of milliseconds from 1 to the function's greatest (§5.4). A Map with a key that is not named is `badarg`. An Integer that counts or measures (`offset`, `length`, `limit`) is not negative. Where no bound is given, a Binary is bounded by what the arguments of a call may be together (§3.2).
+`Cap` is the capability. A Binary that is said to be text must be UTF-8. `Opts` is a Map that may be empty; its one key in version 1 is `timeout`, an Integer of milliseconds from 1 to the function's greatest (§5.4). A Map with a key that is not named is `badarg`, in `Opts` and in `Request` alike. An Integer that counts or measures (`offset`, `length`, `limit`) is not negative. Where no bound is given, a Binary is bounded by what the arguments of a call may be together (§3.2). The shard holds against a function what it can hold with a bounded look at the arguments, whatever their size: the shapes, the counts and the bytes that are held against a scope. Whether a body, a statement or a parameter that is said to be text is UTF-8 is the host's to see when it makes the request, and one that is not is answered `invalid`.
 
 ### 4.1 Immediate
 
@@ -207,7 +208,7 @@ The clock is the shard's own time, so a log of events replays it without a recor
 |---|---|---|
 | `http.fetch` | `Cap`, `Request`, `Opts` | `read` for the methods `GET` and `HEAD`; `write` for every other |
 
-`Request` is a Map: `method` (a Binary, upper case; `GET` if absent), `url` (a Binary of text, required), `headers` (a list of `{Name, Value}`, both Binaries; none if absent), `body` (a Binary; none if absent).
+`Request` is a Map: `method` (a Binary of 1 to 16 upper-case letters of ASCII; `GET` if absent), `url` (a Binary of text, required, as §2.1 says of a URL), `headers` (a list of at most 64 `{Name, Value}`, both Binaries, a name of 1 to 256 bytes, and names and values of at most 16 KiB together; none if absent), `body` (a Binary; none if absent).
 
 `Value` is a Map: `status` (an Integer), `headers` (as above, names in lower case), `body` (a Binary).
 
@@ -323,9 +324,9 @@ A request has a time by which it must be answered: the time the shard knew at th
 | `sandbox.exec` | 60 s | 600 s |
 | `container.request` | 60 s | 900 s |
 
-**Proposed.** When the shard is told a time at or past it, the request is answered `{error, timeout}`, and the host is told that it is no longer wanted. A result that comes later is dropped. The times of requests count for the time a shard reports as its next (07 §3.3), so an object that has only requests is brought back for them. A shard that holds a request the host has not been given, as after a recovery, reports the time it knows as its next: the host is brought back at once to take it.
+When the shard is told a time at or past it, the request is answered `{error, timeout}`, and the host is told that it is no longer wanted. A result that comes later is dropped. The times of requests count for the time a shard reports as its next (07 §3.3), so an object that has only requests is brought back for them. A shard that was built again has a recovery to run, which its host does before anything else (06 §7.3), and the requests it holds for the host are records of that run: a host takes what a shard has recorded after every run, so nothing more is needed to bring it back for them.
 
-The shard's time stands still while its object is out of memory, and is told again at the next life, before anything else (07 §6.2). A request whose time has passed by then is timed out before it would be made or asked again; one whose time has not is given to the host (§5.2).
+The shard's time stands still while its object is out of memory, and is told again at the next life, before anything else (07 §6.2). A request whose time has passed by then is timed out before it would be made or asked again: the recovery does not give it to the host, and it is answered when the recovery is over and the shard is told the time again. One whose time has not passed is given to the host (§5.2).
 
 ---
 
@@ -342,7 +343,7 @@ Per-namespace parameters, as those of 05 §3.5. **Proposed.**
 
 The arguments of a request and a result are each at most `max_message_bytes` (02 §6). How many requests a host acts on at once is the host's, by what its platform lets it hold open; the others wait with it, and their time runs.
 
-**Charges.** `HOST_CALL` is of class W (04 §2). An immediate call is charged a fixed amount, and `random.bytes` and `log.write` by their bytes besides. An asynchronous call is charged like a `SEND` of its arguments, which it encodes, and a fixed amount for the request. The amounts are set with the code and written into specification §9.3, as every charge is: an immediate call is 4, and 1 for every 64 bytes it gives or writes.
+**Charges.** `HOST_CALL` is of class W (04 §2). An immediate call is charged a fixed amount, and `random.bytes` and `log.write` by their bytes besides. An asynchronous call is charged like a `SEND` of its arguments, which it encodes, and a fixed amount for the request. The amounts are set with the code and written into specification §9.3, as every charge is: an immediate call is 4, and 1 for every 64 bytes it gives or writes; an asynchronous one is 4, 1 for every 64 bytes it holds against a scope or a list of headers, the encoding of its arguments, and 16 for the request.
 
 **The budget.** A shard holds its unanswered requests in memory, those of durable actors too, as it holds the records of its channels (specification §10.2): they are work under way, not part of an actor, and an actor that is dropped from memory leaves them there. `max_request_bytes` bounds them as `max_outbox_bytes` bounds a channel. A request of a volatile actor counts for the memory of its shard by the bytes of its arguments, and is part of what admission is held against (specification §7.6). A stored request counts as a stored record of a channel does (08 §8): not for admission.
 
@@ -368,7 +369,7 @@ One row for each unanswered request of a **durable** actor (the table 06 §5 kep
 
 A request of a volatile actor is in memory only. A loss of memory takes the actor (06 §7.2) and its requests with it; what was asked of a service may have happened.
 
-A recovery reads the table whole, as the runtime reads `outbox` at the end of a recovery (specification §10.2): what is in it is work under way, which `max_requests` and `max_request_bytes` bound. It answers the begun requests of the class Once (§5.3) and holds the others for the host.
+A recovery reads the table whole, as the runtime reads `outbox` at the end of a recovery (specification §10.2): what is in it is work under way, which `max_requests` and `max_request_bytes` bound. It does so first, before it looks at any actor, answers the begun requests of the class Once (§5.3) one in each of its pieces, and holds the others for the host. A row that is no request's, or of an actor that is not there, is deleted. A row under a Reference that this life may issue was never committed with its bound, and goes at the activation (06 §6.3); so does such a row of `capability`.
 
 ### 7.3 A capability in a continuation
 

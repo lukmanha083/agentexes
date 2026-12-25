@@ -454,9 +454,18 @@ pub mod rows {
     pub const TABLES: [&str; 7] = [ACTOR, STATE, MAILBOX, RELATION, VOLATILE, NAME, DUE];
     /// Every table of the core: a store in which none has a row is new
     /// (§7.1).
-    pub const ALL: [&str; 12] = [
-        META, ATOM, ACTOR, STATE, MAILBOX, RELATION, VOLATILE, NAME, DUE, QUARANTINE, OUTBOX, INBOX,
+    pub const ALL: [&str; 14] = [
+        META, ATOM, ACTOR, STATE, MAILBOX, RELATION, VOLATILE, NAME, DUE, QUARANTINE, OUTBOX,
+        INBOX, HOST_CALL, CAPABILITY,
     ];
+
+    /// The capabilities the shard has granted (contract 09 §7.1): the
+    /// serial of each, and the name of its resource.
+    pub const CAPABILITY: &str = "capability";
+
+    /// The unanswered requests of durable actors (contract 09 §7.2): by
+    /// the serial of the Reference of each.
+    pub const HOST_CALL: &str = "host_call";
 
     /// The rows of `meta`: the format of the store.
     pub const FORMAT: &str = "format";
@@ -464,6 +473,8 @@ pub mod rows {
     pub const FORMAT_VERSION: u64 = 1;
     /// The format of a store that holds a row of contract 08 (its §7.5).
     pub const FORMAT_CHANNELS: u64 = 2;
+    /// The format of a store that holds a row of contract 09 (its §7.4).
+    pub const FORMAT_REQUESTS: u64 = 3;
     /// The index of the shard.
     pub const SHARD: &str = "shard";
     /// How often the shard has been activated.

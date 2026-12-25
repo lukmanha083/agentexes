@@ -163,6 +163,43 @@ fn a_shard_with_relations_to_another_lost_at_any_write_is_as_one_lost_after_its_
     assert!(swept.losses > 80 && swept.between > 14, "{swept:?}");
 }
 
+/// The same of requests to the host (contract 09 §3.4, §7.2): the
+/// rows of `host_call` and `capability`, a request that is begun, a
+/// reply, a timeout and an exit with requests open.
+#[test]
+fn a_shard_with_requests_lost_at_any_write_is_as_one_lost_after_its_last_commit() {
+    let log = sim::requests();
+    // The log does what it is there for.
+    let whole = sim::run_in_replay(Replay::with_lives(log.config), &log);
+    let rows = whole.store.as_ref().expect("a store").rows();
+    let count = |table: &str| rows.iter().filter(|(name, _, _)| name == table).count();
+    let reasons: Vec<String> = whole
+        .exits
+        .iter()
+        .map(|(pid, reason)| format!("{} {reason:?}", pid.serial))
+        .collect();
+    assert_eq!(
+        (count("host_call"), count("capability")),
+        (0, 5),
+        "{reasons:?}"
+    );
+    // Each actor that asked had one reply for each request, or ended
+    // with its requests.
+    assert_eq!(
+        reasons,
+        [
+            "2 Some({asked, {ok, 41}})",
+            "3 Some({wrote, {ok, 5}})",
+            "5 Some(killed)",
+            "4 Some({wrote, {ok, 9}})",
+            "1 Some({asked, {error, timeout}})"
+        ]
+    );
+    let swept = sim::sweep(&replay_of(&log), &sim::steps(&log), &[], 0.., true)
+        .unwrap_or_else(|what| panic!("{what}"));
+    assert!(swept.losses > 80 && swept.between > 14, "{swept:?}");
+}
+
 #[test]
 fn a_shard_lost_while_it_is_activated_or_recovers_is_lost_at_no_worse_a_place() {
     let (mut losses, mut transactions) = (0, 0);

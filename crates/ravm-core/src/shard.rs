@@ -224,7 +224,7 @@ use crate::atoms::{AtomError, AtomTable, known};
 use crate::budget::{Budget, Step};
 use crate::channel::{self, BatchError, Body, Position};
 use crate::code::{LoadError, LoadedModule, Release};
-use crate::host::{Grants, Host, MAX_GRANTS, Resource, ResourceError};
+use crate::host::{self, Grants, Host, MAX_GRANTS, Request, Resource, ResourceError};
 use crate::interp::{
     Class, Outcome, Persist, Place, Process, Restore, RestoreError, Restored, Settle, SettleError,
     Timeout,
@@ -325,6 +325,13 @@ pub struct Config {
     /// The bytes the actors of the shard may hold together
     /// (specification §7.6), as [`Shard::memory`] counts them.
     pub shard_bytes: usize,
+    /// The most requests of one actor that are unanswered (contract 09
+    /// §6).
+    pub max_actor_requests: usize,
+    /// The most requests of the shard that are unanswered.
+    pub max_requests: usize,
+    /// The most bytes the arguments of those encode to together.
+    pub max_request_bytes: usize,
 }
 
 impl Default for Config {
@@ -351,6 +358,9 @@ impl Default for Config {
             // Some 1.7 times as much was the size of the Wasm memory when
             // a shard was full (`platform.md` §15), within 128 MB.
             shard_bytes: 48 << 20,
+            max_actor_requests: 16,
+            max_requests: 1024,
+            max_request_bytes: 8 << 20,
         }
     }
 }
@@ -551,6 +561,22 @@ pub(crate) enum Effect {
     Signal { to: Id, reason: Reason },
     /// Trap exits from this commit on, or stop.
     TrapExit(bool),
+    /// Ask the host (contract 09 §3.4).
+    Request {
+        /// The Reference the call gave.
+        reference: Id,
+        function: host::Function,
+        /// Its class and its time, as the instruction found them.
+        checked: host::Checked,
+        /// The number of the turn, and the place of the call among its
+        /// asynchronous calls.
+        turn: u64,
+        index: u32,
+        /// The name of the resource.
+        name: String,
+        /// The arguments after the capability, encoded.
+        arguments: Vec<u8>,
+    },
 }
 
 /// What joins a child to its spawner from the moment it exists (contract
@@ -827,6 +853,16 @@ pub(crate) struct Turn<'a> {
     pub(crate) max_monitored: usize,
     /// The resources of the shard, its capabilities and its host.
     pub(crate) grants: &'a mut Grants,
+    /// The number of the turn (contract 05 §2.1).
+    pub(crate) number: u64,
+    /// The asynchronous host calls the turn has made, and what their
+    /// arguments encode to together.
+    pub(crate) asking: &'a mut (usize, usize),
+    /// The unanswered requests that were committed when the slice
+    /// began: the actor's, the shard's, and the bytes of the shard's;
+    /// and the most of each (contract 09 §6).
+    pub(crate) asked: (usize, usize, usize),
+    pub(crate) max_asked: (usize, usize, usize),
 }
 
 /// The actors of a shard and its registry of names (contract 05 §6), in
@@ -1150,6 +1186,9 @@ struct Actor {
     trap_exit: bool,
     /// The monitors the turn in progress has made.
     monitored: usize,
+    /// The asynchronous host calls the turn in progress has made, and
+    /// what their arguments encode to together.
+    asking: (usize, usize),
     /// What the actors the turn in progress has spawned hold until it
     /// commits, in bytes.
     spawned: u64,
@@ -1732,6 +1771,54 @@ pub enum Record {
         /// The position up to which its records are applied.
         mark: Position,
     },
+    /// A request for the host to make (contract 09 §3.4, §9.3): of a
+    /// turn that committed, or one that a recovery found unanswered. Like
+    /// every record it is of the open transaction until that is
+    /// committed: a host acts on it only then.
+    Requested(Box<Request>),
+    /// A request is no longer wanted (09 §3.5, §5.4): its actor ended, or
+    /// its time came. No reply is taken for it any more.
+    Unwanted {
+        /// The Reference of the request.
+        reference: Id,
+    },
+}
+
+/// Why [`Shard::result`] took no result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ResultError {
+    /// The result is neither `{ok, Value}` nor `{error, Reason}`, or it
+    /// is for a request of the class Once that was not begun (contract
+    /// 09 §9.3).
+    #[error("bad_input")]
+    BadInput,
+    /// The shard has stopped (contract 06 §9.1).
+    #[error("stopped")]
+    Stopped,
+}
+
+/// The atom `name`, as a term.
+fn word(name: &str) -> Term {
+    Term::atom(name).unwrap_or(Term::Nil)
+}
+
+/// `{error, Reason}`: a result the shard gives itself (contract 09 §3.4).
+fn failure(reason: Term) -> Term {
+    Term::tuple(alloc::vec![word("error"), reason]).unwrap_or(Term::Nil)
+}
+
+/// A request the shard holds (contract 09 §3.4).
+#[derive(Debug)]
+struct Held {
+    request: Request,
+    /// Whether it is that of a durable actor, and has a row of
+    /// `host_call` if there is a store (09 §7.2). One that is not counts
+    /// for the shard's budget.
+    stored: bool,
+    /// Whether the host of this life was given it: one that a recovery
+    /// answers itself, or whose time had come, is not, and the host is
+    /// not told that it is no longer wanted.
+    given: bool,
 }
 
 /// Why [`Shard::spawn`] made no actor.
@@ -1779,6 +1866,9 @@ pub enum OpenError {
     /// There are more atoms than the atom table takes.
     #[error("there are more stored atoms than the table takes")]
     Atoms,
+    /// A row of `capability` is not one (contract 09 §7.1).
+    #[error("a stored capability is not one")]
+    Capability,
 }
 
 /// Why [`Shard::send`] delivered nothing.
@@ -1913,7 +2003,7 @@ pub struct Shard {
     /// counts it, and the channels ([`Channel::bytes`]): the part that
     /// admission counts, and all of it.
     memory: (u64, u64),
-    /// The part of all of it that the channels hold.
+    /// The part of all of it that the channels and the requests hold.
     channelled: u64,
     /// Slices given to `high` in a row while `normal` waited.
     high_run: u32,
@@ -1930,6 +2020,22 @@ pub struct Shard {
     /// The resources of the deployment, the capabilities granted, and
     /// the host (contract 09).
     grants: Grants,
+    /// The unanswered requests (contract 09 §3.4), by the serial of the
+    /// Reference of each: of the actors in memory and of those that are
+    /// not, as the records of the channels are held (09 §6).
+    requests: BTreeMap<u64, Held>,
+    /// Their times, in the order in which they come: the time, and the
+    /// serial of the Reference.
+    deadlines: BTreeSet<(u64, u64)>,
+    /// The requests of each actor that has one.
+    asked: BTreeMap<NonZeroU64, BTreeSet<u64>>,
+    /// What the arguments of all of them encode to together.
+    request_bytes: usize,
+    /// The requests a recovery found begun and of the class Once, which
+    /// it still has to answer `interrupted` (09 §5.3); and whether it has
+    /// read the rows of `host_call`.
+    interrupted: VecDeque<u64>,
+    reasked: bool,
 }
 
 impl Shard {
@@ -1975,6 +2081,12 @@ impl Shard {
             incoming: None,
             dropped: (0, 0),
             grants: Grants::default(),
+            requests: BTreeMap::new(),
+            deadlines: BTreeSet::new(),
+            asked: BTreeMap::new(),
+            request_bytes: 0,
+            interrupted: VecDeque::new(),
+            reasked: false,
         }
     }
 
@@ -2038,7 +2150,13 @@ impl Shard {
             let found = small(rows::FORMAT)?;
             format = u64::from(found);
             // With the rows of channels, and without (contract 08 §7.5).
-            if ![rows::FORMAT_VERSION, rows::FORMAT_CHANNELS].contains(&format) {
+            if ![
+                rows::FORMAT_VERSION,
+                rows::FORMAT_CHANNELS,
+                rows::FORMAT_REQUESTS,
+            ]
+            .contains(&format)
+            {
                 return Err(OpenError::Format(found));
             }
             let shard = small(rows::SHARD)?;
@@ -2083,6 +2201,7 @@ impl Shard {
         // an actor, or the rows of one that was lost. Where no actor is
         // stored none is counted.
         let mut recovers = false;
+        let mut granted = Vec::new();
         if !is_new {
             let stored = store.next(rows::ACTOR, &[])?.is_some();
             if !stored {
@@ -2092,7 +2211,28 @@ impl Shard {
             // the recovery is finished (contract 08 §7.4).
             recovers = stored
                 || store.next(rows::VOLATILE, &[])?.is_some()
-                || store.next(rows::OUTBOX, &[])?.is_some();
+                || store.next(rows::OUTBOX, &[])?.is_some()
+                || store.next(rows::HOST_CALL, &[])?.is_some();
+            // The capabilities the shard has granted (contract 09
+            // §7.1): the table whole, which `max_capabilities` bounds.
+            // One under a serial that this life may issue was never
+            // committed with its bound, and goes below.
+            let mut from = Vec::new();
+            while let Some((key, value)) = store.next(rows::CAPABILITY, &from)? {
+                let serial = <[u8; 8]>::try_from(key.as_slice())
+                    .ok()
+                    .map(u64::from_be_bytes);
+                match (serial, String::from_utf8(value)) {
+                    (Some(serial), Ok(name)) if serial != 0 && !name.is_empty() => {
+                        if serial < serials.capabilities.next {
+                            granted.push((name, serial));
+                        }
+                    }
+                    _ => return Err(OpenError::Capability),
+                }
+                from = key;
+                from.push(0);
+            }
         }
         let incarnation = incarnation
             .checked_add(1)
@@ -2133,9 +2273,21 @@ impl Shard {
                     store.delete_range(table, &first, None)?;
                 }
             }
+            // Nor a capability one, or a request a Reference.
+            let first = rows::actor(serials.capabilities.next);
+            if store.next(rows::CAPABILITY, &first)?.is_some() {
+                store.delete_range(rows::CAPABILITY, &first, None)?;
+            }
+            let first = rows::actor(serials.references.next);
+            if store.next(rows::HOST_CALL, &first)?.is_some() {
+                store.delete_range(rows::HOST_CALL, &first, None)?;
+            }
         }
         store.commit()?;
         let mut shard = Self::new(id, config, atoms, release);
+        for (name, serial) in granted {
+            shard.grants.grant(&name, serial);
+        }
         shard.serials = serials;
         shard.now = clock.0;
         // The stored actors count, in memory or not (§8.1): there are
@@ -2531,6 +2683,13 @@ impl Shard {
                     }
                     let serial = serial.ok_or(SpawnError::SystemLimit)?.get();
                     self.grants.grant(name, serial);
+                    // Its row, in the transaction of this start
+                    // (contract 09 §7.1): never changed, never deleted.
+                    if self.storage.store.is_some() {
+                        self.storage.format.0 = self.storage.format.0.max(rows::FORMAT_REQUESTS);
+                        self.storage
+                            .put(rows::CAPABILITY, &rows::actor(serial), name.as_bytes());
+                    }
                     serial
                 }
             };
@@ -2591,6 +2750,7 @@ impl Shard {
                 unlinks: BTreeMap::new(),
                 trap_exit: false,
                 monitored: 0,
+                asking: (0, 0),
                 spawned: 0,
                 counted: (0, 0),
             },
@@ -2883,6 +3043,7 @@ impl Shard {
                 unlinks,
                 trap_exit,
                 monitored: 0,
+                asking: (0, 0),
                 spawned: 0,
                 counted: (0, 0),
             },
@@ -3221,6 +3382,16 @@ impl Shard {
     /// none is left the recovery is finished (§7.3).
     fn recover(&mut self) -> u64 {
         self.relieve();
+        // First what was asked of the host (contract 09 §7.2): a
+        // request that may have reached its service, and whose outcome
+        // nobody knows, is answered before anything runs (§5.3).
+        if !self.reasked {
+            self.ask_again();
+        }
+        if let Some(reference) = self.interrupted.pop_front() {
+            self.answer(reference, failure(word("interrupted")));
+            return SIGNAL_REDUCTIONS;
+        }
         loop {
             let Ok(found) = self.storage.next(rows::VOLATILE, &[]) else {
                 return 0;
@@ -3347,6 +3518,7 @@ impl Shard {
         self.storage.durable = self.storage.durable.saturating_sub(1);
         self.count = self.count.saturating_sub(1);
         self.vacate();
+        self.forget(serial);
         (error, abroad)
     }
 
@@ -3719,6 +3891,18 @@ impl Shard {
                     .max_monitors
                     .saturating_sub(actor.monitors.len()),
                 grants: &mut self.grants,
+                number: actor.turn,
+                asking: &mut actor.asking,
+                asked: (
+                    self.asked.get(&serial).map_or(0, BTreeSet::len),
+                    self.requests.len(),
+                    self.request_bytes,
+                ),
+                max_asked: (
+                    self.config.max_actor_requests,
+                    self.config.max_requests,
+                    self.config.max_request_bytes,
+                ),
             };
             // A durable actor whose turn has reached its receive writes its
             // continuation, which is still part of the turn.
@@ -3941,6 +4125,7 @@ impl Shard {
         actor.turn_reductions = 0;
         actor.sent = (0, 0);
         actor.monitored = 0;
+        actor.asking = (0, 0);
         actor.changes = Changes::default();
         // A timeout is measured from this commit (contract 05 §3.4).
         let until = match timeout {
@@ -4193,6 +4378,7 @@ impl Shard {
             }
         }
         self.vacate();
+        self.forget(serial);
         let pid = self.pid(serial);
         // The reason is worked out only if somebody is told.
         let told = !links.is_empty() || !watchers.is_empty() || !far.is_empty();
@@ -4623,6 +4809,244 @@ impl Shard {
                     }
                 }
             }
+            Effect::Request {
+                reference,
+                function,
+                checked,
+                turn,
+                index,
+                name,
+                arguments,
+            } => {
+                // The requests of an actor end with it (contract 09
+                // §3.5): its last turn asks nothing.
+                let durable = match self.actors.get(&serial) {
+                    Some(actor) if !matches!(actor.phase, Phase::Ending) => actor.durable,
+                    _ => return,
+                };
+                let request = Request {
+                    reference,
+                    actor: pid,
+                    turn,
+                    index,
+                    function: function as u8,
+                    class: checked.class,
+                    begun: false,
+                    // Its time is measured from this commit (09 §5.4).
+                    until: self.now.saturating_add(checked.timeout),
+                    name,
+                    arguments,
+                };
+                self.records
+                    .push(Record::Requested(Box::new(request.clone())));
+                self.hold(request, durable, true, true);
+            }
+        }
+    }
+
+    /// Holds `request` until its reply. One that is `stored` is that of
+    /// a durable actor: it has its row, which is written here if `new`
+    /// says it is not there yet, and does not count for the shard's
+    /// budget (contract 09 §6, §7.2).
+    fn hold(&mut self, request: Request, stored: bool, new: bool, given: bool) {
+        let reference = request.reference.serial.get();
+        let bytes = request.arguments.len();
+        if stored && new && self.storage.store.is_some() {
+            self.storage.format.0 = self.storage.format.0.max(rows::FORMAT_REQUESTS);
+            self.storage
+                .put(rows::HOST_CALL, &rows::actor(reference), &request.row());
+        }
+        self.weigh(if stored { 0 } else { bytes }, bytes, true);
+        self.request_bytes = self.request_bytes.saturating_add(bytes);
+        self.deadlines.insert((request.until, reference));
+        self.asked
+            .entry(request.actor.serial)
+            .or_default()
+            .insert(reference);
+        self.requests.insert(
+            reference,
+            Held {
+                request,
+                stored,
+                given,
+            },
+        );
+    }
+
+    /// The request under the Reference `reference` is held no longer:
+    /// its row goes in the open transaction.
+    fn unhold(&mut self, reference: u64) -> Option<Held> {
+        let held = self.requests.remove(&reference)?;
+        let (request, stored) = (&held.request, held.stored);
+        let bytes = request.arguments.len();
+        if stored && self.storage.store.is_some() {
+            self.storage
+                .delete(rows::HOST_CALL, &rows::actor(reference));
+        }
+        self.weigh(if stored { 0 } else { bytes }, bytes, false);
+        self.request_bytes = self.request_bytes.saturating_sub(bytes);
+        self.deadlines.remove(&(request.until, reference));
+        if let Entry::Occupied(mut asked) = self.asked.entry(request.actor.serial) {
+            asked.get_mut().remove(&reference);
+            if asked.get().is_empty() {
+                asked.remove();
+            }
+        }
+        Some(held)
+    }
+
+    /// The requests of the actor `serial`, which is gone, end with it
+    /// (contract 09 §3.5): nothing arrives for them, and the host is
+    /// told that they are no longer wanted. At most
+    /// `max_actor_requests`, and what a turn of the actor asked beside
+    /// them.
+    fn forget(&mut self, serial: NonZeroU64) {
+        let asked = self.asked.get(&serial).cloned().unwrap_or_default();
+        for reference in asked {
+            if let Some(held) = self.unhold(reference)
+                && held.given
+            {
+                self.records.push(Record::Unwanted {
+                    reference: held.request.reference,
+                });
+            }
+        }
+    }
+
+    /// The one reply to the request under `reference` (contract 09
+    /// §3.4): `{host_reply, Ref, Result}` in the mailbox of its actor,
+    /// in the transaction that deletes its row. Like `'DOWN'` it is
+    /// never refused by a full mailbox. The atoms of `result` are in the
+    /// table. `false` if there is no such request.
+    fn answer(&mut self, reference: u64, result: Term) -> bool {
+        let Some(Held { request, .. }) = self.unhold(reference) else {
+            return false;
+        };
+        let reference = Term::Reference(request.reference);
+        let message = Term::tuple(alloc::vec![word("host_reply"), reference, result]);
+        let bytes = message
+            .as_ref()
+            .and_then(|message| encode_document(message, Context::Storage, usize::MAX).ok());
+        if let Some(bytes) = bytes {
+            self.arrive(request.actor.serial, bytes, None, Some(request.reference));
+        }
+        true
+    }
+
+    /// The host is about to make the request under `reference`
+    /// (contract 09 §5.3): one of the class Once is marked begun, in its
+    /// row too. An input: the host acts only when what this wrote is
+    /// committed ([`Shard::persist`]). `false` if there is no such
+    /// request any more, or the shard has stopped: the host then does
+    /// not act.
+    pub fn begun(&mut self, reference: Id) -> bool {
+        if self.storage.stopped.get().is_some() || reference.shard != self.id {
+            return false;
+        }
+        let Some(held) = self.requests.get_mut(&reference.serial.get()) else {
+            return false;
+        };
+        if held.request.class == host::Class::Once && !held.request.begun {
+            held.request.begun = true;
+            if held.stored && self.storage.store.is_some() {
+                let row = held.request.row();
+                self.storage
+                    .put(rows::HOST_CALL, &rows::actor(reference.serial.get()), &row);
+            }
+        }
+        self.storage.stopped.get().is_none()
+    }
+
+    /// Takes the result of the request under `reference` from the host:
+    /// `{ok, Value}` or `{error, Reason}` (contract 09 §3.4, §9.3). The
+    /// actor that asked gets its one reply. A result that is larger than
+    /// a message may be is given as `{error, too_large}`, and one whose
+    /// atoms the shard's table has no room for as `{error, {failed,
+    /// <<"atom_limit">>}}`.
+    ///
+    /// `Ok(false)` if there is no such request any more: it timed out,
+    /// or its actor ended, and the result is dropped.
+    pub fn result(&mut self, reference: Id, result: &Term) -> Result<bool, ResultError> {
+        if self.storage.stopped.get().is_some() {
+            return Err(ResultError::Stopped);
+        }
+        let is_result = matches!(result, Term::Tuple(tuple)
+            if matches!(tuple.elements(), [tag, _] if *tag == word("ok") || *tag == word("error")));
+        if !is_result {
+            return Err(ResultError::BadInput);
+        }
+        let serial = reference.serial.get();
+        let Some(held) = self
+            .requests
+            .get(&serial)
+            .filter(|_| reference.shard == self.id)
+        else {
+            return Ok(false);
+        };
+        if held.request.class == host::Class::Once && !held.request.begun {
+            return Err(ResultError::BadInput);
+        }
+        let fits = encode_document(result, Context::Storage, self.config.max_message_bytes).is_ok();
+        let result = if !fits {
+            failure(word("too_large"))
+        } else if new_atoms(result, &self.atoms) > self.atoms.free_slots()
+            || Arena::new(self.id, usize::MAX)
+                .import(result, &mut self.atoms)
+                .is_err()
+        {
+            let text = Term::binary(b"atom_limit".to_vec()).unwrap_or(Term::Nil);
+            failure(Term::tuple(alloc::vec![word("failed"), text]).unwrap_or(Term::Nil))
+        } else {
+            result.clone()
+        };
+        self.answer(serial, result);
+        match self.storage.stopped.get() {
+            Some(_) => Err(ResultError::Stopped),
+            None => Ok(true),
+        }
+    }
+
+    /// The requests the shard holds, in the order of their References.
+    pub fn requests(&self) -> impl Iterator<Item = &Request> {
+        self.requests.values().map(|held| &held.request)
+    }
+
+    /// Reads the rows of `host_call`, once in a life (contract 09
+    /// §7.2): the unanswered requests of durable actors are held again.
+    /// One of the class Once that was begun is to be answered
+    /// `interrupted` and is not given to the host; every other is, as a
+    /// new one. A row that is no request's, or of an actor that is not
+    /// there, goes.
+    fn ask_again(&mut self) {
+        self.reasked = true;
+        let mut from = Vec::new();
+        while let Ok(Some((key, value))) = self.storage.next(rows::HOST_CALL, &from) {
+            from.clone_from(&key);
+            from.push(0);
+            let request = <[u8; 8]>::try_from(key.as_slice())
+                .ok()
+                .and_then(|serial| Request::read(self.id, u64::from_be_bytes(serial), &value))
+                .filter(|request| {
+                    !self.requests.contains_key(&request.reference.serial.get())
+                        && self.alive(request.actor.serial)
+                });
+            let Some(request) = request else {
+                self.storage.delete(rows::HOST_CALL, &key);
+                continue;
+            };
+            if request.class == host::Class::Once && request.begun {
+                self.interrupted.push_back(request.reference.serial.get());
+                self.hold(request, true, false, false);
+                continue;
+            }
+            // One whose time has come is timed out before it would be
+            // made again (09 §5.4): the shard was told the time first.
+            let given = request.until > self.now;
+            if given {
+                self.records
+                    .push(Record::Requested(Box::new(request.clone())));
+            }
+            self.hold(request, true, false, given);
         }
     }
 
@@ -5125,7 +5549,7 @@ impl Shard {
         channel.bytes.1 = channel.bytes.1.saturating_add(bytes);
         if stored {
             if self.storage.store.is_some() {
-                self.storage.format.0 = rows::FORMAT_CHANNELS;
+                self.storage.format.0 = self.storage.format.0.max(rows::FORMAT_CHANNELS);
                 for (position, body) in channel.records.iter().skip(channel.stored) {
                     self.storage
                         .put(rows::OUTBOX, &rows::outbox(peer, *position), body);
@@ -5334,7 +5758,7 @@ impl Shard {
             self.storage.marks.insert(from, position);
             if self.storage.store.is_some() {
                 self.storage.unwritten.insert(from);
-                self.storage.format.0 = rows::FORMAT_CHANNELS;
+                self.storage.format.0 = self.storage.format.0.max(rows::FORMAT_CHANNELS);
             }
             if let Some(body) = Body::read(body) {
                 self.applied(from, body);
@@ -5705,6 +6129,23 @@ impl Shard {
                 fired += 1;
             }
         }
+        // And the requests whose time has come (contract 09 §5.4):
+        // each is answered `timeout`, and the host is told.
+        while self.storage.stopped.get().is_none()
+            && let Some(&(time, reference)) = self.deadlines.first()
+            && time <= self.now
+        {
+            if let Some(held) = self.requests.get(&reference)
+                && held.given
+            {
+                self.records.push(Record::Unwanted {
+                    reference: held.request.reference,
+                });
+            }
+            if !self.answer(reference, failure(word("timeout"))) {
+                self.deadlines.remove(&(time, reference));
+            }
+        }
         fired
     }
 
@@ -5718,6 +6159,12 @@ impl Shard {
     /// memory or not.
     #[must_use]
     pub fn next_timer(&self) -> Option<u64> {
+        let asked = self.deadlines.first().map(|&(time, _)| time);
+        self.next_timeout().into_iter().chain(asked).min()
+    }
+
+    /// When the first timeout of an actor expires.
+    fn next_timeout(&self) -> Option<u64> {
         let first = self.timers.first().map(|&(time, _)| time);
         if self.storage.store.is_none() || self.fired == u64::MAX {
             return first;
@@ -6141,6 +6588,61 @@ impl Shard {
             memory.0 = memory.0.wrapping_add(bytes(channel.bytes.0));
             channelled = channelled.wrapping_add(bytes(channel.bytes.1));
         }
+        // And the requests (contract 09 §6): each is of an actor that
+        // is there, has its time among the times and its place among
+        // its actor's, and one of a volatile actor is of one in memory.
+        let mut asked = 0usize;
+        for (&reference, held) in &self.requests {
+            let request = &held.request;
+            let actor = request.actor.serial;
+            holds(
+                request.reference.shard == self.id
+                    && request.reference.serial.get() == reference
+                    && request.actor.shard == self.id,
+                "a request is under another Reference than its own",
+            )?;
+            holds(
+                self.deadlines.contains(&(request.until, reference))
+                    && self
+                        .asked
+                        .get(&actor)
+                        .is_some_and(|asked| asked.contains(&reference)),
+                "a request has no time, or is not among its actor's",
+            )?;
+            holds(
+                match self.actors.get(&actor) {
+                    Some(actor) => actor.durable == held.stored,
+                    None => held.stored,
+                },
+                "a request of a volatile actor is of none in memory",
+            )?;
+            holds(
+                !request.begun || request.class == host::Class::Once,
+                "a request that is not of the class Once is begun",
+            )?;
+            let size = request.arguments.len();
+            asked = asked.saturating_add(size);
+            if !held.stored {
+                memory.0 = memory.0.wrapping_add(bytes(size));
+            }
+            channelled = channelled.wrapping_add(bytes(size));
+        }
+        holds(
+            self.deadlines.len() == self.requests.len()
+                && self.asked.values().map(BTreeSet::len).sum::<usize>() == self.requests.len()
+                && self.asked.values().all(|asked| !asked.is_empty()),
+            "a time or a place is of a request that is not held",
+        )?;
+        holds(
+            asked == self.request_bytes,
+            "what the requests hold together is counted wrong",
+        )?;
+        holds(
+            self.interrupted
+                .iter()
+                .all(|reference| self.requests.contains_key(reference)),
+            "a request that is not held is to be answered",
+        )?;
         memory.1 = memory.1.wrapping_add(channelled);
         holds(
             channelled == self.channelled,
@@ -6150,6 +6652,45 @@ impl Shard {
             memory == self.memory,
             "what the actors and the channels hold is counted wrong",
         )
+    }
+
+    /// Whether `store` holds the rows of the shard's requests (contract
+    /// 09 §7.2): a row of `host_call` for each request of a durable
+    /// actor and no other.
+    fn check_requests(&self, store: &dyn Store) -> Result<(), String> {
+        use alloc::format;
+        let failed = |error: StoreError| format!("a read failed: {error}");
+        // Until a recovery has read the rows they are not held again.
+        if self.recovering && !self.reasked {
+            return Ok(());
+        }
+        let mut expected = self
+            .requests
+            .iter()
+            .filter(|(_, held)| held.stored)
+            .map(|(&reference, held)| (rows::actor(reference), held.request.row()));
+        let mut from = Vec::new();
+        loop {
+            let found = store.next(rows::HOST_CALL, &from).map_err(failed)?;
+            let expected = expected.next();
+            if found != expected {
+                return Err(format!(
+                    "host_call: the store has {found:02x?} where memory has {expected:02x?}"
+                ));
+            }
+            let Some((key, _)) = found else {
+                break;
+            };
+            from = key;
+            from.push(0);
+        }
+        let stored = self.requests.values().any(|held| held.stored);
+        if stored && self.storage.format.0 < rows::FORMAT_REQUESTS {
+            return Err(String::from(
+                "a row of a request is written and the format is not that of requests",
+            ));
+        }
+        Ok(())
     }
 
     /// Whether `store` holds the rows of the shard's channels (contract
@@ -6213,7 +6754,7 @@ impl Shard {
             from.push(0);
         }
         let outbox = self.channels.values().any(|channel| channel.stored > 0);
-        if (outbox || !self.storage.marks.is_empty()) && format != rows::FORMAT_CHANNELS {
+        if (outbox || !self.storage.marks.is_empty()) && format < rows::FORMAT_CHANNELS {
             return Err(String::from(
                 "a row of a channel is written and the format is not that of channels",
             ));
@@ -6622,6 +7163,27 @@ impl Shard {
             }
         }
         self.check_channels(&**store)?;
+        self.check_requests(&**store)?;
+        // The capabilities (contract 09 §7.1): a row for each that was
+        // granted, and no other.
+        let mut expected = self.grants.granted();
+        let mut from = Vec::new();
+        loop {
+            let found = store.next(rows::CAPABILITY, &from).map_err(failed)?;
+            let expected = expected
+                .next()
+                .map(|(serial, name)| (rows::actor(serial), name.as_bytes().to_vec()));
+            if found != expected {
+                return Err(format!(
+                    "capability: the store has {found:02x?} where memory has {expected:02x?}"
+                ));
+            }
+            let Some((key, _)) = found else {
+                break;
+            };
+            from = key;
+            from.push(0);
+        }
         if u64::try_from(alive) != Ok(self.storage.durable) {
             return Err(format!(
                 "{alive} durable actors are counted as {}",
@@ -6813,6 +7375,10 @@ end
             monitored: &mut 0,
             max_monitored: usize::MAX,
             grants: &mut Grants::default(),
+            number: 0,
+            asking: &mut (0, 0),
+            asked: (0, 0, 0),
+            max_asked: (usize::MAX, usize::MAX, usize::MAX),
         };
         let outcome = process.run_in(release, atoms, &mut Budget::new(1 << 20), &mut turn);
         match outcome {
@@ -6939,6 +7505,10 @@ end
                 monitored: &mut 0,
                 max_monitored: usize::MAX,
                 grants: &mut Grants::default(),
+                number: 0,
+                asking: &mut (0, 0),
+                asked: (0, 0, 0),
+                max_asked: (usize::MAX, usize::MAX, usize::MAX),
             };
             let outcome = process.run_in(&release, &atoms, &mut Budget::new(1 << 20), &mut turn);
             (outcome, storage.stopped.get())
@@ -7304,6 +7874,180 @@ end
         while shard.run() != Progress::Idle {}
         assert_eq!((shard.check(), shard.check_stored()), (Ok(()), Ok(())));
         shard
+    }
+
+    /// A shard over `store` with two requests of a durable actor that
+    /// is not in memory, the second a statement, and a capability.
+    fn requests_over(store: &MemoryStore) -> Shard {
+        let mut shard = Shard::open(
+            SHARD,
+            Config::default(),
+            AtomTable::default(),
+            Release::new(),
+            Box::new(store.clone()),
+        )
+        .expect("activates");
+        let (host, _) = host::Seeded::new(0);
+        shard
+            .resources(
+                alloc::vec![Resource::plain("clock", host::Kind::Clock)],
+                Box::new(host),
+            )
+            .expect("resources");
+        shard.grants.grant("clock", 1);
+        shard
+            .storage
+            .put(rows::CAPABILITY, &rows::actor(1), b"clock");
+        for (reference, class) in [(4, host::Class::Again), (5, host::Class::Once)] {
+            let request = Request {
+                reference: Id::new(SHARD, reference).expect("a serial"),
+                actor: Id::new(SHARD, 9).expect("a serial"),
+                turn: 1,
+                index: 0,
+                function: host::Function::R2Get as u8,
+                class,
+                begun: false,
+                until: 30,
+                name: String::from("bucket"),
+                arguments: alloc::vec![1, 2, 3],
+            };
+            shard.hold(request, true, true, true);
+        }
+        assert!(shard.persist());
+        assert_eq!((shard.check(), shard.check_stored()), (Ok(()), Ok(())));
+        shard
+    }
+
+    #[test]
+    fn check_finds_a_request_that_does_not_agree() {
+        type Damage = fn(&mut Shard);
+        let damages: [(Damage, &str); 9] = [
+            (
+                |shard| {
+                    let held = shard.requests.remove(&4).expect("a request");
+                    shard.requests.insert(6, held);
+                },
+                "under another Reference",
+            ),
+            (
+                |shard| {
+                    shard.deadlines.remove(&(30, 4));
+                },
+                "has no time",
+            ),
+            (
+                |shard| {
+                    let serial = NonZeroU64::new(9).expect("a serial");
+                    shard.asked.get_mut(&serial).expect("asked").remove(&4);
+                },
+                "is not among its actor's",
+            ),
+            (
+                |shard| shard.requests.get_mut(&4).expect("a request").stored = false,
+                "of none in memory",
+            ),
+            (
+                |shard| shard.requests.get_mut(&4).expect("a request").request.begun = true,
+                "not of the class Once is begun",
+            ),
+            (
+                |shard| {
+                    shard.deadlines.insert((31, 6));
+                },
+                "of a request that is not held",
+            ),
+            (
+                |shard| {
+                    let serial = NonZeroU64::new(8).expect("a serial");
+                    shard.asked.insert(serial, BTreeSet::new());
+                },
+                "of a request that is not held",
+            ),
+            (
+                |shard| shard.request_bytes += 1,
+                "what the requests hold together is counted wrong",
+            ),
+            (|shard| shard.interrupted.push_back(6), "is to be answered"),
+        ];
+        for (damage, what) in damages {
+            let mut shard = requests_over(&MemoryStore::new());
+            damage(&mut shard);
+            let found = shard.check().expect_err(what);
+            assert!(found.contains(what), "{found}: {what}");
+        }
+        // What a request holds is counted with what the channels hold.
+        let mut shard = requests_over(&MemoryStore::new());
+        assert_eq!((shard.channelled, shard.memory), (6, (0, 6)));
+        shard.channelled -= 1;
+        assert!(shard.check().is_err());
+    }
+
+    #[test]
+    fn check_stored_finds_what_the_rows_of_a_request_do_not_bear_out() {
+        type Damage = fn(&mut MemoryStore);
+        let damages: [(Damage, &str); 7] = [
+            (
+                |store| store.delete("host_call", &rows::actor(4)).expect("delete"),
+                "host_call",
+            ),
+            (
+                |store| store.put("host_call", &rows::actor(5), &[1]).expect("put"),
+                "host_call",
+            ),
+            (
+                |store| store.put("host_call", &rows::actor(7), &[1]).expect("put"),
+                "host_call",
+            ),
+            (
+                |store| store.delete("capability", &rows::actor(1)).expect("delete"),
+                "capability",
+            ),
+            (
+                |store| {
+                    store
+                        .put("capability", &rows::actor(1), b"log")
+                        .expect("put")
+                },
+                "capability",
+            ),
+            (
+                |store| {
+                    store
+                        .put("capability", &rows::actor(2), b"log")
+                        .expect("put")
+                },
+                "capability",
+            ),
+            (
+                |store| {
+                    store
+                        .put("meta", b"format", &rows::number(rows::FORMAT_CHANNELS))
+                        .expect("put");
+                },
+                "format",
+            ),
+        ];
+        for (damage, what) in damages {
+            let store = MemoryStore::new();
+            let shard = requests_over(&store);
+            let mut handle = store.clone();
+            damage(&mut handle);
+            handle.commit().expect("commit");
+            let found = shard.check_stored().expect_err(what);
+            assert!(found.contains(what), "{found}: {what}");
+        }
+        // A statement that is begun has that in its row.
+        let store = MemoryStore::new();
+        let mut shard = requests_over(&store);
+        assert!(shard.begun(Id::new(SHARD, 5).expect("a serial")));
+        assert!(shard.persist());
+        assert_eq!(shard.check_stored(), Ok(()));
+        shard.requests.get_mut(&5).expect("a request").request.begun = false;
+        assert!(shard.check_stored().is_err());
+        // And the format says that there are such rows.
+        let mut shard = requests_over(&store);
+        shard.storage.format.0 = rows::FORMAT_CHANNELS;
+        assert!(shard.check_stored().is_err());
     }
 
     #[test]
