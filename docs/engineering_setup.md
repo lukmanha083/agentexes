@@ -1,7 +1,7 @@
 # agentexes — Engineering Setup, Dependencies and CI/CD
 
 **Date:** 14 December 2026
-**Status:** Current as of release `ravm-v0.6.0` (RAVM milestone M6). Applies to the whole repository. Companion to `ravm/specification.md`.
+**Status:** Current as of release `ravm-v0.7.0` (RAVM milestone M7). Applies to the whole repository. Companion to `ravm/specification.md`.
 
 ---
 
@@ -9,7 +9,7 @@
 
 | Item | File | State |
 |---|---|---|
-| Cargo workspace, nine crates | `Cargo.toml`, `crates/*` | `ravm-format` holds terms, RTF, the module format, the instruction table, the code validator and the RASM assembler (M1, released as `ravm-v0.1.0`); `ravm-core` holds the arena, the interpreter and the collector (M2, released as `ravm-v0.2.0`) and the shard with its actors and scheduler (M3, released as `ravm-v0.3.0`); `ravm-std` holds the standard library, written in RASM (M4, released as `ravm-v0.4.0`); `ravm-core` also holds persistence, and `ravm-host` the store in a SQLite file and the native host (M5, released as `ravm-v0.5.0`); `ravm-cf` holds the runtime as a Wasm module, the boundary of contract 07, and `ravm-wasmtime` the host that runs it in Wasmtime (M6, released as `ravm-v0.6.0`) |
+| Cargo workspace, nine crates | `Cargo.toml`, `crates/*` | `ravm-format` holds terms, RTF, the module format, the instruction table, the code validator and the RASM assembler (M1, released as `ravm-v0.1.0`); `ravm-core` holds the arena, the interpreter and the collector (M2, released as `ravm-v0.2.0`) and the shard with its actors and scheduler (M3, released as `ravm-v0.3.0`); `ravm-std` holds the standard library, written in RASM (M4, released as `ravm-v0.4.0`); `ravm-core` also holds persistence, and `ravm-host` the store in a SQLite file and the native host (M5, released as `ravm-v0.5.0`); `ravm-cf` holds the runtime as a Wasm module, the boundary of contract 07, and `ravm-wasmtime` the host that runs it in Wasmtime (M6, released as `ravm-v0.6.0`); the channels between shards are in `ravm-core`, with their calls in `ravm-cf` (M7, released as `ravm-v0.7.0`) |
 | Pinned toolchain | `rust-toolchain.toml` | Rust 1.99.1, with `rustfmt`, `clippy` and both Wasm targets |
 | Lint policy | `[workspace.lints]` in `Cargo.toml` | `unsafe` forbidden everywhere |
 | Command aliases, Wasm test runner | `.cargo/config.toml` | |
@@ -95,7 +95,7 @@ Everything CI runs can be run locally. What a development machine needs:
 
 Written by hand rather than imported: LEB128, the term encoding, the arena and collector, the interpreter loop. These are the product.
 
-State at `ravm-v0.6.0`: `ravm-format` uses `thiserror`, `sha2` and (for tests) `proptest`. Since M2 `ravm-core` uses `thiserror` and `proptest` as well. `criterion` is used by the benchmarks of `ravm-core` since M2, as a development dependency for native targets only. Since M4 `ravm-core` has `ravm-std` as a development dependency, for the benchmarks and the calibration of the library's examples: no cycle, since `ravm-std` is bytecode and needs `ravm-core` only for its own tests. Since M5 `ravm-host` uses `rusqlite` and `thiserror`, the latter with `std`. Its benchmark of persistence over the SQLite file uses `criterion`, as a development dependency. Since M6 `ravm-wasmtime` uses `wasmtime`; `ravm-cf` uses nothing beyond the crates of the workspace. The entries from M7 on are not declared.
+State at `ravm-v0.7.0`: `ravm-format` uses `thiserror`, `sha2` and (for tests) `proptest`. Since M2 `ravm-core` uses `thiserror` and `proptest` as well. `criterion` is used by the benchmarks of `ravm-core` since M2, as a development dependency for native targets only. Since M4 `ravm-core` has `ravm-std` as a development dependency, for the benchmarks and the calibration of the library's examples: no cycle, since `ravm-std` is bytecode and needs `ravm-core` only for its own tests. Since M5 `ravm-host` uses `rusqlite` and `thiserror`, the latter with `std`. Its benchmark of persistence over the SQLite file uses `criterion`, as a development dependency. Since M6 `ravm-wasmtime` uses `wasmtime`; `ravm-cf` uses nothing beyond the crates of the workspace. M7 added no dependency. The entries from M8 on are not declared.
 
 ### 4.3 Settled choice
 
@@ -370,6 +370,7 @@ Releases so far:
 | `ravm-v0.4.0` | 17 December 2026 | RAVM M4 | `ravm-std`: the library's conventions; `lists`, `maps` and `binary`; `call` and `server`; `supervisor`; `task` and `timer`; the library suite, fault injection over supervision trees compared natively and in Wasm, examples, benchmarks and what the library costs |
 | `ravm-v0.5.0` | 18 December 2026 | RAVM M5 | `ravm-core`: the store's trait and the store in memory, durable actors and their continuations, the commit of a turn, recovery, passivation and loading on demand; `ravm-host`: the store in a SQLite file and the native host; what every store must do; shards lost at every write of a transaction, in memory and over the file; examples, benchmarks and what persistence costs |
 | `ravm-v0.6.0` | 23 December 2026 | RAVM M6 | `ravm-cf`: the runtime as a Wasm module and the boundary of contract 07; `ravm-wasmtime`: the host that runs the module in Wasmtime, held against the runtime without Wasm; `cloudflare/runtime/`: the Worker that runs a shard in a Durable Object over its SQLite, the pump, alarm timers, modules from R2, the gateway, and the release pipeline with previews, staging and the remote suite; conformance on three hosts, the losses of a shard, several clients at once, what a shard holds and costs in an object; the mutation run |
+| `ravm-v0.7.0` | 25 December 2026 | RAVM M7 | `ravm-core`: channels between shards with messages, links, monitors, exit signals and exits as records applied once and in order, their limits, and a shard that is not reached; `ravm-cf` and `ravm-wasmtime`: the calls of the boundary for a batch; `cloudflare/runtime/`: the object carries its channels, the registry in D1 with its slot table, names found in the shard of their slot, root actors placed where there is room; the simulation of several shards with a network between them, natively, in Wasm and in Durable Objects; the cases across shards; what a channel carries and costs on Cloudflare |
 
 To cut a release:
 
