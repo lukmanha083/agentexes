@@ -485,7 +485,7 @@ A shard is declared gone from outside the shards, by an operator, and for good; 
 | `durable` | `true`, `false` | `false` |
 | `priority` | `normal`, `high` | `normal` |
 
-Granting capabilities to the child is defined with host calls in M8.
+A spawner grants a capability to the child by passing it among `args`, like any term; `opts` has no key for it (contract 09 §2.3).
 
 The child is always created in the spawner's shard and bound to the spawner's release.
 
@@ -577,7 +577,7 @@ Corruption of the shard's own metadata is a shard-level failure, outside this co
 
 ## 9. Host calls
 
-The host ABI — which functions exist, their arguments, and how capabilities authorise them — is defined in M8. This section fixes only how host calls fit into turns.
+The host ABI — which functions exist, their arguments, and how capabilities authorise them — is contract 09. This section fixes only how host calls fit into turns.
 
 | Kind | `HOST_CALL` returns | When the host acts |
 |---|---|---|
@@ -630,7 +630,7 @@ Contract 01 §1.2 pre-registers some atoms in every shard and refers here for th
 | Message tags | `EXIT`, `DOWN`, `host_reply`, `too_large`, `invalid_reason` |
 | Spawn options | `durable`, `priority`, `high` |
 
-They count against `max_atoms` like any other atom. The host ABI (M8) adds the names of its functions.
+They count against `max_atoms` like any other atom. The host ABI adds the names of its functions and the atoms of its results, with its code (contract 09 §11).
 
 ---
 

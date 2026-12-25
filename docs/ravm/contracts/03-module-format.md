@@ -226,7 +226,7 @@ The validator's input may be hostile. It must:
 |---|---|
 | The recomputed hash equals the requested hash | `hash_mismatch` |
 | The shard implements `abi_version` | `unsupported_abi` |
-| The host provides every function named in Host calls, at that ABI version | `unknown_host_call` |
+| The host provides every function named in Host calls, at that ABI version, and every `HOST_CALL` passes the number of arguments its function takes (contract 09 §3.1; checked from M8) | `unknown_host_call` |
 | The module's atoms, and the atoms in its constants, fit the shard's atom table | `atom_limit` (contract 02 §6) |
 
 Imports are **not** checked at load (§2.4).
