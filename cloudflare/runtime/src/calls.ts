@@ -189,11 +189,27 @@ function fields(value: unknown): Map<string, unknown> {
   return new Map(pairs.map(([key, field]) => [key.atom ?? "", field]));
 }
 
+/** An Integer that counts or measures. One past what the platform
+ *  counts with is the number nearest it, which is as far past the end
+ *  of anything. */
 const natural = (value: unknown): number | undefined => {
   if (value === undefined) return undefined;
-  if (typeof value !== "number" || value < 0) throw new Invalid();
-  return value;
+  const large = (value as { integer?: string }).integer;
+  const count = typeof large === "string" ? Number(large) : value;
+  if (typeof count !== "number" || count < 0) throw new Invalid();
+  return count;
 };
+
+/** The bytes of an object the bucket gave. It answered: bytes that are
+ *  lost on the way are a failure of it, and not a bucket that was not
+ *  reached. */
+async function bytesOf(object: R2ObjectBody): Promise<unknown> {
+  try {
+    return ok(new Uint8Array(await object.arrayBuffer()));
+  } catch (thrown) {
+    return failed(thrown);
+  }
+}
 
 /** The body of an answer, or null for one that is past the bound. */
 async function body(response: Response): Promise<Uint8Array | null> {
@@ -313,19 +329,24 @@ async function stored(call: Call, args: unknown[], resource: Resource, bucket: R
       if (object === null) return refused("not_found");
       // Not read: what is past the bound is not asked for.
       if (object.size > RESULT_BYTES) return refused("too_large");
-      return ok(new Uint8Array(await object.arrayBuffer()));
+      return await bytesOf(object);
     }
     // A part is held against the size of the object first: the bucket
-    // refuses one that begins past the end, which is no bytes.
-    const whole = await bucket.head(key);
-    if (whole === null) return refused("not_found");
-    const from = offset ?? 0;
-    const part = Math.min(length ?? Infinity, Math.max(whole.size - from, 0));
-    if (part === 0) return ok(new Uint8Array());
-    if (part > RESULT_BYTES) return refused("too_large");
-    const object = await bucket.get(key, { range: { offset: from, length: part } });
-    if (object === null) return refused("not_found");
-    return ok(new Uint8Array(await object.arrayBuffer()));
+    // refuses one that begins past the end, which is no bytes. The
+    // part is then read of the object that was measured, and of no
+    // other that was written meanwhile: the read is made again then.
+    for (let tries = 0; tries < 3; tries += 1) {
+      const whole = await bucket.head(key);
+      if (whole === null) return refused("not_found");
+      const from = offset ?? 0;
+      const part = Math.min(length ?? Infinity, Math.max(whole.size - from, 0));
+      if (part === 0) return ok(new Uint8Array());
+      if (part > RESULT_BYTES) return refused("too_large");
+      const object = await bucket.get(key, { range: { offset: from, length: part }, onlyIf: { etagMatches: whole.etag } });
+      if (object === null) return refused("not_found");
+      if ("body" in object) return await bytesOf(object);
+    }
+    return refused("unavailable");
   } catch (thrown) {
     if (thrown instanceof Invalid) throw thrown;
     // The bucket did not take the request, or was not reached.

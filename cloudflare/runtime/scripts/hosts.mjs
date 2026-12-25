@@ -140,6 +140,7 @@ try {
       [GET, "files", utf8(`${scope}a`), NONE],
       [GET, "files", utf8(`${scope}a`), map({ offset: 1, length: 1 })],
       [GET, "files", utf8(`${scope}a`), map({ offset: 9 })],
+      [GET, "files", utf8(`${scope}a`), map({ offset: { integer: "9007199254740992" }, length: { integer: "9223372036854775807" } })],
       [LIST, "files", utf8(scope), NONE],
       [LIST, "files", utf8(scope), map({ limit: 1 })],
       [LIST, "files", utf8(scope), map({ from: utf8(`${scope}a`) })],
@@ -176,6 +177,7 @@ try {
     ok(utf8("one")),
     ok(utf8("n")),
     ok(new Uint8Array()),
+    ok(new Uint8Array()),
     ok(map({ keys: [key("a"), key("b")], more: atom("false") })),
     ok(map({ keys: [key("a")], more: key("a") })),
     ok(map({ keys: [key("b")], more: atom("false") })),
@@ -209,7 +211,7 @@ try {
   expect(native.asked.join(" ") === steps.h0.map(() => "0:files").join(" "), `the runtime without Wasm asks for the same: ${native.asked}`);
   expect(same(decode(bytes(native.replies), true).tuple[1].reverse(), files), "the runtime without Wasm ends with the same replies");
   const counted = (await ask(`${clean}/watch`)).made;
-  expect(counted.taken === 20 && counted.answered === 20 && counted.begun === 6, `every request was taken and answered, and those that are made once begun: ${JSON.stringify(counted)}`);
+  expect(counted.taken === 21 && counted.answered === 21 && counted.begun === 6, `every request was taken and answered, and those that are made once begun: ${JSON.stringify(counted)}`);
   result.clean = counted;
 
   // What goes wrong with a service, and a result twice: one reply each.

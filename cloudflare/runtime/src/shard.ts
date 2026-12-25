@@ -620,7 +620,11 @@ export class Shard extends DurableObject<Env> {
   /** For the next opening of a shard that is not open: what stands
    *  behind the names of its resources. False if the shard is open. */
   async bind(bound: Record<string, Bound>): Promise<boolean> {
-    if (this.#opened) return false;
+    // One that was opened and is not in memory activates itself from
+    // what it kept, and would take nothing of this.
+    const sql = this.ctx.storage.sql;
+    const kept = sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", ACTIVATION).toArray().length > 0;
+    if (this.#opened || (kept && sql.exec(`SELECT 1 FROM ${ACTIVATION} LIMIT 1`).toArray().length > 0)) return false;
     this.#binding = JSON.stringify(bound);
     return true;
   }
@@ -1340,10 +1344,15 @@ export class Shard extends DurableObject<Env> {
         this.made.begun += 1;
         await this.#end("end-begun");
       }
+      // What was waited for may have ended the request.
+      if (!wanted()) return;
       let result: unknown;
       if (this.#mishap("fail")) result = refused("unavailable");
       else {
-        if (this.#mishap("slow")) await scheduler.wait(SLOW_MS);
+        if (this.#mishap("slow")) {
+          await scheduler.wait(SLOW_MS);
+          if (!wanted()) return;
+        }
         this.made.asked += 1;
         // A call of a binding cannot be ended: one that is no longer
         // wanted is left, so that it holds no place among the six.

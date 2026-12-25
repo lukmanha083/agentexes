@@ -1371,7 +1371,7 @@ An actor reaches what is outside its shard by a host call through a capability (
 
 **A request.** The pump takes the records after every commit. A request waits in the object until it is one of the six that are under way at once (what the platform lets an event hold open of connections; the others wait, and their time runs), and then:
 
-1. The alarm is armed for two seconds on, unless one is armed for no later: an object that ends with the request under way is brought back by it, activates the shard, and is given the request again by the first `ravm_take`. Without it the object would come back at the request's time, which the shard's next timer counts.
+1. The alarm is armed for two seconds on, unless one is armed for no later: an object that ends with the request under way is brought back by it and activates the shard, whose recovery gives the request to the object again, or answers it `interrupted` if it was marked begun (contract 09 §5.3). Without it the object would come back at the request's time, which the shard's next timer counts.
 2. A request that is made once at most (`d1.query`, and `http.fetch` with a method that writes to a resource that is not `keyed`) is marked begun (`ravm_begun`), and the commit of the mark is waited for.
 3. The request is held against the resource as the object has it (kind, rights, scope), and made. `http.fetch` sends the URL only if the platform writes it as the bytes that were checked, does not follow a redirect, adds `Idempotency-Key` to a method that writes (the id of the object, then the key of contract 09 §5.1) and the headers of the resource; `r2.*` and `d1.query` are calls of the binding.
 4. The result is an input (`ravm_result`), and its commit is waited for. One the shard does not take as a term is given again as `{failed, …}`, so that the actor is not left without its reply.
@@ -1385,7 +1385,7 @@ A request the shard says is no longer wanted (its actor ended, or its time passe
 - An answer of `http.fetch` whose body is lost while it is read is `{failed, …}`, since the service answered; `unavailable` is for a call that did not come back at all, of which the platform does not say whether it was sent. A request with a header `Host` is `invalid`.
 - A call of a bucket or a database cannot be ended. One that is no longer wanted is left to end by itself, and holds no place among the six meanwhile.
 - What D1 throws is `{failed, Text}` with what it said, whether it refused the statement or could not run it: nothing tells the two apart, and what was asked may have happened.
-- An answer of `http.fetch` or an object of `r2.get` past 1 MiB, the most `max_message_bytes` may be, is `too_large` without being read to its end; one below that and past the shard's own `max_message_bytes` is so by the shard. A part of an object (`offset`, `length`) is held against the object's size first, with a call of its own: one that begins at or past the end is no bytes.
+- An answer of `http.fetch` or an object of `r2.get` past 1 MiB, the most `max_message_bytes` may be, is `too_large` without being read to its end; one below that and past the shard's own `max_message_bytes` is so by the shard. A part of an object (`offset`, `length`) is held against the object's size first, with a call of its own: one that begins at or past the end is no bytes. The part is read only of the object that was measured (by its ETag), and the two calls are made again, three times at most, when the object was written between them.
 - A header the resource is said to add and the object was given nothing for is `unavailable`, as one whose secret is not set: the service is not asked without its credential.
 - A binding that is not there, and a header whose secret is not set, are `unavailable`: the service was not asked.
 
@@ -1395,28 +1395,29 @@ A request the shard says is no longer wanted (its actor ended, or its time passe
 
 ### 28.2 What was found
 
-Against `npx wrangler dev` on a laptop, 2026-12-25:
+In the preview of this change, a Worker on the platform, 2026-12-25, as a part of the remote suite:
 
-- **The replies are what the services gave.** An object written, read whole and in part and past its end, listed whole, with a limit and from a key, deleted, and then `not_found`; a row written with an Integer, a Float, a text, a blob and NULL and read back the same, and a statement the database refuses as `{failed, …}`; a `GET` sent as asked without a key, a `POST` with its body and a key, both with the header of the resource, a 404 and a redirect each as its status. 20 requests, of which 6 were begun first.
+- **The replies are what the services gave.** An object written, read whole, in part and past its end, listed whole, with a limit and from a key, deleted, and then `not_found`; a row written with an Integer, a Float, a text, a blob and NULL and read back the same, and a statement the database refuses as `{failed, …}`; a `GET` sent as asked without a key, a `POST` with its body and a key, both with the header of the resource, a 404 and a redirect each as its status. 20 requests of three actors in 4.2 s, of which 6 were begun first.
 - **The runtime without Wasm, given the same results, ends with the same replies** (`transcript -- hosts`, for the requests of the bucket) and asks for the same.
-- **One reply each**: `unavailable` for a service that was not reached; one reply for a result given twice, the second answered 0; `timeout` for an answer that came 300 ms after its time, with the request dropped by the object.
-- **The object ended at every step of a request, and its alarm brought it back** some 2.1 s after the start, with nothing asking it meanwhile. A request that may be made again (`r2.put`, then `r2.get`) was made again and answered, wherever the object ended: when it was taken, when the service had answered, when the result was given and not committed, and when it was. A statement of `d1.query` was made in the next life when the object ended before the mark, and answered `interrupted` when it ended at any step after it; its row was there once when the service had been asked, and not at all when the object ended between the mark and the call.
+- **One reply each**: `unavailable` for a service that was not reached; one reply for a result given twice, the second answered 0; `timeout` for a request that was held back past its time, which the object dropped.
+- **The object ended at every step of a request, and its alarm brought it back** 2.1 to 3.7 s after the start, with nothing asking it meanwhile. A request that may be made again (`r2.put`, then `r2.get`) was made again and answered, wherever the object ended: when it was taken, when the service had answered, when the result was given and not committed, and when it was. A statement of `d1.query` was made in the next life when the object ended before the mark; when it ended at any step after the mark and before the commit of its result, the next life was not given the statement, and its actor was answered `interrupted`. Its row was there once when the service had been asked, and not at all when the object ended between the mark and the call.
 - **Sixteen requests of eight actors, each held back 400 ms**: six under way at most, the others waiting, all answered.
 
 | One request, of twenty in a row by one actor | By the clock of the script (ms) | Commits | Rows written |
 |---|---|---|---|
-| `r2.put` of 1 KiB | 4.9 | 1.2 | 5.6 |
-| `r2.get` | 3.8 | 1.2 | 4.5 |
-| `r2.delete` | 2.9 | 1.2 | 4.5 |
-| `d1.query` (`SELECT 1`) | 3.0 | 2.2 | 5.6 |
-| `http.fetch` of the entrypoint | 5.4 | 1.2 | 4.6 |
+| `r2.put` of 1 KiB | 653 | 2.5 | 7.8 |
+| `r2.get` | 204 | 1.6 | 5.2 |
+| `r2.delete` | 227 | 1.6 | 5.3 |
+| `d1.query` (`SELECT 1`) | 54 | 2.2 | 5.6 |
+| `http.fetch` of the entrypoint | 49 | 1.2 | 4.6 |
 
-- **A request is one commit, and one that is made once is two**: the turn that takes a reply asks for the next, so its commit is that of the result too, and the mark of a request that is made once is a commit of its own before the service is asked. The fifth of a commit more is the start and the reading. The rows are those of the durable actor and of its request (`host_call`, contract 09 §7.2), written and deleted.
-- The times are those of a laptop, where a service is a file: what they say is that the object adds a few milliseconds of its own.
+- **A request is one commit, and one that is made once is two**: the turn that takes a reply asks for the next, so its commit is that of the result too, and the mark of a request that is made once is a commit of its own before the service is asked. The fifth of a commit more is the start and the reading. The rows are those of the durable actor and of its request (`host_call`, contract 09 §7.2), written and deleted. Against `npx wrangler dev` on a laptop every kind but `d1.query` was 1.2 commits; the bucket's were more on the platform, where its calls take long enough for the alarm of two seconds to ring between them. What a ring commits was not looked into.
+- **The time is the service's.** On a laptop, where a service is a file, a request took 3 to 5 ms: that is what the object adds. On the platform a call of the bucket took 200 to 650 ms, of the database and of the entrypoint some 50 ms, each with the commits around it.
 
 ### 28.3 What is not there yet
 
 - Where a deployment keeps its resources and who gives them to its shards (issue #211). A shard of `deployment.json` is given none.
+- A bound on what `d1.query` reads: the platform gives the rows of a statement at once, so a result of tens of MiB is in the object's memory before it is answered `too_large`. A statement cannot be run a second time with a limit, since it is made once.
 - A service that knows keys (`keyed`): no request was of the class Keyed, and what the host does with one whose resource is not `keyed` any more (`interrupted`) was not run.
 - `http.fetch` over the network: the service of the test is an entrypoint of the Worker, by a binding. A URL the platform would write otherwise, and a body past the bound, were not sent.
 - A request that is under way when a release replaces the object is one that ends with its object, as at any step above; it was not run beside a deploy.
