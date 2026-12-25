@@ -1,9 +1,11 @@
-//! What the module imports (contract 07 §4), over any store.
+//! What the module imports (contract 07 §4), over any store, with
+//! random bytes that follow from a seed.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use ravm_cf::host::{DELETE, DELETE_FROM, DELETE_RANGE, FAILED, Host, NONE, PUT};
+use ravm_core::host::{Host as _, Level, Lines, Seeded};
 use ravm_core::store::{Row, Store, StoreError};
 use ravm_format::wire::Reader;
 
@@ -20,6 +22,10 @@ pub struct Asked {
     pub given: u64,
     /// Whether an operation of the store has failed.
     pub failed: bool,
+    /// How many random bytes were asked for (contract 09 §9.2).
+    pub drawn: u64,
+    /// How many lines of the log were given.
+    pub logged: u64,
 }
 
 /// One write of a transaction (contract 07 §4.3).
@@ -65,14 +71,21 @@ pub struct Backing {
     store: Box<dyn Store>,
     found: Option<Vec<u8>>,
     asked: Asked,
+    /// The random bytes: the same for every instance, so that two sides
+    /// of the boundary are given the same.
+    calls: Seeded,
+    lines: Lines,
 }
 
 impl Backing {
     /// The imports over `store`, which has no transaction open.
     #[must_use]
     pub fn new(store: Box<dyn Store>) -> Self {
+        let (calls, lines) = Seeded::new(0);
         Self {
             store,
+            calls,
+            lines,
             found: None,
             asked: Asked {
                 given: 0xCBF2_9CE4_8422_2325,
@@ -91,6 +104,31 @@ impl Backing {
     #[must_use]
     pub fn store(&self) -> &dyn Store {
         &*self.store
+    }
+
+    /// The lines of the log so far.
+    #[must_use]
+    pub fn lines(&self) -> Lines {
+        Lines::clone(&self.lines)
+    }
+
+    /// `random`: fills `into`.
+    pub fn random(&mut self, into: &mut [u8]) {
+        self.asked.drawn += into.len() as u64;
+        self.calls.random(into);
+    }
+
+    /// `log`: takes a line. One of a level that is none, or that is not
+    /// UTF-8, is a defect of the module, and is kept as what it is.
+    pub fn log(&mut self, level: i32, line: &[u8]) {
+        self.asked.logged += 1;
+        let level = match level {
+            0 => Level::Debug,
+            1 => Level::Info,
+            2 => Level::Warn,
+            _ => Level::Error,
+        };
+        self.calls.log(level, &String::from_utf8_lossy(line));
     }
 
     /// What a read came to, as the module is told it.
@@ -220,6 +258,12 @@ impl Shared {
     pub fn asked(&self) -> Asked {
         self.0.borrow().asked()
     }
+
+    /// The lines of the log so far.
+    #[must_use]
+    pub fn lines(&self) -> Lines {
+        self.0.borrow().lines()
+    }
 }
 
 impl Host for Shared {
@@ -241,5 +285,13 @@ impl Host for Shared {
 
     fn commit(&self, writes: &[u8]) -> i32 {
         self.0.borrow_mut().commit(writes)
+    }
+
+    fn random(&self, into: &mut [u8]) {
+        self.0.borrow_mut().random(into);
+    }
+
+    fn log(&self, level: u8, line: &[u8]) {
+        self.0.borrow_mut().log(i32::from(level), line);
     }
 }

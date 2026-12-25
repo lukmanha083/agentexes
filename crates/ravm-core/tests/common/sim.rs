@@ -925,17 +925,21 @@ const RESOURCES: [(&str, Kind, u8); 5] = [
 /// nothing but their order: what an actor draws is no part of a commit
 /// sequence.
 pub fn equip(shard: &mut Shard) {
-    let resources = RESOURCES
+    let (host, _) = Seeded::new(0);
+    shard
+        .resources(resources(), Box::new(host))
+        .expect("resources");
+}
+
+/// The resources of the world, as a deployment declares them.
+pub fn resources() -> Vec<Resource> {
+    RESOURCES
         .iter()
         .map(|(name, kind, rights)| Resource {
             rights: *rights,
             ..Resource::plain(name, *kind)
         })
-        .collect();
-    let (host, _) = Seeded::new(0);
-    shard
-        .resources(resources, Box::new(host))
-        .expect("resources");
+        .collect()
 }
 
 /// Starts `w:function` with the resources of the world granted, which

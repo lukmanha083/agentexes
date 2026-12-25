@@ -491,6 +491,65 @@ fn an_instance_lost_at_any_write_recovers_as_the_runtime_does_without_wasm() {
     assert!(losses > 100 && cut > losses / 2, "{losses} {cut}");
 }
 
+/// Contract 09 §9: a shard behind the boundary is given its resources,
+/// its actors are started with them, and what they ask of the host
+/// leaves in `ravm_take` and is answered by `ravm_begun` and
+/// `ravm_result`, the same through the module as without Wasm, and so
+/// at every write the instance can be lost at.
+#[test]
+fn requests_through_the_module_are_those_of_the_runtime_without_wasm() {
+    let log = sim::requests();
+    let events = sim::steps(&log);
+    let stores = [MemoryStore::new(), MemoryStore::new()];
+    let native = common::run(Side::Native, &log, &stores[0]);
+    let wasm = common::run(Side::Wasm(module()), &log, &stores[1]);
+    assert!(native.sequence == wasm.sequence, "the sequences differ");
+    assert!(stores[0].rows() == stores[1].rows(), "the rows differ");
+    // The log does what it is there for: requests were answered, timed
+    // out and made once, and none is left.
+    let pair = |tag: &str, value: Term| Term::tuple(vec![atom(tag), value]).expect("a pair");
+    let said = |reasons: &[Vec<u8>], reason: &Term| reasons.contains(&document(reason));
+    for reason in [
+        pair("asked", pair("ok", Term::Integer(41))),
+        pair("asked", pair("error", atom("timeout"))),
+        pair("wrote", pair("ok", Term::Integer(5))),
+        pair("wrote", pair("ok", Term::Integer(9))),
+    ] {
+        assert!(said(&wasm.reasons, &reason), "{reason:?}");
+    }
+    assert!(wasm.asked.is_empty(), "{:?}", wasm.asked);
+    let count = |table: &str| {
+        let rows = stores[1].rows();
+        rows.iter().filter(|(name, _, _)| name == table).count()
+    };
+    assert_eq!((count("host_call"), count("capability")), (0, 5));
+
+    let (mut losses, mut interrupted) = (0, 0);
+    let unknown = pair("wrote", pair("error", atom("interrupted")));
+    for write in 0.. {
+        let store = MemoryStore::new();
+        let mut replay = Replay::in_memory(Side::Wasm(module()), log.config, &[write], &store);
+        for event in &events {
+            replay.apply(event);
+        }
+        let replay = replay.finish();
+        if replay.losses.is_empty() {
+            break;
+        }
+        let native = lose(Side::Native, &log, &events, write).expect("as many writes");
+        assert!(
+            native.0 == replay.sequence,
+            "a loss at write {write} led elsewhere"
+        );
+        assert!(native.2 == store.rows(), "write {write}");
+        interrupted += u32::from(said(&replay.reasons, &unknown));
+        losses += 1;
+    }
+    // A statement that was begun when the instance was lost is answered
+    // by the shard itself, in some of the losses.
+    assert!(losses > 80 && interrupted > 0, "{losses} {interrupted}");
+}
+
 /// The module the remote test of the channels gives its shards
 /// (`cloudflare/runtime/scripts/channels.mjs`) is one the runtime takes.
 #[test]
@@ -632,7 +691,7 @@ fn the_conformance_suites_are_the_same_through_the_module_as_without_wasm() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert!(cases >= 430, "{cases} cases");
+    assert!(cases >= 465, "{cases} cases");
 }
 
 /// The cases across shards end as their lines say, and every answer of

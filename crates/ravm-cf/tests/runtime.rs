@@ -7,7 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use ravm_cf::host::{DELETE, DELETE_FROM, DELETE_RANGE, FAILED, Host, HostStore, NONE, PUT};
-use ravm_cf::runtime::{APPLIED, BEGAN, ENDED, Refusal, Runtime};
+use ravm_cf::runtime::{APPLIED, BEGAN, ENDED, REQUESTED, Refusal, Runtime, UNWANTED};
 use ravm_core::atoms::AtomTable;
 use ravm_core::channel;
 use ravm_core::code::{LoadedModule, Release};
@@ -99,6 +99,111 @@ func in_map/0 export locals 0 stack 2
 end
 ";
 
+/// Actors that call the host (contract 09), each started with a map of
+/// capabilities.
+const CALLERS: &str = "
+module h abi 1
+const <<98,97,115,101>>             ; base
+const <<114,97,110,100,111,109>>    ; random
+const <<108,111,103>>               ; log
+const <<115,101,108,101,99,116,32,49>>  ; a statement
+const #{}
+const <<97,32,108,105,110,101>>     ; a line
+const <<98,117,99,107,101,116>>     ; bucket
+const <<107>>                       ; a key
+const #{timeout => 50}
+
+; Draws four bytes and writes a line: ends with {drew, Bytes}.
+func draw/1 export locals 1 stack 4
+    LOAD_LOCAL 0
+    CONST 1
+    MAP_GET @none
+    INT 4
+    HOST_CALL random.bytes 2
+    STORE_LOCAL 1
+    LOAD_LOCAL 0
+    CONST 2
+    MAP_GET @none
+    ATOM warn
+    CONST 5
+    HOST_CALL log.write 3
+    POP
+    ATOM drew
+    LOAD_LOCAL 1
+    MAKE_TUPLE 2
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; Runs a statement, which is made once at most: ends with {wrote, Result}.
+func write/1 export locals 0 stack 5
+    LOAD_LOCAL 0
+    CONST 0
+    MAP_GET @none
+    CONST 3
+    NIL
+    CONST 4
+    HOST_CALL d1.query 4
+    ATOM infinity
+    RECEIVE_REF @none
+    GET_ELEMENT 2
+    ATOM wrote
+    SWAP
+    MAKE_TUPLE 2
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; Asks for an object, with 50 ms for it: ends with {got, Result}.
+func get/1 export locals 0 stack 5
+    LOAD_LOCAL 0
+    CONST 6
+    MAP_GET @none
+    CONST 7
+    CONST 8
+    HOST_CALL r2.get 3
+    ATOM infinity
+    RECEIVE_REF @none
+    GET_ELEMENT 2
+    ATOM got
+    SWAP
+    MAKE_TUPLE 2
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; Sends the Pid it is about what it is given, if it has a database.
+func tell/3 export locals 0 stack 2
+    LOAD_LOCAL 1
+    CONST 0
+    MAP_GET @none
+    POP
+    LOAD_LOCAL 0
+    LOAD_LOCAL 2
+    SEND
+    NIL
+    RETURN
+none:
+    ATOM none
+    RAISE exit
+end
+
+; Ends with how many resources it was granted.
+func count/1 export locals 0 stack 2
+    ATOM granted
+    LOAD_LOCAL 0
+    SIZE
+    MAKE_TUPLE 2
+    RAISE exit
+end
+";
+
 /// A host whose store is in memory: the imports of contract 07 §4.
 #[derive(Debug, Clone, Default)]
 struct Fake {
@@ -109,6 +214,9 @@ struct Fake {
     fails: Rc<Cell<bool>>,
     /// The transactions it was given, as they came.
     given: Rc<RefCell<Vec<Vec<u8>>>>,
+    /// How many random bytes it gave, and the lines of the log.
+    drawn: Rc<Cell<u8>>,
+    lines: Rc<RefCell<Vec<(u8, String)>>>,
 }
 
 impl Fake {
@@ -204,6 +312,19 @@ impl Host for Fake {
             self.store.lose();
             -2
         }
+    }
+
+    // The bytes count up, so that a test knows them.
+    fn random(&self, into: &mut [u8]) {
+        for byte in into {
+            self.drawn.set(self.drawn.get() + 1);
+            *byte = self.drawn.get();
+        }
+    }
+
+    fn log(&self, level: u8, line: &[u8]) {
+        let line = String::from_utf8(line.to_vec()).expect("a line is text");
+        self.lines.borrow_mut().push((level, line));
     }
 }
 
@@ -337,6 +458,21 @@ enum News {
         peer: u32,
         mark: (u64, u64),
     },
+    Requested {
+        reference: u64,
+        actor: u64,
+        /// The turn and the index in it.
+        key: (u64, u64),
+        function: u8,
+        class: u8,
+        until: i64,
+        name: String,
+        /// How many arguments, and their bytes.
+        arguments: (u64, Vec<u8>),
+    },
+    Unwanted {
+        reference: u64,
+    },
 }
 
 /// The records `ravm_take` gives now.
@@ -374,6 +510,29 @@ fn news(runtime: &mut Runtime<Fake>) -> Vec<News> {
                     input.uleb64().expect("an incarnation"),
                     input.uleb64().expect("a number"),
                 ),
+            }),
+            REQUESTED => news.push(News::Requested {
+                reference: serial(&mut input),
+                actor: serial(&mut input),
+                key: (
+                    input.uleb64().expect("a turn"),
+                    input.uleb64().expect("an index"),
+                ),
+                function: input.u8().expect("a function"),
+                class: input.u8().expect("a class"),
+                until: i64::from_le_bytes(input.array().expect("a time")),
+                name: {
+                    let length = usize::try_from(input.uleb64().expect("a length")).expect("fits");
+                    String::from_utf8(input.bytes(length).expect("a name").to_vec()).expect("text")
+                },
+                arguments: {
+                    let count = input.uleb64().expect("a count");
+                    let length = usize::try_from(input.uleb64().expect("a length")).expect("fits");
+                    (count, input.bytes(length).expect("arguments").to_vec())
+                },
+            }),
+            UNWANTED => news.push(News::Unwanted {
+                reference: serial(&mut input),
             }),
             other => panic!("a record with the tag {other}"),
         }
@@ -637,6 +796,7 @@ fn the_numbers_of_the_boundary_are_those_of_the_contract() {
         (Refusal::Meta, -18),
         (Refusal::Atom, -19),
         (Refusal::Atoms, -20),
+        (Refusal::Capability, -21),
     ];
     for (refusal, code) in codes {
         assert_eq!(refusal.code(), code, "{refusal:?}");
@@ -1071,6 +1231,10 @@ impl Host for Says {
     fn commit(&self, _: &[u8]) -> i32 {
         0
     }
+
+    fn random(&self, _: &mut [u8]) {}
+
+    fn log(&self, _: u8, _: &[u8]) {}
 }
 
 #[test]
@@ -1285,4 +1449,433 @@ fn a_message_crosses_from_one_instance_to_another() {
     rest(&mut one);
     assert_eq!(news(&mut one), applied);
     assert_eq!(channels(&mut one), ((0, 0), vec![]));
+}
+
+/// A resource of the input of `ravm_resources`: its name, kind, rights,
+/// whether it is keyed, its scope and the headers it adds.
+type Declared<'a> = (&'a str, u8, u8, u8, &'a str, &'a [&'a str]);
+
+/// The input of `ravm_resources` (contract 09 §9.1).
+fn resourcing(resources: &[Declared<'_>]) -> Vec<u8> {
+    let mut input = Vec::new();
+    write_uleb(&mut input, resources.len() as u64);
+    for (name, kind, rights, keyed, scope, headers) in resources {
+        bytes(&mut input, name.as_bytes());
+        input.extend([*kind, *rights, *keyed]);
+        bytes(&mut input, scope.as_bytes());
+        write_uleb(&mut input, headers.len() as u64);
+        for header in *headers {
+            bytes(&mut input, header.as_bytes());
+        }
+    }
+    input
+}
+
+/// The resources of the tests: a database, a bucket of the keys that
+/// begin with `k`, the log, and randomness.
+const DECLARED: [Declared<'static>; 4] = [
+    ("base", 6, 2, 0, "", &[]),
+    ("bucket", 5, 3, 0, "k", &[]),
+    ("log", 3, 0, 0, "", &[]),
+    ("random", 2, 0, 0, "", &[]),
+];
+
+/// The input of `ravm_start` (contract 09 §9.1).
+fn starting(function: &str, arguments: &[Term], durable: bool, names: &[&str]) -> Vec<u8> {
+    let mut input = spawning_as("h", function, arguments, durable);
+    write_uleb(&mut input, names.len() as u64);
+    for name in names {
+        bytes(&mut input, name.as_bytes());
+    }
+    input
+}
+
+/// An instance over `host` that was given the resources of the tests
+/// and the callers, with the shard 1 activated.
+fn equipped(host: &Fake) -> Runtime<Fake> {
+    let mut runtime = Runtime::new(host.clone());
+    for source in [PROGRAM, CALLERS] {
+        runtime.load(module(source).as_bytes()).expect("loads");
+    }
+    assert_eq!(runtime.resources(&resourcing(&DECLARED)), Ok(vec![]));
+    runtime.open(&opening(1, 0, &[])).expect("opens");
+    runtime
+}
+
+/// Starts `h:function` with every resource of the tests granted: its
+/// serial, and how many names were left out.
+fn start(runtime: &mut Runtime<Fake>, function: &str, durable: bool) -> (u64, u64) {
+    let names = ["base", "bucket", "log", "random"];
+    let output = runtime
+        .start(&starting(function, &[], durable, &names))
+        .expect("starts");
+    let mut output = Reader::new(&output);
+    let serial = u64::from_le_bytes(output.array().expect("a serial"));
+    let left_out = output.uleb64().expect("a count");
+    assert_eq!(output.remaining(), 0);
+    (serial, left_out)
+}
+
+/// The input of `ravm_result`.
+fn resulting(reference: u64, result: &Term) -> Vec<u8> {
+    let mut input = reference.to_le_bytes().to_vec();
+    bytes(&mut input, &document(result));
+    input
+}
+
+fn pair(tag: &str, value: Term) -> Term {
+    Term::tuple(vec![atom(tag), value]).expect("a pair")
+}
+
+/// The one request `ravm_take` gives now.
+fn requested(runtime: &mut Runtime<Fake>) -> u64 {
+    match &news(runtime)[..] {
+        [News::Requested { reference, .. }] => *reference,
+        other => panic!("not one request: {other:?}"),
+    }
+}
+
+#[test]
+fn a_list_of_resources_is_taken_before_the_opening_and_only_one_that_is_well_formed() {
+    let mut runtime = Runtime::new(Fake::default());
+    let web: Declared<'_> = (
+        "web",
+        4,
+        3,
+        1,
+        "https://api.example/v1/",
+        &["authorization"],
+    );
+    assert_eq!(runtime.resources(&resourcing(&[web])), Ok(vec![]));
+    let many = ["x"; 17];
+    let refused: [&[Declared<'_>]; 9] = [
+        // Not in the order of their names, and a name twice.
+        &[("b", 3, 0, 0, "", &[]), ("a", 3, 0, 0, "", &[])],
+        &[("a", 3, 0, 0, "", &[]), ("a", 2, 0, 0, "", &[])],
+        // No name, no such kind, no such rights, a flag that is none.
+        &[("", 3, 0, 0, "", &[])],
+        &[("a", 9, 0, 0, "", &[])],
+        &[("a", 5, 4, 0, "", &[])],
+        &[("a", 4, 3, 2, "https://api.example/", &[])],
+        // A key of a kind that has none, a scope of a kind that has
+        // none, and a scope that is no prefix of URLs.
+        &[("a", 5, 3, 1, "", &[])],
+        &[("a", 1, 0, 0, "x", &[])],
+        &[("a", 4, 3, 0, "https://api.example", &[])],
+    ];
+    for list in refused {
+        assert_eq!(
+            runtime.resources(&resourcing(list)),
+            Err(Refusal::BadInput),
+            "{list:?}"
+        );
+    }
+    let headers: Declared<'_> = ("a", 4, 3, 0, "https://api.example/", &many);
+    assert_eq!(
+        runtime.resources(&resourcing(&[headers])),
+        Err(Refusal::BadInput)
+    );
+    // Bytes left over, and a list that is cut short.
+    let mut long = resourcing(&DECLARED);
+    long.push(0);
+    assert_eq!(runtime.resources(&long), Err(Refusal::BadInput));
+    long.truncate(long.len() - 2);
+    assert_eq!(runtime.resources(&long), Err(Refusal::BadInput));
+
+    // A second list replaces the first: the shard has what it names.
+    runtime.load(module(CALLERS).as_bytes()).expect("loads");
+    assert_eq!(runtime.resources(&resourcing(&DECLARED)), Ok(vec![]));
+    runtime.open(&opening(1, 0, &[])).expect("opens");
+    let names = ["base", "web"];
+    let output = runtime.start(&starting("count", &[], false, &names));
+    assert_eq!(output.expect("starts")[8..], [1], "`web` is left out");
+    // And none is taken of a shard that runs.
+    assert_eq!(
+        runtime.resources(&resourcing(&DECLARED)),
+        Err(Refusal::BadState)
+    );
+}
+
+#[test]
+fn a_start_grants_the_resources_it_names() {
+    let host = Fake::default();
+    let mut runtime = equipped(&host);
+    // A name twice is granted once, and one that is not declared is
+    // left out and counted.
+    let names = ["base", "absent", "log", "base", "nowhere"];
+    let output = runtime
+        .start(&starting("count", &[], false, &names))
+        .expect("starts");
+    let serial = u64::from_le_bytes(output[..8].try_into().expect("a serial"));
+    assert_eq!(output[8..], [2]);
+    rest(&mut runtime);
+    assert!(news(&mut runtime).contains(&News::Ended {
+        serial,
+        how: 2,
+        reason: Some(pair("granted", Term::Integer(2))),
+    }));
+
+    // What is no start: more names or more terms than there may be, a
+    // name that is no text, a function with another number of
+    // arguments, and bytes left over.
+    let names = ["base"; 33];
+    let terms = vec![Term::Nil; 254];
+    for (input, refusal) in [
+        (starting("count", &[], false, &names), Refusal::BadInput),
+        (starting("count", &terms, false, &[]), Refusal::BadInput),
+        (starting("count", &[Term::Nil], false, &[]), Refusal::Undef),
+        (starting("absent", &[], false, &[]), Refusal::Undef),
+    ] {
+        assert_eq!(runtime.start(&input), Err(refusal));
+    }
+    let mut input = starting("count", &[], false, &[]);
+    bytes(&mut input, &[0xff]);
+    assert_eq!(runtime.start(&input), Err(Refusal::BadInput));
+    let mut input = starting("count", &[], false, &["base"]);
+    input.push(0);
+    assert_eq!(runtime.start(&input), Err(Refusal::BadInput));
+    assert_eq!(runtime.persist(), Ok(1));
+    assert_eq!(news(&mut runtime), []);
+
+    // The actor a start is about is the argument before the map.
+    let waits = spawn(&mut runtime, "t", "timed", &[atom("infinity")]);
+    let mut input = starting("tell", &[atom("hello")], false, &["base"]);
+    input.extend(waits.to_le_bytes());
+    assert!(runtime.start(&input).is_ok());
+    rest(&mut runtime);
+    assert!(news(&mut runtime).contains(&News::Ended {
+        serial: waits,
+        how: 2,
+        reason: Some(atom("hello")),
+    }));
+    assert_eq!(runtime.start(&input), Err(Refusal::NoProc));
+}
+
+#[test]
+fn an_immediate_call_reaches_the_imports_of_the_host() {
+    let host = Fake::default();
+    let mut runtime = equipped(&host);
+    let (serial, left_out) = start(&mut runtime, "draw", false);
+    assert_eq!(left_out, 0);
+    rest(&mut runtime);
+    let drew = Term::binary(vec![1, 2, 3, 4]).expect("a binary");
+    assert!(news(&mut runtime).contains(&News::Ended {
+        serial,
+        how: 2,
+        reason: Some(pair("drew", drew)),
+    }));
+    assert_eq!(*host.lines.borrow(), [(2, String::from("a line"))]);
+}
+
+#[test]
+fn a_request_leaves_the_shard_when_it_is_committed_and_its_result_is_the_one_reply() {
+    let host = Fake::default();
+    let mut runtime = equipped(&host);
+    let (serial, _) = start(&mut runtime, "write", false);
+    assert_eq!(news(&mut runtime), [], "nothing before a commit");
+    rest(&mut runtime);
+    let taken = news(&mut runtime);
+    let [
+        News::Began { .. },
+        News::Requested {
+            reference,
+            actor,
+            key,
+            function,
+            class,
+            until,
+            name,
+            arguments,
+        },
+    ] = &taken[..]
+    else {
+        panic!("not a request: {taken:?}");
+    };
+    // `d1.query` is the ninth function, of the class Once, with the
+    // time of its commit and the default of 30 s.
+    assert_eq!((*actor, *key, *function, *class), (serial, (0, 0), 9, 2));
+    assert_eq!((*until, name.as_str()), (30_000, "base"));
+    // The statement, the parameters and the options, as terms without
+    // the byte of the version, one after the other.
+    let terms = [
+        Term::binary(b"select 1".to_vec()).expect("a binary"),
+        Term::Nil,
+        module("module x abi 1\nconst #{}\n").parts().constants[0].clone(),
+    ];
+    let expected: Vec<u8> = terms
+        .iter()
+        .flat_map(|term| document(term)[1..].to_vec())
+        .collect();
+    assert_eq!(*arguments, (3, expected));
+    assert_eq!(runtime.next_timer(), 30_000);
+    let reference = *reference;
+
+    // A result that is none, one whose atom the shard does not know,
+    // and one for a statement the host did not say it would make.
+    let ok = pair("ok", Term::Integer(5));
+    let mut input = reference.to_le_bytes().to_vec();
+    bytes(&mut input, &document(&Term::Integer(5)));
+    assert_eq!(runtime.result(&input), Err(Refusal::BadInput));
+    let unknown = pair("ok", atom("never_heard_of"));
+    assert_eq!(
+        runtime.result(&resulting(reference, &unknown)),
+        Err(Refusal::BadTerm)
+    );
+    assert_eq!(
+        runtime.result(&resulting(reference, &ok)),
+        Err(Refusal::BadInput)
+    );
+    let mut short = resulting(reference, &ok);
+    short.push(0);
+    assert_eq!(runtime.result(&short), Err(Refusal::BadInput));
+
+    // Begun, and then its result: the one reply.
+    assert_eq!(runtime.begun(&reference.to_le_bytes()), Ok(vec![1]));
+    assert_eq!(
+        runtime.begun(&reference.to_le_bytes()[..7]),
+        Err(Refusal::BadInput)
+    );
+    assert_eq!(runtime.persist(), Ok(1));
+    assert_eq!(runtime.result(&resulting(reference, &ok)), Ok(vec![1]));
+    rest(&mut runtime);
+    assert_eq!(
+        news(&mut runtime),
+        [News::Ended {
+            serial,
+            how: 2,
+            reason: Some(pair("wrote", ok.clone())),
+        }]
+    );
+    // It is not there any more, and neither is one that never was.
+    for none in [reference, reference + 100, 0] {
+        assert_eq!(runtime.result(&resulting(none, &ok)), Ok(vec![0]));
+        assert_eq!(runtime.begun(&none.to_le_bytes()), Ok(vec![0]));
+    }
+    assert_eq!(runtime.next_timer(), -1);
+}
+
+#[test]
+fn a_request_that_is_not_answered_in_its_time_is_no_longer_wanted() {
+    let host = Fake::default();
+    let mut runtime = equipped(&host);
+    let (serial, _) = start(&mut runtime, "get", false);
+    rest(&mut runtime);
+    let taken = news(&mut runtime);
+    let Some(News::Requested {
+        reference,
+        function: 5,
+        class: 0,
+        until: 50,
+        ..
+    }) = taken.last()
+    else {
+        panic!("not a request: {taken:?}");
+    };
+    let reference = *reference;
+    assert_eq!(runtime.next_timer(), 50);
+    assert_eq!(runtime.advance(50), Ok(1));
+    rest(&mut runtime);
+    assert_eq!(
+        news(&mut runtime),
+        [
+            News::Unwanted { reference },
+            News::Ended {
+                serial,
+                how: 2,
+                reason: Some(pair("got", pair("error", atom("timeout")))),
+            }
+        ]
+    );
+    let late = pair("ok", Term::binary(vec![1]).expect("a binary"));
+    assert_eq!(runtime.result(&resulting(reference, &late)), Ok(vec![0]));
+}
+
+#[test]
+fn a_result_that_is_longer_than_a_message_may_be_is_too_large() {
+    let host = Fake::default();
+    let mut runtime = Runtime::new(host.clone());
+    runtime.load(module(CALLERS).as_bytes()).expect("loads");
+    runtime
+        .resources(&resourcing(&DECLARED))
+        .expect("resources");
+    // A message of 4 KiB at most.
+    runtime.open(&opening(1, 0, &[(6, 4096)])).expect("opens");
+    let (serial, _) = start(&mut runtime, "get", false);
+    rest(&mut runtime);
+    let reference = requested_last(&mut runtime);
+    let large = pair("ok", Term::binary(vec![7; 5000]).expect("a binary"));
+    assert_eq!(runtime.result(&resulting(reference, &large)), Ok(vec![1]));
+    rest(&mut runtime);
+    assert_eq!(
+        news(&mut runtime),
+        [News::Ended {
+            serial,
+            how: 2,
+            reason: Some(pair("got", pair("error", atom("too_large")))),
+        }]
+    );
+}
+
+/// The last request `ravm_take` gives now.
+fn requested_last(runtime: &mut Runtime<Fake>) -> u64 {
+    news(runtime)
+        .iter()
+        .rev()
+        .find_map(|news| match news {
+            News::Requested { reference, .. } => Some(*reference),
+            _ => None,
+        })
+        .expect("a request")
+}
+
+#[test]
+fn a_durable_actor_has_its_capabilities_and_its_requests_in_the_next_instance() {
+    let host = Fake::default();
+    let mut runtime = equipped(&host);
+    let (serial, _) = start(&mut runtime, "write", true);
+    rest(&mut runtime);
+    let reference = requested_last(&mut runtime);
+    drop(runtime);
+
+    // The next life is given the request again, once its recovery ran.
+    let mut runtime = equipped(&host);
+    assert_eq!(news(&mut runtime), []);
+    rest(&mut runtime);
+    assert_eq!(requested(&mut runtime), reference);
+    // The host says it makes the statement, and is lost before it has
+    // its result: the life after that answers for it.
+    assert_eq!(runtime.begun(&reference.to_le_bytes()), Ok(vec![1]));
+    assert_eq!(runtime.persist(), Ok(1));
+    drop(runtime);
+    let mut runtime = equipped(&host);
+    rest(&mut runtime);
+    assert_eq!(
+        news(&mut runtime),
+        [News::Ended {
+            serial,
+            how: 2,
+            reason: Some(pair("wrote", pair("error", atom("interrupted")))),
+        }]
+    );
+
+    // A capability that was granted in one life is the same in the
+    // next: a durable actor that waits with one uses it there.
+    let (serial, _) = start(&mut runtime, "get", true);
+    rest(&mut runtime);
+    let first = requested_last(&mut runtime);
+    drop(runtime);
+    let mut runtime = equipped(&host);
+    rest(&mut runtime);
+    assert_eq!(requested(&mut runtime), first);
+    let found = pair("ok", Term::binary(vec![9]).expect("a binary"));
+    assert_eq!(runtime.result(&resulting(first, &found)), Ok(vec![1]));
+    rest(&mut runtime);
+    assert_eq!(
+        news(&mut runtime),
+        [News::Ended {
+            serial,
+            how: 2,
+            reason: Some(pair("got", found)),
+        }]
+    );
 }

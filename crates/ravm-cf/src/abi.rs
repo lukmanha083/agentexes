@@ -40,6 +40,8 @@ mod raw {
         ) -> i64;
         pub(super) safe fn take(at: *mut u8, len: usize) -> i32;
         pub(super) safe fn commit(at: *const u8, len: usize) -> i32;
+        pub(super) safe fn random(at: *mut u8, len: usize) -> i32;
+        pub(super) safe fn log(level: i32, at: *const u8, len: usize) -> i32;
     }
 }
 
@@ -73,6 +75,14 @@ impl Host for Imports {
 
     fn commit(&self, writes: &[u8]) -> i32 {
         raw::commit(writes.as_ptr(), writes.len())
+    }
+
+    fn random(&self, into: &mut [u8]) {
+        raw::random(into.as_mut_ptr(), into.len());
+    }
+
+    fn log(&self, level: u8, line: &[u8]) {
+        raw::log(i32::from(level), line.as_ptr(), line.len());
     }
 }
 
@@ -184,6 +194,12 @@ pub extern "C" fn ravm_load(len: i32) -> i32 {
     takes(len, Runtime::load)
 }
 
+/// The resources of the deployment (contract 09 §9.1).
+#[unsafe(no_mangle)]
+pub extern "C" fn ravm_resources(len: i32) -> i32 {
+    takes(len, Runtime::resources)
+}
+
 /// Activates the shard (contract 07 §3.1).
 #[unsafe(no_mangle)]
 pub extern "C" fn ravm_open(len: i32) -> i32 {
@@ -224,6 +240,25 @@ pub extern "C" fn ravm_next_timer() -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn ravm_spawn(len: i32) -> i32 {
     takes(len, Runtime::spawn)
+}
+
+/// An actor made from outside that is granted resources (contract 09
+/// §9.1).
+#[unsafe(no_mangle)]
+pub extern "C" fn ravm_start(len: i32) -> i32 {
+    takes(len, Runtime::start)
+}
+
+/// The host is about to make a request (contract 09 §9.3).
+#[unsafe(no_mangle)]
+pub extern "C" fn ravm_begun(len: i32) -> i32 {
+    takes(len, Runtime::begun)
+}
+
+/// The result of a request (contract 09 §9.3).
+#[unsafe(no_mangle)]
+pub extern "C" fn ravm_result(len: i32) -> i32 {
+    takes(len, Runtime::result)
 }
 
 /// A message to an actor (contract 07 §3.4).

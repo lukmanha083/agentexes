@@ -35,10 +35,11 @@ pub mod across;
 pub mod conformance;
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 
-use ravm_cf::runtime::{APPLIED, BEGAN, ENDED, Refusal};
+use ravm_cf::runtime::{APPLIED, BEGAN, ENDED, REQUESTED, Refusal, UNWANTED};
+use ravm_core::host::Resource;
 use ravm_core::shard::Config;
 use ravm_core::store::{MemoryStore, Store, TableRow};
 use ravm_format::module::DEFAULT_MAX_MODULE_BYTES;
@@ -279,6 +280,26 @@ impl Boundary for Taped {
         self.bytes("open", Some(input), result)
     }
 
+    fn resources(&mut self, input: &[u8]) -> Result<Vec<u8>, Error> {
+        let result = self.inner.resources(input);
+        self.bytes("resources", Some(input), result)
+    }
+
+    fn start(&mut self, input: &[u8]) -> Result<Vec<u8>, Error> {
+        let result = self.inner.start(input);
+        self.bytes("start", Some(input), result)
+    }
+
+    fn begun(&mut self, input: &[u8]) -> Result<Vec<u8>, Error> {
+        let result = self.inner.begun(input);
+        self.bytes("begun", Some(input), result)
+    }
+
+    fn result(&mut self, input: &[u8]) -> Result<Vec<u8>, Error> {
+        let result = self.inner.result(input);
+        self.bytes("result", Some(input), result)
+    }
+
     fn advance(&mut self, now: i64) -> Result<i32, Error> {
         let result = self.inner.advance(now);
         if let Ok(number) | Err(Error::Refused(number)) = &result {
@@ -441,6 +462,53 @@ pub fn spawning_as(module: &str, function: &str, arguments: &[Term], durable: bo
     input
 }
 
+/// The input of `ravm_resources` (contract 09 §9.1): the resources in
+/// the order of their names.
+pub fn resourcing(resources: &[Resource]) -> Vec<u8> {
+    let mut resources: Vec<&Resource> = resources.iter().collect();
+    resources.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut input = Vec::new();
+    write_uleb(&mut input, resources.len() as u64);
+    for resource in resources {
+        bytes(&mut input, resource.name.as_bytes());
+        input.extend([
+            resource.kind as u8,
+            resource.rights,
+            u8::from(resource.keyed),
+        ]);
+        bytes(&mut input, &resource.scope);
+        write_uleb(&mut input, resource.headers.len() as u64);
+        for header in &resource.headers {
+            bytes(&mut input, header.as_bytes());
+        }
+    }
+    input
+}
+
+/// The input of `ravm_start` (contract 09 §9.1), at the priority
+/// `normal`: a spawn, and the names of the resources that are granted.
+pub fn starting(
+    module: &str,
+    function: &str,
+    arguments: &[Term],
+    durable: bool,
+    grants: &[&str],
+) -> Vec<u8> {
+    let mut input = spawning_as(module, function, arguments, durable);
+    write_uleb(&mut input, grants.len() as u64);
+    for name in grants {
+        bytes(&mut input, name.as_bytes());
+    }
+    input
+}
+
+/// The input of `ravm_result` (contract 09 §9.3).
+pub fn resulting(reference: u64, result: &Term) -> Vec<u8> {
+    let mut input = reference.to_le_bytes().to_vec();
+    term(&mut input, result);
+    input
+}
+
 /// The input of `ravm_send`.
 pub fn sending(serial: u64, message: &Term) -> Vec<u8> {
     let mut input = serial.to_le_bytes().to_vec();
@@ -492,6 +560,15 @@ pub enum News {
     },
     /// The answer to a batch (contract 08 §10.2).
     Applied { peer: u32, mark: (u64, u64) },
+    /// A request to make (contract 09 §9.3): its Reference, its class,
+    /// and the name of its resource.
+    Requested {
+        reference: u64,
+        class: u8,
+        name: String,
+    },
+    /// A request that is no longer wanted.
+    Unwanted { reference: u64 },
 }
 
 /// The records of an output of `ravm_take`.
@@ -530,6 +607,27 @@ pub fn news(output: &[u8]) -> Vec<News> {
                     input.uleb64().expect("an incarnation"),
                     input.uleb64().expect("a number"),
                 ),
+            }),
+            REQUESTED => {
+                let (reference, _actor) = (number(&mut input), number(&mut input));
+                let (_turn, _index) = (input.uleb64().expect("a turn"), input.uleb64());
+                let [_function, class] = input.array().expect("a function and a class");
+                let _until: [u8; 8] = input.array().expect("a time");
+                let part = |input: &mut Reader<'_>, what: &str| {
+                    let length = usize::try_from(input.uleb64().expect(what)).expect("small");
+                    input.bytes(length).expect(what).to_vec()
+                };
+                let name = String::from_utf8(part(&mut input, "a name")).expect("text");
+                let _count = input.uleb64().expect("a count");
+                part(&mut input, "the arguments");
+                all.push(News::Requested {
+                    reference,
+                    class,
+                    name,
+                });
+            }
+            UNWANTED => all.push(News::Unwanted {
+                reference: number(&mut input),
             }),
             other => panic!("no record begins with {other}"),
         }
@@ -590,6 +688,14 @@ pub struct Replay<'a> {
     pub reasons: Vec<Vec<u8>>,
     /// Each actor that ended: its serial, how, and the reason.
     pub ended: Vec<(u64, u8, Option<Vec<u8>>)>,
+    /// The input of `ravm_resources` of every life.
+    resources: Vec<u8>,
+    /// The requests `ravm_take` gave this life and did not say are no
+    /// longer wanted, each with its class, until their results are
+    /// given; and those of the class Once the host said it would make,
+    /// with that committed (contract 09 §9.4).
+    pub asked: BTreeMap<u64, u8>,
+    made: BTreeSet<u64>,
 }
 
 impl<'a> Replay<'a> {
@@ -682,6 +788,9 @@ impl<'a> Replay<'a> {
             applied: Vec::new(),
             reasons: Vec::new(),
             ended: Vec::new(),
+            resources: resourcing(&sim::resources()),
+            asked: BTreeMap::new(),
+            made: BTreeSet::new(),
         };
         replay.activate();
         replay
@@ -708,6 +817,8 @@ impl<'a> Replay<'a> {
             self.number(asked.reads);
             self.number(asked.commits);
             self.number(asked.given);
+            self.number(asked.drawn);
+            self.number(asked.logged);
         }
     }
 
@@ -717,8 +828,11 @@ impl<'a> Replay<'a> {
         loop {
             self.asked();
             // Dropped before the store is opened again: a file is the
-            // store of one shard at a time.
+            // store of one shard at a time. A host keeps nothing of a
+            // request across the loss of its instance.
             self.instance = None;
+            self.asked.clear();
+            self.made.clear();
             let fuse = self.fuses.pop_front();
             self.fuse = Fuse::default();
             if let Some(writes) = fuse {
@@ -743,6 +857,7 @@ impl<'a> Replay<'a> {
             for module in &self.modules {
                 instance.load(module).expect("loads");
             }
+            instance.resources(&self.resources).expect("resources");
             let input = opening(self.shard, self.now, &parameters(&self.config));
             let opened = instance.open(&input);
             self.instance = Some(instance);
@@ -780,6 +895,19 @@ impl<'a> Replay<'a> {
                     self.reasons.extend(reason);
                 }
                 News::Applied { peer, mark } => self.applied.push((peer, mark)),
+                News::Requested {
+                    reference, class, ..
+                } => assert!(
+                    self.asked.insert(reference, class).is_none(),
+                    "the request {reference} was given twice"
+                ),
+                News::Unwanted { reference } => {
+                    assert!(
+                        self.asked.remove(&reference).is_some(),
+                        "the request {reference} was not given, and is not wanted"
+                    );
+                    self.made.remove(&reference);
+                }
             }
         }
         self.output(&taken);
@@ -916,18 +1044,52 @@ impl<'a> Replay<'a> {
         self.counted(result).0
     }
 
+    /// The request at `place` among those the host holds, in the order
+    /// of their References.
+    fn asked_at(&self, place: u64) -> Option<u64> {
+        let place = usize::try_from(place).ok()? % self.asked.len().max(1);
+        self.asked.keys().nth(place).copied()
+    }
+
+    /// Says that the host is about to make the request `reference`, and
+    /// has that committed (contract 09 §9.4): the host may act on one of
+    /// the class Once when nothing is left open after it.
+    fn begin(&mut self, reference: u64) {
+        let result = self.instance().begun(&reference.to_le_bytes());
+        let (code, output, stopped) = self.gave(result);
+        if stopped {
+            return;
+        }
+        let result = self.instance().persist();
+        if self.counted(result) == (1, false) && code == 0 && output == [1] {
+            self.made.insert(reference);
+        }
+    }
+
     /// Does to the shard what a host can do of `event`:
     ///
     /// - a spawn whose first argument is a Pid is a spawn of a stand-in
     ///   ([`STAND_INS`]), which is that Pid; any other Pid is the number
     ///   of its serial;
     /// - a kill is `ravm_status`, a request to collect is
-    ///   `ravm_persist`, and a name given is `ravm_whereis` of it.
+    ///   `ravm_persist`, and a name given is `ravm_whereis` of it;
+    /// - a function that is started with resources is a `ravm_start`
+    ///   with those of the world granted, and what the host of a request
+    ///   does is done to one of those `ravm_take` gave.
     pub fn apply(&mut self, event: &Event) {
         self.sequence.push(0);
         match event {
             Event::Spawn(function, arguments) | Event::Adopt(function, arguments) => {
                 let durable = matches!(event, Event::Adopt(..));
+                if sim::GRANTED.contains(function) {
+                    let arguments: Vec<Term> = arguments.iter().map(outside).collect();
+                    let resources = sim::resources();
+                    let names: Vec<&str> = resources.iter().map(|one| &*one.name).collect();
+                    let input = starting("w", function, &arguments, durable, &names);
+                    let result = self.instance().start(&input);
+                    self.came_to(result);
+                    return;
+                }
                 let input = match &arguments[..] {
                     [Term::Pid(_), rest @ ..] => {
                         let name = Term::atom(function).expect("an atom");
@@ -989,11 +1151,34 @@ impl<'a> Replay<'a> {
                 self.fuse.fail_after(*writes);
                 self.side.fused(*writes);
             }
-            // The boundary gives a shard no resources yet (contract 09
-            // §9), so nothing is asked of a host of it: a spawn of an
-            // actor that would ask is refused, and there is nothing to
-            // begin or to answer.
-            Event::Begin(_) | Event::Answer(..) => {}
+            Event::Begin(place) => {
+                if let Some(reference) = self.asked_at(*place) {
+                    self.begin(reference);
+                }
+            }
+            Event::Answer(place, value) => {
+                let Some(reference) = self.asked_at(*place) else {
+                    return;
+                };
+                // A request that is made once at most is made when the
+                // host has said so and that is committed: until then it
+                // has no result to give.
+                if self.asked[&reference] == 2 && !self.made.contains(&reference) {
+                    self.begin(reference);
+                    return;
+                }
+                let atom = |name: &str| Term::atom(name).expect("an atom");
+                let result = match value {
+                    0 => vec![atom("error"), atom("not_found")],
+                    value => vec![atom("ok"), Term::Integer(*value)],
+                };
+                let result = Term::tuple(result).expect("a tuple");
+                let given = self.instance().result(&resulting(reference, &result));
+                let (code, _, stopped) = self.gave(given);
+                assert!(code == 0 || stopped, "a result was refused: {code}");
+                self.asked.remove(&reference);
+                self.made.remove(&reference);
+            }
         }
     }
 
