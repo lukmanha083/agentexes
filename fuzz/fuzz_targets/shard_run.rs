@@ -26,7 +26,7 @@ use libfuzzer_sys::fuzz_target;
 use ravm_core::atoms::AtomTable;
 use ravm_core::channel::{self, Body};
 use ravm_core::code::{LoadedModule, Release};
-use ravm_core::host::{Kind, Resource, Seeded};
+use ravm_core::host::{Class, Kind, Resource, Seeded};
 use ravm_core::shard::{AckError, Config, Exit, Priority, Progress, Record, Shard};
 use ravm_core::store::MemoryStore;
 use ravm_format::module::Module;
@@ -139,6 +139,11 @@ impl World<'_> {
         // And those of a transaction that is still open, which a host
         // makes nothing of before its commit.
         let fresh = std::cell::RefCell::new(Vec::<Id>::new());
+        // The requests the host said it would make, in a transaction
+        // that is still open, and those of which that is committed: it
+        // makes one of the class Once only then (contract 09 §5.3).
+        let marked = std::cell::RefCell::new(Vec::<Id>::new());
+        let made = std::cell::RefCell::new(Vec::<Id>::new());
         let note = |shard: &mut Shard, sequence: &mut Vec<u64>| {
             for record in shard.take_records() {
                 match record {
@@ -225,6 +230,8 @@ impl World<'_> {
             store.lose();
             asked.borrow_mut().clear();
             fresh.borrow_mut().clear();
+            marked.borrow_mut().clear();
+            made.borrow_mut().clear();
             let (atoms, release) = load().expect("it loaded before");
             *shard = Shard::open(SHARD, self.config, atoms, release, Box::new(store.clone()))
                 .expect("the store of this shard");
@@ -356,7 +363,14 @@ impl World<'_> {
                     match reference {
                         Some(reference) => {
                             let begun = shard.begun(reference);
-                            if kind % 11 == 10 {
+                            let once = shard.requests().any(|request| {
+                                request.reference == reference && request.class == Class::Once
+                            });
+                            let waits = once && !made.borrow().contains(&reference);
+                            if begun && waits {
+                                marked.borrow_mut().push(reference);
+                            }
+                            if kind % 11 == 10 && !waits {
                                 let atom = |name: &str| Term::atom(name).expect("an atom");
                                 let pair = |tag: &str, value: Term| {
                                     Term::tuple(vec![atom(tag), value]).expect("a tuple")
@@ -390,6 +404,7 @@ impl World<'_> {
                         // committed.
                         if shard.stopped().is_none() && shard.is_settled() {
                             asked.borrow_mut().append(&mut fresh.borrow_mut());
+                            made.borrow_mut().append(&mut marked.borrow_mut());
                         }
                         if progress != Progress::More {
                             break;

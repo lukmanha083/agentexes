@@ -1245,14 +1245,20 @@ pub fn requests() -> Log {
             Event::Adopt("writer", vec![]),
             Event::Adopt("writer", vec![]),
         ],
-        run(8),
+        // A host is given a request when it is committed, some slices
+        // after its turn.
+        run(14),
         vec![Event::Begin(1)],
         run(2),
         vec![Event::Answer(1, 5), Event::Begin(2)],
         run(4),
         vec![Event::Kill(5)],
         run(4),
-        vec![Event::Answer(0, 0), Event::Answer(0, 9)],
+        // A result for a statement that is not begun begins it, and is
+        // given when that is committed.
+        vec![Event::Answer(1, 0)],
+        run(2),
+        vec![Event::Answer(1, 9)],
         run(8),
         vec![Event::Advance(40)],
         run(6),
@@ -1528,6 +1534,10 @@ pub struct Replay {
     /// The requests the shard has recorded in a transaction that is
     /// still open: a host makes nothing of one before its commit.
     fresh: Vec<Request>,
+    /// The requests the host said it would make, in a transaction that
+    /// is still open: it makes none before that is committed (contract
+    /// 09 §5.3). One of [`Replay::asked`] is `begun` when it is.
+    marked: BTreeSet<u64>,
     /// The shard's index, which the next life has too.
     id: u32,
     /// Whether this is not the first life.
@@ -1644,6 +1654,7 @@ impl Replay {
         // The host has lost what it was asked with its shard.
         self.asked.clear();
         self.fresh.clear();
+        self.marked.clear();
         self.sequence.push(4);
         let incarnation = self.shard.incarnation();
         self.number(incarnation);
@@ -1675,6 +1686,7 @@ impl Replay {
             applied: Vec::new(),
             asked: BTreeMap::new(),
             fresh: Vec::new(),
+            marked: BTreeSet::new(),
             shard,
             store: None,
             lives: None,
@@ -1892,6 +1904,11 @@ impl Replay {
         if self.shard.stopped().is_some() || !self.shard.is_settled() {
             return;
         }
+        for serial in core::mem::take(&mut self.marked) {
+            if let Some(request) = self.asked.get_mut(&serial) {
+                request.begun = request.class == host::Class::Once;
+            }
+        }
         for request in self.fresh.drain(..) {
             let reference = request.reference.serial.get();
             assert!(
@@ -1985,8 +2002,8 @@ impl Replay {
             Event::Begin(place) => match self.asked_at(*place) {
                 Some(reference) => {
                     let begun = self.shard.begun(reference);
-                    if begun && let Some(request) = self.asked.get_mut(&reference.serial.get()) {
-                        request.begun |= request.class == host::Class::Once;
+                    if begun {
+                        self.marked.insert(reference.serial.get());
                     }
                     1 + u64::from(begun)
                 }
@@ -1995,7 +2012,19 @@ impl Replay {
             Event::Answer(place, value) => match self.asked_at(*place) {
                 Some(reference) => {
                     // A host says first that it makes a request that is
-                    // made once at most.
+                    // made once at most, and makes it when that is
+                    // committed: until then it has no result to give.
+                    let serial = reference.serial.get();
+                    let waits = self.asked.get(&serial).is_some_and(|request| {
+                        request.class == host::Class::Once && !request.begun
+                    });
+                    if waits {
+                        let begun = self.shard.begun(reference);
+                        if begun {
+                            self.marked.insert(serial);
+                        }
+                        return self.came_to(4 + u64::from(begun));
+                    }
                     let begun = self.shard.begun(reference);
                     let atom = |name: &str| Term::atom(name).expect("an atom");
                     let result = match value {
@@ -2020,6 +2049,11 @@ impl Replay {
                 0
             }
         };
+        self.came_to(came_to)
+    }
+
+    /// Records what an event came to, and what the shard did of it.
+    fn came_to(&mut self, came_to: u64) -> u64 {
         self.sequence.push(0);
         self.number(came_to);
         self.record();
