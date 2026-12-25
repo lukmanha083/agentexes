@@ -12,7 +12,7 @@
 //! own time; the other two reach a [`Host`] during the instruction.
 //!
 //! The asynchronous ones are those of `http`, `r2` and `d1`: the
-//! instruction checks its arguments against the resource ([`check`]) and
+//! instruction checks its arguments against the resource (`check`) and
 //! makes a [`Request`], which the shard holds from the commit of its
 //! turn until its one reply (09 §3.4). Those of `sandbox` and
 //! `container` come with their issues.
@@ -547,7 +547,7 @@ pub(crate) enum Flaw {
     Denied,
 }
 
-/// What [`check`] found of a call that may be made.
+/// What `check` found of a call that may be made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Checked {
     pub(crate) class: Class,
