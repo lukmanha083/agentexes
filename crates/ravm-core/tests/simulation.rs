@@ -64,8 +64,10 @@ fn an_actor_of_the_world_that_calls_the_host_ends_with_the_time() {
             .exits
             .iter()
             .filter(|(_, reason)| {
+                // The time of a shard that began at 0 and only went on.
                 matches!(reason, Some(Term::Tuple(tuple))
-                    if tuple.elements().first() == Some(&atom("stamped")))
+                    if matches!(tuple.elements(), [tag, Term::Integer(time)]
+                        if *tag == atom("stamped") && *time >= 0))
             })
             .count();
         // One that the shard had no room for was not started.
