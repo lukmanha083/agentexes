@@ -16,7 +16,7 @@ use std::process::Command;
 /// between them (contract 08 §4), 654,246 with the limits of a channel
 /// (§8) and 668,394 with the calls of the boundary for channels (§10);
 /// and to 800,000 with the host calls of M8 (contract 09), where it was
-/// 676,031 bytes with the immediate ones and is 743,170 with the
+/// 676,031 bytes with the immediate ones and is 743,789 with the
 /// requests of the asynchronous ones, their checks and their rows.
 const MAX_BYTES: usize = 800_000;
 

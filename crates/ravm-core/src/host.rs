@@ -296,8 +296,17 @@ impl Grants {
                 || (resource.keyed && !has_key)
                 // A prefix of URLs that cannot be continued into
                 // another host or another directory (09 §2.1).
-                || (resource.kind == Kind::Http
-                    && !(is_url(&resource.scope) && resource.scope.ends_with(b"/")))
+                || !match resource.kind {
+                    Kind::Http => {
+                        is_url(&resource.scope)
+                            && resource.scope.ends_with(b"/")
+                            && !resource.scope.contains(&b'?')
+                            && !resource.scope.iter().any(u8::is_ascii_uppercase)
+                    }
+                    // Kinds that have no scope.
+                    Kind::Clock | Kind::Random | Kind::Log | Kind::D1 => resource.scope.is_empty(),
+                    _ => true,
+                }
             {
                 return Err(ResourceError::Malformed);
             }
@@ -554,11 +563,6 @@ fn bytes(arena: &Arena, word: Word, most: usize) -> Option<Vec<u8>> {
     }
 }
 
-/// The same, of a binary of text.
-fn text(arena: &Arena, word: Word, most: usize) -> Option<Vec<u8>> {
-    bytes(arena, word, most).filter(|bytes| core::str::from_utf8(bytes).is_ok())
-}
-
 fn binary(arena: &Arena, word: Word) -> Option<BinaryView<'_>> {
     match arena.view(word) {
         View::Binary(binary) => Some(binary),
@@ -649,12 +653,24 @@ fn is_url(url: &[u8]) -> bool {
 /// The headers of a request: a list of `{Name, Value}`, both Binaries
 /// without a control byte, within the bounds, and none of a name the
 /// host adds itself (09 §4.2).
-fn headers(arena: &Arena, mut list: Word, resource: Option<&Resource>) -> Option<usize> {
-    let (mut count, mut scanned) = (0, 0usize);
+fn headers(
+    arena: &Arena,
+    mut list: Word,
+    resource: Option<&Resource>,
+    scanned: &mut usize,
+) -> Option<()> {
+    let (mut count, mut held) = (0, 0usize);
     let clean = |bytes: &[u8]| bytes.iter().all(|byte| *byte >= 0x20 && *byte != 0x7F);
+    // The letters of a name (RFC 9110 §5.6.2): nothing a host could
+    // trim or fold into another name.
+    let token = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(byte))
+    };
     loop {
         let (head, tail) = match arena.view(list) {
-            View::Nil => return Some(scanned),
+            View::Nil => return Some(()),
             View::List { head, tail } => (head, tail),
             _ => return None,
         };
@@ -664,13 +680,15 @@ fn headers(arena: &Arena, mut list: Word, resource: Option<&Resource>) -> Option
         };
         let name = bytes(arena, *name, MAX_HEADER_NAME_BYTES)?;
         let value = bytes(arena, *value, MAX_HEADER_BYTES)?;
-        scanned = scanned
-            .saturating_add(name.len())
-            .saturating_add(value.len());
+        let both = name.len().saturating_add(value.len());
+        held = held.saturating_add(both);
+        // Counted before they are looked at, so that what is refused
+        // is charged too.
+        *scanned = scanned.saturating_add(both);
         if count > MAX_REQUEST_HEADERS
-            || scanned > MAX_HEADER_BYTES
+            || held > MAX_HEADER_BYTES
             || name.is_empty()
-            || !clean(&name)
+            || !token(&name)
             || !clean(&value)
             || name.eq_ignore_ascii_case(b"idempotency-key")
             || resource.is_some_and(|resource| {
@@ -746,11 +764,13 @@ pub(crate) fn check(
                             .filter(|method| !method.is_empty())
                             .filter(|method| method.iter().all(u8::is_ascii_uppercase))?,
                     };
-                    let url = text(arena, entry(&request, known::URL)?, MAX_URL_BYTES)
-                        .filter(|url| is_url(url))?;
+                    let url = bytes(arena, entry(&request, known::URL)?, MAX_URL_BYTES)?;
                     scanned += url.len();
+                    if !is_url(&url) {
+                        return None;
+                    }
                     if let Some(list) = entry(&request, known::HEADERS) {
-                        scanned += headers(arena, list, resource)?;
+                        headers(arena, list, resource, &mut scanned)?;
                     }
                     if let Some(body) = entry(&request, known::BODY) {
                         binary(arena, body)?;
@@ -763,8 +783,9 @@ pub(crate) fn check(
                     (timeout, if reads { READ } else { WRITE }, url, class)
                 }
                 (Function::R2Get | Function::R2Delete | Function::R2List, [key, options]) => {
-                    let key = text(arena, *key, MAX_KEY_BYTES)?;
+                    let key = bytes(arena, *key, MAX_KEY_BYTES)?;
                     scanned += key.len();
+                    core::str::from_utf8(&key).ok()?;
                     let others: &[u32] = match function {
                         Function::R2Get => &[known::OFFSET, known::LENGTH],
                         Function::R2List => &[known::FROM, known::LIMIT],
@@ -777,9 +798,9 @@ pub(crate) fn check(
                             (known::OFFSET | known::LENGTH, View::Integer(count)) => count >= 0,
                             (known::LIMIT, View::Integer(count)) => (1..=MAX_LIST).contains(&count),
                             (known::FROM, _) => {
-                                let from = text(arena, value, MAX_KEY_BYTES)?;
+                                let from = bytes(arena, value, MAX_KEY_BYTES)?;
                                 scanned += from.len();
-                                true
+                                core::str::from_utf8(&from).is_ok()
                             }
                             _ => false,
                         };
@@ -795,8 +816,9 @@ pub(crate) fn check(
                     (timeout, right, key, Some(Class::Again))
                 }
                 (Function::R2Put, [key, body, options]) => {
-                    let key = text(arena, *key, MAX_KEY_BYTES)?;
+                    let key = bytes(arena, *key, MAX_KEY_BYTES)?;
                     scanned += key.len();
+                    core::str::from_utf8(&key).ok()?;
                     binary(arena, *body)?;
                     let (timeout, _) = opts(arena, *options, &[])?;
                     (timeout, WRITE, key, Some(Class::Again))

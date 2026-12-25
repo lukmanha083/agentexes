@@ -388,6 +388,25 @@ fn a_list_that_is_none_is_refused_and_the_one_before_stays() {
     let mut headers = Resource::plain("a", Kind::Http);
     headers.headers = vec![String::from("authorization"); 17];
     assert_eq!(bad(headers, &mut shard), malformed);
+    // The scope of a service is a prefix of URLs that ends a directory,
+    // in lower case and without a query; a kind without a scope has
+    // none.
+    for scope in [
+        "",
+        "https://api.example/v1",
+        "http://api.example/",
+        "https://API.example/",
+        "https://api.example?x=/",
+    ] {
+        let mut service = Resource::plain("a", Kind::Http);
+        service.scope = scope.as_bytes().to_vec();
+        assert_eq!(bad(service, &mut shard), malformed, "{scope}");
+    }
+    for kind in [Kind::Clock, Kind::Random, Kind::Log, Kind::D1] {
+        let mut scoped = Resource::plain("a", kind);
+        scoped.scope = b"k".to_vec();
+        assert_eq!(bad(scoped, &mut shard), malformed);
+    }
     let (host, _) = Seeded::new(9);
     let twice = vec![
         Resource::plain("a", Kind::Log),

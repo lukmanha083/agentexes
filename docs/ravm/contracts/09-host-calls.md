@@ -63,7 +63,7 @@ A deployment declares a list of resources. Each has:
 | Kind | Scope | A call is inside it when |
 |---|---|---|
 | `clock`, `random`, `log`, `d1` | Empty | Always |
-| `http` | A URL: `https://`, a host in lower case, and a path that ends with `/` | The URL of the request begins with the scope's bytes. A URL of a request is absolute, is `https`, has no user part and no fragment, is at most 8,192 bytes, and its path has no segment that is `.` or `..`, no backslash, and none of `%2e`, `%2f` and `%5c` in any case of their letters: nothing a service could decode into a dot segment or into another boundary of the path. A URL that is not so is `badarg` |
+| `http` | A URL: `https://`, a host in lower case, and a path that ends with `/`, without a query and without an upper-case letter anywhere | The URL of the request begins with the scope's bytes. A URL of a request is absolute, is `https`, has no user part and no fragment, is at most 8,192 bytes, and its path has no segment that is `.` or `..`, no backslash, and none of `%2e`, `%2f` and `%5c` in any case of their letters: nothing a service could decode into a dot segment or into another boundary of the path. A URL that is not so is `badarg` |
 | `r2` | A prefix of keys, which may be empty | The key begins with it |
 | `sandbox`, `container` | A prefix of names, which may be empty | The name begins with it |
 
@@ -216,7 +216,7 @@ The clock is the shard's own time, so a log of events replays it without a recor
 - Any status is `{ok, …}`: the service answered. `unavailable` is for no answer.
 - For a method that needs `write` the host adds the header `Idempotency-Key` with the key of §5.1.
 - A `Request` with a header named `Idempotency-Key`, or named as a header the resource adds (§2.1), in any case of letters and whatever the method, is `badarg` at the instruction. The shard is told the names of the headers a resource adds, never their values (§9.1).
-- A header's name and value have no byte below `0x20` and not `0x7F`: otherwise `badarg`.
+- A header's name is a token of RFC 9110 §5.6.2 (letters, digits and ``!#$%&'*+-.^_`|~``), so that no host can trim or fold it into the name of another header, and its value has no byte below `0x20` and not `0x7F`: otherwise `badarg`.
 
 ### 4.3 `r2`
 

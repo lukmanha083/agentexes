@@ -563,7 +563,8 @@ fn a_request_that_is_not_answered_in_its_time_times_out() {
     world.shard.advance(until - 1);
     world.run();
     assert!(world.ends.is_empty() && world.unwanted.is_empty());
-    world.shard.advance(until);
+    // A request that times out counts among the timeouts that fired.
+    assert_eq!(world.shard.advance(until), 1);
     world.run();
     assert_eq!(
         world.ends.get(&actor),
@@ -667,6 +668,11 @@ fn http_fetch_is_held_against_its_resource() {
         header("x\nb", "v"),
         header("x", "a\r\nb"),
         header("", "v"),
+        // A name is a token: nothing a host could trim into another.
+        header("Idempotency-Key ", "mine"),
+        header("authorization:", "mine"),
+        header("x a", "v"),
+        header("x\u{e9}", "v"),
     ] {
         assert_eq!(fetch(bad.clone(), none()), refused("badarg"), "{bad:?}");
     }
@@ -974,6 +980,21 @@ fn a_durable_actor_has_a_row_for_each_request_until_its_reply() {
 }
 
 #[test]
+fn a_grant_alone_makes_the_store_one_of_format_three() {
+    let mut world = World::stored(Config::default());
+    let format = |world: &World| {
+        let rows = world.rows("meta");
+        let row = rows.iter().find(|(key, _)| key == b"format");
+        row.expect("a format").1.clone()
+    };
+    assert_eq!(format(&world), [1]);
+    world.start("many", &[Term::Integer(0)], false);
+    world.run();
+    assert_eq!(world.rows("capability").len(), 3);
+    assert_eq!(format(&world), [3]);
+}
+
+#[test]
 fn a_shard_that_was_lost_gives_the_requests_of_durable_actors_again() {
     let mut world = World::stored(Config::default());
     let volatile = world.start("get", &[text("k1"), none()], false);
@@ -1044,6 +1065,80 @@ fn a_statement_that_was_begun_when_the_shard_was_lost_is_interrupted() {
     world.run();
     assert_eq!(world.ends.len(), 3);
     assert!(world.unwanted.is_empty());
+}
+
+#[test]
+fn an_actor_that_ends_while_its_statement_waits_to_be_interrupted_is_not_answered() {
+    let mut world = World::stored(Config::default());
+    let sql = text("update t set n = n + 1");
+    let first = world.start("query", &[sql.clone(), Term::Nil, none()], true);
+    let second = world.start("query", &[sql.clone(), Term::Nil, none()], true);
+    world.run();
+    assert!(world.shard.begun(world.asked[0].reference));
+    assert!(world.shard.begun(world.asked[1].reference));
+    assert!(world.shard.persist());
+    // A recovery in pieces of one step: the first is answered, and the
+    // second actor is killed before its request is.
+    let store = world.store.clone().expect("a store");
+    drop(world);
+    let config = Config {
+        shard_slice: 1,
+        ..Config::default()
+    };
+    let mut world = World::over(config, store);
+    world.shard.run();
+    world.take();
+    assert_eq!(world.shard.requests().count(), 1);
+    // And a result for it is not taken: the host of this life was not
+    // given the request.
+    let waiting = world.shard.requests().next().expect("a request").reference;
+    assert!(!world.shard.begun(waiting));
+    assert_eq!(
+        world.shard.result(waiting, &pair("ok", Term::Integer(7))),
+        Ok(false)
+    );
+    assert!(world.shard.kill(second));
+    world.shard.check().expect("a sound shard");
+    world.run();
+    assert_eq!(
+        world.ends.get(&first),
+        Some(&Ok(pair("error", atom("interrupted"))))
+    );
+    assert_eq!(world.ends.get(&second), Some(&Ok(atom("killed"))));
+    assert!(world.rows("host_call").is_empty());
+    assert!(world.asked.is_empty() && world.unwanted.is_empty());
+}
+
+#[test]
+fn what_is_refused_is_charged_for_the_bytes_that_were_looked_at() {
+    let charged = |key: usize| {
+        let mut world = World::new(Config::default());
+        // A key that is no text, and is found so at its end.
+        let mut bytes = vec![b'k'; key];
+        bytes.push(0xff);
+        let key = Term::binary(bytes).expect("a binary");
+        assert_eq!(world.ask("get", &[key, none()]), refused("badarg"));
+        world.charged
+    };
+    assert_eq!(charged(639), charged(0) + 10);
+    // And headers up to the one that is refused.
+    let charged = |value: usize| {
+        let mut world = World::new(Config::default());
+        let header = |name: &str, value: Vec<u8>| {
+            Term::tuple(vec![text(name), Term::binary(value).expect("a binary")]).expect("a tuple")
+        };
+        let headers = Term::list(vec![
+            header("x-a", vec![b'v'; value]),
+            header("idempotency-key", b"mine".to_vec()),
+        ]);
+        let request = map(&[
+            ("url", text("https://api.example/v1/")),
+            ("headers", headers),
+        ]);
+        assert_eq!(world.ask("fetch", &[request, none()]), refused("badarg"));
+        world.charged
+    };
+    assert_eq!(charged(6400), charged(0) + 100);
 }
 
 #[test]

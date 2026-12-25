@@ -4886,6 +4886,11 @@ impl Shard {
         self.weigh(if stored { 0 } else { bytes }, bytes, false);
         self.request_bytes = self.request_bytes.saturating_sub(bytes);
         self.deadlines.remove(&(request.until, reference));
+        // One that a recovery was to answer, and whose actor ended
+        // between two of its pieces.
+        if !self.interrupted.is_empty() {
+            self.interrupted.retain(|waiting| *waiting != reference);
+        }
         if let Entry::Occupied(mut asked) = self.asked.entry(request.actor.serial) {
             asked.get_mut().remove(&reference);
             if asked.get().is_empty() {
@@ -4943,7 +4948,9 @@ impl Shard {
         if self.storage.stopped.get().is_some() || reference.shard != self.id {
             return false;
         }
-        let Some(held) = self.requests.get_mut(&reference.serial.get()) else {
+        // One the host of this life was not given is not its to make.
+        let held = self.requests.get_mut(&reference.serial.get());
+        let Some(held) = held.filter(|held| held.given) else {
             return false;
         };
         if held.request.class == host::Class::Once && !held.request.begun {
@@ -4965,7 +4972,12 @@ impl Shard {
     /// <<"atom_limit">>}}`.
     ///
     /// `Ok(false)` if there is no such request any more: it timed out,
-    /// or its actor ended, and the result is dropped.
+    /// or its actor ended, and the result is dropped. So is one for a
+    /// request the host of this life was not given.
+    ///
+    /// `result` is taken as it is: that it holds nothing a host may not
+    /// give (a Pid, a Capability) is for whoever decodes it from
+    /// outside to hold (contract 09 §9.3), as of [`Shard::send`].
     pub fn result(&mut self, reference: Id, result: &Term) -> Result<bool, ResultError> {
         if self.storage.stopped.get().is_some() {
             return Err(ResultError::Stopped);
@@ -4979,7 +4991,7 @@ impl Shard {
         let Some(held) = self
             .requests
             .get(&serial)
-            .filter(|_| reference.shard == self.id)
+            .filter(|held| reference.shard == self.id && held.given)
         else {
             return Ok(false);
         };
@@ -6142,6 +6154,7 @@ impl Shard {
                     reference: held.request.reference,
                 });
             }
+            fired += 1;
             if !self.answer(reference, failure(word("timeout"))) {
                 self.deadlines.remove(&(time, reference));
             }
@@ -7164,6 +7177,11 @@ impl Shard {
         }
         self.check_channels(&**store)?;
         self.check_requests(&**store)?;
+        if self.grants.granted().next().is_some() && self.storage.format.0 < rows::FORMAT_REQUESTS {
+            return Err(String::from(
+                "a capability has a row and the format is not that of requests",
+            ));
+        }
         // The capabilities (contract 09 §7.1): a row for each that was
         // granted, and no other.
         let mut expected = self.grants.granted();
@@ -7921,7 +7939,7 @@ end
     #[test]
     fn check_finds_a_request_that_does_not_agree() {
         type Damage = fn(&mut Shard);
-        let damages: [(Damage, &str); 9] = [
+        let damages: [(Damage, &str); 11] = [
             (
                 |shard| {
                     let held = shard.requests.remove(&4).expect("a request");
@@ -7968,6 +7986,20 @@ end
                 "what the requests hold together is counted wrong",
             ),
             (|shard| shard.interrupted.push_back(6), "is to be answered"),
+            (
+                |shard| {
+                    let request = &mut shard.requests.get_mut(&4).expect("a request").request;
+                    request.reference.shard = SHARD + 1;
+                },
+                "under another Reference",
+            ),
+            (
+                |shard| {
+                    let request = &mut shard.requests.get_mut(&4).expect("a request").request;
+                    request.actor.shard = SHARD + 1;
+                },
+                "under another Reference",
+            ),
         ];
         for (damage, what) in damages {
             let mut shard = requests_over(&MemoryStore::new());
