@@ -270,11 +270,15 @@ const NEAR_MS = 15;
 
 /** The table of the host's own (contract 07 §6.3) that holds what the
  *  shard was activated with: row 0 the input of `ravm_open`, and the
- *  module files after it in the order they were loaded; row −1 the
- *  input of `ravm_resources`, if the shard was given resources. It is what an
+ *  module files after it in the order they were loaded. It is what an
  *  object activates itself from in a later life, until its modules come
  *  from elsewhere (issue #131). */
 const ACTIVATION = "h_activation";
+/** The table beside it that holds the input of `ravm_resources`, in one
+ *  row, if the shard was given resources. It is a table of its own so
+ *  that a release before it, which a rollback brings back, still reads
+ *  the activation: it opens the shard without resources, as it did. */
+const RESOURCES = "h_resources";
 
 /** From which fill a shard takes no new root actor without a name, in
  *  thousandths of its nearest cap (specification §10.6): the quarter
@@ -535,7 +539,9 @@ export class Shard extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     sql.exec(`CREATE TABLE IF NOT EXISTS ${ACTIVATION} (n INTEGER PRIMARY KEY, bytes BLOB NOT NULL)`);
     sql.exec(`DELETE FROM ${ACTIVATION}`);
-    if (resources !== null) sql.exec(`INSERT INTO ${ACTIVATION} (n, bytes) VALUES (-1, ?1)`, resources);
+    sql.exec(`CREATE TABLE IF NOT EXISTS ${RESOURCES} (n INTEGER PRIMARY KEY, bytes BLOB NOT NULL)`);
+    sql.exec(`DELETE FROM ${RESOURCES}`);
+    if (resources !== null) sql.exec(`INSERT INTO ${RESOURCES} (n, bytes) VALUES (0, ?1)`, resources);
     for (const [n, bytes] of [open, ...modules].entries()) {
       sql.exec(`INSERT INTO ${ACTIVATION} (n, bytes) VALUES (?1, ?2)`, n, bytes);
     }
@@ -558,12 +564,17 @@ export class Shard extends DurableObject<Env> {
       if (this.#given.length > 0 || this.#resources !== null) throw new Failed("a host is activating the shard");
       this.#drop("an instance that was not opened gives way to the shard");
     }
-    const kept = sql
-      .exec<{ n: number; bytes: ArrayBuffer }>(`SELECT n, bytes FROM ${ACTIVATION} ORDER BY n`)
+    const [open, ...modules] = sql
+      .exec<{ bytes: ArrayBuffer }>(`SELECT bytes FROM ${ACTIVATION} ORDER BY n`)
       .toArray()
-      .map(({ n, bytes }) => ({ n, bytes: new Uint8Array(bytes) }));
-    const resources = kept.find(({ n }) => n === -1)?.bytes ?? null;
-    const [open, ...modules] = kept.filter(({ n }) => n >= 0).map(({ bytes }) => bytes);
+      .map(({ bytes }) => new Uint8Array(bytes));
+    // An object that was opened by a release before the resources has
+    // no table of them.
+    const given =
+      sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", RESOURCES).toArray().length === 0
+        ? []
+        : sql.exec<{ bytes: ArrayBuffer }>(`SELECT bytes FROM ${RESOURCES}`).toArray();
+    const resources = given[0] === undefined ? null : new Uint8Array(given[0].bytes);
     if (open === undefined) return false;
     let why: string | null = null;
     try {
