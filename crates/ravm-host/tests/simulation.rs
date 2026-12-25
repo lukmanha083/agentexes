@@ -233,6 +233,13 @@ fn a_shard_with_relations_to_another_lost_at_a_write_leaves_in_the_file_what_it_
     lost_at_every_write(&sim::signals(), "signals");
 }
 
+/// And of one whose actors ask the host (contract 09 §3.4, §7.2): the
+/// rows of `host_call` and `capability`, and a reply given once.
+#[test]
+fn a_shard_with_requests_lost_at_a_write_leaves_in_the_file_what_it_leaves_in_memory() {
+    lost_at_every_write(&sim::requests(), "requests");
+}
+
 fn lost_at_every_write(log: &sim::Log, name: &str) {
     let events = sim::steps(log);
     let config = log.config;

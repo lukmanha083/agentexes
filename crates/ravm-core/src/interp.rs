@@ -58,6 +58,10 @@ const MIN_YOUNG_WORDS: usize = 4096;
 const WORDS_PER_REDUCTION: usize = 16;
 /// What a host call costs besides its instruction (specification §9.3).
 const HOST_REDUCTIONS: u64 = 4;
+/// What an asynchronous host call costs besides its checks and the
+/// encoding of its arguments: keeping the request until the turn
+/// commits, and holding it until its reply.
+const REQUEST_REDUCTIONS: u64 = 16;
 /// Bytes a host call gives or takes for one reduction.
 const HOST_BYTES_PER_REDUCTION: usize = 64;
 /// What making an actor costs besides its arguments and its first frame:
@@ -271,6 +275,22 @@ enum Walk {
     Spawn(Box<Spawning>),
     Send(Box<Sending>),
     Take(Box<Decode>),
+    Request(Box<Requesting>),
+}
+
+/// An asynchronous `HOST_CALL` whose arguments are being encoded, one
+/// after the other.
+#[derive(Debug)]
+struct Requesting {
+    /// The argument that is being encoded, after those before it.
+    encode: Option<Encode>,
+    /// The arguments that are encoded, while none is under way.
+    encoded: Vec<u8>,
+    /// How many arguments after the capability are encoded or under way.
+    begun: usize,
+    checked: host::Checked,
+    /// The name of the resource, as it was when the instruction began.
+    name: alloc::string::String,
 }
 
 /// A `SEND` whose message is being encoded.
@@ -1420,7 +1440,7 @@ impl Process {
 
             // A host call needs a shard too: its resources and its host.
             O::HostCall => match turn {
-                Some(turn) => self.host_call(budget, module, op, turn),
+                Some(turn) => self.host_call(atoms, budget, module, op, turn),
                 None => Err(Stop::Unsupported(opcode)),
             },
         }
@@ -1434,6 +1454,7 @@ impl Process {
     #[inline(never)]
     fn host_call(
         &mut self,
+        atoms: &AtomTable,
         budget: &mut Budget,
         module: &LoadedModule,
         op: &Op,
@@ -1445,6 +1466,9 @@ impl Process {
         let function = module
             .host(index)
             .ok_or(Stop::Fault("HOST_CALL of a function the module has not"))?;
+        if !function.is_immediate() {
+            return self.request(atoms, budget, function, turn);
+        }
         budget.charge(HOST_REDUCTIONS);
         let allowed = |process: &Self, turn: &Turn<'_>, capability: Word| {
             let View::Capability(id) = process.arena.view(capability) else {
@@ -1518,7 +1542,137 @@ impl Process {
                     .log(level, line);
                 self.replace(3, Word::atom(known::OK))
             }
+            _ => Err(Stop::Fault("an asynchronous function among the immediate")),
         }
+    }
+
+    /// `HOST_CALL` of an asynchronous function (contract 09 §3.4): the
+    /// checks of §3.2 in their order, then the arguments after the
+    /// capability are encoded as for outside, and the request is an
+    /// effect of the turn. Gives a new Reference.
+    fn request(
+        &mut self,
+        atoms: &AtomTable,
+        budget: &mut Budget,
+        function: host::Function,
+        turn: &mut Turn<'_>,
+    ) -> Result<Next, Stop> {
+        let arity = usize::try_from(function.arity()).unwrap_or(usize::MAX);
+        // No function takes more.
+        let mut operands = [Word::NIL; 4];
+        for (operand, word) in operands.iter_mut().zip(self.top(arity)?) {
+            *operand = *word;
+        }
+        let (Some(capability), Some(arguments)) =
+            (operands.first().copied(), operands.get(1..arity))
+        else {
+            return Err(Stop::Fault("a host function of too many arguments"));
+        };
+        // A turn holds what it asks until it commits, as what it sends
+        // (contract 05 §3.5).
+        let room = turn.max_sent.1.saturating_sub(turn.sent.1);
+        let limit = turn.max_message_bytes.min(room);
+        let mut requesting = match self.walk.take() {
+            Some(Walk::Request(requesting)) => requesting,
+            _ => {
+                budget.charge(HOST_REDUCTIONS);
+                let View::Capability(id) = self.arena.view(capability) else {
+                    return Err(error(known::BADARG));
+                };
+                let resource = Some(id)
+                    .filter(|id| id.shard == self.arena.shard())
+                    .and_then(|id| turn.grants.resource(id.serial.get(), function.kind()));
+                let (checked, scanned) = host::check(&self.arena, function, resource, arguments);
+                budget
+                    .charge(u64::try_from(scanned / HOST_BYTES_PER_REDUCTION).unwrap_or(u64::MAX));
+                let checked = checked.map_err(|flaw| match flaw {
+                    host::Flaw::BadArg => error(known::BADARG),
+                    host::Flaw::Denied => error(known::DENIED),
+                })?;
+                let name = resource
+                    .map(|resource| resource.name.clone())
+                    .ok_or(Stop::Fault("a call that is allowed without a resource"))?;
+                // The limits, with what the turn has asked already
+                // (09 §3.2).
+                let (asking, _) = *turn.asking;
+                if turn.sent.0 >= turn.max_sent.0
+                    || turn.asked.0.saturating_add(asking) >= turn.max_asked.0
+                    || turn.asked.1.saturating_add(asking) >= turn.max_asked.1
+                {
+                    return Err(error(known::SYSTEM_LIMIT));
+                }
+                Box::new(Requesting {
+                    encode: None,
+                    encoded: Vec::new(),
+                    begun: 0,
+                    checked,
+                    name,
+                })
+            }
+        };
+        loop {
+            if let Some(encode) = &mut requesting.encode {
+                match encode.run(&self.arena, atoms, budget) {
+                    Ok(Step::Done(bytes)) => {
+                        requesting.encoded = bytes;
+                        requesting.encode = None;
+                    }
+                    Ok(Step::Paused) => {
+                        self.walk = Some(Walk::Request(requesting));
+                        return Err(Stop::Paused);
+                    }
+                    Err(EncodeError::ForbiddenType) => return Err(error(known::BADARG)),
+                    Err(EncodeError::TooLarge) => return Err(error(known::SYSTEM_LIMIT)),
+                    Err(EncodeError::NotATerm) => {
+                        return Err(Stop::Fault("an operand is not a term"));
+                    }
+                }
+            }
+            // The next argument, after the bytes of those before it.
+            let Some(next) = arguments.get(requesting.begun).copied() else {
+                break;
+            };
+            let before = core::mem::take(&mut requesting.encoded);
+            requesting.encode = Some(Encode::onto(before, next, Context::External, limit));
+            requesting.begun += 1;
+        }
+        let bytes = requesting.encoded;
+        let size = bytes.len();
+        let (asking, asking_bytes) = *turn.asking;
+        // Nor more than the shard's budget leaves, nor than a shard
+        // holds of requests (09 §6).
+        if u64::try_from(size).unwrap_or(u64::MAX) > turn.left()
+            || turn
+                .asked
+                .2
+                .saturating_add(asking_bytes)
+                .saturating_add(size)
+                > turn.max_asked.2
+        {
+            return Err(error(known::SYSTEM_LIMIT));
+        }
+        turn.effects
+            .try_reserve(1)
+            .map_err(|_| error(known::SYSTEM_LIMIT))?;
+        let reference = Id {
+            shard: self.arena.shard(),
+            serial: turn.serials.reference().ok_or_else(|| refused(turn))?,
+        };
+        let word = self.arena.reference(reference).map_err(built)?;
+        turn.sent.0 += 1;
+        turn.sent.1 = turn.sent.1.saturating_add(size);
+        *turn.asking = (asking + 1, asking_bytes.saturating_add(size));
+        turn.effects.push(Effect::Request {
+            reference,
+            function,
+            checked: requesting.checked,
+            turn: turn.number,
+            index: u32::try_from(asking).unwrap_or(u32::MAX),
+            name: requesting.name,
+            arguments: bytes,
+        });
+        budget.charge(REQUEST_REDUCTIONS);
+        self.replace(arity, word)
     }
 
     /// The actor instructions (contract 04 §2.8, contract 05).

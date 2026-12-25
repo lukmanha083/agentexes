@@ -424,7 +424,7 @@ fn spawn_starts_a_child_when_the_turn_commits() {
         .filter_map(|record| match record {
             Record::Spawned { pid, .. } => Some(("spawned", *pid)),
             Record::Exited { pid, .. } => Some(("exited", *pid)),
-            Record::Slice { .. } | Record::Applied { .. } => None,
+            _ => None,
         })
         .collect();
     assert_eq!(

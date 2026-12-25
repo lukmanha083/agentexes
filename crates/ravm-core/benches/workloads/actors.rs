@@ -345,8 +345,8 @@ impl World {
                         cost.slices += 1;
                     }
                     Record::Spawned { .. } => cost.actors += 1,
-                    // No workload has a second shard.
-                    Record::Applied { .. } => {}
+                    // No workload has a second shard, or asks the host.
+                    Record::Applied { .. } | Record::Requested(_) | Record::Unwanted { .. } => {}
                     Record::Exited { pid, exit, .. } => {
                         // The root returns or raises `exit`; nobody fails,
                         // but a child that its supervisor stops or the

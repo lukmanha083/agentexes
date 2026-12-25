@@ -14,8 +14,11 @@ use std::process::Command;
 /// with the channels of M7, where the module was 609,199 bytes with
 /// messages between shards, 646,982 with links, monitors and exits
 /// between them (contract 08 §4), 654,246 with the limits of a channel
-/// (§8) and 668,394 with the calls of the boundary for channels (§10).
-const MAX_BYTES: usize = 720_000;
+/// (§8) and 668,394 with the calls of the boundary for channels (§10);
+/// and to 800,000 with the host calls of M8 (contract 09), where it was
+/// 676,031 bytes with the immediate ones and is 743,809 with the
+/// requests of the asynchronous ones, their checks and their rows.
+const MAX_BYTES: usize = 800_000;
 
 /// The functions the module exports (contract 07 §2.1, §3, §5; contract
 /// 08 §10).

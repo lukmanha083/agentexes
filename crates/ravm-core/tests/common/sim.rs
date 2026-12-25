@@ -35,11 +35,11 @@ use std::rc::Rc;
 
 use ravm_core::atoms::AtomTable;
 use ravm_core::code::{LoadedModule, Release};
-use ravm_core::host::{Kind, Resource, Seeded};
+use ravm_core::host::{self, Kind, Request, Resource, Seeded};
 use ravm_core::interp::Class;
 use ravm_core::shard::{
-    AckError, Config, DeliverError, Exit, OpenError, Priority, Progress, Record, SendError, Shard,
-    SpawnError,
+    AckError, Config, DeliverError, Exit, OpenError, Priority, Progress, Record, ResultError,
+    SendError, Shard, SpawnError,
 };
 use ravm_core::store::{MemoryStore, Row, Store, StoreError, TableRow, rows};
 use ravm_format::module::DEFAULT_MAX_MODULE_BYTES;
@@ -59,6 +59,10 @@ const <<99,108,111,99,107>>             ; the resources of `stamp`: clock,
 const <<114,97,110,100,111,109>>        ; random,
 const <<108,111,103>>                   ; log
 const <<115,116,97,109,112,101,100>>    ; a line of the log
+const <<98,117,99,107,101,116>>         ; the resources of `asker`: bucket,
+const <<98,97,115,101>>                 ; and of `writer`: base
+const <<107>>                           ; a key, and a statement
+const #{timeout => 25}
 
 ; Takes messages for ever.
 func sink/0 export locals 0 stack 1
@@ -449,6 +453,66 @@ none:
     RAISE exit
 end
 
+; Is started with the capability of a bucket (contract 09): asks for an
+; object K times, each with 25 ms for its reply, and waits for each.
+; Ends with {asked, Result} of the last, or {asked, none}.
+func asker/2 export locals 2 stack 5
+    LOAD_LOCAL 0
+    CONST 7
+    MAP_GET @none
+    STORE_LOCAL 2
+    ATOM none
+    STORE_LOCAL 3
+again:
+    LOAD_LOCAL 1
+    INT 1
+    LT
+    JUMP_IF_TRUE @done
+    LOAD_LOCAL 2
+    CONST 9
+    CONST 10
+    HOST_CALL r2.get 3
+    ATOM infinity
+    RECEIVE_REF @done
+    GET_ELEMENT 2
+    STORE_LOCAL 3
+    LOAD_LOCAL 1
+    INT 1
+    SUB
+    STORE_LOCAL 1
+    JUMP @again
+done:
+    ATOM asked
+    LOAD_LOCAL 3
+    MAKE_TUPLE 2
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+; Is started with the capability of a database: runs a statement, which
+; is made once at most (contract 09 §5.2), and ends with {wrote, Result}.
+func writer/1 export locals 0 stack 5
+    LOAD_LOCAL 0
+    CONST 8
+    MAP_GET @none
+    CONST 9
+    NIL
+    CONST 10
+    HOST_CALL d1.query 4
+    ATOM infinity
+    RECEIVE_REF @none
+    GET_ELEMENT 2
+    ATOM wrote
+    SWAP
+    MAKE_TUPLE 2
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
 ; Traps exits and starts a worker that fails again each time it has
 ; failed, K times; ends with {restarts, K}.
 func keeper/1 export locals 2 stack 5
@@ -608,7 +672,9 @@ pub fn world_of(id: u32, source: &str) -> (AtomTable, Release) {
 /// A shard that holds the world.
 pub fn shard(config: Config) -> Shard {
     let (atoms, release) = world();
-    Shard::new(SHARD, config, atoms, release)
+    let mut shard = Shard::new(SHARD, config, atoms, release);
+    equip(&mut shard);
+    shard
 }
 
 /// The same, activated over `store`.
@@ -619,7 +685,9 @@ pub fn shard_over(config: Config, store: &MemoryStore) -> Shard {
 /// The same, over any store.
 pub fn shard_on(config: Config, store: Box<dyn Store>) -> Result<Shard, OpenError> {
     let (atoms, release) = world();
-    Shard::open(SHARD, config, atoms, release, store)
+    let mut shard = Shard::open(SHARD, config, atoms, release, store)?;
+    equip(&mut shard);
+    Ok(shard)
 }
 
 /// Every row of the tables a shard writes, by table and key.
@@ -834,7 +902,7 @@ pub fn memory(store: &MemoryStore) -> impl FnMut() -> Box<dyn Store> + use<> {
 /// Spawns `w:function` on `arguments` from outside.
 pub fn spawn(shard: &mut Shard, function: &str, arguments: &[Term]) -> Result<Id, SpawnError> {
     if GRANTED.contains(&function) {
-        return start(shard, function, arguments);
+        return start(shard, function, arguments, false);
     }
     let module = shard.atoms().lookup("w").expect("module atom");
     let function = shard.atoms().lookup(function).expect("function atom");
@@ -843,42 +911,61 @@ pub fn spawn(shard: &mut Shard, function: &str, arguments: &[Term]) -> Result<Id
 
 /// The functions of the world that are started with resources granted
 /// (contract 09 §2.6), and what they are granted.
-pub const GRANTED: [&str; 1] = ["stamp"];
-const RESOURCES: [(&str, Kind); 3] = [
-    ("clock", Kind::Clock),
-    ("random", Kind::Random),
-    ("log", Kind::Log),
+pub const GRANTED: [&str; 3] = ["stamp", "asker", "writer"];
+const RESOURCES: [(&str, Kind, u8); 5] = [
+    ("clock", Kind::Clock, 0),
+    ("random", Kind::Random, 0),
+    ("log", Kind::Log, 0),
+    ("bucket", Kind::R2, 3),
+    ("base", Kind::D1, 2),
 ];
 
-/// Starts `w:function` with the resources of the world granted. The
-/// shard is given its resources here, whoever made it, with a host
-/// whose bytes follow from nothing but their order: what an actor draws
-/// is no part of a commit sequence.
-///
-/// Always a volatile actor: a capability is good for the life of a
-/// shard's memory until its row is stored, so a durable actor that was
-/// granted one would end differently by where its shard was lost.
-fn start(shard: &mut Shard, function: &str, arguments: &[Term]) -> Result<Id, SpawnError> {
+/// Gives `shard` the resources of the world, as a host does at every
+/// activation (contract 09 §2.6), with a host whose bytes follow from
+/// nothing but their order: what an actor draws is no part of a commit
+/// sequence.
+pub fn equip(shard: &mut Shard) {
     let resources = RESOURCES
         .iter()
-        .map(|(name, kind)| Resource::plain(name, *kind))
+        .map(|(name, kind, rights)| Resource {
+            rights: *rights,
+            ..Resource::plain(name, *kind)
+        })
         .collect();
     let (host, _) = Seeded::new(0);
     shard
         .resources(resources, Box::new(host))
         .expect("resources");
+}
+
+/// Starts `w:function` with the resources of the world granted, which
+/// the shard is given here too, whoever made it.
+fn start(
+    shard: &mut Shard,
+    function: &str,
+    arguments: &[Term],
+    durable: bool,
+) -> Result<Id, SpawnError> {
+    equip(shard);
     let module = shard.atoms().lookup("w").expect("module atom");
     let function = shard.atoms().lookup(function).expect("function atom");
-    let names: Vec<&str> = RESOURCES.iter().map(|(name, _)| *name).collect();
+    let names: Vec<&str> = RESOURCES.iter().map(|(name, _, _)| *name).collect();
     shard
-        .start(module, function, arguments, Priority::Normal, false, &names)
+        .start(
+            module,
+            function,
+            arguments,
+            Priority::Normal,
+            durable,
+            &names,
+        )
         .map(|(pid, _)| pid)
 }
 
 /// Spawns `w:function` on `arguments` from outside, as a durable actor.
 pub fn adopt(shard: &mut Shard, function: &str, arguments: &[Term]) -> Result<Id, SpawnError> {
     if GRANTED.contains(&function) {
-        return start(shard, function, arguments);
+        return start(shard, function, arguments, true);
     }
     let module = shard.atoms().lookup("w").expect("module atom");
     let function = shard.atoms().lookup(function).expect("function atom");
@@ -942,6 +1029,14 @@ pub enum Event {
     /// Let the store fail after this many more writes and commits. The
     /// shard stops there, and the next is activated.
     Fail(u64),
+    /// The host says it is about to make one of the requests it was
+    /// given (contract 09 §5.3): the one at this place among them, in
+    /// the order of their References.
+    Begin(u64),
+    /// The host gives the result of one of them, chosen in the same
+    /// way, after it said it would make it if that is asked of its
+    /// class: `{ok, N}` of this number, or `{error, not_found}` for 0.
+    Answer(u64, i64),
 }
 
 /// A configuration and what is done to a shard that has it.
@@ -1124,6 +1219,61 @@ pub fn channels() -> Log {
     Log { config, events }
 }
 
+/// A log with requests to the host (contract 09 §3.4), for the tests
+/// that lose a shard at every write: durable and volatile actors ask,
+/// and their requests are answered, time out, are begun and left, and
+/// end with their actors.
+pub fn requests() -> Log {
+    let run = |slices| vec![Event::Run(1); slices];
+    let events = [
+        // A durable one that asks three times, and a volatile one.
+        vec![
+            Event::Adopt("asker", vec![Term::Integer(3)]),
+            Event::Spawn("asker", vec![Term::Integer(1)]),
+        ],
+        run(6),
+        // The first of them is answered, and asks again; that request
+        // is left until its time has come.
+        vec![Event::Answer(0, 41)],
+        run(6),
+        vec![Event::Advance(30)],
+        run(6),
+        // Statements: one that is begun and answered, one that is begun
+        // and left, and one whose actor is killed.
+        vec![
+            Event::Adopt("writer", vec![]),
+            Event::Adopt("writer", vec![]),
+            Event::Adopt("writer", vec![]),
+        ],
+        // A host is given a request when it is committed, some slices
+        // after its turn.
+        run(14),
+        vec![Event::Begin(1)],
+        run(2),
+        vec![Event::Answer(1, 5), Event::Begin(2)],
+        run(4),
+        vec![Event::Kill(5)],
+        run(4),
+        // A result for a statement that is not begun begins it, and is
+        // given when that is committed.
+        vec![Event::Answer(1, 0)],
+        run(2),
+        vec![Event::Answer(1, 9)],
+        run(8),
+        vec![Event::Advance(40)],
+        run(6),
+    ]
+    .concat();
+    let config = Config {
+        shard_slice: 40,
+        // No actor that waits is kept in memory.
+        max_loaded: 0,
+        passivate_after: 0,
+        ..Config::default()
+    };
+    Log { config, events }
+}
+
 /// A log with links, monitors and exit signals between shards (contract
 /// 08 §4), for the tests that lose a shard at every write: durable and
 /// volatile actors link, monitor and signal actors of another shard,
@@ -1279,6 +1429,10 @@ fn log(seed: u64, durable: bool) -> Log {
         // sends are refused, enough that few are, or no limit. Not drawn
         // either, so that the events are what they were.
         shard_bytes: [4 << 10, 32 << 10, usize::MAX][(seed / 9 % 3) as usize],
+        // Not drawn either: few logs ask the host.
+        max_actor_requests: 16,
+        max_requests: 1024,
+        max_request_bytes: 8 << 20,
     };
     let count = 20 + rng.below(100);
     let events = (0..count)
@@ -1312,6 +1466,29 @@ fn log(seed: u64, durable: bool) -> Log {
         events.push(Event::Spawn("stamp", vec![]));
         events.push(Event::Advance(3));
         events.push(Event::Run(2));
+    }
+    // And in one log of four, actors that ask the host and wait for
+    // its replies: one is answered, one times out, and a statement is
+    // begun and answered.
+    if seed % 4 == 3 {
+        let start = |function, arguments| match durable {
+            true => Event::Adopt(function, arguments),
+            false => Event::Spawn(function, arguments),
+        };
+        events.extend([
+            start("asker", vec![Term::Integer(2)]),
+            Event::Run(3),
+            Event::Answer(0, 7),
+            Event::Run(3),
+            Event::Advance(30),
+            Event::Run(3),
+            start("writer", vec![]),
+            Event::Run(3),
+            Event::Begin(0),
+            Event::Run(1),
+            Event::Answer(0, 0),
+            Event::Run(3),
+        ]);
     }
     Log { config, events }
 }
@@ -1349,6 +1526,18 @@ pub struct Replay {
     /// the sender and the mark ([`Record::Applied`]). Whoever carries
     /// them takes them away, once the shard has committed.
     pub applied: Vec<(u32, (u64, u64))>,
+    /// The requests the shard has given its host and that are neither
+    /// answered nor unwanted (contract 09 §9.3), by the serial of the
+    /// Reference of each. A host loses them with its shard, and is
+    /// given those of durable actors again.
+    pub asked: BTreeMap<u64, Request>,
+    /// The requests the shard has recorded in a transaction that is
+    /// still open: a host makes nothing of one before its commit.
+    fresh: Vec<Request>,
+    /// The requests the host said it would make, in a transaction that
+    /// is still open: it makes none before that is committed (contract
+    /// 09 §5.3). One of [`Replay::asked`] is `begun` when it is.
+    marked: BTreeSet<u64>,
     /// The shard's index, which the next life has too.
     id: u32,
     /// Whether this is not the first life.
@@ -1462,6 +1651,10 @@ impl Replay {
         self.shard.trace_slices(true);
         self.exited.clear();
         self.again = true;
+        // The host has lost what it was asked with its shard.
+        self.asked.clear();
+        self.fresh.clear();
+        self.marked.clear();
         self.sequence.push(4);
         let incarnation = self.shard.incarnation();
         self.number(incarnation);
@@ -1491,6 +1684,9 @@ impl Replay {
         Self {
             id: shard.id(),
             applied: Vec::new(),
+            asked: BTreeMap::new(),
+            fresh: Vec::new(),
+            marked: BTreeSet::new(),
             shard,
             store: None,
             lives: None,
@@ -1590,6 +1786,32 @@ impl Replay {
                     self.number(mark.1);
                     self.applied.push((peer, mark));
                 }
+                Record::Requested(request) => {
+                    self.sequence.push(5);
+                    self.number(request.reference.serial.get());
+                    self.number(request.actor.serial.get());
+                    self.number(request.turn);
+                    self.number(u64::from(request.index));
+                    self.sequence
+                        .extend([request.function, request.class as u8]);
+                    self.number(request.until);
+                    self.number(request.arguments.len() as u64);
+                    self.sequence.extend_from_slice(request.name.as_bytes());
+                    self.sequence.extend_from_slice(&request.arguments);
+                    assert_eq!(request.key().matches('.').count(), 3);
+                    self.fresh.push(*request);
+                }
+                Record::Unwanted { reference } => {
+                    self.sequence.push(6);
+                    self.number(reference.serial.get());
+                    let before = self.fresh.len();
+                    self.fresh.retain(|request| request.reference != reference);
+                    assert!(
+                        self.asked.remove(&reference.serial.get()).is_some()
+                            != (self.fresh.len() < before),
+                        "a request that was not given is not wanted"
+                    );
+                }
             }
         }
         // A shard that has stopped is to be dropped: nothing of it holds.
@@ -1675,6 +1897,36 @@ impl Replay {
         Id::new(self.id, serial).expect("a serial")
     }
 
+    /// After a run: what the shard recorded is the host's to act on
+    /// once nothing is left open, which a run that leaves the shard
+    /// settled has seen to ([`Shard::persist`]).
+    fn committed(&mut self) {
+        if self.shard.stopped().is_some() || !self.shard.is_settled() {
+            return;
+        }
+        for serial in core::mem::take(&mut self.marked) {
+            if let Some(request) = self.asked.get_mut(&serial) {
+                request.begun = request.class == host::Class::Once;
+            }
+        }
+        for request in self.fresh.drain(..) {
+            let reference = request.reference.serial.get();
+            assert!(
+                self.asked.insert(reference, request).is_none(),
+                "a request was given twice"
+            );
+        }
+    }
+
+    /// The request at `place` among those the host holds.
+    fn asked_at(&self, place: u64) -> Option<Id> {
+        let place = usize::try_from(place).ok()? % self.asked.len().max(1);
+        self.asked
+            .values()
+            .nth(place)
+            .map(|request| request.reference)
+    }
+
     /// Does `event` to the shard.
     pub fn apply(&mut self, event: &Event) {
         self.come_to(event);
@@ -1724,6 +1976,7 @@ impl Replay {
                     ran += 1;
                     let progress = self.shard.run();
                     self.record();
+                    self.committed();
                     if progress != Progress::More {
                         break;
                     }
@@ -1746,12 +1999,61 @@ impl Replay {
                 self.crash();
                 self.lost() as u64
             }
+            Event::Begin(place) => match self.asked_at(*place) {
+                Some(reference) => {
+                    let begun = self.shard.begun(reference);
+                    if begun {
+                        self.marked.insert(reference.serial.get());
+                    }
+                    1 + u64::from(begun)
+                }
+                None => 0,
+            },
+            Event::Answer(place, value) => match self.asked_at(*place) {
+                Some(reference) => {
+                    // A host says first that it makes a request that is
+                    // made once at most, and makes it when that is
+                    // committed: until then it has no result to give.
+                    let serial = reference.serial.get();
+                    let waits = self.asked.get(&serial).is_some_and(|request| {
+                        request.class == host::Class::Once && !request.begun
+                    });
+                    if waits {
+                        let begun = self.shard.begun(reference);
+                        if begun {
+                            self.marked.insert(serial);
+                        }
+                        return self.came_to(4 + u64::from(begun));
+                    }
+                    let begun = self.shard.begun(reference);
+                    let atom = |name: &str| Term::atom(name).expect("an atom");
+                    let result = match value {
+                        0 => vec![atom("error"), atom("not_found")],
+                        value => vec![atom("ok"), Term::Integer(*value)],
+                    };
+                    let result = Term::tuple(result).expect("a tuple");
+                    let given = self.shard.result(reference, &result);
+                    self.asked.remove(&reference.serial.get());
+                    match (begun, given) {
+                        (true, Ok(true)) => 1,
+                        (_, Ok(false)) => 2,
+                        (_, Err(ResultError::Stopped)) | (false, _) => 3,
+                        (true, Err(ResultError::BadInput)) => panic!("a result was refused"),
+                    }
+                }
+                None => 0,
+            },
             Event::Fail(writes) => {
                 let lives = self.lives.as_ref().expect("a replay with lives");
                 lives.fuse.fail_after(*writes);
                 0
             }
         };
+        self.came_to(came_to)
+    }
+
+    /// Records what an event came to, and what the shard did of it.
+    fn came_to(&mut self, came_to: u64) -> u64 {
         self.sequence.push(0);
         self.number(came_to);
         self.record();
@@ -1768,6 +2070,7 @@ impl Replay {
         for _ in 0..SETTLE {
             let progress = self.shard.run();
             self.record();
+            self.committed();
             match progress {
                 Progress::More => continue,
                 Progress::Stopped if self.revive() => continue,

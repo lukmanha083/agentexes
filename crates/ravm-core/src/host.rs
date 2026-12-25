@@ -7,23 +7,35 @@
 //! grants a resource to a root actor it starts
 //! ([`crate::shard::Shard::start`]).
 //!
-//! Of the functions of contract 09 §4 the immediate ones are here:
+//! Of the functions of contract 09 §4 the immediate ones are
 //! `clock.now`, `random.bytes` and `log.write`. The clock is the shard's
 //! own time; the other two reach a [`Host`] during the instruction.
 //!
-//! What is not here yet: the asynchronous functions, and the rows of the
-//! table `capability` (09 §7.1). Until those rows are written a
-//! capability is good for the life of the shard's memory: one that a
-//! durable actor kept across a loss names nothing, and a call with it is
-//! `denied`.
+//! The asynchronous ones are those of `http`, `r2` and `d1`: the
+//! instruction checks its arguments against the resource (`check`) and
+//! makes a [`Request`], which the shard holds from the commit of its
+//! turn until its one reply (09 §3.4). Those of `sandbox` and
+//! `container` come with their issues.
+//!
+//! Which capability a shard made for which name is in its table
+//! `capability` (09 §7.1), so one that a durable actor kept is the same
+//! term, of the same name, in every life of its shard.
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
+use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::fmt::Debug;
+
+use ravm_format::term::Id;
+use ravm_format::wire::{Reader, write_uleb};
+
+use crate::arena::{Arena, BinaryView, View};
+use crate::atoms::known;
+use crate::word::Word;
 
 /// The version of the host ABI a module names in its Meta section
 /// (contract 03 §2.2).
@@ -39,7 +51,29 @@ pub const MAX_LOG_BYTES: usize = 4096;
 /// The most resources a start is granted (09 §2.6).
 pub const MAX_GRANTS: usize = 32;
 
+/// The most bytes of the URL of a request (09 §2.1).
+pub const MAX_URL_BYTES: usize = 8192;
+/// The most bytes of a key or a prefix of a bucket (09 §4.3).
+pub const MAX_KEY_BYTES: usize = 1024;
+/// The most headers of a request, and the most bytes of their names and
+/// values together (09 §4.2).
+pub const MAX_REQUEST_HEADERS: usize = 64;
+/// See [`MAX_REQUEST_HEADERS`].
+pub const MAX_HEADER_BYTES: usize = 16 << 10;
+/// The most parameters of a statement (09 §4.4).
+pub const MAX_PARAMS: usize = 100;
+/// The time a request has when its `Opts` name none, and the most they
+/// may name, in milliseconds (09 §5.4).
+pub const DEFAULT_TIMEOUT: u64 = 30_000;
+/// See [`DEFAULT_TIMEOUT`].
+pub const MAX_TIMEOUT: u64 = 300_000;
+
 const MAX_NAME_BYTES: usize = 64;
+const MAX_METHOD_BYTES: usize = 16;
+const MAX_HEADER_NAME_BYTES: usize = 256;
+const MAX_LIST: i64 = 1000;
+const READ: u8 = 1;
+const WRITE: u8 = 2;
 const MAX_SCOPE_BYTES: usize = 1024;
 const MAX_HEADERS: usize = 16;
 
@@ -157,20 +191,48 @@ pub trait Host: Debug {
 /// A host function (09 §4), in the order of their numbers (09 §11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Function {
-    ClockNow,
-    RandomBytes,
-    LogWrite,
+    ClockNow = 1,
+    RandomBytes = 2,
+    LogWrite = 3,
+    HttpFetch = 4,
+    R2Get = 5,
+    R2Put = 6,
+    R2Delete = 7,
+    R2List = 8,
+    D1Query = 9,
 }
 
 impl Function {
-    /// The function of this name that this build has: the asynchronous
-    /// ones are not built yet, and a module that names one is refused
-    /// (contract 03 §5.2).
+    /// The function of this name that this build has: those of
+    /// `sandbox` and `container` are not built yet, and a module that
+    /// names one is refused (contract 03 §5.2).
     pub(crate) fn named(name: &str) -> Option<Self> {
         Some(match name {
             "clock.now" => Self::ClockNow,
             "random.bytes" => Self::RandomBytes,
             "log.write" => Self::LogWrite,
+            "http.fetch" => Self::HttpFetch,
+            "r2.get" => Self::R2Get,
+            "r2.put" => Self::R2Put,
+            "r2.delete" => Self::R2Delete,
+            "r2.list" => Self::R2List,
+            "d1.query" => Self::D1Query,
+            _ => return None,
+        })
+    }
+
+    /// The function with this number (09 §9.3).
+    fn numbered(number: u8) -> Option<Self> {
+        Some(match number {
+            1 => Self::ClockNow,
+            2 => Self::RandomBytes,
+            3 => Self::LogWrite,
+            4 => Self::HttpFetch,
+            5 => Self::R2Get,
+            6 => Self::R2Put,
+            7 => Self::R2Delete,
+            8 => Self::R2List,
+            9 => Self::D1Query,
             _ => return None,
         })
     }
@@ -180,7 +242,8 @@ impl Function {
         match self {
             Self::ClockNow => 1,
             Self::RandomBytes => 2,
-            Self::LogWrite => 3,
+            Self::LogWrite | Self::HttpFetch | Self::R2Get | Self::R2Delete | Self::R2List => 3,
+            Self::R2Put | Self::D1Query => 4,
         }
     }
 
@@ -190,7 +253,16 @@ impl Function {
             Self::ClockNow => Kind::Clock,
             Self::RandomBytes => Kind::Random,
             Self::LogWrite => Kind::Log,
+            Self::HttpFetch => Kind::Http,
+            Self::R2Get | Self::R2Put | Self::R2Delete | Self::R2List => Kind::R2,
+            Self::D1Query => Kind::D1,
         }
+    }
+
+    /// Whether its result is the term the instruction pushes (09 §3.3):
+    /// the others give a Reference and reply by a message (§3.4).
+    pub(crate) fn is_immediate(self) -> bool {
+        matches!(self, Self::ClockNow | Self::RandomBytes | Self::LogWrite)
     }
 }
 
@@ -222,6 +294,19 @@ impl Grants {
                 || resource.scope.len() > MAX_SCOPE_BYTES
                 || resource.headers.len() > MAX_HEADERS
                 || (resource.keyed && !has_key)
+                // A prefix of URLs that cannot be continued into
+                // another host or another directory (09 §2.1).
+                || !match resource.kind {
+                    Kind::Http => {
+                        is_url(&resource.scope)
+                            && resource.scope.ends_with(b"/")
+                            && !resource.scope.contains(&b'?')
+                            && !resource.scope.iter().any(u8::is_ascii_uppercase)
+                    }
+                    // Kinds that have no scope.
+                    Kind::Clock | Kind::Random | Kind::Log | Kind::D1 => resource.scope.is_empty(),
+                    _ => true,
+                }
             {
                 return Err(ResourceError::Malformed);
             }
@@ -249,6 +334,14 @@ impl Grants {
         self.by_name.len() < MAX_CAPABILITIES
     }
 
+    /// The capabilities that were granted, in the order of their
+    /// serials, each with its name.
+    pub(crate) fn granted(&self) -> impl Iterator<Item = (u64, &str)> {
+        self.by_serial
+            .iter()
+            .map(|(serial, name)| (*serial, name.as_str()))
+    }
+
     /// Notes that the capability `serial` is that of `name`.
     pub(crate) fn grant(&mut self, name: &str, serial: u64) {
         self.by_serial.insert(serial, String::from(name));
@@ -259,10 +352,16 @@ impl Grants {
     /// `kind` in this life (09 §3.2): one that was never granted, or
     /// whose resource is gone or of another kind, has not.
     pub(crate) fn allows(&self, serial: u64, kind: Kind) -> bool {
+        self.resource(serial, kind).is_some()
+    }
+
+    /// The resource of `kind` that the capability `serial` of this shard
+    /// has in this life.
+    pub(crate) fn resource(&self, serial: u64, kind: Kind) -> Option<&Resource> {
         self.by_serial
             .get(&serial)
             .and_then(|name| self.resources.get(name))
-            .is_some_and(|resource| resource.kind == kind)
+            .filter(|resource| resource.kind == kind)
     }
 
     /// The host. There is one whenever a capability is allowed, since a
@@ -322,4 +421,435 @@ impl Host for Seeded {
     fn log(&mut self, level: Level, text: &str) {
         self.lines.borrow_mut().push((level, String::from(text)));
     }
+}
+
+/// What is promised of a request whose shard lost its memory before it
+/// was answered (09 §5.2), by its number at the boundary (09 §9.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Class {
+    /// It is made again.
+    Again = 0,
+    /// It is asked again, with its key.
+    Keyed = 1,
+    /// It is made if it was not begun, and answered `interrupted` if it
+    /// was.
+    Once = 2,
+}
+
+/// What an asynchronous host call asks of the host (09 §3.4): held by
+/// the shard from the commit of its turn until its one reply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    /// The Reference the call gave: the reply names it.
+    pub reference: Id,
+    /// The actor that asked.
+    pub actor: Id,
+    /// The number of its turn, and the place of the call among the
+    /// asynchronous calls of that turn, from 0 (contract 05 §9).
+    pub turn: u64,
+    /// See `turn`.
+    pub index: u32,
+    /// The function, by its number (09 §11).
+    pub function: u8,
+    /// What is promised of it after a loss.
+    pub class: Class,
+    /// Whether the host said it was about to make it (09 §5.3).
+    pub begun: bool,
+    /// The time of the shard at or after which it is timed out.
+    pub until: u64,
+    /// The name of the resource.
+    pub name: String,
+    /// The arguments after the capability, each a term of the External
+    /// context (contract 02 §5), one after the other.
+    pub arguments: Vec<u8>,
+}
+
+impl Request {
+    /// Its idempotency key (09 §5.1). A host puts before it what makes
+    /// it unique among every store that reaches the same service.
+    #[must_use]
+    pub fn key(&self) -> String {
+        format!(
+            "s{}.a{}.t{}.c{}",
+            self.actor.shard, self.actor.serial, self.turn, self.index
+        )
+    }
+
+    /// How many arguments follow the capability.
+    #[must_use]
+    pub fn arguments(&self) -> u32 {
+        Function::numbered(self.function).map_or(0, |function| function.arity() - 1)
+    }
+
+    /// The value of its row of `host_call` (09 §7.2).
+    pub(crate) fn row(&self) -> Vec<u8> {
+        let mut row = Vec::new();
+        write_uleb(&mut row, self.actor.serial.get());
+        write_uleb(&mut row, self.turn);
+        write_uleb(&mut row, u64::from(self.index));
+        row.extend_from_slice(&[self.function, self.class as u8, u8::from(self.begun)]);
+        write_uleb(&mut row, self.until);
+        write_uleb(&mut row, self.name.len() as u64);
+        row.extend_from_slice(self.name.as_bytes());
+        row.extend_from_slice(&self.arguments);
+        row
+    }
+
+    /// The request of the row `value` under the Reference `reference`
+    /// of the shard `shard`, if it is one. The arguments are taken as
+    /// they are: they were encoded by this shard.
+    pub(crate) fn read(shard: u32, reference: u64, value: &[u8]) -> Option<Self> {
+        let id = |serial: u64| Id::new(shard, serial);
+        let mut reader = Reader::new(value);
+        let actor = id(reader.uleb64().ok()?)?;
+        let turn = reader.uleb64().ok()?;
+        let index = reader.uleb32().ok()?;
+        let [function, class, begun] = reader.array().ok()?;
+        let function = Function::numbered(function).filter(|function| !function.is_immediate())?;
+        let class = match class {
+            0 => Class::Again,
+            1 => Class::Keyed,
+            2 => Class::Once,
+            _ => return None,
+        };
+        if begun > 1 {
+            return None;
+        }
+        let until = reader.uleb64().ok()?;
+        let length = usize::try_from(reader.uleb32().ok()?).ok()?;
+        if length == 0 || length > MAX_NAME_BYTES {
+            return None;
+        }
+        let name = core::str::from_utf8(reader.bytes(length).ok()?).ok()?;
+        let arguments = reader.bytes(reader.remaining()).ok()?;
+        Some(Self {
+            reference: id(reference)?,
+            actor,
+            turn,
+            index,
+            function: function as u8,
+            class,
+            begun: begun == 1,
+            until,
+            name: String::from(name),
+            arguments: arguments.to_vec(),
+        })
+    }
+}
+
+/// Why an asynchronous call is not made (09 §3.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Flaw {
+    /// An argument has not the type or the bounds the function asks.
+    BadArg,
+    /// The capability has no resource of the function's kind, the
+    /// resource has not the right, or the call is outside its scope.
+    Denied,
+}
+
+/// What `check` found of a call that may be made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Checked {
+    pub(crate) class: Class,
+    /// The time the request has, in milliseconds.
+    pub(crate) timeout: u64,
+}
+
+/// The bytes of a binary of at most `most` bytes.
+fn bytes(arena: &Arena, word: Word, most: usize) -> Option<Vec<u8>> {
+    match arena.view(word) {
+        View::Binary(binary) if binary.len() <= most => Some(binary.iter().collect()),
+        _ => None,
+    }
+}
+
+fn binary(arena: &Arena, word: Word) -> Option<BinaryView<'_>> {
+    match arena.view(word) {
+        View::Binary(binary) => Some(binary),
+        _ => None,
+    }
+}
+
+/// The entries of a map whose keys are all atoms among `allowed`.
+fn entries(arena: &Arena, word: Word, allowed: &[u32]) -> Option<Vec<(u32, Word)>> {
+    let View::Map(map) = arena.view(word) else {
+        return None;
+    };
+    if map.keys.len() > allowed.len() {
+        return None;
+    }
+    map.keys
+        .iter()
+        .zip(map.values)
+        .map(|(key, value)| match arena.view(*key) {
+            View::Atom(key) if allowed.contains(&key) => Some((key, *value)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn entry(entries: &[(u32, Word)], key: u32) -> Option<Word> {
+    entries
+        .iter()
+        .find(|(found, _)| *found == key)
+        .map(|(_, value)| *value)
+}
+
+/// The `Opts` of a call (09 §5.4): its time, and the other keys that
+/// its function allows.
+fn opts(arena: &Arena, word: Word, others: &[u32]) -> Option<(u64, Vec<(u32, Word)>)> {
+    let mut allowed = alloc::vec![known::TIMEOUT];
+    allowed.extend_from_slice(others);
+    let entries = entries(arena, word, &allowed)?;
+    let timeout = match entry(&entries, known::TIMEOUT) {
+        None => DEFAULT_TIMEOUT,
+        Some(word) => match arena.view(word) {
+            View::Integer(time) => u64::try_from(time)
+                .ok()
+                .filter(|time| (1..=MAX_TIMEOUT).contains(time))?,
+            _ => return None,
+        },
+    };
+    Some((timeout, entries))
+}
+
+/// Whether `url` is one a request may name (09 §2.1): absolute and of
+/// `https`, of visible ASCII, with a host, no user part and no
+/// fragment, and a path in which nothing is or could be decoded into a
+/// dot segment or another boundary.
+fn is_url(url: &[u8]) -> bool {
+    let Some(rest) = url.strip_prefix(b"https://") else {
+        return false;
+    };
+    if url.len() > MAX_URL_BYTES || !url.iter().all(|byte| (0x21..=0x7E).contains(byte)) {
+        return false;
+    }
+    if rest.contains(&b'#') {
+        return false;
+    }
+    let end = rest
+        .iter()
+        .position(|byte| matches!(byte, b'/' | b'?'))
+        .unwrap_or(rest.len());
+    let (authority, rest) = rest.split_at(end);
+    // A host, and not a port alone.
+    if authority.is_empty()
+        || authority.starts_with(b":")
+        || authority.contains(&b'@')
+        || authority.contains(&b'\\')
+    {
+        return false;
+    }
+    let path = rest.split(|byte| *byte == b'?').next().unwrap_or(rest);
+    let escaped = path.windows(3).any(|window| {
+        window[0] == b'%'
+            && matches!(
+                (window[1], window[2].to_ascii_lowercase()),
+                (b'2', b'e' | b'f') | (b'5', b'c')
+            )
+    });
+    !escaped
+        && !path.contains(&b'\\')
+        && !path
+            .split(|byte| *byte == b'/')
+            .any(|segment| segment == b"." || segment == b"..")
+}
+
+/// The headers of a request: a list of `{Name, Value}`, both Binaries
+/// without a control byte, within the bounds, and none of a name the
+/// host adds itself (09 §4.2).
+fn headers(
+    arena: &Arena,
+    mut list: Word,
+    resource: Option<&Resource>,
+    scanned: &mut usize,
+) -> Option<()> {
+    let (mut count, mut held) = (0, 0usize);
+    let clean = |bytes: &[u8]| bytes.iter().all(|byte| *byte >= 0x20 && *byte != 0x7F);
+    // The letters of a name (RFC 9110 §5.6.2): nothing a host could
+    // trim or fold into another name.
+    let token = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(byte))
+    };
+    loop {
+        let (head, tail) = match arena.view(list) {
+            View::Nil => return Some(()),
+            View::List { head, tail } => (head, tail),
+            _ => return None,
+        };
+        count += 1;
+        let View::Tuple([name, value]) = arena.view(head) else {
+            return None;
+        };
+        let name = bytes(arena, *name, MAX_HEADER_NAME_BYTES)?;
+        let value = bytes(arena, *value, MAX_HEADER_BYTES)?;
+        let both = name.len().saturating_add(value.len());
+        held = held.saturating_add(both);
+        // Counted before they are looked at, so that what is refused
+        // is charged too.
+        *scanned = scanned.saturating_add(both);
+        if count > MAX_REQUEST_HEADERS
+            || held > MAX_HEADER_BYTES
+            || name.is_empty()
+            || !token(&name)
+            || !clean(&value)
+            || name.eq_ignore_ascii_case(b"idempotency-key")
+            || resource.is_some_and(|resource| {
+                resource
+                    .headers
+                    .iter()
+                    .any(|added| name.eq_ignore_ascii_case(added.as_bytes()))
+            })
+        {
+            return None;
+        }
+        list = tail;
+    }
+}
+
+/// The parameters of a statement: a list of at most [`MAX_PARAMS`], each
+/// an Integer, a Float, a Binary, `{blob, Binary}` or `undefined` (09
+/// §4.4).
+fn params(arena: &Arena, mut list: Word) -> bool {
+    let mut count = 0;
+    loop {
+        let (head, tail) = match arena.view(list) {
+            View::Nil => return true,
+            View::List { head, tail } => (head, tail),
+            _ => return false,
+        };
+        count += 1;
+        let is_one = match arena.view(head) {
+            View::Integer(_) | View::Float(_) | View::Binary(_) | View::Atom(known::UNDEFINED) => {
+                true
+            }
+            View::Tuple([tag, blob]) => {
+                matches!(arena.view(*tag), View::Atom(known::BLOB))
+                    && binary(arena, *blob).is_some()
+            }
+            _ => false,
+        };
+        if count > MAX_PARAMS || !is_one {
+            return false;
+        }
+        list = tail;
+    }
+}
+
+/// Holds the arguments of the asynchronous `function` after its
+/// capability against what the function asks, and then against
+/// `resource`, which is that of the capability if it has one of the
+/// function's kind (09 §3.2): the types and bounds first, then the
+/// resource, its right and its scope. Gives the class and the time of
+/// the request, and how many bytes were looked at, which the caller
+/// charges; all of that is bounded, whatever the arguments hold.
+pub(crate) fn check(
+    arena: &Arena,
+    function: Function,
+    resource: Option<&Resource>,
+    arguments: &[Word],
+) -> (Result<Checked, Flaw>, usize) {
+    let mut scanned = 0;
+    let found = (|| {
+        // What the resource must allow: a right, and bytes its scope
+        // begins.
+        let (timeout, right, inside, class): (u64, u8, Vec<u8>, Option<Class>) =
+            match (function, arguments) {
+                (Function::HttpFetch, [request, options]) => {
+                    let request = entries(
+                        arena,
+                        *request,
+                        &[known::METHOD, known::URL, known::HEADERS, known::BODY],
+                    )?;
+                    let method = match entry(&request, known::METHOD) {
+                        None => b"GET".to_vec(),
+                        Some(word) => bytes(arena, word, MAX_METHOD_BYTES)
+                            .filter(|method| !method.is_empty())
+                            .filter(|method| method.iter().all(u8::is_ascii_uppercase))?,
+                    };
+                    let url = bytes(arena, entry(&request, known::URL)?, MAX_URL_BYTES)?;
+                    scanned += url.len();
+                    if !is_url(&url) {
+                        return None;
+                    }
+                    if let Some(list) = entry(&request, known::HEADERS) {
+                        headers(arena, list, resource, &mut scanned)?;
+                    }
+                    if let Some(body) = entry(&request, known::BODY) {
+                        binary(arena, body)?;
+                    }
+                    let (timeout, _) = opts(arena, *options, &[])?;
+                    let reads = method == b"GET" || method == b"HEAD";
+                    // Keyed or Once by the resource, which is looked
+                    // at below.
+                    let class = reads.then_some(Class::Again);
+                    (timeout, if reads { READ } else { WRITE }, url, class)
+                }
+                (Function::R2Get | Function::R2Delete | Function::R2List, [key, options]) => {
+                    let key = bytes(arena, *key, MAX_KEY_BYTES)?;
+                    scanned += key.len();
+                    core::str::from_utf8(&key).ok()?;
+                    let others: &[u32] = match function {
+                        Function::R2Get => &[known::OFFSET, known::LENGTH],
+                        Function::R2List => &[known::FROM, known::LIMIT],
+                        _ => &[],
+                    };
+                    let (timeout, options) = opts(arena, *options, others)?;
+                    for (name, value) in options {
+                        let fits = match (name, arena.view(value)) {
+                            (known::TIMEOUT, _) => true,
+                            (known::OFFSET | known::LENGTH, View::Integer(count)) => count >= 0,
+                            (known::LIMIT, View::Integer(count)) => (1..=MAX_LIST).contains(&count),
+                            (known::FROM, _) => {
+                                let from = bytes(arena, value, MAX_KEY_BYTES)?;
+                                scanned += from.len();
+                                core::str::from_utf8(&from).is_ok()
+                            }
+                            _ => false,
+                        };
+                        if !fits {
+                            return None;
+                        }
+                    }
+                    let right = if function == Function::R2Delete {
+                        WRITE
+                    } else {
+                        READ
+                    };
+                    (timeout, right, key, Some(Class::Again))
+                }
+                (Function::R2Put, [key, body, options]) => {
+                    let key = bytes(arena, *key, MAX_KEY_BYTES)?;
+                    scanned += key.len();
+                    core::str::from_utf8(&key).ok()?;
+                    binary(arena, *body)?;
+                    let (timeout, _) = opts(arena, *options, &[])?;
+                    (timeout, WRITE, key, Some(Class::Again))
+                }
+                (Function::D1Query, [sql, list, options]) => {
+                    if binary(arena, *sql)?.is_empty() || !params(arena, *list) {
+                        return None;
+                    }
+                    let (timeout, _) = opts(arena, *options, &[])?;
+                    (timeout, WRITE, Vec::new(), Some(Class::Once))
+                }
+                _ => return None,
+            };
+        Some(match resource {
+            Some(resource)
+                if resource.rights & right != 0 && inside.starts_with(&resource.scope) =>
+            {
+                let class = class.unwrap_or(if resource.keyed {
+                    Class::Keyed
+                } else {
+                    Class::Once
+                });
+                Ok(Checked { class, timeout })
+            }
+            _ => Err(Flaw::Denied),
+        })
+    })();
+    (found.unwrap_or(Err(Flaw::BadArg)), scanned)
 }

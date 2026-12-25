@@ -28,11 +28,15 @@ whole slices, one reduction at a time, seven at a time, and with every actor
 collecting before every shard slice; all must agree.
 
 The cases of `hosts.rasm` are actors too, of a shard that has the resources
-`clock`, `random` and `log` and a host whose random bytes follow from a seed
-(`ravm_core::host::Seeded`). One of arity 1 is started with those three
+`clock`, `random` and `log`, a bucket, a database and a service (`bucket`,
+`base`, `web`), and a host whose random bytes follow from a seed
+(`ravm_core::host::Seeded`). One of arity 1 is started with those
 granted (contract 09 §2.6), and with a name the shard does not declare,
 which is left out: its argument is the map from their names to their
-capabilities. One of arity 0 is granted nothing.
+capabilities. One of arity 0 is granted nothing. Nothing answers a request
+of an asynchronous function there, so a case holds what the instruction
+does, and one that waits for its reply is told `timeout`; replies are held
+by `tests/requests.rs`.
 
 The suite must contain every instruction of contract 04, every error an
 instruction raises (`denied` of a host call among them), and
