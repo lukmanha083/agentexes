@@ -36,9 +36,9 @@ export const KEYED = 1;
 export const ONCE = 2;
 
 /** No result is read past this: it would be answered `too_large` by
- *  the shard (contract 09 §3.4), whose `max_message_bytes` is no
- *  greater in any deployment so far, and the object has 128 MB. */
-const RESULT_BYTES = 16 << 20;
+ *  the shard (contract 09 §3.4), whose `max_message_bytes` is 1 MiB at
+ *  most (contract 07 §3.2). */
+const RESULT_BYTES = 1 << 20;
 
 /** What a reason of a failure says, at most (contract 09 §3.4). */
 const TEXT_BYTES = 1024;
@@ -238,13 +238,20 @@ async function fetched(args: unknown[], resource: Resource, bound: Bound, env: R
   let request: Request;
   try {
     for (const pair of (asked.get("headers") as { tuple: [unknown, unknown] }[] | undefined) ?? []) {
-      headers.append(textual(pair.tuple[0]), textual(pair.tuple[1]));
+      const name = textual(pair.tuple[0]);
+      // Where a request goes is its URL, which was held against the
+      // scope, and nothing a program says beside it.
+      if (name.toLowerCase() === "host") throw new Invalid();
+      headers.append(name, textual(pair.tuple[1]));
     }
     if (!reads) headers.set("Idempotency-Key", key);
-    for (const [name, { secret, prefix }] of Object.entries(bound.headers ?? {})) {
+    // A header the deployment says it adds and the host has nothing
+    // for, or no secret: the service is not asked without its
+    // credential.
+    const added = Object.entries(bound.headers ?? {});
+    if (resource.headers.some((name) => !added.some(([has]) => has.toLowerCase() === name))) return refused("unavailable");
+    for (const [name, { secret, prefix }] of added) {
       const value = env[secret];
-      // A header the deployment says it adds and has no secret for: the
-      // service is not asked without its credential.
       if (typeof value !== "string") return refused("unavailable");
       headers.set(name, `${prefix ?? ""}${value}`);
     }
@@ -263,9 +270,15 @@ async function fetched(args: unknown[], resource: Resource, bound: Bound, env: R
   let bytes: Uint8Array | null;
   try {
     response = await (through === null ? fetch(request) : through.fetch!(request));
-    bytes = await body(response);
   } catch {
     return refused("unavailable");
+  }
+  try {
+    bytes = await body(response);
+  } catch (thrown) {
+    // The service answered, and its answer was lost on the way: it
+    // acted, which `unavailable` would deny.
+    return failed(thrown);
   }
   if (bytes === null) return refused("too_large");
   const given = [...response.headers].map(([name, value]) => ({ tuple: [utf8(name.toLowerCase()), utf8(value)] }));
@@ -295,12 +308,23 @@ async function stored(call: Call, args: unknown[], resource: Resource, bucket: R
       return ok({ map: [[atom("keys"), keys], [atom("more"), listed.truncated && keys.length > 0 ? keys.at(-1) : atom("false")]] });
     }
     const [offset, length] = [natural(options.get("offset")), natural(options.get("length"))];
-    const range = offset === undefined && length === undefined ? undefined : { offset: offset ?? 0, length };
-    // A part that is past the end of an object is no part of it.
-    const object = await bucket.get(key, range === undefined ? undefined : { range });
+    if (offset === undefined && length === undefined) {
+      const object = await bucket.get(key);
+      if (object === null) return refused("not_found");
+      // Not read: what is past the bound is not asked for.
+      if (object.size > RESULT_BYTES) return refused("too_large");
+      return ok(new Uint8Array(await object.arrayBuffer()));
+    }
+    // A part is held against the size of the object first: the bucket
+    // refuses one that begins past the end, which is no bytes.
+    const whole = await bucket.head(key);
+    if (whole === null) return refused("not_found");
+    const from = offset ?? 0;
+    const part = Math.min(length ?? Infinity, Math.max(whole.size - from, 0));
+    if (part === 0) return ok(new Uint8Array());
+    if (part > RESULT_BYTES) return refused("too_large");
+    const object = await bucket.get(key, { range: { offset: from, length: part } });
     if (object === null) return refused("not_found");
-    const size = object.range !== undefined && "length" in object.range && object.range.length !== undefined ? object.range.length : object.size;
-    if (size > RESULT_BYTES) return refused("too_large");
     return ok(new Uint8Array(await object.arrayBuffer()));
   } catch (thrown) {
     if (thrown instanceof Invalid) throw thrown;
@@ -315,6 +339,8 @@ function cell(value: unknown): unknown {
   if (typeof value === "string") return utf8(value);
   if (typeof value === "number") {
     if (Number.isSafeInteger(value)) return value;
+    // The platform gives an Integer past 2^53 as the number nearest it.
+    if (Number.isInteger(value)) throw new Error("an Integer the platform does not give whole");
     if (!Number.isFinite(value)) throw new Error("a number that is no Float");
     return { float: value };
   }
@@ -351,7 +377,16 @@ async function queried(args: unknown[], resource: Resource, database: D1Database
   try {
     const [first] = result.results;
     const columns = first === undefined ? [] : Object.keys(first);
-    const rows = result.results.map((row) => columns.map((column) => cell(row[column])));
+    // The rows are held against the bound as they are made into terms:
+    // by the bytes of their texts and blobs, and eight for every value.
+    let held = 0;
+    const rows: unknown[][] = [];
+    for (const row of result.results) {
+      const cells = columns.map((column) => cell(row[column]));
+      for (const value of cells) held += 8 + (value instanceof Uint8Array ? value.length : (((value as { tuple?: [unknown, Uint8Array] }).tuple?.[1].length) ?? 0));
+      if (held > RESULT_BYTES) return refused("too_large");
+      rows.push(cells);
+    }
     return ok({ map: [[atom("columns"), columns.map((column) => utf8(column))], [atom("rows"), rows], [atom("changes"), result.meta.changes ?? 0]] });
   } catch (thrown) {
     return failed(thrown);

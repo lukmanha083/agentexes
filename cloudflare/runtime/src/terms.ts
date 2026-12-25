@@ -169,7 +169,8 @@ function whole(n: bigint): View {
 /** The pairs of `{"map": [[key, value], …]}`, or null for a value that is
  *  not written so. Each pair is a key and a value, or the map is refused. */
 function pairsOf(value: unknown): unknown[][] | null {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  // Bytes are no object of the form, and have a key for every byte.
+  if (typeof value !== "object" || value === null || Array.isArray(value) || value instanceof Uint8Array) return null;
   const keys = Object.keys(value);
   const field = (value as Record<string, unknown>).map;
   if (keys.length !== 1 || keys[0] !== "map" || !Array.isArray(field)) return null;

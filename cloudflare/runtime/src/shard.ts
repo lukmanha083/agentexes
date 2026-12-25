@@ -317,8 +317,10 @@ const ACTIVATION = "h_activation";
  *  that a release before it, which a rollback brings back, still reads
  *  the activation: it opens the shard without resources, as it did. */
 const RESOURCES = "h_resources";
-/** Its row of what stands behind the names (`Bound`), as JSON. */
-const BOUND = 1;
+/** The table of what stands behind the names (`Bound`), as JSON in one
+ *  row: apart from the resources, of which a release that reads them
+ *  takes every row for the input. */
+const BOUND = "h_bound";
 
 /** From which fill a shard takes no new root actor without a name, in
  *  thousandths of its nearest cap (specification §10.6): the quarter
@@ -599,7 +601,9 @@ export class Shard extends DurableObject<Env> {
     sql.exec(`CREATE TABLE IF NOT EXISTS ${RESOURCES} (n INTEGER PRIMARY KEY, bytes BLOB NOT NULL)`);
     sql.exec(`DELETE FROM ${RESOURCES}`);
     if (resources !== null) sql.exec(`INSERT INTO ${RESOURCES} (n, bytes) VALUES (0, ?1)`, resources);
-    if (binding !== null) sql.exec(`INSERT INTO ${RESOURCES} (n, bytes) VALUES (?1, ?2)`, BOUND, new TextEncoder().encode(binding));
+    sql.exec(`CREATE TABLE IF NOT EXISTS ${BOUND} (n INTEGER PRIMARY KEY, json TEXT NOT NULL)`);
+    sql.exec(`DELETE FROM ${BOUND}`);
+    if (binding !== null) sql.exec(`INSERT INTO ${BOUND} (n, json) VALUES (0, ?1)`, binding);
     for (const [n, bytes] of [open, ...modules].entries()) {
       sql.exec(`INSERT INTO ${ACTIVATION} (n, bytes) VALUES (?1, ?2)`, n, bytes);
     }
@@ -644,16 +648,10 @@ export class Shard extends DurableObject<Env> {
       .map(({ bytes }) => new Uint8Array(bytes));
     // An object that was opened by a release before the resources has
     // no table of them.
-    const given =
-      sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", RESOURCES).toArray().length === 0
-        ? []
-        : sql.exec<{ n: number; bytes: ArrayBuffer }>(`SELECT n, bytes FROM ${RESOURCES}`).toArray();
-    const row = (n: number): Uint8Array | null => {
-      const found = given.find((kept) => kept.n === n);
-      return found === undefined ? null : new Uint8Array(found.bytes);
-    };
-    const resources = row(0);
-    const binding = row(BOUND);
+    const has = (table: string): boolean => sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", table).toArray().length > 0;
+    const [given] = has(RESOURCES) ? sql.exec<{ bytes: ArrayBuffer }>(`SELECT bytes FROM ${RESOURCES}`).toArray() : [];
+    const resources = given === undefined ? null : new Uint8Array(given.bytes);
+    const binding = has(BOUND) ? (sql.exec<{ json: string }>(`SELECT json FROM ${BOUND}`).toArray()[0]?.json ?? null) : null;
     if (open === undefined) return false;
     let why: string | null = null;
     try {
@@ -674,7 +672,7 @@ export class Shard extends DurableObject<Env> {
         else {
           this.#opened = true;
           this.#base = runtime.memory_bytes();
-          this.#equip(open, resources, binding === null ? null : new TextDecoder().decode(binding));
+          this.#equip(open, resources, binding);
         }
       }
     } catch (error) {
@@ -1347,7 +1345,13 @@ export class Shard extends DurableObject<Env> {
       else {
         if (this.#mishap("slow")) await scheduler.wait(SLOW_MS);
         this.made.asked += 1;
-        result = await make(call, this.#table.get(call.name), this.#bound[call.name], this.env as unknown as Record<string, unknown>, this.ctx.exports as unknown as Record<string, unknown>, keyOf(this.ctx.id.toString(), this.#number, call), signal);
+        // A call of a binding cannot be ended: one that is no longer
+        // wanted is left, so that it holds no place among the six.
+        const left = new Promise<null>((leave) => signal.addEventListener("abort", () => leave(null), { once: true }));
+        result = await Promise.race([
+          make(call, this.#table.get(call.name), this.#bound[call.name], this.env as unknown as Record<string, unknown>, this.ctx.exports as unknown as Record<string, unknown>, keyOf(this.ctx.id.toString(), this.#number, call), signal),
+          left,
+        ]);
       }
       await this.#end("end-made");
       if (!wanted()) {
@@ -1372,7 +1376,7 @@ export class Shard extends DurableObject<Env> {
       await this.#end("end-answered");
       // For a test: the result once more, which the shard has no
       // request for any more.
-      if (delivered !== null && this.#mishap("twice")) {
+      if (delivered !== null && wanted() && this.#mishap("twice")) {
         const again = await input("result", framed(document));
         if (again?.[0] === 1) console.error("a result was delivered twice");
       }
