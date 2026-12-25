@@ -1525,6 +1525,9 @@ pub struct Replay {
     /// Reference of each. A host loses them with its shard, and is
     /// given those of durable actors again.
     pub asked: BTreeMap<u64, Request>,
+    /// The requests the shard has recorded in a transaction that is
+    /// still open: a host makes nothing of one before its commit.
+    fresh: Vec<Request>,
     /// The shard's index, which the next life has too.
     id: u32,
     /// Whether this is not the first life.
@@ -1640,6 +1643,7 @@ impl Replay {
         self.again = true;
         // The host has lost what it was asked with its shard.
         self.asked.clear();
+        self.fresh.clear();
         self.sequence.push(4);
         let incarnation = self.shard.incarnation();
         self.number(incarnation);
@@ -1670,6 +1674,7 @@ impl Replay {
             id: shard.id(),
             applied: Vec::new(),
             asked: BTreeMap::new(),
+            fresh: Vec::new(),
             shard,
             store: None,
             lives: None,
@@ -1782,17 +1787,16 @@ impl Replay {
                     self.sequence.extend_from_slice(request.name.as_bytes());
                     self.sequence.extend_from_slice(&request.arguments);
                     assert_eq!(request.key().matches('.').count(), 3);
-                    let reference = request.reference.serial.get();
-                    assert!(
-                        self.asked.insert(reference, *request).is_none(),
-                        "a request was given twice"
-                    );
+                    self.fresh.push(*request);
                 }
                 Record::Unwanted { reference } => {
                     self.sequence.push(6);
                     self.number(reference.serial.get());
+                    let before = self.fresh.len();
+                    self.fresh.retain(|request| request.reference != reference);
                     assert!(
-                        self.asked.remove(&reference.serial.get()).is_some(),
+                        self.asked.remove(&reference.serial.get()).is_some()
+                            != (self.fresh.len() < before),
                         "a request that was not given is not wanted"
                     );
                 }
@@ -1881,6 +1885,22 @@ impl Replay {
         Id::new(self.id, serial).expect("a serial")
     }
 
+    /// After a run: what the shard recorded is the host's to act on
+    /// once nothing is left open, which a run that leaves the shard
+    /// settled has seen to ([`Shard::persist`]).
+    fn committed(&mut self) {
+        if self.shard.stopped().is_some() || !self.shard.is_settled() {
+            return;
+        }
+        for request in self.fresh.drain(..) {
+            let reference = request.reference.serial.get();
+            assert!(
+                self.asked.insert(reference, request).is_none(),
+                "a request was given twice"
+            );
+        }
+    }
+
     /// The request at `place` among those the host holds.
     fn asked_at(&self, place: u64) -> Option<Id> {
         let place = usize::try_from(place).ok()? % self.asked.len().max(1);
@@ -1939,6 +1959,7 @@ impl Replay {
                     ran += 1;
                     let progress = self.shard.run();
                     self.record();
+                    self.committed();
                     if progress != Progress::More {
                         break;
                     }
@@ -2015,6 +2036,7 @@ impl Replay {
         for _ in 0..SETTLE {
             let progress = self.shard.run();
             self.record();
+            self.committed();
             match progress {
                 Progress::More => continue,
                 Progress::Stopped if self.revive() => continue,

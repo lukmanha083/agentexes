@@ -775,6 +775,10 @@ struct Commit {
     /// signal for `serial` is held (contract 05 §4.8).
     open: bool,
     after: After,
+    /// The time the shard knew when the commit began: that of every
+    /// request of the turn (contract 09 §5.4), in however many pieces
+    /// its effects are applied.
+    now: u64,
     /// What the children among the effects count for the budget until
     /// they are born ([`Process::born_bytes`]), which [`Shard::memory`]
     /// holds.
@@ -4107,6 +4111,7 @@ impl Shard {
             effects: effects.into_iter(),
             open: true,
             after: After::Receive { reference, timeout },
+            now: self.now,
             unborn,
         });
     }
@@ -4311,6 +4316,7 @@ impl Shard {
                 effects: effects.into_iter(),
                 open: true,
                 after: After::Exit { exit, at },
+                now: self.now,
                 unborn,
             });
         } else {
@@ -4833,7 +4839,11 @@ impl Shard {
                     class: checked.class,
                     begun: false,
                     // Its time is measured from this commit (09 §5.4).
-                    until: self.now.saturating_add(checked.timeout),
+                    until: self
+                        .commit
+                        .as_ref()
+                        .map_or(self.now, |commit| commit.now)
+                        .saturating_add(checked.timeout),
                     name,
                     arguments,
                 };
@@ -6697,6 +6707,18 @@ impl Shard {
             from = key;
             from.push(0);
         }
+        // A request with a row is that of an actor with one.
+        for held in self.requests.values().filter(|held| held.stored) {
+            let actor = held.request.actor.serial;
+            if !self.actors.contains_key(&actor)
+                && store
+                    .get(rows::ACTOR, &rows::actor(actor.get()))
+                    .map_err(failed)?
+                    .is_none()
+            {
+                return Err(format!("host_call: a request of {actor}, which has no row"));
+            }
+        }
         let stored = self.requests.values().any(|held| held.stored);
         if stored && self.storage.format.0 < rows::FORMAT_REQUESTS {
             return Err(String::from(
@@ -7916,6 +7938,16 @@ end
         shard
             .storage
             .put(rows::CAPABILITY, &rows::actor(1), b"clock");
+        // The row of the actor, which is the store's to hold while the
+        // actor is not in memory.
+        let row = rows::actor_value_with(Priority::Normal.stored(), false, None, (0, 0, 0));
+        shard.storage.put(rows::ACTOR, &rows::actor(9), &row);
+        // Counted, unless an earlier life left it.
+        if shard.count == 0 {
+            shard.storage.durable = 1;
+            shard.count = 1;
+            shard.free -= 1;
+        }
         for (reference, class) in [(4, host::Class::Again), (5, host::Class::Once)] {
             let request = Request {
                 reference: Id::new(SHARD, reference).expect("a serial"),
@@ -8017,10 +8049,14 @@ end
     #[test]
     fn check_stored_finds_what_the_rows_of_a_request_do_not_bear_out() {
         type Damage = fn(&mut MemoryStore);
-        let damages: [(Damage, &str); 7] = [
+        let damages: [(Damage, &str); 8] = [
             (
                 |store| store.delete("host_call", &rows::actor(4)).expect("delete"),
                 "host_call",
+            ),
+            (
+                |store| store.delete("actor", &rows::actor(9)).expect("delete"),
+                "which has no row",
             ),
             (
                 |store| store.put("host_call", &rows::actor(5), &[1]).expect("put"),

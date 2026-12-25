@@ -632,7 +632,12 @@ fn is_url(url: &[u8]) -> bool {
         .position(|byte| matches!(byte, b'/' | b'?'))
         .unwrap_or(rest.len());
     let (authority, rest) = rest.split_at(end);
-    if authority.is_empty() || authority.contains(&b'@') || authority.contains(&b'\\') {
+    // A host, and not a port alone.
+    if authority.is_empty()
+        || authority.starts_with(b":")
+        || authority.contains(&b'@')
+        || authority.contains(&b'\\')
+    {
         return false;
     }
     let path = rest.split(|byte| *byte == b'?').next().unwrap_or(rest);

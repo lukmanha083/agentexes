@@ -653,6 +653,8 @@ fn http_fetch_is_held_against_its_resource() {
         map(&[]),
         request(&[("url", text("http://api.example/v1/items"))]),
         request(&[("url", text("https://api.example/v1/a b"))]),
+        request(&[("url", text("https://:443/v1/items"))]),
+        request(&[("url", text("https:///v1/items"))]),
         request(&[("url", text(&format!("{url}/{}", "a".repeat(8192))))]),
         request(&[("method", text("get"))]),
         request(&[("method", text(""))]),

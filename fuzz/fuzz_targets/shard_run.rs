@@ -136,6 +136,9 @@ impl World<'_> {
         // loses them with the shard, and is given those of durable
         // actors again.
         let asked = std::cell::RefCell::new(Vec::<Id>::new());
+        // And those of a transaction that is still open, which a host
+        // makes nothing of before its commit.
+        let fresh = std::cell::RefCell::new(Vec::<Id>::new());
         let note = |shard: &mut Shard, sequence: &mut Vec<u64>| {
             for record in shard.take_records() {
                 match record {
@@ -184,14 +187,19 @@ impl World<'_> {
                             request.until,
                             request.arguments.len() as u64,
                         ]);
-                        asked.borrow_mut().push(request.reference);
+                        fresh.borrow_mut().push(request.reference);
                     }
                     Record::Unwanted { reference } => {
                         sequence.extend([6, reference.serial.get()]);
-                        let mut asked = asked.borrow_mut();
-                        let before = asked.len();
+                        let (mut asked, mut fresh) = (asked.borrow_mut(), fresh.borrow_mut());
+                        let before = asked.len() + fresh.len();
                         asked.retain(|one| *one != reference);
-                        assert_eq!(asked.len() + 1, before, "not wanted, and never asked");
+                        fresh.retain(|one| *one != reference);
+                        assert_eq!(
+                            asked.len() + fresh.len() + 1,
+                            before,
+                            "not wanted, and never asked"
+                        );
                     }
                 }
             }
@@ -216,6 +224,7 @@ impl World<'_> {
         let revive = |shard: &mut Shard| {
             store.lose();
             asked.borrow_mut().clear();
+            fresh.borrow_mut().clear();
             let (atoms, release) = load().expect("it loaded before");
             *shard = Shard::open(SHARD, self.config, atoms, release, Box::new(store.clone()))
                 .expect("the store of this shard");
@@ -377,6 +386,11 @@ impl World<'_> {
                         slices += 1;
                         let progress = shard.run();
                         note(&mut shard, &mut sequence);
+                        // A run that leaves the shard settled has
+                        // committed.
+                        if shard.stopped().is_none() && shard.is_settled() {
+                            asked.borrow_mut().append(&mut fresh.borrow_mut());
+                        }
                         if progress != Progress::More {
                             break;
                         }

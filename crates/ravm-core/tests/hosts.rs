@@ -397,6 +397,7 @@ fn a_list_that_is_none_is_refused_and_the_one_before_stays() {
         "http://api.example/",
         "https://API.example/",
         "https://api.example?x=/",
+        "https://:443/",
     ] {
         let mut service = Resource::plain("a", Kind::Http);
         service.scope = scope.as_bytes().to_vec();
