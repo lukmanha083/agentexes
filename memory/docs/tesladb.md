@@ -52,6 +52,7 @@ This document is for whoever connects an agent platform or other software to it.
 | Layers for a turn | One call gives an agent all it needs for a turn: the last messages, what was said before, whom it talks with, facts, skills and past work, each within its share of a budget | `context` |
 | Sessions | What was said, with a summary in place of what is long ago; never brought up with another person | `addMessages`, `summarize`, `session`, `sessions` |
 | Long talks | Says when to make room, before anything falls out, in a turn or while nobody waits, and gives all a summary must stand for. Your model writes it, the messages stay | `context` (`compact`), `toCompact`, `toSummarize`, `summarize` |
+| Measures *(from code only)* | Numbers over the rows of several systems, asked for by name: "revenue by city", where the shop has the orders and the accounts the city. The model writes no SQL, and the answer says what could not be counted | `src/measures.ts`, [section 5](#measures-over-the-rows-of-other-systems) |
 | Tools over MCP | An agent or editor that speaks MCP searches the memory, keeps notes and acts under the policies, with an address and a token and no code | `/t/<tenant>/mcp` |
 | Context for a model | Keyword and vector search and one hop, within a budget of tokens | `compile` |
 
@@ -364,6 +365,63 @@ An event is written as a predicate is, with its fields as the value:
 ```
 
 One learned late takes its place by its time, and undoes nothing after it.
+
+### Measures over the rows of other systems
+
+*The first step of [research.md, section 23](../research.md#23-analytics-over-several-systems-and-an-ontology-on-top). Functions of `src/measures.ts`: not yet a method of `client`, nor over HTTP or MCP.*
+
+A million order lines are no facts. They stay rows, in a SQLite store of their own, and the ontology says what they mean:
+
+```ts
+import { catalog, makeTables, meaningOf, measure, putLinks, putRows } from "./measures";
+
+const meaning = meaningOf(ontology, {            // `ontology`: the SQL of a store that has the types and predicates
+  tables: {
+    "shop.orders": { of: "order", id: "no", columns: {
+      customer: "cust",                          // predicate: column
+      amount: { from: "total", times: 100 },     // 19.99 is kept as 1999
+      placed_at: { from: "date", time: true },   // ISO 8601, kept in ms
+      status: { from: "st", as: { P: "paid", O: "open" } },
+    } },
+    "accounts.parties": { of: "customer", id: "party", columns: { city: "town" } },
+  },
+  measures: {
+    revenue: {
+      description: "What was paid for orders, in cents.", unit: "cents",
+      of: "shop.orders", sum: "amount", at: "placed_at",
+      where: [{ what: "status", op: "eq", value: "paid" }],
+      by: { customer: "customer", city: "customer/city" },   // a path over predicates, also into another system
+    },
+  },
+});
+makeTables(rows, meaning);                       // `rows`: the SQL of the store for the rows
+putRows(rows, meaning, "shop.orders", orders, Date.now());
+putRows(rows, meaning, "accounts.parties", parties, Date.now());
+putLinks(rows, meaning, [
+  { system: "shop", type: "customer", id: 17, entity: "maria", known: true },
+  { system: "accounts", type: "customer", id: "A-1", entity: "maria", known: true },
+]);
+
+const answer = measure(rows, meaning, { measure: "revenue", by: ["city"], from: "2026-03-01" }, scope);
+answer.text;                                     // the same for a model
+```
+
+| Function | What it does |
+|---|---|
+| `meaningOf(sql, model)` | Holds the model against the ontology and refuses what does not fit |
+| `makeTables(sql, meaning)` | Makes the tables. **One whose definition changed is emptied** and is to be written again |
+| `putRows`, `dropRows` | Rows as the system gives them, all or none. The same id again takes the place of the row, but twice in one call it is refused. An unknown code, a time without a zone or a column that is not there is refused; `null` says that nothing is known |
+| `putLinks` | Which entity a record of a system is. `known: false` is a proposal: nothing is counted over it |
+| `measure(sql, meaning, question, scope?)` | `by` (three at most), `per` (`day`, `month`, `year`), `where` (ten at most), `from`, `to`, `least`, `limit` |
+| `catalog(meaning)` | The measures and what they can be asked by, for a model |
+
+A measure is a count of rows, a `sum`, a `mean`, or the `ratio` of two measures, which may be of two systems.
+
+- **Read `leftOut`.** It has the rows that may belong to the answer and are in no total: `unlinked`, `proposed`, `missing` (nothing is written there), or `differs` (two records of one customer do not agree). `text` says it too.
+- A record that is not linked goes by its system and id, `shop:20`, and one that is by its entity: ask for `maria`, not for `shop:17`. In a ratio of two systems by customer, those not linked are left out.
+- `asOf` is of the tables, not of each row: when the one was last written to that has waited longest. Write all that changed.
+- **`scope` is what the asker may see**, as `{ customer: "maria" }`. Your code gives it, never the model. A measure that cannot be held to it is refused, and what is not surely within it is not told, nor counted as left out. **Without it all rows are read**: the policies of section 7 do not hold here yet.
+- Write in a transaction (`transactionSync`), and keep the rows in a Durable Object of their own: over a million orders a question takes up to 2 seconds.
 
 ## 6. Methods
 
@@ -952,6 +1010,7 @@ Rules to keep:
 - **The profile.** In a `context` it is of an entity of the asked space, not of one that only the common memory or a space in `also` knows. **Small budgets**: how many facts a search looks at grows with `budget`, so where very many hold the same words, as one note of 60 customers, below about 1000 tokens it may not come to the right one. A space for each avoids it.
 - **Habits.** It does not say what is special of someone: if all orders are paid in euro, so are theirs. Numbers and rhythms of less than a day are not counted, and one that is irregular by more than some days a month is often missed. It is not part of `context`: ask for it. In one store only, and of one person: what others do is not in it.
 - **Patterns.** Of one store only: where each customer has a space, there are none over customers. Numbers, texts and predicates of more than 50 values are left out, so take categories and not products. The 5,000 things written last are looked at, and the 20,000 that lead to them; 1,000 different values in all, those of the predicates with the fewest; and *then* is not looked for if over 2,500 pairs of changes would have to be. `notes` says what was left out. It takes 0.1 to 1 second, but up to 3 where nearly everything goes together among 5,000 things, and the store does nothing else meanwhile. Customers who bought two things in two orders are compared with those of as many orders, so it finds less where that number varies much. **What is bought together needs a range of goods**: with only some five kinds in all, it cannot be told from buying more. Where nearly all goods are strongly seasonal, two of the same season may be told as going together. It was tried on made-up data and on the orders of one real shop, where what it found in one half of the customers held in the other. None can be approved, kept or told in a `context` yet: see [research.md, section 19](../research.md#19-not-built-yet-and-where-to-try-it).
+- **Measures.** From code only, not over HTTP or MCP, and the policies do not limit them: give `scope`. Sums of fractions may differ in the last digit from one grouping to another: keep money in cents, with `times`. A predicate is read from one table; currencies are not told apart by themselves; days end in UTC; more than 10,000 groups are refused. Values of cardinality many cannot be counted by. The links come from your software: nothing proposes them.
 - **Limited reading and Vectorize.** Vectorize gives the 100 nearest facts of the whole tenant, and as many messages, and those the reader may not see are then dropped. Among very many facts of others, one's own may not be among the 100; `notes` says when that may be so. Keyword search has no such limit.
 - **What is new is not found by meaning at once** where Vectorize is used, in the common memory: once it took 76 seconds. By its words it is found at once, and a space, which searches its own vectors, does not wait for Vectorize.
 - **Asking.** Nobody is told that something waits: your software looks at `inbox`. An action that acts outside is not done by TeslaDB: after a yes your software does it, and must see to it that it is done once.
@@ -1010,6 +1069,7 @@ Locally these go in `.dev.vars`; on Cloudflare use `npx wrangler secret put <nam
 | `src/sessions.ts`, `src/layers.ts` | Sessions and messages, and what to summarize; `context`, and when |
 | `src/profile.ts`, `src/habits.ts` | `profile`; `habits` |
 | `src/patterns.ts`, `src/things.ts` | The count of patterns, and what keeps chance out; `patterns`, and what a store says of things to count |
+| `src/measures.ts` | Measures over the rows of several systems |
 | `src/skills.ts` | Skills, their review and their record |
 | `src/approvals.ts` | What waits for a person; approvals that stand |
 | `src/claims.ts`, `src/events.ts` | Claims; events |
