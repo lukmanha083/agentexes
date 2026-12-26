@@ -5,7 +5,8 @@
 ;
 ; A step is {Function, Resource, A, B, C}: the number of the function
 ; (contract 09 §11), the name of the resource, and the arguments after
-; the capability, of which a function of two takes A and B. The reply of
+; the capability, of which a function of two takes A and B, and
+; `sandbox.write` a fourth, D, after them. The reply of
 ; each step is waited for before the next is made. An asker is sent
 ; {replies, List}, the last reply first, once every step is answered.
 module calls abi 1
@@ -25,7 +26,7 @@ func start/3 export locals 0 stack 3
 end
 
 ; The steps that are left, with the replies so far.
-func steps/3 export locals 3 stack 5
+func steps/3 export locals 3 stack 6
     LOAD_LOCAL 1
     IS_NIL @more
     LOAD_LOCAL 2
@@ -44,7 +45,7 @@ more:
     GET_ELEMENT 3
     LOAD_LOCAL 3
     GET_ELEMENT 0
-    SWITCH_INT 4 @fetch, 5 @get, 6 @put, 7 @delete, 8 @list, 9 @query, _ @other
+    SWITCH_INT 4 @fetch, 5 @get, 6 @put, 7 @delete, 8 @list, 9 @query, 10 @exec, 11 @look, 12 @write, _ @other
 fetch:
     HOST_CALL http.fetch 3
     JUMP @wait
@@ -66,6 +67,23 @@ query:
     LOAD_LOCAL 3
     GET_ELEMENT 4
     HOST_CALL d1.query 4
+    JUMP @wait
+exec:
+    LOAD_LOCAL 3
+    GET_ELEMENT 4
+    HOST_CALL sandbox.exec 4
+    JUMP @wait
+look:
+    LOAD_LOCAL 3
+    GET_ELEMENT 4
+    HOST_CALL sandbox.read 4
+    JUMP @wait
+write:
+    LOAD_LOCAL 3
+    GET_ELEMENT 4
+    LOAD_LOCAL 3
+    GET_ELEMENT 5
+    HOST_CALL sandbox.write 5
 wait:
     ATOM infinity
     RECEIVE_REF @none

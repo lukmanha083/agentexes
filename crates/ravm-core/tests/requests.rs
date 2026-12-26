@@ -26,6 +26,7 @@ const <<98,117,99,107,101,116>>         ; bucket
 const <<98,97,115,101>>                 ; base
 const <<107>>                           ; the key k
 const #{}
+const <<98,111,120>>                    ; box
 
 func fetch/3 export locals 0 stack 4
     LOAD_LOCAL 0
@@ -125,6 +126,58 @@ none:
     RAISE exit
 end
 
+func exec/4 export locals 0 stack 5
+    LOAD_LOCAL 0
+    CONST 5
+    MAP_GET @none
+    LOAD_LOCAL 1
+    LOAD_LOCAL 2
+    LOAD_LOCAL 3
+    HOST_CALL sandbox.exec 4
+    ATOM infinity
+    RECEIVE_REF @none
+    GET_ELEMENT 2
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+func read/4 export locals 0 stack 5
+    LOAD_LOCAL 0
+    CONST 5
+    MAP_GET @none
+    LOAD_LOCAL 1
+    LOAD_LOCAL 2
+    LOAD_LOCAL 3
+    HOST_CALL sandbox.read 4
+    ATOM infinity
+    RECEIVE_REF @none
+    GET_ELEMENT 2
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
+func write/5 export locals 0 stack 6
+    LOAD_LOCAL 0
+    CONST 5
+    MAP_GET @none
+    LOAD_LOCAL 1
+    LOAD_LOCAL 2
+    LOAD_LOCAL 3
+    LOAD_LOCAL 4
+    HOST_CALL sandbox.write 5
+    ATOM infinity
+    RECEIVE_REF @none
+    GET_ELEMENT 2
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
 ; Asks for an object N times and waits for none of them: ends with
 ; whatever message comes first.
 func many/2 export locals 0 stack 4
@@ -189,10 +242,11 @@ none:
 end
 ";
 
-const NAMES: [&str; 3] = ["web", "bucket", "base"];
+const NAMES: [&str; 4] = ["web", "bucket", "base", "box"];
 
 /// A service that takes reads and writes below one prefix, a bucket
-/// whose keys begin with `k`, and a database.
+/// whose keys begin with `k`, a database, and the sandboxes whose names
+/// begin with `t-`.
 fn resources() -> Vec<Resource> {
     let service = Resource {
         rights: 3,
@@ -209,7 +263,12 @@ fn resources() -> Vec<Resource> {
         rights: 2,
         ..Resource::plain("base", Kind::D1)
     };
-    vec![service, bucket, base]
+    let sandboxes = Resource {
+        rights: 3,
+        scope: b"t-".to_vec(),
+        ..Resource::plain("box", Kind::Sandbox)
+    };
+    vec![service, bucket, base, sandboxes]
 }
 
 fn code() -> (AtomTable, Release) {
@@ -822,6 +881,163 @@ fn the_objects_of_a_bucket_are_asked_for_by_keys_below_its_prefix() {
 }
 
 #[test]
+fn a_sandbox_is_asked_by_a_name_below_its_prefix() {
+    let mut world = World::new(Config::default());
+    let command = map(&[
+        ("cmd", text("wc -c")),
+        ("stdin", text("four")),
+        ("limit", Term::Integer(1_000_000)),
+    ]);
+    let exec = world
+        .ask("exec", &[text("t-1"), command.clone(), none()])
+        .expect("asked");
+    // A command is made once at most while its sandbox knows no key.
+    assert_eq!((exec.class, exec.name.as_str()), (Class::Once, "box"));
+    assert_eq!(arguments(&exec), [text("t-1"), command.clone(), none()]);
+    let read = world
+        .ask("read", &[text("t-1"), text("/work/a"), none()])
+        .expect("asked");
+    assert_eq!(read.class, Class::Again);
+    // A command has twice the time of a file, and may have more.
+    assert_eq!(exec.until - read.until, 30_000);
+    let long = map(&[("timeout", Term::Integer(600_000))]);
+    assert!(
+        world
+            .ask("exec", &[text("t-1"), command.clone(), long.clone()])
+            .is_ok()
+    );
+    let write = world
+        .ask(
+            "write",
+            &[text("t-1"), text("/work/a"), text("body"), none()],
+        )
+        .expect("asked");
+    assert_eq!(write.class, Class::Again);
+    assert_eq!(
+        arguments(&write),
+        [text("t-1"), text("/work/a"), text("body"), none()]
+    );
+
+    let only = map(&[("cmd", text("true"))]);
+    for name in ["other", "t", "T-1"] {
+        assert_eq!(
+            world.ask("exec", &[text(name), only.clone(), none()]),
+            refused("denied"),
+            "{name}"
+        );
+    }
+    let path = "/".repeat(1025);
+    let name = format!("t-{}", "a".repeat(63));
+    for (function, arguments) in [
+        ("exec", vec![atom("t-1"), only.clone(), none()]),
+        ("exec", vec![text(""), only.clone(), none()]),
+        ("exec", vec![text("t-1/x"), only.clone(), none()]),
+        ("exec", vec![text("t-1 "), only.clone(), none()]),
+        ("exec", vec![text(&name), only.clone(), none()]),
+        ("exec", vec![text("t-1"), none(), none()]),
+        (
+            "exec",
+            vec![text("t-1"), map(&[("cmd", atom("true"))]), none()],
+        ),
+        (
+            "exec",
+            vec![
+                text("t-1"),
+                map(&[("cmd", text("true")), ("stdin", atom("a"))]),
+                none(),
+            ],
+        ),
+        (
+            "exec",
+            vec![
+                text("t-1"),
+                map(&[("cmd", text("true")), ("limit", Term::Integer(0))]),
+                none(),
+            ],
+        ),
+        (
+            "exec",
+            vec![
+                text("t-1"),
+                map(&[("cmd", text("true")), ("url", text("a"))]),
+                none(),
+            ],
+        ),
+        (
+            "exec",
+            vec![
+                text("t-1"),
+                only.clone(),
+                map(&[("timeout", Term::Integer(600_001))]),
+            ],
+        ),
+        ("read", vec![text("t-1"), text("/work/a"), long]),
+        ("read", vec![text("t-1"), atom("a"), none()]),
+        ("read", vec![text("t-1"), text(&path), none()]),
+        (
+            "read",
+            vec![
+                text("t-1"),
+                Term::binary(vec![0xFF]).expect("a binary"),
+                none(),
+            ],
+        ),
+        (
+            "write",
+            vec![text("t-1"), text("/work/a"), atom("body"), none()],
+        ),
+        (
+            "write",
+            vec![text("t 1"), text("/work/a"), text("body"), none()],
+        ),
+    ] {
+        assert_eq!(
+            world.ask(function, &arguments),
+            refused("badarg"),
+            "{function} {arguments:?}"
+        );
+    }
+
+    // Without the right to write a sandbox is read only, and one whose
+    // service knows a key may be asked again with it.
+    let mut resources = resources();
+    resources[3].rights = 1;
+    let (host, _) = Seeded::new(2);
+    world
+        .shard
+        .resources(resources.clone(), Box::new(host))
+        .expect("resources");
+    assert_eq!(
+        world.ask("exec", &[text("t-1"), only.clone(), none()]),
+        refused("denied")
+    );
+    assert_eq!(
+        world.ask("write", &[text("t-1"), text("/a"), text("b"), none()]),
+        refused("denied")
+    );
+    assert!(
+        world
+            .ask("read", &[text("t-1"), text("/a"), none()])
+            .is_ok()
+    );
+    resources[3].rights = 2;
+    resources[3].keyed = true;
+    let (host, _) = Seeded::new(3);
+    world
+        .shard
+        .resources(resources, Box::new(host))
+        .expect("resources");
+    let keyed = world
+        .ask("exec", &[text("t-1"), only, none()])
+        .expect("asked");
+    assert_eq!(keyed.class, Class::Keyed);
+    assert_eq!(
+        world.ask("read", &[text("t-1"), text("/a"), none()]),
+        refused("denied")
+    );
+}
+
+#[test]
 fn a_statement_is_made_once_at_most_and_only_when_the_host_said_so() {
     let mut world = World::new(Config::default());
     let params = Term::list(vec![
@@ -943,7 +1159,7 @@ fn a_durable_actor_has_a_row_for_each_request_until_its_reply() {
     world.run();
     // What a volatile actor asked is in no row.
     assert!(world.rows("host_call").is_empty());
-    assert_eq!(world.rows("capability").len(), 3);
+    assert_eq!(world.rows("capability").len(), NAMES.len());
     let durable = world.start("get", &[text("k2"), none()], true);
     world.run();
     let [(key, value)] = &world.rows("host_call")[..] else {
@@ -992,7 +1208,7 @@ fn a_grant_alone_makes_the_store_one_of_format_three() {
     assert_eq!(format(&world), [1]);
     world.start("many", &[Term::Integer(0)], false);
     world.run();
-    assert_eq!(world.rows("capability").len(), 3);
+    assert_eq!(world.rows("capability").len(), NAMES.len());
     assert_eq!(format(&world), [3]);
 }
 
@@ -1028,10 +1244,10 @@ fn a_shard_that_was_lost_gives_the_requests_of_durable_actors_again() {
 
     // An actor that is started in this life has the capabilities of the
     // first: the rows are read, and none is made.
-    assert_eq!(world.rows("capability").len(), 3);
+    assert_eq!(world.rows("capability").len(), NAMES.len());
     let later = world.start("get", &[text("k3"), none()], true);
     world.run();
-    assert_eq!(world.rows("capability").len(), 3);
+    assert_eq!(world.rows("capability").len(), NAMES.len());
     assert_eq!(world.asked[0].actor, later);
 }
 

@@ -1,6 +1,7 @@
 /** What a Durable Object does with a request of an actor to the host
  *  (contract 09 §9.4): the request as `ravm_take` gives it, the
- *  resources as the host has them, and fetch, R2 and D1 by them. A
+ *  resources as the host has them, and fetch, R2, D1 and the objects of
+ *  sandboxes by them. A
  *  result is a term of the JSON form of `terms.ts`, with its binaries
  *  as bytes: `{ok, Value}` or `{error, Reason}`. */
 import { KINDS as KIND_NAMES, type Declared } from "./registry";
@@ -13,11 +14,15 @@ const R2_PUT = 6;
 const R2_DELETE = 7;
 const R2_LIST = 8;
 const D1_QUERY = 9;
+const SANDBOX_EXEC = 10;
+const SANDBOX_READ = 11;
+const SANDBOX_WRITE = 12;
 
 /** The kinds of a resource, by their numbers (contract 09 §9.1). */
 const KIND_HTTP = 4;
 const KIND_R2 = 5;
 const KIND_D1 = 6;
+const KIND_SANDBOX = 7;
 
 /** The kind of resource each function is made by. */
 const KINDS: Record<number, number> = {
@@ -27,6 +32,9 @@ const KINDS: Record<number, number> = {
   [R2_DELETE]: KIND_R2,
   [R2_LIST]: KIND_R2,
   [D1_QUERY]: KIND_D1,
+  [SANDBOX_EXEC]: KIND_SANDBOX,
+  [SANDBOX_READ]: KIND_SANDBOX,
+  [SANDBOX_WRITE]: KIND_SANDBOX,
 };
 
 const READ = 1;
@@ -432,6 +440,151 @@ async function queried(args: unknown[], resource: Resource, database: D1Database
   }
 }
 
+/** What the object of a sandbox answers when it does not do what it
+ *  was asked (the project `agentexes_sandbox`). */
+interface Unable {
+  ok: false;
+  error: { code: string; message?: string };
+}
+
+/** The object of one sandbox, as its class has it: a command with the
+ *  name of the sandbox and the key of the request, what is known of the
+ *  command of a key after the object was lost under it, and a file read
+ *  and written. A class that keeps the keys of its commands (a `keyed`
+ *  resource) answers a key it has seen with what came of the first. */
+interface Sandbox {
+  exec(request: { cmd: string; stdin?: string; maxInstructions?: number; until: number }, name: string, id: string): Promise<{ ok?: true; status: string; code: number; stdout: string | Uint8Array; stderr: string | Uint8Array; truncated: boolean } | Unable>;
+  execStored(id: string): Promise<{ stored: boolean; outside: boolean }>;
+  fileRead(path: string, most?: number): Promise<{ ok: true; bytes: Uint8Array } | Unable>;
+  fileWrite(path: string, bytes: Uint8Array): Promise<{ ok: true } | Unable>;
+}
+
+/** The objects of the sandboxes of a resource, by their names. */
+interface Sandboxes {
+  idFromName(name: string): unknown;
+  get(id: unknown): Sandbox;
+}
+
+/** How often a sandbox whose object was lost under a request is asked
+ *  again, and how long is waited before it. */
+const SANDBOX_TRIES = 3;
+const SANDBOX_WAIT_MS = 500;
+
+/** What a command printed, cut to what leaves room for both in one
+ *  message; whether it was cut. */
+const OUTPUT_BYTES = (RESULT_BYTES >> 1) - 1024;
+function printed(output: string | Uint8Array): [Uint8Array, boolean] {
+  const bytes = typeof output === "string" ? utf8(output) : output;
+  return bytes.length > OUTPUT_BYTES ? [bytes.subarray(0, OUTPUT_BYTES), true] : [bytes, false];
+}
+
+/** The result of what a sandbox says it could not do. A full sandbox
+ *  (`no_room`) says the work belongs in a Container (contract 09 §4.5). */
+function unable({ error: { code } }: Unable): unknown {
+  if (code === "no_file") return refused("not_found");
+  if (code === "too_large") return refused("too_large");
+  if (code === "invalid_path" || code === "invalid_arguments") return refused("invalid");
+  if (code === "image_missing" || code === "not_available") return refused("unavailable");
+  return failed(code);
+}
+
+/** Whether the object was ended for the memory it took: nothing of the
+ *  request is stored then, and the same request would end it again. */
+const outgrown = (thrown: unknown): boolean => /exceeded its memory limit/.test(thrown instanceof Error ? thrown.message : String(thrown));
+
+/** More than a sandbox runs of one command, whatever a program asks. */
+const MOST_INSTRUCTIONS = 1e15;
+
+/** A file read or written, or a command (contract 09 §4.5). An object
+ *  that is lost under a request is found again by its name, and a new
+ *  stub each time: one that failed stays broken. */
+async function sandboxed(call: Call, args: unknown[], resource: Resource, sandboxes: Sandboxes, key: string): Promise<unknown> {
+  if ((resource.rights & (call.function === SANDBOX_READ ? READ : WRITE)) === 0) throw new Denied();
+  if (!(args[0] instanceof Uint8Array) || !within(args[0], resource.scope)) throw new Denied();
+  const name = textual(args[0]);
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(name)) throw new Invalid();
+  const sandbox = (): Sandbox => sandboxes.get(sandboxes.idFromName(name));
+  if (call.function !== SANDBOX_EXEC) {
+    const path = textual(args[1]);
+    const body = args[2];
+    if (call.function === SANDBOX_WRITE && !(body instanceof Uint8Array)) throw new Invalid();
+    // Made again: the same file with the same bytes, or the same read.
+    for (let tries = 0; ; tries += 1) {
+      try {
+        if (call.function === SANDBOX_READ) {
+          const read = await sandbox().fileRead(path, RESULT_BYTES);
+          if (!read.ok) return unable(read);
+          return read.bytes.length > RESULT_BYTES ? refused("too_large") : ok(new Uint8Array(read.bytes));
+        }
+        const written = await sandbox().fileWrite(path, body as Uint8Array);
+        return written.ok ? ok(atom("true")) : unable(written);
+      } catch (thrown) {
+        if (outgrown(thrown)) return failed("out_of_memory");
+        if (tries + 1 >= SANDBOX_TRIES) return refused("unavailable");
+        await scheduler.wait(SANDBOX_WAIT_MS * (tries + 1));
+      }
+    }
+  }
+  const asked = fields(args[1]);
+  const request = {
+    cmd: textual(asked.get("cmd")),
+    ...(asked.has("stdin") ? { stdin: textual(asked.get("stdin")) } : {}),
+    ...(asked.has("limit") ? { maxInstructions: Math.min(natural(asked.get("limit")) ?? MOST_INSTRUCTIONS, MOST_INSTRUCTIONS) } : {}),
+    // By when the shard takes an answer: a sandbox that keeps keys
+    // keeps this one until then, and runs nothing that comes later.
+    until: call.until,
+  };
+  for (let tries = 0; ; tries += 1) {
+    let ran: Awaited<ReturnType<Sandbox["exec"]>>;
+    try {
+      ran = await sandbox().exec(request, name, key);
+    } catch (thrown) {
+      if (outgrown(thrown)) return failed("out_of_memory");
+      // The object did not take the command.
+      // Only at the first try: after it the command may have run.
+      if (tries === 0 && (thrown as { overloaded?: boolean }).overloaded === true) return refused("unavailable");
+      const last = tries + 1 >= SANDBOX_TRIES;
+      if (call.class !== KEYED) {
+        // The object was lost under the command. It says whether what
+        // the command changed is stored, and whether the command had
+        // come to act outside the sandbox: only one that left nothing
+        // anywhere is run again, and one that may have is not run twice.
+        let known: { stored: boolean; outside: boolean };
+        try {
+          known = await sandbox().execStored(key);
+        } catch {
+          return refused("interrupted");
+        }
+        if (known.stored || known.outside) return refused("interrupted");
+        if (last) return refused("unavailable");
+      } else if (last) {
+        // A sandbox that knows the key is asked again with it, and says
+        // itself what came of the first. One that never answers has not
+        // said so.
+        return refused("interrupted");
+      }
+      await scheduler.wait(SANDBOX_WAIT_MS * (tries + 1));
+      continue;
+    }
+    if ("error" in ran) {
+      // A key the sandbox began and knows no end of.
+      if (ran.error.code === "unknown_exec") return refused("interrupted");
+      return unable(ran);
+    }
+    const [stdout, more] = printed(ran.stdout);
+    const [stderr, most] = printed(ran.stderr);
+    return ok({
+      map: [
+        [atom("status"), atom(ran.status)],
+        [atom("code"), ran.code],
+        [atom("stdout"), stdout],
+        [atom("stderr"), stderr],
+        [atom("truncated"), atom(ran.truncated || more || most ? "true" : "false")],
+      ],
+    });
+  }
+}
+
 /** Makes the request and gives its result. It does not throw: what
  *  cannot be made is a result too. `resource` is the one of the name as
  *  the host has it now, and `signal` ends what can be ended of a
@@ -461,6 +614,7 @@ export async function make(
     if (kind === KIND_HTTP) return await fetched(args, resource, bound ?? {}, env, exports, key, signal);
     const binding = bound?.binding === undefined ? undefined : env[bound.binding];
     if (binding === undefined) return refused("unavailable");
+    if (kind === KIND_SANDBOX) return await sandboxed(call, args, resource, binding as Sandboxes, key);
     if (kind === KIND_R2) return await stored(call, args, resource, binding as R2Bucket);
     return await queried(args, resource, binding as D1Database);
   } catch (thrown) {

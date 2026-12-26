@@ -4,6 +4,8 @@
 // evictions (it is stored in the object's SQLite database, one row per
 // changed inode), and one command at a time.
 //
+//   POST /<name>/exec    with the header `Idempotency-Key`, the same request
+//                        again is answered with what came of the first
 //   POST /<name>/exec    {"cmd": "...", "stdin": "...", "maxInstructions": 2e9,
 //                         "grants": {...}, "allowWrites": false,
 //                         "http": {"headers": {"<host>": {"<name>": "<value>"}}}}
@@ -129,6 +131,11 @@ const FILE_ERRORS = {
   40: ["invalid_path", "the path has too many symbolic links"],
 };
 const FILE_TYPES = { 0o100000: "file", 0o040000: "directory", 0o120000: "link", 0o020000: "device" };
+
+// How long past its time the key of a command is kept (`exec`).
+const EXEC_KEPT_MS = 60_000;
+// How long the door gives a command with an `Idempotency-Key`.
+const EXEC_KEY_MS = 15 * 60_000;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -442,6 +449,13 @@ export class Sandbox extends DurableObject {
     this.sql.exec("CREATE TABLE IF NOT EXISTS removed (ino INTEGER PRIMARY KEY)");
     // `image`: the identity of the base image the stored rows were made with.
     this.sql.exec("CREATE TABLE IF NOT EXISTS sandbox_state (key TEXT PRIMARY KEY, value TEXT)");
+    // What came of the commands that were given a key and a time (`exec`):
+    // `result` is NULL for one that came to act outside the sandbox and
+    // has not ended. The output is rows of its own, a megabyte each at
+    // most, since a row holds two.
+    this.sql.exec("DROP TABLE IF EXISTS execs");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS kept (id TEXT PRIMARY KEY, until INTEGER NOT NULL, result TEXT) WITHOUT ROWID");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS kept_output (id TEXT, stream INTEGER, data BLOB NOT NULL, PRIMARY KEY (id, stream))");
     this.vm = new WebAssembly.Instance(wasmModule, {}).exports;
     this.checkpoints = new Checkpoints({
       sql: this.sql,
@@ -471,6 +485,9 @@ export class Sandbox extends DurableObject {
     this.guestName = null;
     // The Worker's identifier of the request whose command is running.
     this.guestRequest = null;
+    // By when the caller of the running command takes its answer, if the
+    // command has a key that is kept with what came of it.
+    this.guestUntil = null;
     // The file system is built at the first use (`ready`), not here: whether
     // the stored rows fit the base image must be known first, and the
     // image's identity is a digest, which a constructor cannot wait for.
@@ -660,20 +677,57 @@ export class Sandbox extends DurableObject {
     }
   }
 
-  // Stores what the last command changed, as one transaction.
-  persist() {
+  // Stores what the last command changed, as one transaction; and with it
+  // what came of the command (`ran`), if the command has a key that is kept.
+  persist(ran) {
     const { changed, removed } = this.changes();
-    if (changed.length + removed.length === 0) return;
+    const changes = changed.length + removed.length > 0;
+    const kept = ran !== undefined && this.guestRequest !== null && this.guestUntil !== null;
+    if (!changes && !kept) return;
     this.ctx.storage.transactionSync(() => {
-      this.store(changed, removed);
-      this.recordImage(this.image);
-      // Which request these changes are of: `execStored`.
-      if (this.guestRequest) {
-        this.sql.exec("INSERT OR REPLACE INTO sandbox_state (key, value) VALUES ('last_exec', ?)", this.guestRequest);
+      if (changes) {
+        this.store(changed, removed);
+        this.recordImage(this.image);
+        // Which request these changes are of: `execStored`.
+        if (this.guestRequest) {
+          this.sql.exec("INSERT OR REPLACE INTO sandbox_state (key, value) VALUES ('last_exec', ?)", this.guestRequest);
+        }
+        // An automatic checkpoint is due only after a change.
+        this.checkpoints.touch();
       }
-      // An automatic checkpoint is due only after a change.
-      this.checkpoints.touch();
+      if (kept) {
+        const { rawStdout, rawStderr, ...rest } = ran;
+        this.sql.exec(
+          "INSERT OR REPLACE INTO kept (id, until, result) VALUES (?, ?, ?)",
+          this.guestRequest,
+          this.guestUntil,
+          JSON.stringify(rest),
+        );
+        for (const [stream, data] of [rawStdout, rawStderr].entries()) {
+          this.sql.exec("INSERT OR REPLACE INTO kept_output (id, stream, data) VALUES (?, ?, ?)", this.guestRequest, stream, data);
+        }
+        // A key is kept past its time, and not for ever: no command is run
+        // after its time, so a key that is dropped is never run again by
+        // a caller that gave the time with it. The door gives a time
+        // itself at every request: there a key is good for that long.
+        const past = Date.now() - EXEC_KEPT_MS;
+        this.sql.exec("DELETE FROM kept_output WHERE id IN (SELECT id FROM kept WHERE until < ?)", past);
+        this.sql.exec("DELETE FROM kept WHERE until < ?", past);
+      }
     });
+  }
+
+  // What came of the command of the key `id`, if it is kept: its answer
+  // again. `{unknown}` if the command came to act outside the sandbox and
+  // nothing of its end is stored.
+  execKept(id) {
+    const [row] = [...this.sql.exec("SELECT result FROM kept WHERE id = ?", id)];
+    if (!row) return null;
+    if (row.result === null) return { unknown: true };
+    const [rawStdout, rawStderr] = [...this.sql.exec("SELECT data FROM kept_output WHERE id = ? ORDER BY stream", id)].map(
+      (output) => new Uint8Array(output.data),
+    );
+    return { ...this.shown({ ...JSON.parse(row.result), rawStdout, rawStderr }), again: true };
   }
 
   // A command the guest runs and this object carries out. It answers with
@@ -858,6 +912,14 @@ export class Sandbox extends DurableObject {
 
   // Runs a shell command. With `checkpoint`, runs it on the file system of
   // that checkpoint, of which nothing is kept and which has no host commands.
+  //
+  // With `until`, a time in milliseconds by which the caller takes an
+  // answer, the identifier `id` is a key: what came of the command is kept
+  // under it, in the write of what the command changed, until that time is
+  // well past. The same key again is answered with the first result
+  // (`again`), and the command is not run a second time; a key whose command
+  // was lost after it acted outside the sandbox is `unknown_exec`, and a
+  // command that comes after its time `too_late`.
   exec(request, sandbox, id = null) {
     let grants;
     try {
@@ -879,7 +941,19 @@ export class Sandbox extends DurableObject {
         if (!(e instanceof CheckpointError)) throw e;
         return { ok: false, error: { code: e.code, message: e.message }, ...rebased };
       }
+      const keyed = id !== null && Number.isFinite(request.until);
+      if (keyed) {
+        const kept = this.execKept(id);
+        if (kept?.unknown) {
+          return { ok: false, error: { code: "unknown_exec", message: "the command was lost after it acted outside the sandbox: what came of it is not known" } };
+        }
+        if (kept) return { ...kept, ...rebased };
+        if (request.until < Date.now()) {
+          return { ok: false, error: { code: "too_late", message: "the time of the command has passed" } };
+        }
+      }
       const made = this.checkpoints.automatic(this.image, autoOf(this.env));
+      this.guestUntil = keyed ? request.until : null;
       this.guestGrants = grants;
       this.guestWrites = request.allowWrites === true;
       this.guestName = sandbox;
@@ -908,6 +982,7 @@ export class Sandbox extends DurableObject {
         this.guestWrites = false;
         this.guestName = null;
         this.guestRequest = null;
+        this.guestUntil = null;
         this.guestHttp = null;
         this.guestStore = null;
       }
@@ -925,7 +1000,13 @@ export class Sandbox extends DurableObject {
           (row) => [row.key, row.value],
         ),
       );
-      return { stored: state.last_exec === id, outside: state.outside_exec === id };
+      // A command with a key has a row of its own, which no other
+      // command writes over.
+      const [kept] = [...this.sql.exec("SELECT result FROM kept WHERE id = ?", id)];
+      return {
+        stored: state.last_exec === id || (kept !== undefined && kept.result !== null),
+        outside: state.outside_exec === id || (kept !== undefined && kept.result === null),
+      };
     });
   }
 
@@ -961,12 +1042,13 @@ export class Sandbox extends DurableObject {
   }
 
   // The bytes of a file.
-  fileRead(path) {
+  // `most`: what the caller takes at most, if that is less.
+  fileRead(path, most = MAX_FILE_BYTES) {
     return this.fileAction(path, () => {
       this.input(encoder.encode(path));
       this.fileDone(this.vm.sb_file_read(), path);
       const bytes = this.output();
-      if (bytes.length > MAX_FILE_BYTES) {
+      if (bytes.length > Math.min(most, MAX_FILE_BYTES)) {
         throw new CheckpointError("too_large", `${path}: the routes read at most ${MAX_FILE_BYTES >> 20} MiB; take it in parts with a command`);
       }
       return { bytes };
@@ -1244,6 +1326,9 @@ export class Sandbox extends DurableObject {
             "INSERT OR REPLACE INTO sandbox_state (key, value) VALUES ('outside_exec', ?)",
             this.guestRequest,
           );
+          if (this.guestRequest !== null && this.guestUntil !== null) {
+            this.sql.exec("INSERT OR REPLACE INTO kept (id, until, result) VALUES (?, ?, NULL)", this.guestRequest, this.guestUntil);
+          }
           await this.ctx.storage.sync();
           this.guestOutside = true;
         }
@@ -1262,8 +1347,7 @@ export class Sandbox extends DurableObject {
         const peakMemory = Number(r.u64());
         const rawStdout = r.bytes();
         const rawStderr = r.bytes();
-        if (live) this.persist();
-        return {
+        const ran = {
           status: kind,
           code: kind === "exited" ? code : kind === "signaled" ? 128 + code : 124,
           rawStdout,
@@ -1272,6 +1356,8 @@ export class Sandbox extends DurableObject {
           instructions,
           peakMemory,
         };
+        if (live) this.persist(ran);
+        return ran;
       }
     }
   }
@@ -1307,6 +1393,8 @@ const STATUS = {
   too_many_checkpoints: 409,
   image_changed: 409,
   image_missing: 503,
+  unknown_exec: 409,
+  too_late: 408,
   no_backup: 404,
   invalid_backup: 502,
   no_transfer: 404,
@@ -1370,17 +1458,29 @@ async function imageRoute(request, env) {
 //   come before anything was done outside;
 // - the changes were stored, and only the answer was lost: the caller is
 //   told so, and must not run the command again.
-async function execRoute(env, ctx, name, body) {
-  const id = crypto.randomUUID();
+//
+// With a key of the caller (the header `Idempotency-Key`) the sandbox keeps
+// what came of the command under it, and the same request again, by this
+// loop or by the caller, is answered with the first result (`again`), for
+// `EXEC_KEY_MS` and a minute: after them the key is forgotten and names a
+// new command.
+async function execRoute(env, ctx, name, body, key) {
+  const id = key === null ? crypto.randomUUID() : `key.${key}`;
+  // `until` is this Worker's to say: a body from outside names none.
+  const { until: _, ...plain } = body ?? {};
+  const asked = key === null ? plain : { ...plain, until: Date.now() + EXEC_KEY_MS };
   for (let attempt = 0; ; attempt++) {
     // A new stub each time: one that failed stays broken.
     const sandbox = () => env.SANDBOX.get(env.SANDBOX.idFromName(name));
     try {
-      const result = await sandbox().exec(body, name, id);
+      const result = await sandbox().exec(asked, name, id);
       if (result.error?.code) return reply(result);
       return Response.json(attempt > 0 ? { ...result, attempts: attempt + 1 } : result);
     } catch (e) {
       if (!(e.retryable === true && e.overloaded !== true)) throw e;
+      // The sandbox knows the key: it answers with what came of the first
+      // run, runs what left nothing, and says what it does not know.
+      if (key !== null && attempt < 2) continue;
       const { stored, outside } = await sandbox().execStored(id);
       // Run again what stored nothing and cannot have changed anything
       // elsewhere: it never came to a host command, or it may not write.
@@ -1577,7 +1677,13 @@ async function route(request, env, ctx) {
       if (typeof body.cmd !== "string") {
         return Response.json({ error: 'the body needs a "cmd" string' }, { status: 400 });
       }
-      return execRoute(env, ctx, name, body);
+      {
+        const key = request.headers.get("Idempotency-Key");
+        if (key !== null && !/^[\x21-\x7e]{1,128}$/.test(key)) {
+          return Response.json({ error: "Idempotency-Key is 1 to 128 visible characters" }, { status: 400 });
+        }
+        return execRoute(env, ctx, name, body, key);
+      }
     case "GET tools":
       return reply(await sandbox.toolList());
     case "GET browser": {

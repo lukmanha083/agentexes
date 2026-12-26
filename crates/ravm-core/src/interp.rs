@@ -1559,7 +1559,7 @@ impl Process {
     ) -> Result<Next, Stop> {
         let arity = usize::try_from(function.arity()).unwrap_or(usize::MAX);
         // No function takes more.
-        let mut operands = [Word::NIL; 4];
+        let mut operands = [Word::NIL; 5];
         for (operand, word) in operands.iter_mut().zip(self.top(arity)?) {
             *operand = *word;
         }

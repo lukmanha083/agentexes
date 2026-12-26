@@ -30,6 +30,7 @@
     "names": "node scripts/names.mjs",
     "hosts": "node scripts/hosts.mjs",
     "keys": "node scripts/keys.mjs",
+    "sandbox": "node scripts/sandbox.mjs",
     "place": "node scripts/place.mjs",
     "terms": "node scripts/terms.mjs"
   },
