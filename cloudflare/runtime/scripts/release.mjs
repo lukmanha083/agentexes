@@ -74,7 +74,10 @@ const config = JSON.parse(readFileSync(join(root, "wrangler.jsonc"), "utf8").rep
 // A Worker of another name has a database no Worker `ravm-runtime…` has.
 const ours = name === "ravm-runtime" || name.startsWith("ravm-runtime-");
 const database = ours ? `ravm-registry${name.slice("ravm-runtime".length)}` : `registry-of-${name}`;
-const databaseId = () => {
+// The database behind the resources of kind `d1` (contract 09 §2.1): of
+// this Worker alone in the same way, and empty until a program writes it.
+const data = ours ? `ravm-data${name.slice("ravm-runtime".length)}` : `data-of-${name}`;
+const databaseId = (database) => {
   const listed = wrangler(["d1", "list", "--json"]);
   if (listed.status !== 0) fail("the databases cannot be listed: nothing is deployed");
   try {
@@ -84,15 +87,21 @@ const databaseId = () => {
     return fail("the list of the databases is not read: nothing is deployed");
   }
 };
-let id = databaseId();
-if (id === undefined) {
-  if (wrangler(["d1", "create", database]).status !== 0) fail(`the database ${database} was not made: nothing is deployed`);
-  id = databaseId();
-  if (id === undefined) fail(`the database ${database} is not found after it was made: nothing is deployed`);
-  console.log(`made the database ${database}`);
-}
+const found = (database) => {
+  let id = databaseId(database);
+  if (id === undefined) {
+    if (wrangler(["d1", "create", database]).status !== 0) fail(`the database ${database} was not made: nothing is deployed`);
+    id = databaseId(database);
+    if (id === undefined) fail(`the database ${database} is not found after it was made: nothing is deployed`);
+    console.log(`made the database ${database}`);
+  }
+  return id;
+};
+const databases = { REGISTRY: database, DATA: data };
 config.name = name;
-config.d1_databases = config.d1_databases.map((bound) => (bound.binding === "REGISTRY" ? { ...bound, database_name: database, database_id: id } : bound));
+config.d1_databases = config.d1_databases.map((bound) =>
+  bound.binding in databases ? { ...bound, database_name: databases[bound.binding], database_id: found(databases[bound.binding]) } : bound,
+);
 writeFileSync(join(root, CONFIG), `${JSON.stringify(config, null, 2)}\n`);
 
 // The migrations, before the Worker that needs them serves.

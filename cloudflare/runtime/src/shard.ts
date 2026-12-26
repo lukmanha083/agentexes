@@ -1,7 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
 import module from "./built/ravm_cf.wasm";
 import { BAD_BATCH, BAD_INPUT, BAD_MODULE, BAD_STATE, BUSY, Failed, GIVES, Runtime, STOPPED, TAKES } from "./module";
+import { type Bound, type Call, ONCE, type Resource, failed, keyOf, make, refused, requested, resources as resourcesOf } from "./calls";
 import { NAMESPACE } from "./registry";
+import { encode } from "./terms";
 import { probe } from "./store";
 
 /** The most a module file is (contract 03 §4: 1 MiB). */
@@ -135,6 +137,16 @@ const UNWANTED = 0x05;
 /** How long a call that carries a batch may take before it is given up
  *  and made again (contract 08 §11.1). */
 const CALL_MS = 30_000;
+/** How many requests of actors the object makes at once: what the
+ *  platform lets an event hold open of connections (six), so that none
+ *  waits behind another without being seen to. The others wait here,
+ *  and their time runs (contract 09 §6). */
+const REQUESTS_AT_ONCE = 6;
+/** How long after a request was begun the alarm brings back an object
+ *  that ended with it under way. */
+const REQUEST_ALARM_MS = 2_000;
+/** How long `slow` holds a request back, for a test. */
+const SLOW_MS = 400;
 /** How long a batch is held for one that is not yet applied, before
  *  its caller is told to come again (contract 08 §11.2). */
 const HOLD_MS = 5_000;
@@ -183,6 +195,32 @@ interface Channel {
   since?: number;
   /** For a test: a batch that is given once more, late. */
   late?: Uint8Array;
+}
+
+/** What a test has the object do to the requests of its actors, each
+ *  to the next request that comes to its step: `fail` answers without
+ *  the service, `slow` waits before it, `twice` gives the result a
+ *  second time, and the others end the object: when the request was
+ *  taken, when it was marked begun, when the service has answered, when
+ *  the result was given and not committed, and when it was. */
+export type Mishap = "fail" | "slow" | "twice" | "end-taken" | "end-begun" | "end-made" | "end-given" | "end-answered";
+export const MISHAPS: readonly Mishap[] = ["fail", "slow", "twice", "end-taken", "end-begun", "end-made", "end-given", "end-answered"];
+
+/** What this memory did with the requests of its actors, for a test. */
+export interface Made {
+  /** Requests that were taken, those marked begun, those a service was
+   *  asked, and results that were given and delivered. */
+  taken: number;
+  begun: number;
+  asked: number;
+  answered: number;
+  /** Results nobody wanted any more, and requests that were dropped
+   *  before they were made. */
+  late: number;
+  unwanted: number;
+  /** The most that were under way at once, and that waited for it. */
+  most: number;
+  waited: number;
 }
 
 /** What the channels of this memory did, for a test to read. */
@@ -279,6 +317,10 @@ const ACTIVATION = "h_activation";
  *  that a release before it, which a rollback brings back, still reads
  *  the activation: it opens the shard without resources, as it did. */
 const RESOURCES = "h_resources";
+/** The table of what stands behind the names (`Bound`), as JSON in one
+ *  row: apart from the resources, of which a release that reads them
+ *  takes every row for the input. */
+const BOUND = "h_bound";
 
 /** From which fill a shard takes no new root actor without a name, in
  *  thousandths of its nearest cap (specification §10.6): the quarter
@@ -403,6 +445,22 @@ export class Shard extends DurableObject<Env> {
    *  activation that is kept when it is opened, and the resources. */
   #given: Uint8Array[] = [];
   #resources: Uint8Array | null = null;
+  /** What stands behind the names of the resources, as it was given
+   *  for the next opening. */
+  #binding: string | null = null;
+  /** The resources as the host has them, in this life, and the number
+   *  of the shard: what a request is held against and made by. */
+  #table = new Map<string, Resource>();
+  #bound: Record<string, Bound> = {};
+  #number = 0;
+  /** The requests of actors that are not answered: those under way,
+   *  each with what ends it, and those that wait for their turn. */
+  #requests = new Map<bigint, { call: Call; abort: AbortController; under_way: boolean }>();
+  #under_way = 0;
+  /** By when the object must be awake for the requests under way. */
+  #calling: number | null = null;
+  #mishaps: Mishap[] = [];
+  readonly made: Made = { taken: 0, begun: 0, asked: 0, answered: 0, late: 0, unwanted: 0, most: 0, waited: 0 };
   /** Whether the instance in memory has opened its shard: one that a
    *  test or a caller made has not until its `open`. */
   #opened = false;
@@ -478,8 +536,8 @@ export class Shard extends DurableObject<Env> {
       // What the shard is opened with is kept in the commit of its
       // activation, for the lives after this one.
       if (name === "open") {
-        const [modules, resources] = [this.#given, this.#resources];
-        store.beside = () => this.#keep(input, modules, resources);
+        const [modules, resources, binding] = [this.#given, this.#resources, this.#binding];
+        store.beside = () => this.#keep(input, modules, resources, binding);
       }
       const called = exported(runtime, name, () => input, now);
       if (called === null) throw new TypeError(`no export ${name}`);
@@ -501,6 +559,7 @@ export class Shard extends DurableObject<Env> {
       if (name === "open" && result >= 0) {
         this.#opened = true;
         this.#base = runtime.memory_bytes();
+        this.#equip(input, this.#resources, this.#binding);
       }
       // What was committed before the shard stopped may still leave it,
       // and nothing else (contract 07 §3.6).
@@ -535,16 +594,39 @@ export class Shard extends DurableObject<Env> {
 
   /** Writes down what the shard is activated with, in the transaction
    *  it is called in. */
-  #keep(open: Uint8Array, modules: Uint8Array[], resources: Uint8Array | null): void {
+  #keep(open: Uint8Array, modules: Uint8Array[], resources: Uint8Array | null, binding: string | null): void {
     const sql = this.ctx.storage.sql;
     sql.exec(`CREATE TABLE IF NOT EXISTS ${ACTIVATION} (n INTEGER PRIMARY KEY, bytes BLOB NOT NULL)`);
     sql.exec(`DELETE FROM ${ACTIVATION}`);
     sql.exec(`CREATE TABLE IF NOT EXISTS ${RESOURCES} (n INTEGER PRIMARY KEY, bytes BLOB NOT NULL)`);
     sql.exec(`DELETE FROM ${RESOURCES}`);
     if (resources !== null) sql.exec(`INSERT INTO ${RESOURCES} (n, bytes) VALUES (0, ?1)`, resources);
+    sql.exec(`CREATE TABLE IF NOT EXISTS ${BOUND} (n INTEGER PRIMARY KEY, json TEXT NOT NULL)`);
+    sql.exec(`DELETE FROM ${BOUND}`);
+    if (binding !== null) sql.exec(`INSERT INTO ${BOUND} (n, json) VALUES (0, ?1)`, binding);
     for (const [n, bytes] of [open, ...modules].entries()) {
       sql.exec(`INSERT INTO ${ACTIVATION} (n, bytes) VALUES (?1, ?2)`, n, bytes);
     }
+  }
+
+  /** What the host has of the shard it opened: its number, the
+   *  resources it was given, and what stands behind their names. */
+  #equip(open: Uint8Array, resources: Uint8Array | null, binding: string | null): void {
+    this.#number = new DataView(open.buffer, open.byteOffset, open.byteLength).getUint32(0, true);
+    this.#table = resources === null ? new Map() : resourcesOf(resources);
+    this.#bound = binding === null ? {} : (JSON.parse(binding) as Record<string, Bound>);
+  }
+
+  /** For the next opening of a shard that is not open: what stands
+   *  behind the names of its resources. False if the shard is open. */
+  async bind(bound: Record<string, Bound>): Promise<boolean> {
+    // One that was opened and is not in memory activates itself from
+    // what it kept, and would take nothing of this.
+    const sql = this.ctx.storage.sql;
+    const kept = sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", ACTIVATION).toArray().length > 0;
+    if (this.#opened || (kept && sql.exec(`SELECT 1 FROM ${ACTIVATION} LIMIT 1`).toArray().length > 0)) return false;
+    this.#binding = JSON.stringify(bound);
+    return true;
   }
 
   /** Activates the shard if it is not in memory, from what it was last
@@ -561,7 +643,7 @@ export class Shard extends DurableObject<Env> {
     // unless a host is giving it modules or resources to open it itself: then
     // the event fails, and is not run over another activation.
     if (this.#runtime !== null) {
-      if (this.#given.length > 0 || this.#resources !== null) throw new Failed("a host is activating the shard");
+      if (this.#given.length > 0 || this.#resources !== null || this.#binding !== null) throw new Failed("a host is activating the shard");
       this.#drop("an instance that was not opened gives way to the shard");
     }
     const [open, ...modules] = sql
@@ -570,11 +652,10 @@ export class Shard extends DurableObject<Env> {
       .map(({ bytes }) => new Uint8Array(bytes));
     // An object that was opened by a release before the resources has
     // no table of them.
-    const given =
-      sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", RESOURCES).toArray().length === 0
-        ? []
-        : sql.exec<{ bytes: ArrayBuffer }>(`SELECT bytes FROM ${RESOURCES}`).toArray();
-    const resources = given[0] === undefined ? null : new Uint8Array(given[0].bytes);
+    const has = (table: string): boolean => sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", table).toArray().length > 0;
+    const [given] = has(RESOURCES) ? sql.exec<{ bytes: ArrayBuffer }>(`SELECT bytes FROM ${RESOURCES}`).toArray() : [];
+    const resources = given === undefined ? null : new Uint8Array(given.bytes);
+    const binding = has(BOUND) ? (sql.exec<{ json: string }>(`SELECT json FROM ${BOUND}`).toArray()[0]?.json ?? null) : null;
     if (open === undefined) return false;
     let why: string | null = null;
     try {
@@ -595,6 +676,7 @@ export class Shard extends DurableObject<Env> {
         else {
           this.#opened = true;
           this.#base = runtime.memory_bytes();
+          this.#equip(open, resources, binding);
         }
       }
     } catch (error) {
@@ -770,7 +852,7 @@ export class Shard extends DurableObject<Env> {
    *  `timer`, which is −1 for none, or the time a channel needs the
    *  object by, whichever is first; null for neither. */
   #due(timer: number): number | null {
-    let at = timer < 0 ? Infinity : timer;
+    let at = Math.min(timer < 0 ? Infinity : timer, this.#calling ?? Infinity);
     for (const guard of this.#guards.values()) at = Math.min(at, guard);
     return at === Infinity ? null : at;
   }
@@ -994,6 +1076,7 @@ export class Shard extends DurableObject<Env> {
       this.#committed.length === 0 &&
       this.#idle.length === 0 &&
       this.#asked.size === 0 &&
+      this.#requests.size === 0 &&
       this.#applied.length === 0 &&
       this.#answers.size === 0
     );
@@ -1046,6 +1129,7 @@ export class Shard extends DurableObject<Env> {
         // After the commit, and after `stopped` too: what was committed
         // before may leave (contract 07 §3.6).
         this.#news(runtime);
+        this.#begin();
       } catch (error) {
         // The module trapped: a defect, which is reported.
         this.#drop(trapped(error));
@@ -1088,7 +1172,7 @@ export class Shard extends DurableObject<Env> {
         // request waits for its actor, which may be for long: the alarm
         // stays armed for the shard's timers, and the idle pump after
         // the request has ended arms it for now.
-        if (this.#grown(runtime) && this.#asked.size === 0) {
+        if (this.#grown(runtime) && this.#asked.size === 0 && this.#requests.size === 0) {
           this.#restart = true;
           await this.#arm(Date.now());
           return;
@@ -1136,22 +1220,24 @@ export class Shard extends DurableObject<Env> {
         continue;
       }
       if (records[at] === UNWANTED) {
+        // What the host holds of the request is dropped, and what can
+        // be ended of it is (contract 09 §9.4).
+        const held = this.#requests.get(view.getBigUint64(at + 1, true));
+        if (held !== undefined) {
+          this.#requests.delete(held.call.reference);
+          this.made.unwanted += 1;
+          held.abort.abort();
+        }
         at += 9;
         continue;
       }
       if (records[at] === REQUESTED) {
-        // A request of an actor to the host (contract 09 §9.3). The
-        // object makes none yet (issue #212): the shard answers it
-        // `timeout` at its time, which its next timer counts. Its
-        // Reference and its actor, the turn and the index, the function
-        // and the class, the time, and then the name and the arguments
-        // after their lengths.
-        const [, index] = uleb(records, at + 17);
-        const [, fixed] = uleb(records, index);
-        const [name, named] = uleb(records, fixed + 10);
-        const [, counted] = uleb(records, named + Number(name));
-        const [length, begins] = uleb(records, counted);
-        at = begins + Number(length);
+        // A request of an actor to the host, which its commit let out
+        // (contract 09 §9.3): it waits here for its turn.
+        const [call, next] = requested(records, at);
+        this.#requests.set(call.reference, { call, abort: new AbortController(), under_way: false });
+        this.made.taken += 1;
+        at = next;
         continue;
       }
       const serial = view.getBigUint64(at + 1, true);
@@ -1179,6 +1265,148 @@ export class Shard extends DurableObject<Env> {
     }
   }
 
+  /** Begins the requests that wait, as many as may be under way at
+   *  once (contract 09 §6): in the order they were taken. */
+  #begin(): void {
+    let waits = 0;
+    for (const held of this.#requests.values()) {
+      if (held.under_way) continue;
+      if (this.#under_way >= REQUESTS_AT_ONCE) {
+        waits += 1;
+        continue;
+      }
+      held.under_way = true;
+      this.#under_way += 1;
+      // By when the object must be awake again for it: the pump arms
+      // the alarm with this, before anybody is told of the commit.
+      const by = Date.now() + REQUEST_ALARM_MS;
+      if (this.#calling === null || this.#calling > by) this.#calling = by;
+      this.made.most = Math.max(this.made.most, this.#under_way);
+      this.ctx.waitUntil(this.#request(held.call, held.abort.signal));
+    }
+    this.made.waited = Math.max(this.made.waited, waits);
+  }
+
+  /** For a test: whether the next mishap is `step`, which is then done
+   *  with; and the end of the object at a step. */
+  #mishap(step: Mishap): boolean {
+    if (this.#mishaps[0] !== step) return false;
+    this.#mishaps.shift();
+    return true;
+  }
+  async #end(step: Mishap): Promise<void> {
+    if (!this.#mishap(step)) return;
+    this.#drop("ended by a test");
+    await this.ctx.storage.sync();
+    this.ctx.abort("ended by a test");
+  }
+
+  /** One request, from the alarm that outlives it to the commit of its
+   *  result (contract 09 §9.4). A request that is made once at most is
+   *  marked begun first, and made only when the mark is committed and
+   *  the request is still there. The result is an input of the shard,
+   *  whose commit is waited for. An instance that is dropped under it
+   *  takes it along: the next life is given what is still to do. */
+  async #request(call: Call, signal: AbortSignal): Promise<void> {
+    const runtime = this.#runtime;
+    const reference = new Uint8Array(BigUint64Array.of(call.reference).buffer);
+    // Whether the request is still this life's to answer.
+    const wanted = (): boolean => this.#runtime === runtime && this.#requests.has(call.reference);
+    const input = async (name: "begun" | "result", bytes: Uint8Array): Promise<Uint8Array | null> => {
+      let refusal: Given | undefined;
+      const output = this.#input(name, bytes, (refused) => (refusal = refused));
+      if (output === null) {
+        if (this.#runtime === runtime) console.error(`${name} of a request was refused: ${refusal?.result}`);
+        return null;
+      }
+      if (name === "result") await this.#end("end-given");
+      await this.#wait<void>((waiter) => this.#committed.push(waiter));
+      return output;
+    };
+    // The input of `result`: the Reference, and the document after its length.
+    const framed = (document: Uint8Array): Uint8Array => {
+      const head = Uint8Array.from([...reference, ...ulebOf(BigInt(document.length))]);
+      const whole = new Uint8Array(head.length + document.length);
+      whole.set(head);
+      whole.set(document, head.length);
+      return whole;
+    };
+    try {
+      // The alarm before the request: an object that ends with it
+      // under way is brought back, and is given it again.
+      const by = this.#calling;
+      if (by !== null && (this.#armed == null || this.#armed > by)) await this.#arm(by);
+      await this.#end("end-taken");
+      if (!wanted()) return;
+      if (call.class === ONCE) {
+        const there = await input("begun", reference);
+        if (there === null || there[0] !== 1 || !wanted()) return;
+        this.made.begun += 1;
+        await this.#end("end-begun");
+      }
+      // What was waited for may have ended the request.
+      if (!wanted()) return;
+      let result: unknown;
+      if (this.#mishap("fail")) result = refused("unavailable");
+      else {
+        if (this.#mishap("slow")) {
+          await scheduler.wait(SLOW_MS);
+          if (!wanted()) return;
+        }
+        this.made.asked += 1;
+        // A call of a binding cannot be ended: one that is no longer
+        // wanted is left, so that it holds no place among the six.
+        const left = new Promise<null>((leave) => signal.addEventListener("abort", () => leave(null), { once: true }));
+        result = await Promise.race([
+          make(call, this.#table.get(call.name), this.#bound[call.name], this.env as unknown as Record<string, unknown>, this.ctx.exports as unknown as Record<string, unknown>, keyOf(this.ctx.id.toString(), this.#number, call), signal),
+          left,
+        ]);
+      }
+      await this.#end("end-made");
+      if (!wanted()) {
+        this.made.late += 1;
+        return;
+      }
+      let document: Uint8Array;
+      try {
+        document = encode(result);
+      } catch (error) {
+        document = encode(failed(error));
+      }
+      let delivered = await input("result", framed(document));
+      // What the shard does not take as a term is a failure of the
+      // service to the actor, which is not left without its reply.
+      if (delivered === null && this.#runtime === runtime) {
+        const said = encode(failed("the result is no term the shard takes"));
+        delivered = await input("result", framed(said));
+      }
+      if (delivered?.[0] === 1) this.made.answered += 1;
+      else this.made.late += 1;
+      await this.#end("end-answered");
+      // For a test: the result once more, which the shard has no
+      // request for any more.
+      if (delivered !== null && wanted() && this.#mishap("twice")) {
+        const again = await input("result", framed(document));
+        if (again?.[0] === 1) console.error("a result was delivered twice");
+      }
+    } catch (error) {
+      // The instance was dropped under the request.
+      if (!(error instanceof Failed)) this.#drop(trapped(error));
+    } finally {
+      if (this.#runtime === runtime) {
+        this.#requests.delete(call.reference);
+        this.#under_way -= 1;
+        if (this.#under_way === 0) this.#calling = null;
+        this.#begin();
+      }
+    }
+  }
+
+  /** For a test: what happens to the next requests (`Mishap`). */
+  async mishaps(mishaps: Mishap[]): Promise<void> {
+    this.#mishaps = mishaps;
+  }
+
   /** Drops the instance with everything that was not let out, and fails
    *  whoever waits for something of it (contract 07 §6.4). */
   #drop(why: string): void {
@@ -1186,6 +1414,13 @@ export class Shard extends DurableObject<Env> {
     this.#opened = false;
     this.#given = [];
     this.#resources = null;
+    this.#binding = null;
+    // The requests go with the instance: the next life is given those
+    // that are still to do (contract 09 §9.4).
+    for (const held of this.#requests.values()) held.abort.abort();
+    this.#requests.clear();
+    this.#under_way = 0;
+    this.#calling = null;
     this.#loaded.clear();
     this.#wake?.();
     const lost = new Failed(why);
@@ -1238,7 +1473,7 @@ export class Shard extends DurableObject<Env> {
    *  and not before: nobody is told of an input that may be lost
    *  (contract 07 §6.2). The gate of the object holds the answer until
    *  that commit is durable (`platform.md` §7.1). */
-  async give(name: "spawn" | "send" | "whereis", input: Uint8Array, end = false): Promise<Given> {
+  async give(name: "spawn" | "start" | "send" | "whereis", input: Uint8Array, end = false): Promise<Given> {
     let answer: Given | undefined;
     const output = this.#input(name, input, (refused) => (answer = refused));
     if (output === null) return answer!;
@@ -1363,6 +1598,8 @@ export class Shard extends DurableObject<Env> {
     for (const [peer, guard] of this.#guards) {
       if (guard <= rung.fired && this.#channels.get(peer)?.busy === true) this.#guards.set(peer, rung.fired + AGAIN_ALARM_MS);
     }
+    // And so have the requests under way, which this memory still has.
+    if (this.#calling !== null && this.#calling <= rung.fired) this.#calling = rung.fired + REQUEST_ALARM_MS;
     const { slices, ended } = this;
     try {
       if (!this.#activate()) return;
@@ -1404,6 +1641,7 @@ export class Shard extends DurableObject<Env> {
     reported: number | null;
     restart: boolean;
     carried: Carried;
+    made: Made;
     channels: { dropped: string; rejected: string; peers: number[]; guards: number; stalled: { peer: number; since: number; failures: number }[]; unknown: number[] };
     written: { rows_written: number; rows_read: number; commits: number } | null;
   }> {
@@ -1422,6 +1660,7 @@ export class Shard extends DurableObject<Env> {
       reported: this.#reported ?? null,
       restart: this.#restart,
       carried: this.carried,
+      made: this.made,
       channels: {
         dropped: this.#dropped[0].toString(),
         rejected: this.#dropped[1].toString(),

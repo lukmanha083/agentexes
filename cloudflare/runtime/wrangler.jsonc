@@ -21,7 +21,12 @@
   // slot table, its modules and its deployments. Bound by name: a
   // release finds or makes the database of its Worker and gives its id
   // to wrangler in a configuration of its own (`scripts/release.mjs`).
-  "d1_databases": [{ "binding": "REGISTRY", "database_name": "ravm-registry", "migrations_dir": "migrations" }],
+  "d1_databases": [
+    { "binding": "REGISTRY", "database_name": "ravm-registry", "migrations_dir": "migrations" },
+    // What a resource of kind `d1` may name (contract 09 §2.1): the data
+    // of programs, apart from the registry.
+    { "binding": "DATA", "database_name": "ravm-data" }
+  ],
   "durable_objects": {
     "bindings": [{ "name": "SHARD", "class_name": "Shard" }]
   },
