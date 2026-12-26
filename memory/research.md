@@ -1120,7 +1120,7 @@ The gate knew two answers of a condition: it holds, or not. Of "deny if over `$p
 
 ## 23. Analytics over several systems, and an ontology on top
 
-*Research of 26 December 2026. Nothing of it is built. Pages were read by an agent; the times of SQLite are measured here.*
+*Research of 26 December 2026. **Tried and taken out again: §23.6.** Nothing of it is in the code. Pages were read by an agent; the times of SQLite are measured here.*
 
 The question: a database for analysis, as DuckDB is, on agentexes (RAVM, Durable Objects or Cloudflare Basin), with an ontology that joins data kept apart: shop, accounts, support.
 
@@ -1198,3 +1198,26 @@ Agent -> measure("revenue", by: "customer.city", when)  ->  TeslaDB: types, mapp
 If step 2 finds no gain, stop there.
 
 **Not known**: how fast it is in a Durable Object, the form of Basin's answers, whether Basin's SQL heeds rights on one table, and whether Pipelines can choose a table by a field.
+
+### 23.6 What came of it: taken out again
+
+Steps 1 and 2 were done on 26 December 2026. The layer was built on SQLite (pull request #238) and tested. **It was no clear gain, so its code was taken out**, and steps 3 to 5 are not to be done. The code can be read in the history of the repository, at commit `acce665`.
+
+The test: 32 questions over three made-up systems that share no id, each asked three times of Claude Haiku 5.5, once with a tool that ran its own SQL and once with one that gave measures by name. Both were told what the columns mean, what each measure is, and which records are the same customer.
+
+| Questions | Right with SQL | Right with measures |
+|---|---|---|
+| One system | 24 of 24 | 24 of 24 |
+| Two systems | 36 of 36 | 36 of 36 |
+| Three systems | 12 of 18 | 18 of 18 |
+| Of things no measure was defined for | 18 of 18 | 6 of 18 |
+| All | 90 of 96 | 84 of 96 |
+
+What a clear gain is was fixed before: 15 points more right answers where a measure is defined (it was 7.7, 95%: 0.0 to 17.9), fewer wrong answers said as if right (0 against 1), and no worse over all (it was 6.3 points worse, 95%: 20.8 worse to 7.3 better).
+
+- **In this test the model wrote the SQL well**, told what the columns mean and given the links between the systems. The 16% of §23.3 is of other questions, over the data of an insurer, and was not tried again. Whether an agent does worse without that knowledge was not tried, as both sides had it.
+- Five of the six misses of SQL were stopped by our limit of 10 rounds.
+- Measures were better in this: what could not be counted was told rightly in 78 of 78 answers against 56 of 78, in a third of the time and at about a sixth of the cost.
+- Not tried: real data, other models, unclear names of columns, and keeping customers apart, which free SQL does not do.
+
+**When to look again**: if an agent is to tell customers their own numbers, where no answer may show the rows of another.
