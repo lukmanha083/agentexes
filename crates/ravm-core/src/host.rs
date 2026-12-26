@@ -11,11 +11,11 @@
 //! `clock.now`, `random.bytes` and `log.write`. The clock is the shard's
 //! own time; the other two reach a [`Host`] during the instruction.
 //!
-//! The asynchronous ones are those of `http`, `r2` and `d1`: the
-//! instruction checks its arguments against the resource (`check`) and
-//! makes a [`Request`], which the shard holds from the commit of its
-//! turn until its one reply (09 §3.4). Those of `sandbox` and
-//! `container` come with their issues.
+//! The asynchronous ones are those of `http`, `r2`, `d1` and `sandbox`:
+//! the instruction checks its arguments against the resource (`check`)
+//! and makes a [`Request`], which the shard holds from the commit of its
+//! turn until its one reply (09 §3.4). That of `container` comes with
+//! its issue.
 //!
 //! Which capability a shard made for which name is in its table
 //! `capability` (09 §7.1), so one that a durable actor kept is the same
@@ -67,6 +67,12 @@ pub const MAX_PARAMS: usize = 100;
 pub const DEFAULT_TIMEOUT: u64 = 30_000;
 /// See [`DEFAULT_TIMEOUT`].
 pub const MAX_TIMEOUT: u64 = 300_000;
+/// The same of a command of a sandbox (09 §5.4).
+pub const DEFAULT_EXEC_TIMEOUT: u64 = 60_000;
+/// See [`DEFAULT_EXEC_TIMEOUT`].
+pub const MAX_EXEC_TIMEOUT: u64 = 600_000;
+/// The most bytes of the path of a file of a sandbox (09 §4.5).
+pub const MAX_PATH_BYTES: usize = 1024;
 
 const MAX_NAME_BYTES: usize = 64;
 const MAX_METHOD_BYTES: usize = 16;
@@ -227,12 +233,15 @@ pub(crate) enum Function {
     R2Delete = 7,
     R2List = 8,
     D1Query = 9,
+    SandboxExec = 10,
+    SandboxRead = 11,
+    SandboxWrite = 12,
 }
 
 impl Function {
-    /// The function of this name that this build has: those of
-    /// `sandbox` and `container` are not built yet, and a module that
-    /// names one is refused (contract 03 §5.2).
+    /// The function of this name that this build has: that of
+    /// `container` is not built yet, and a module that names it is
+    /// refused (contract 03 §5.2).
     pub(crate) fn named(name: &str) -> Option<Self> {
         Some(match name {
             "clock.now" => Self::ClockNow,
@@ -244,6 +253,9 @@ impl Function {
             "r2.delete" => Self::R2Delete,
             "r2.list" => Self::R2List,
             "d1.query" => Self::D1Query,
+            "sandbox.exec" => Self::SandboxExec,
+            "sandbox.read" => Self::SandboxRead,
+            "sandbox.write" => Self::SandboxWrite,
             _ => return None,
         })
     }
@@ -260,6 +272,9 @@ impl Function {
             7 => Self::R2Delete,
             8 => Self::R2List,
             9 => Self::D1Query,
+            10 => Self::SandboxExec,
+            11 => Self::SandboxRead,
+            12 => Self::SandboxWrite,
             _ => return None,
         })
     }
@@ -270,7 +285,8 @@ impl Function {
             Self::ClockNow => 1,
             Self::RandomBytes => 2,
             Self::LogWrite | Self::HttpFetch | Self::R2Get | Self::R2Delete | Self::R2List => 3,
-            Self::R2Put | Self::D1Query => 4,
+            Self::R2Put | Self::D1Query | Self::SandboxExec | Self::SandboxRead => 4,
+            Self::SandboxWrite => 5,
         }
     }
 
@@ -283,6 +299,7 @@ impl Function {
             Self::HttpFetch => Kind::Http,
             Self::R2Get | Self::R2Put | Self::R2Delete | Self::R2List => Kind::R2,
             Self::D1Query => Kind::D1,
+            Self::SandboxExec | Self::SandboxRead | Self::SandboxWrite => Kind::Sandbox,
         }
     }
 
@@ -605,19 +622,51 @@ fn entry(entries: &[(u32, Word)], key: u32) -> Option<Word> {
 /// The `Opts` of a call (09 §5.4): its time, and the other keys that
 /// its function allows.
 fn opts(arena: &Arena, word: Word, others: &[u32]) -> Option<(u64, Vec<(u32, Word)>)> {
+    timed(arena, word, others, DEFAULT_TIMEOUT, MAX_TIMEOUT)
+}
+
+/// [`opts`] of a function whose time is `default` when none is named
+/// and `most` at most.
+fn timed(
+    arena: &Arena,
+    word: Word,
+    others: &[u32],
+    default: u64,
+    most: u64,
+) -> Option<(u64, Vec<(u32, Word)>)> {
     let mut allowed = alloc::vec![known::TIMEOUT];
     allowed.extend_from_slice(others);
     let entries = entries(arena, word, &allowed)?;
     let timeout = match entry(&entries, known::TIMEOUT) {
-        None => DEFAULT_TIMEOUT,
+        None => default,
         Some(word) => match arena.view(word) {
             View::Integer(time) => u64::try_from(time)
                 .ok()
-                .filter(|time| (1..=MAX_TIMEOUT).contains(time))?,
+                .filter(|time| (1..=most).contains(time))?,
             _ => return None,
         },
     };
     Some((timeout, entries))
+}
+
+/// The name of a sandbox (09 §4.5): 1 to 64 bytes of letters, digits,
+/// `_` and `-`.
+fn sandbox(arena: &Arena, word: Word, scanned: &mut usize) -> Option<Vec<u8>> {
+    let name = bytes(arena, word, MAX_NAME_BYTES)?;
+    *scanned += name.len();
+    let fits = !name.is_empty()
+        && name
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'));
+    fits.then_some(name)
+}
+
+/// The path of a file of a sandbox (09 §4.5): text within its bound.
+fn path(arena: &Arena, word: Word, scanned: &mut usize) -> Option<()> {
+    let path = bytes(arena, word, MAX_PATH_BYTES)?;
+    *scanned += path.len();
+    core::str::from_utf8(&path).ok()?;
+    Some(())
 }
 
 /// Whether `url` is one a request may name (09 §2.1): absolute and of
@@ -841,6 +890,37 @@ pub(crate) fn check(
                     }
                     let (timeout, _) = opts(arena, *options, &[])?;
                     (timeout, WRITE, Vec::new(), Some(Class::Once))
+                }
+                (Function::SandboxExec, [name, request, options]) => {
+                    let name = sandbox(arena, *name, &mut scanned)?;
+                    let request =
+                        entries(arena, *request, &[known::CMD, known::STDIN, known::LIMIT])?;
+                    binary(arena, entry(&request, known::CMD)?)?;
+                    if let Some(stdin) = entry(&request, known::STDIN) {
+                        binary(arena, stdin)?;
+                    }
+                    if let Some(limit) = entry(&request, known::LIMIT)
+                        && !matches!(arena.view(limit), View::Integer(limit) if limit >= 1)
+                    {
+                        return None;
+                    }
+                    let (timeout, _) =
+                        timed(arena, *options, &[], DEFAULT_EXEC_TIMEOUT, MAX_EXEC_TIMEOUT)?;
+                    // Keyed or Once by the resource.
+                    (timeout, WRITE, name, None)
+                }
+                (Function::SandboxRead, [name, file, options]) => {
+                    let name = sandbox(arena, *name, &mut scanned)?;
+                    path(arena, *file, &mut scanned)?;
+                    let (timeout, _) = opts(arena, *options, &[])?;
+                    (timeout, READ, name, Some(Class::Again))
+                }
+                (Function::SandboxWrite, [name, file, body, options]) => {
+                    let name = sandbox(arena, *name, &mut scanned)?;
+                    path(arena, *file, &mut scanned)?;
+                    binary(arena, *body)?;
+                    let (timeout, _) = opts(arena, *options, &[])?;
+                    (timeout, WRITE, name, Some(Class::Again))
                 }
                 _ => return None,
             };

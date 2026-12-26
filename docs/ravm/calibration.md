@@ -417,9 +417,9 @@ The limits of contract 08 §8 are confirmed by it and stay: a full channel is ca
 
 ## 16. Asynchronous host calls (M8, issue #210)
 
-`HOST_CALL` of an asynchronous function (contract 09 §4.2 to §4.4) is charged the 4 of §15, 1 for every 64 bytes it holds against a scope or reads as a header, the encoding of its arguments as RTF, and 16 for the request (specification §9.3). Set, not measured, for the reason of §15: what a request costs is mostly its host's, and no host of `calibrate` makes one.
+`HOST_CALL` of an asynchronous function (contract 09 §4.2 to §4.5) is charged the 4 of §15, 1 for every 64 bytes it holds against a scope or reads as a header, the encoding of its arguments as RTF, and 16 for the request (specification §9.3). Set, not measured, for the reason of §15: what a request costs is mostly its host's, and no host of `calibrate` makes one.
 
-- The bytes that are looked at are bounded whatever the arguments are (a URL of 8,192 bytes, a key of 1,024, headers of 16 KiB), so the check is at most some 400 reductions and is not taken up again. A body or a statement is not looked at in the shard at all.
+- The bytes that are looked at are bounded whatever the arguments are (a URL of 8,192 bytes, a key of 1,024, headers of 16 KiB, the name of a sandbox of 64 and a path of 1,024), so the check is at most some 400 reductions and is not taken up again. A body or a statement is not looked at in the shard at all.
 - The encoding is that of `SEND` (§3, §8.1), with the same pieces: arguments of a megabyte are encoded over several slices.
 - The 16 is beside the 10 of `SEND` for a message kept until its commit and placed in a mailbox: a request is kept until its reply, which is a message placed in a mailbox too, and for a durable actor it has a row that is written and deleted. The row itself is part of the commit, as the rows of a continuation are (§11).
 

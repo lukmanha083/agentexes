@@ -1421,7 +1421,7 @@ In the preview of this change, a Worker on the platform, 2026-12-25, as a part o
 - `http.fetch` over the network: the service of the test is an entrypoint of the Worker, by a binding. A URL the platform would write otherwise, and a body past the bound, were not sent.
 - A request that is under way when a release replaces the object is one that ends with its object, as at any step above; it was not run beside a deploy.
 - The window between the commit of a turn and the alarm that guards its requests: an object lost in it comes back at the time of the request, or with the next event, and not after two seconds.
-- `sandbox.*` and `container.request` (contract 09 §4.5, §4.6), with their issues.
+- `container.request` (contract 09 §4.6), with its issue; `sandbox.*` is §30.
 
 ---
 
@@ -1458,3 +1458,48 @@ Run against `npx wrangler dev` and, as a part of the remote suite, against the p
 - The rights of a key are entries and prefixes of names. A limit on how much a key may ask, by time or by cost, is not there.
 - A resource of `deployment.json` is the same for every shard of the namespace, and its headers come from secrets of the Worker: a secret for each tenant is a Worker for each tenant (D11).
 - A shard that is added between two bootstraps has no resources until the next one.
+
+---
+
+## 30. The sandbox through a capability (issue #218)
+
+A sandbox is a Linux user space in a Durable Object of its own (the component `sandbox/`; contract 09 §4.5). An actor runs a command in one, and reads and writes its files, by a host call through a capability of kind `sandbox`, which names the sandboxes whose names begin with its scope. The object of a shard makes such a request as it makes the others (§28): after the commit of the turn that asked, six at once, with its alarm armed, and for a command of a sandbox that knows no key after the mark that it was begun.
+
+**How the object reaches a sandbox.** By a binding of the Worker to the sandbox's class (`{"name": …, "class_name": "Sandbox", "script_name": …}` beside the binding of the shards), which the resource names (`POST /shard/NAME/bind`, or the `binding` of a resource of `deployment.json`). The object of a sandbox is found by the name the actor gave, as the sandbox's own Worker finds it, and is called by its methods: `exec`, `execStored`, `fileRead` and `fileWrite`. So nothing of it goes through the door of the sandbox's Worker, and its bearer token is not needed: who may reach which sandbox is the capability, and the binding is the deployment's.
+
+**What becomes the reply** (`sandboxed` of `calls.ts`):
+
+| The sandbox | The reply |
+|---|---|
+| A command that ended, was ended by a signal, reached its limit of instructions or its deadlock | `{ok, #{status, code, stdout, stderr, truncated}}`; `stdout` and `stderr` are each cut to half of 1 MiB less 1 KiB, and `truncated` is `true` then |
+| A file read, a file written | `{ok, Bytes}`, `{ok, true}` |
+| `no_file` | `not_found` |
+| `too_large` (a file past what the sandbox reads at once, or past 1 MiB) | `too_large` |
+| `invalid_path`, `invalid_arguments`; a command or its input that is no text | `invalid` |
+| `image_missing`, `not_available`; the object did not take the call (`overloaded`) | `unavailable` |
+| `no_room`, and any other code (`too_late` of a command that reached the sandbox past its time) | `{failed, Code}` |
+| The object was ended for its memory | `{failed, out_of_memory}` |
+
+**A sandbox lost under a call.** The platform ends an object under a request (a deploy, a reset; the sandbox's specification §7 has how often), and what it had stored outlives it. The call then throws, and the object of the shard takes a new stub, since one that failed stays broken, and:
+
+- reads or writes a file again, three times at most, half a second and a second apart, and answers `unavailable` after them;
+- asks the sandbox what is known of a command that is made once at most (`execStored`, with the key of the request, which the sandbox was given as the command's identifier). Nothing stored and nothing done outside the sandbox: the command is run again, as the sandbox's own Worker does. Anything else is `interrupted`: the changes are there, the output is lost, and the command is not run twice;
+- sends a command of a `keyed` resource again with its key, and takes what the sandbox answers: what came of the first run, or `unknown_exec`, which is `interrupted`.
+
+The object of the shard may be ended meanwhile too. Its alarm brings it back within two seconds, and the recovery gives it the request again or answers it `interrupted` if it was begun (contract 09 §5.3): a command of a sandbox that knows no key is then not run again, and one of a `keyed` sandbox is asked again with the same key.
+
+**The stand-in.** The class `Stand` of the Worker (`src/stand.ts`, the binding `STAND`) has the four methods, files that last and a handful of commands (`echo`, `cat`, `count`, `put`, `spin`, `wait`, `print`, `exit`), and keeps the keys of its commands as §4.5 of the contract asks of a `keyed` sandbox. It can be told to be lost at a step of its next calls (`POST /stand/NAME/troubles`: `lose-before`, `lose-after`, `outside`, `memory`), which the sandbox itself cannot be made to do at a chosen time. It is reached by the door of the tests alone, and is no part of a deployment's resources.
+
+**The sandbox itself.** The Worker binds the class of the sandbox's own Worker too (the binding `SANDBOX`, to the class `Sandbox` of the script `agentexes-sandbox`, which is therefore deployed first; `sandbox/worker/`). That class keeps the key of a command with what came of it since 26 December 2026 (the table `kept`, written with the command's changes; the sandbox's specification §7), so a resource of it may be declared `keyed`. A sandbox of a test (`sb-…`, and no other) is deleted by the door `POST /sandbox/NAME/clear`. The sandbox gives the output of a command as text, so bytes that are no UTF-8 arrive as U+FFFD.
+
+### 30.1 How to run it
+
+`npm run sandbox -- [--save[=AS]]`, against `npx wrangler dev` or a deployment; it is a part of `npm run remote`. Its shards are its own (`sandbox-…`), opened with two resources of the stand-in under a prefix of the run: `box`, which knows no key, and `kbox`, which does. Its actors are those of `modules/calls.rasm`. With `--binding=SANDBOX --real` the resources are those of the sandbox's own class and the commands those of a shell: the parts that lose the sandbox at a chosen step are left out, and the object of the shard is still ended under a command, which computes then, since a sleep in a sandbox takes no time of the world (`--loop=N` is the turns of a shell's loop for a second, 5,000 in local `workerd`). `npm run remote` runs both, the second as its part `sandbox-real`. Locally the sandbox's Worker runs beside this one (`npx wrangler dev --local --port 8799` in `sandbox/worker`, with its image put in its bucket), and `wrangler dev` here finds its class.
+
+### 30.3 What is not there yet
+
+- **The sandbox lost at a chosen step.** Only the stand-in can be told to be lost; the sandbox's own class is held by its smoke test (`sandbox/worker/smoke/keyed.mjs`) and by the shard ended under its command.
+- **Two sandboxes that compute.** A command computes without a return to the event loop, and objects of one class may share a thread: in local `workerd` a quick command of one sandbox waited for a long one of another. What Cloudflare does is in §30.2.
+- The grants of the sandbox's tools on other systems: no command of an actor is passed one (contract 09 §4.5, §12).
+- Checkpoints, transfers, the store and the deletion of a sandbox are not host functions: a program reaches them by the guest's own commands, and a deployment by the sandbox's Worker.
+- A command cannot be ended: one that is no longer wanted runs to its end in the sandbox, and its result is dropped.

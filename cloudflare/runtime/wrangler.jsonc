@@ -28,7 +28,18 @@
     { "binding": "DATA", "database_name": "ravm-data" }
   ],
   "durable_objects": {
-    "bindings": [{ "name": "SHARD", "class_name": "Shard" }]
+    "bindings": [
+      { "name": "SHARD", "class_name": "Shard" },
+      // A stand-in for the object of a sandbox, for the tests of
+      // `sandbox.*` that lose it at a chosen step (src/stand.ts).
+      { "name": "STAND", "class_name": "Stand" },
+      // The sandboxes themselves: the class of the sandbox's own Worker
+      // (sandbox/worker), which is deployed before this one.
+      { "name": "SANDBOX", "class_name": "Sandbox", "script_name": "agentexes-sandbox" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Shard"] }]
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Shard"] },
+    { "tag": "v2", "new_sqlite_classes": ["Stand"] }
+  ]
 }

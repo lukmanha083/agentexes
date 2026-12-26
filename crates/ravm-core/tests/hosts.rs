@@ -452,7 +452,7 @@ fn a_module_names_only_what_the_host_has_with_the_arguments_it_takes() {
     let calling = |name: &str, count: usize| {
         let loads = "    LOAD_LOCAL 0\n".repeat(count);
         format!(
-            "module m abi 1\nfunc f/1 export locals 0 stack 4\n{loads}    HOST_CALL {name} {count}\n    RETURN\nend\n"
+            "module m abi 1\nfunc f/1 export locals 0 stack 5\n{loads}    HOST_CALL {name} {count}\n    RETURN\nend\n"
         )
     };
     assert!(load(&calling("clock.now", 1)).is_ok());
@@ -465,6 +465,10 @@ fn a_module_names_only_what_the_host_has_with_the_arguments_it_takes() {
     assert!(load(&calling("http.fetch", 3)).is_ok());
     assert!(load(&calling("r2.put", 4)).is_ok());
     assert!(load(&calling("d1.query", 4)).is_ok());
+    assert!(load(&calling("sandbox.exec", 4)).is_ok());
+    assert!(load(&calling("sandbox.read", 4)).is_ok());
+    assert!(load(&calling("sandbox.write", 5)).is_ok());
+    assert_eq!(load(&calling("sandbox.write", 4)).err(), unknown);
     assert_eq!(load(&calling("r2.put", 3)).err(), unknown);
     // A function no host has, and one this build has not yet.
     assert_eq!(load(&calling("clock.set", 1)).err(), unknown);

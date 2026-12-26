@@ -85,18 +85,21 @@ const HOSTS: &[(&str, &str)] = &[(
 
 /// What a shard of those cases is given, as in `ravm-core`'s
 /// `tests/semantic.rs`: the name, the kind, the rights and the scope.
-const RESOURCES: [(&str, Kind, u8, &str); 6] = [
+const RESOURCES: [(&str, Kind, u8, &str); 7] = [
     ("clock", Kind::Clock, 0, ""),
     ("random", Kind::Random, 0, ""),
     ("log", Kind::Log, 0, ""),
     ("bucket", Kind::R2, 3, "k"),
     ("base", Kind::D1, 2, ""),
     ("web", Kind::Http, 3, "https://api.example/v1/"),
+    ("box", Kind::Sandbox, 3, "t-"),
 ];
 
 /// What a case of arity 1 is started with: the resources, and a name
 /// that is left out.
-const GRANTS: [&str; 7] = ["clock", "random", "log", "bucket", "base", "web", "absent"];
+const GRANTS: [&str; 8] = [
+    "clock", "random", "log", "bucket", "base", "web", "box", "absent",
+];
 
 /// The suite of the standard library, which the runtime holds itself.
 const LIBRARY: &[(&str, &str)] = &[

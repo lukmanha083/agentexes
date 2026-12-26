@@ -7,7 +7,10 @@ import { gateway, place } from "./gateway";
 import { keep, keyed, keyOf, keys, Refused, registered, rightsOf, unkeyed, wanted, write, type Key } from "./registry";
 import { FAULTS, hex, MISHAPS, MODULE_BYTES, moduleKey, type Fault, type Mishap, type Step } from "./shard";
 
+import { TROUBLES, type Trouble } from "./stand";
+
 export { Shard } from "./shard";
+export { Stand } from "./stand";
 
 /** A service for the tests of `http.fetch`, which a resource names by
  *  its binding (`ctx.exports.Echo`) and nothing reaches from outside:
@@ -79,6 +82,9 @@ const CALLS: readonly string[] = [...TAKES, ...GIVES, ...COUNTS, "batch"];
  *    POST /shard/NAME/rows           the rows of its store
  *    POST /shard/NAME/end            ends the object
  *    POST /shard/NAME/clear          deletes its storage
+ *    POST /stand/NAME/troubles       `["lose-before", …]`: what happens to the next calls of the stand-in of a sandbox, for a test
+ *    POST /stand/NAME/clear          deletes what it holds
+ *    POST /sandbox/NAME/clear        deletes the sandbox NAME of the binding `SANDBOX`, one of a test (`sb-…`)
  */
 export default {
   async fetch(request, env): Promise<Response> {
@@ -171,6 +177,37 @@ export default {
         const bytes = await body(request, MODULE_BYTES);
         if (bytes === null) return answer(413, { error: `a module file is at most ${MODULE_BYTES} bytes` });
         return await modules(bytes, env);
+      } catch (error) {
+        return answer(500, { error: said(error) });
+      }
+    }
+
+    // Only a sandbox of a test, by the prefix `scripts/sandbox.mjs` gives.
+    const boxed = /^\/sandbox\/(sb-[A-Za-z0-9_-]{1,61})\/clear$/.exec(url.pathname);
+    if (boxed !== null) {
+      try {
+        const sandbox = env.SANDBOX.get(env.SANDBOX.idFromName(boxed[1]!)) as unknown as { destroy(name: string): Promise<unknown> };
+        return answer(200, { cleared: await sandbox.destroy(boxed[1]!) });
+      } catch (error) {
+        return answer(500, { error: said(error) });
+      }
+    }
+
+    const stood = /^\/stand\/([A-Za-z0-9_-]{1,64})\/(troubles|clear)$/.exec(url.pathname);
+    if (stood !== null) {
+      const stand = env.STAND.get(env.STAND.idFromName(stood[1]!));
+      try {
+        if (stood[2] === "clear") {
+          // The object ends with what it held.
+          await stand.clear().catch(() => undefined);
+          return answer(200, { cleared: true });
+        }
+        const troubles: unknown = await request.json().catch(() => null);
+        if (!Array.isArray(troubles) || troubles.length > 64 || !troubles.every((trouble) => (TROUBLES as readonly unknown[]).includes(trouble))) {
+          return answer(400, { error: `troubles are a list of ${TROUBLES.join(", ")}` });
+        }
+        await stand.troubles(troubles as Trouble[]);
+        return answer(200, { troubles: troubles.length });
       } catch (error) {
         return answer(500, { error: said(error) });
       }
