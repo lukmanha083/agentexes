@@ -94,11 +94,13 @@ export class Vessel extends DurableObject {
           };
           void container.monitor().then(() => ended(), ended);
         };
-        const port = container.getTcpPort(PORT);
         for (;;) {
           if (!up && !container.running) begin();
           try {
-            const health = await port.fetch("http://container/health", { signal: AbortSignal.timeout(1000) });
+            // The port is asked for at every try: one that was taken
+            // before the instance listened did not come to answer on
+            // Cloudflare, after an instance of the object had ended.
+            const health = await container.getTcpPort(PORT).fetch("http://container/health", { signal: AbortSignal.timeout(1000) });
             await health.body?.cancel();
             // Any answer is a server that listens.
             break;

@@ -269,7 +269,9 @@ try {
     const from = Date.now();
     const [again, count] = await made(fresh, `h${at + 1}`, [req("tank", "f", "GET", "/born"), req("tank", "f", "GET", "/count")]);
     starts.push(Date.now() - from);
-    expect(again.status === 200 && again.json?.born !== born && count.json?.count === 0, `an instance that was ended starts anew and has counted nothing: ${JSON.stringify(again)} ${JSON.stringify(count)}`);
+    const anew = again.status === 200 && again.json?.born !== born && count.json?.count === 0;
+    // What the object of the Container knew, of a start that failed.
+    expect(anew, `an instance that was ended starts anew and has counted nothing: ${JSON.stringify(again)} ${JSON.stringify(count)} ${anew ? "" : JSON.stringify(await stop("f"))}`);
     born = again.json?.born;
   }
   expect(counted.json?.count === 1, `the first instance counted: ${JSON.stringify(counted)}`);
