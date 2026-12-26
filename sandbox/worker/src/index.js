@@ -707,7 +707,9 @@ export class Sandbox extends DurableObject {
           this.sql.exec("INSERT OR REPLACE INTO kept_output (id, stream, data) VALUES (?, ?, ?)", this.guestRequest, stream, data);
         }
         // A key is kept past its time, and not for ever: no command is run
-        // after its time, so a key that is dropped is never run again.
+        // after its time, so a key that is dropped is never run again by
+        // a caller that gave the time with it. The door gives a time
+        // itself at every request: there a key is good for that long.
         const past = Date.now() - EXEC_KEPT_MS;
         this.sql.exec("DELETE FROM kept_output WHERE id IN (SELECT id FROM kept WHERE until < ?)", past);
         this.sql.exec("DELETE FROM kept WHERE until < ?", past);
@@ -1459,7 +1461,9 @@ async function imageRoute(request, env) {
 //
 // With a key of the caller (the header `Idempotency-Key`) the sandbox keeps
 // what came of the command under it, and the same request again, by this
-// loop or by the caller, is answered with the first result (`again`).
+// loop or by the caller, is answered with the first result (`again`), for
+// `EXEC_KEY_MS` and a minute: after them the key is forgotten and names a
+// new command.
 async function execRoute(env, ctx, name, body, key) {
   const id = key === null ? crypto.randomUUID() : `key.${key}`;
   // `until` is this Worker's to say: a body from outside names none.

@@ -152,7 +152,10 @@ const COUNT = real ? "n=$(($(cat /count 2>/dev/null || echo 0) + 1)); printf %s 
 // `--loop=N` turns of a loop of the shell for a second asked (5,000, a
 // second in local workerd).
 const LOOP = Number(process.argv.find((arg) => arg.startsWith("--loop="))?.slice(7) ?? 5000);
-const waiting = (ms) => (real ? `i=0; while [ $i -lt ${Math.round((ms / 1000) * LOOP)} ]; do i=$((i+1)); done; echo waited` : `wait ${ms}`);
+// It counts its runs in a file and says the count, so that one run a
+// second time under another key would show.
+const WAITED = real ? "waited 1\n" : "waited\n";
+const waiting = (ms) => (real ? `n=$(($(cat /waits 2>/dev/null || echo 0) + 1)); printf %s $n > /waits; i=0; while [ $i -lt ${Math.round((ms / 1000) * LOOP)} ]; do i=$((i+1)); done; echo waited $n` : `wait ${ms}`);
 const field = (reply, name) => reply.tuple[1].map?.find(([key]) => key.atom === name)?.[1];
 
 const shards = [];
@@ -271,7 +274,7 @@ try {
       expect(back !== undefined, `${resource}: the alarm brings the object of the shard back`);
       const [waited, counted, file] = await replies(shard, "h0");
       const entry = { resource, troubles, back_ms: Date.now() - began, replies: [waited, counted, file].map(shown) };
-      expect(same(waited, resource === "box" ? error("interrupted") : ran(0, "waited\n")), `${resource}: a command the shard was lost under: ${entry.replies[0]}`);
+      expect(same(waited, resource === "box" ? error("interrupted") : ran(0, WAITED)), `${resource}: a command the shard was lost under: ${entry.replies[0]}`);
       expect(same(counted, reply) || resource === "box", `${resource}: the next command: ${entry.replies[1]}`);
       expect(same(file, ok(utf8("1"))), `${resource}: the next command ran once: ${entry.replies[2]}`);
       ends.push(entry);

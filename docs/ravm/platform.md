@@ -1496,10 +1496,27 @@ The object of the shard may be ended meanwhile too. Its alarm brings it back wit
 
 `npm run sandbox -- [--save[=AS]]`, against `npx wrangler dev` or a deployment; it is a part of `npm run remote`. Its shards are its own (`sandbox-…`), opened with two resources of the stand-in under a prefix of the run: `box`, which knows no key, and `kbox`, which does. Its actors are those of `modules/calls.rasm`. With `--binding=SANDBOX --real` the resources are those of the sandbox's own class and the commands those of a shell: the parts that lose the sandbox at a chosen step are left out, and the object of the shard is still ended under a command, which computes then, since a sleep in a sandbox takes no time of the world (`--loop=N` is the turns of a shell's loop for a second, 5,000 in local `workerd`). `npm run remote` runs both, the second as its part `sandbox-real`. Locally the sandbox's Worker runs beside this one (`npx wrangler dev --local --port 8799` in `sandbox/worker`, with its image put in its bucket), and `wrangler dev` here finds its class.
 
+### 30.2 What was found
+
+On Cloudflare, 26 December 2026, by the remote suite of a preview (the Worker of pull request #230, the sandbox's Worker of that day), nothing wrong in either part.
+
+| A call, from the actor's request to its reply (20 of each) | The stand-in | The sandbox |
+|---|---|---|
+| `sandbox.write` of 1 KiB | 28 ms | 92 ms |
+| `sandbox.read` of it | 20 ms | 41 ms |
+| `sandbox.exec` of `echo hi`, made once | 30 ms | 53 ms |
+| `sandbox.exec` of it, of a `keyed` resource | 31 ms | 45 ms |
+
+A command that is made once has a commit more in the shard, for its mark (2.2 commits a call against 1.2), and 5.6 rows written against 4.6. The stand-in's figure is what the call itself takes between two objects; the rest of the sandbox's is its own (a file system and a shell). The first call of a new sandbox reads its image and is not in these: three calls of one took 1.5 s together.
+
+- **The sandbox lost** (the stand-in, at each step, of a resource that knows no key and of one that does): one reply for each command, and its count of runs 1 every time; 16 requests taken, 16 answered, none late.
+- **The object of the shard ended under a command.** The stand-in: back after 2.3 s, the command of the resource without a key answered `interrupted`, that of the `keyed` one with what came of its first run. The sandbox itself, under a command that computed for some seconds: the same two answers, 8.5 s and 7.8 s after the request, the command run once.
+- **Two sandboxes that compute.** A quick command of one sandbox was answered after 1.1 s while a command of another computed for 6.5 s: on Cloudflare the one does not wait for the other, as in local `workerd` it does (§30.3). With the stand-in, whose long command waits and does not compute: 0.3 s beside 4.1 s.
+
 ### 30.3 What is not there yet
 
 - **The sandbox lost at a chosen step.** Only the stand-in can be told to be lost; the sandbox's own class is held by its smoke test (`sandbox/worker/smoke/keyed.mjs`) and by the shard ended under its command.
-- **Two sandboxes that compute.** A command computes without a return to the event loop, and objects of one class may share a thread: in local `workerd` a quick command of one sandbox waited for a long one of another. What Cloudflare does is in §30.2.
+- **Two sandboxes that compute.** A command computes without a return to the event loop, and objects of one class may share a thread: in local `workerd` a quick command of one sandbox waited for a long one of another. Cloudflare did not have it wait (§30.2), which is one run and no promise.
 - The grants of the sandbox's tools on other systems: no command of an actor is passed one (contract 09 §4.5, §12).
 - Checkpoints, transfers, the store and the deletion of a sandbox are not host functions: a program reaches them by the guest's own commands, and a deployment by the sandbox's Worker.
 - A command cannot be ended: one that is no longer wanted runs to its end in the sandbox, and its result is dropped.
