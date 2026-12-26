@@ -1,0 +1,2930 @@
+{
+ "stores": {
+  "old": {
+   "schema": [
+    "CREATE TABLE txs (\n     tx INTEGER PRIMARY KEY, at INTEGER NOT NULL, kind TEXT NOT NULL)",
+    "CREATE TABLE types (\n     name TEXT PRIMARY KEY, tx INTEGER NOT NULL)",
+    "CREATE TABLE predicates (\n     name TEXT PRIMARY KEY, domain TEXT NOT NULL, kind TEXT NOT NULL,\n     range TEXT, cardinality TEXT NOT NULL, search INTEGER NOT NULL DEFAULT 0, tx INTEGER NOT NULL)",
+    "CREATE TABLE transitions (\n     predicate TEXT NOT NULL, from_state TEXT NOT NULL, to_state TEXT NOT NULL,\n     PRIMARY KEY (predicate, from_state, to_state))",
+    "CREATE TABLE events (\n     name TEXT NOT NULL, def TEXT NOT NULL,\n     tx_from INTEGER NOT NULL, tx_to INTEGER NOT NULL,\n     PRIMARY KEY (name, tx_from))",
+    "CREATE TABLE definitions (\n     kind TEXT NOT NULL, name TEXT NOT NULL, def TEXT NOT NULL,\n     tx_from INTEGER NOT NULL, tx_to INTEGER NOT NULL,\n     PRIMARY KEY (kind, name, tx_from))",
+    "CREATE TABLE entities (\n     row INTEGER PRIMARY KEY,\n     id TEXT NOT NULL, type TEXT NOT NULL,\n     valid_from INTEGER NOT NULL, valid_to INTEGER NOT NULL,\n     tx_from INTEGER NOT NULL, tx_to INTEGER NOT NULL)",
+    "CREATE INDEX entities_id ON entities (id, tx_to)",
+    "CREATE INDEX entities_type ON entities (type, tx_to)",
+    "CREATE TABLE facts (\n     row INTEGER PRIMARY KEY,\n     fact_id TEXT NOT NULL,\n     subject TEXT NOT NULL, predicate TEXT NOT NULL, value TEXT NOT NULL,\n     valid_from INTEGER NOT NULL, valid_to INTEGER NOT NULL,\n     tx_from INTEGER NOT NULL, tx_to INTEGER NOT NULL,\n     source TEXT)",
+    "CREATE INDEX facts_subject ON facts (subject, predicate, tx_to, valid_from)",
+    "CREATE INDEX facts_value ON facts (predicate, value, tx_to)",
+    "CREATE INDEX facts_source ON facts (source) WHERE source IS NOT NULL",
+    "CREATE INDEX facts_id ON facts (fact_id)",
+    "CREATE INDEX facts_now_value ON facts (subject, predicate, value, valid_from) WHERE tx_to = 9007199254740991",
+    "CREATE TABLE claims (\n     id TEXT PRIMARY KEY,\n     subject TEXT NOT NULL, predicate TEXT NOT NULL, value TEXT NOT NULL,\n     valid_from INTEGER NOT NULL, valid_to INTEGER NOT NULL,\n     evidence TEXT, mentions TEXT, state TEXT NOT NULL, waits_for TEXT NOT NULL,\n     tx INTEGER NOT NULL, source TEXT,\n     decided_tx INTEGER, decided_by TEXT, fact_ids TEXT)",
+    "CREATE INDEX claims_state ON claims (state, subject, predicate)",
+    "CREATE INDEX claims_source ON claims (source) WHERE source IS NOT NULL",
+    "CREATE INDEX claims_decided ON claims (decided_by) WHERE decided_by IS NOT NULL",
+    "CREATE VIRTUAL TABLE fact_text USING fts5(text, fact_id UNINDEXED, tokenize = 'porter unicode61')",
+    "CREATE TABLE outbox (fact_id TEXT PRIMARY KEY, text TEXT NOT NULL)",
+    "CREATE TABLE embed_tries (id TEXT PRIMARY KEY, tries INTEGER NOT NULL, error TEXT NOT NULL)",
+    "CREATE TABLE vectors (fact_id TEXT PRIMARY KEY, data BLOB NOT NULL)",
+    "CREATE TABLE tokens (\n     id TEXT PRIMARY KEY, name TEXT NOT NULL, actor TEXT NOT NULL, methods TEXT NOT NULL, reads TEXT NOT NULL, spaces TEXT NOT NULL,\n     created_at INTEGER NOT NULL, expires_at INTEGER, revoked_at INTEGER)",
+    "CREATE TABLE waiting (\n     action_id TEXT PRIMARY KEY, at INTEGER NOT NULL, request TEXT NOT NULL, deciders TEXT NOT NULL, plan TEXT,\n     decided_at INTEGER, decided_by TEXT, approved INTEGER, reason TEXT)",
+    "CREATE INDEX waiting_open ON waiting (at) WHERE decided_at IS NULL",
+    "CREATE TABLE approvals (\n     id TEXT PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, request TEXT NOT NULL,\n     any_of TEXT NOT NULL, at_most TEXT NOT NULL, until INTEGER NOT NULL, uses INTEGER, used INTEGER NOT NULL DEFAULT 0,\n     given_by TEXT NOT NULL, created_at INTEGER NOT NULL, revoked_at INTEGER)",
+    "CREATE INDEX approvals_of ON approvals (actor, action)",
+    "CREATE TABLE unclear (\n     id TEXT PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL, message TEXT NOT NULL,\n     claim TEXT NOT NULL, fields TEXT NOT NULL, same TEXT NOT NULL UNIQUE,\n     settled_at INTEGER, settled_by TEXT, claim_id TEXT)",
+    "CREATE INDEX unclear_open ON unclear (at) WHERE settled_at IS NULL",
+    "CREATE INDEX unclear_claim ON unclear (claim_id) WHERE claim_id IS NOT NULL",
+    "CREATE TABLE runs (\n     row INTEGER PRIMARY KEY, actor TEXT NOT NULL, goal TEXT NOT NULL, parent INTEGER,\n     started_at INTEGER NOT NULL, last_at INTEGER NOT NULL, ended_at INTEGER, result TEXT, reason TEXT,\n     reached INTEGER, judged_by TEXT, judged_reason TEXT, judged_at INTEGER,\n     steps INTEGER NOT NULL DEFAULT 0, errors INTEGER NOT NULL DEFAULT 0, ms INTEGER NOT NULL DEFAULT 0,\n     tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0, cost REAL NOT NULL DEFAULT 0)",
+    "CREATE INDEX runs_actor ON runs (actor)",
+    "CREATE INDEX runs_parent ON runs (parent) WHERE parent IS NOT NULL",
+    "CREATE TABLE steps (\n     run INTEGER NOT NULL, n INTEGER NOT NULL, at INTEGER NOT NULL, tool TEXT NOT NULL,\n     input TEXT, output TEXT, error TEXT, ms INTEGER, tokens_in INTEGER, tokens_out INTEGER, cost REAL, action_id TEXT, ref TEXT,\n     PRIMARY KEY (run, n))",
+    "CREATE VIRTUAL TABLE run_text USING fts5(text, tokenize = 'porter unicode61')",
+    "CREATE TABLE skills (\n     row INTEGER PRIMARY KEY, name TEXT NOT NULL, version INTEGER NOT NULL, actor TEXT NOT NULL, at INTEGER NOT NULL,\n     use_when TEXT NOT NULL, how TEXT NOT NULL, avoid TEXT, audience TEXT NOT NULL, runs TEXT NOT NULL,\n     state TEXT NOT NULL, reviewed_by TEXT, reviewed_at INTEGER, review_reason TEXT,\n     UNIQUE (name, version))",
+    "CREATE TABLE run_skills (\n     skill INTEGER NOT NULL, run INTEGER NOT NULL, PRIMARY KEY (skill, run))",
+    "CREATE INDEX run_skills_run ON run_skills (run)",
+    "CREATE VIRTUAL TABLE skill_text USING fts5(text, tokenize = 'porter unicode61')",
+    "CREATE TABLE sessions (\n     row INTEGER PRIMARY KEY, id TEXT NOT NULL, actor TEXT NOT NULL, other TEXT,\n     started_at INTEGER NOT NULL, last_at INTEGER NOT NULL, messages INTEGER NOT NULL DEFAULT 0,\n     summary TEXT, summary_to INTEGER NOT NULL DEFAULT 0, UNIQUE (actor, id))",
+    "CREATE TABLE messages (\n     row INTEGER PRIMARY KEY, session INTEGER NOT NULL, n INTEGER NOT NULL, at INTEGER NOT NULL,\n     role TEXT NOT NULL, sender TEXT, text TEXT NOT NULL, UNIQUE (session, n))",
+    "CREATE VIRTUAL TABLE message_text USING fts5(text, tokenize = 'porter unicode61')",
+    "CREATE TABLE merged (id TEXT PRIMARY KEY, into_id TEXT NOT NULL, names TEXT NOT NULL, tx INTEGER NOT NULL)",
+    "CREATE TABLE merge_steps (id TEXT PRIMARY KEY, into_id TEXT NOT NULL, tx INTEGER NOT NULL, until INTEGER NOT NULL DEFAULT 9007199254740991)",
+    "CREATE TABLE given_up (id TEXT PRIMARY KEY, into_id TEXT NOT NULL, names TEXT NOT NULL, tx INTEGER NOT NULL)",
+    "CREATE INDEX merged_into ON merged (into_id)",
+    "CREATE TABLE apart (a TEXT NOT NULL, b TEXT NOT NULL, PRIMARY KEY (a, b))",
+    "CREATE TABLE about (name TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    "CREATE TABLE base (n INTEGER PRIMARY KEY, kind TEXT NOT NULL, body TEXT NOT NULL, error TEXT)",
+    "CREATE TABLE spaces (space TEXT PRIMARY KEY, opened_at INTEGER NOT NULL, waiting INTEGER NOT NULL DEFAULT 0, deleting INTEGER NOT NULL DEFAULT 0)",
+    "CREATE TABLE shared (id TEXT PRIMARY KEY)",
+    "CREATE TABLE space_uses (\n     skill INTEGER NOT NULL, space TEXT NOT NULL, run TEXT NOT NULL, reached INTEGER NOT NULL, PRIMARY KEY (skill, space, run))",
+    "CREATE INDEX space_uses_space ON space_uses (space)",
+    "CREATE TABLE common_used (run INTEGER NOT NULL, skill TEXT NOT NULL, PRIMARY KEY (run, skill))",
+    "CREATE TABLE answers (\n     key TEXT PRIMARY KEY, request TEXT NOT NULL, answer TEXT NOT NULL, at INTEGER NOT NULL)",
+    "CREATE INDEX answers_at ON answers (at)",
+    "CREATE TABLE policies (\n     id TEXT NOT NULL, action TEXT NOT NULL, effect TEXT NOT NULL, conditions TEXT NOT NULL,\n     grants TEXT NOT NULL,\n     tx_from INTEGER NOT NULL, tx_to INTEGER NOT NULL,\n     PRIMARY KEY (id, tx_from))",
+    "CREATE INDEX policies_now ON policies (action) WHERE tx_to = 9007199254740991",
+    "CREATE TABLE actions (\n     id TEXT PRIMARY KEY, tx INTEGER NOT NULL, at INTEGER NOT NULL,\n     actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT, params TEXT NOT NULL,\n     decision TEXT NOT NULL, policy TEXT, reason TEXT NOT NULL,\n     outcome TEXT NOT NULL, error TEXT)",
+    "CREATE TABLE jobs (\n     id TEXT PRIMARY KEY, tx INTEGER NOT NULL, action_id TEXT NOT NULL,\n     kind TEXT NOT NULL, payload TEXT NOT NULL, run_at INTEGER NOT NULL,\n     state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, error TEXT, done_tx INTEGER)",
+    "CREATE INDEX jobs_due ON jobs (state, run_at)",
+    "CREATE INDEX jobs_action ON jobs (action_id)",
+    "CREATE TABLE __miniflare_do_name (id INTEGER PRIMARY KEY, name TEXT)"
+   ],
+   "rows": {
+    "txs": [
+     {
+      "tx": 1,
+      "at": 1798202373580,
+      "kind": "ontology"
+     },
+     {
+      "tx": 2,
+      "at": 1798202373597,
+      "kind": "share"
+     },
+     {
+      "tx": 3,
+      "at": 1798202373605,
+      "kind": "transact"
+     },
+     {
+      "tx": 4,
+      "at": 1798202373614,
+      "kind": "transact"
+     },
+     {
+      "tx": 5,
+      "at": 1798202373623,
+      "kind": "policy"
+     },
+     {
+      "tx": 6,
+      "at": 1798202373631,
+      "kind": "policy"
+     },
+     {
+      "tx": 7,
+      "at": 1798202373637,
+      "kind": "policy"
+     },
+     {
+      "tx": 8,
+      "at": 1798202373643,
+      "kind": "policy"
+     },
+     {
+      "tx": 9,
+      "at": 1798202373649,
+      "kind": "policy"
+     },
+     {
+      "tx": 10,
+      "at": 1798202373663,
+      "kind": "act"
+     },
+     {
+      "tx": 11,
+      "at": 1798202373669,
+      "kind": "act"
+     },
+     {
+      "tx": 12,
+      "at": 1798202373675,
+      "kind": "act"
+     },
+     {
+      "tx": 13,
+      "at": 1798202373681,
+      "kind": "act"
+     },
+     {
+      "tx": 14,
+      "at": 1798202373682,
+      "kind": "merge"
+     },
+     {
+      "tx": 15,
+      "at": 1798202373690,
+      "kind": "transact"
+     },
+     {
+      "tx": 16,
+      "at": 1798202373722,
+      "kind": "act"
+     },
+     {
+      "tx": 17,
+      "at": 1798202373727,
+      "kind": "act"
+     }
+    ],
+    "types": [
+     {
+      "name": "agent",
+      "tx": 1
+     },
+     {
+      "name": "customer",
+      "tx": 1
+     },
+     {
+      "name": "staff",
+      "tx": 1
+     },
+     {
+      "name": "order",
+      "tx": 1
+     }
+    ],
+    "predicates": [
+     {
+      "name": "full_name",
+      "domain": "customer",
+      "kind": "string",
+      "range": null,
+      "cardinality": "one",
+      "search": 0,
+      "tx": 1
+     },
+     {
+      "name": "email",
+      "domain": "customer",
+      "kind": "string",
+      "range": null,
+      "cardinality": "one",
+      "search": 0,
+      "tx": 1
+     },
+     {
+      "name": "customer",
+      "domain": "order",
+      "kind": "ref",
+      "range": "customer",
+      "cardinality": "one",
+      "search": 0,
+      "tx": 1
+     },
+     {
+      "name": "amount",
+      "domain": "order",
+      "kind": "number",
+      "range": null,
+      "cardinality": "one",
+      "search": 0,
+      "tx": 1
+     },
+     {
+      "name": "refunded",
+      "domain": "order",
+      "kind": "number",
+      "range": null,
+      "cardinality": "one",
+      "search": 0,
+      "tx": 1
+     },
+     {
+      "name": "status",
+      "domain": "order",
+      "kind": "string",
+      "range": null,
+      "cardinality": "one",
+      "search": 0,
+      "tx": 1
+     },
+     {
+      "name": "note",
+      "domain": "order",
+      "kind": "string",
+      "range": null,
+      "cardinality": "many",
+      "search": 1,
+      "tx": 1
+     },
+     {
+      "name": "role",
+      "domain": "staff",
+      "kind": "string",
+      "range": null,
+      "cardinality": "one",
+      "search": 0,
+      "tx": 1
+     }
+    ],
+    "transitions": [
+     {
+      "predicate": "status",
+      "from_state": "null",
+      "to_state": "\"placed\""
+     },
+     {
+      "predicate": "status",
+      "from_state": "\"placed\"",
+      "to_state": "\"shipped\""
+     }
+    ],
+    "events": [
+     {
+      "name": "shipped",
+      "def": "{\"description\":\"An order was sent.\",\"fields\":{\"order\":{\"kind\":\"ref\",\"type\":\"order\"}},\"about\":\"order\",\"facts\":[{\"subject\":\"$order\",\"predicate\":\"status\",\"value\":\"shipped\"}]}",
+      "tx_from": 1,
+      "tx_to": 9007199254740991
+     }
+    ],
+    "definitions": [
+     {
+      "kind": "type",
+      "name": "customer",
+      "def": "{\"description\":\"A person who buys from us.\",\"name\":\"full_name\"}",
+      "tx_from": 1,
+      "tx_to": 9007199254740991
+     },
+     {
+      "kind": "type",
+      "name": "staff",
+      "def": "{\"description\":\"A person who works for us.\"}",
+      "tx_from": 1,
+      "tx_to": 9007199254740991
+     },
+     {
+      "kind": "type",
+      "name": "order",
+      "def": "{\"description\":\"What a customer bought.\",\"prefix\":\"order-\"}",
+      "tx_from": 1,
+      "tx_to": 9007199254740991
+     },
+     {
+      "kind": "path",
+      "name": "last_order",
+      "def": "{\"description\":\"The order placed last.\",\"from\":\"customer\",\"steps\":[{\"predicate\":\"customer\",\"back\":true,\"latest\":true}],\"to\":\"order\"}",
+      "tx_from": 1,
+      "tx_to": 9007199254740991
+     }
+    ],
+    "entities": [
+     {
+      "row": 1,
+      "id": "mia",
+      "type": "staff",
+      "valid_from": 0,
+      "valid_to": 9007199254740991,
+      "tx_from": 2,
+      "tx_to": 9007199254740991
+     },
+     {
+      "row": 2,
+      "id": "bot",
+      "type": "agent",
+      "valid_from": 0,
+      "valid_to": 9007199254740991,
+      "tx_from": 2,
+      "tx_to": 9007199254740991
+     },
+     {
+      "row": 3,
+      "id": "c1",
+      "type": "customer",
+      "valid_from": 0,
+      "valid_to": 9007199254740991,
+      "tx_from": 3,
+      "tx_to": 9007199254740991
+     },
+     {
+      "row": 4,
+      "id": "order-1",
+      "type": "order",
+      "valid_from": 0,
+      "valid_to": 9007199254740991,
+      "tx_from": 3,
+      "tx_to": 9007199254740991
+     },
+     {
+      "row": 5,
+      "id": "c2",
+      "type": "customer",
+      "valid_from": 0,
+      "valid_to": 9007199254740991,
+      "tx_from": 3,
+      "tx_to": 14
+     },
+     {
+      "row": 6,
+      "id": "order-2",
+      "type": "order",
+      "valid_from": 0,
+      "valid_to": 9007199254740991,
+      "tx_from": 3,
+      "tx_to": 9007199254740991
+     }
+    ],
+    "facts": [
+     {
+      "row": 1,
+      "fact_id": "f2.0",
+      "subject": "mia",
+      "predicate": "role",
+      "value": "\"manager\"",
+      "valid_from": 1798202373597,
+      "valid_to": 9007199254740991,
+      "tx_from": 2,
+      "tx_to": 9007199254740991,
+      "source": null
+     },
+     {
+      "row": 2,
+      "fact_id": "f3.0",
+      "subject": "c1",
+      "predicate": "full_name",
+      "value": "\"Maria Chen\"",
+      "valid_from": 1798202373605,
+      "valid_to": 9007199254740991,
+      "tx_from": 3,
+      "tx_to": 9007199254740991,
+      "source": null
+     },
+     {
+      "row": 3,
+      "fact_id": "f3.1",
+      "subject": "c1",
+      "predicate": "email",
+      "value": "\"maria@example.com\"",
+      "valid_from": 1798202373605,
+      "valid_to": 9007199254740991,
+      "tx_from": 3,
+      "tx_to": 9007199254740991,
+      "source": null
+     },
+     {
+      "row": 4,
+      "fact_id": "f3.2",
+      "subject": "order-1",
+      "predicate": "customer",
+      "value": "\"c1\"",
+      "valid_from": 1798202373605,
+      "valid_to": 9007199254740991,
+      "tx_from": 3,
+      "tx_to": 9007199254740991,
+      "source": null
+     },
+     {
+      "row": 5,
+      "fact_id": "f3.3",
+      "subject": "order-1",
+      "predicate": "amount",
+      "value": "80",
+      "valid_from": 1767571200000,
+      "valid_to": 9007199254740991,
+      "tx_from": 3,
+      "tx_to": 4,
+      "source": null
+     },
+     {
+      "row": 6,
+      "fact_id": "f3.4",
+      "subject": "order-1",
+      "predicate": "status",
+      "value": "\"placed\"",
+      "valid_from": 1767571200000,
+      "valid_to": 9007199254740991,
+      "tx_from": 3,
+      "tx_to": 9007199254740991,
+      "source": null
+     },
+     {
+      "row": 7,
+      "fact_id": "f3.5",
+      "subject": "order-1",
+      "predicate": "note",
+      "value": "\"Gift wrap, please.\"",
+      "valid_from": 1798202373605,
+      "valid_to": 9007199254740991,
+      "tx_from": 3,
+      "tx_to": 9007199254740991,
+      "source": null
+     },
+     {
+      "row": 8,
+      "fact_id": "f3.6",
+      "subject": "c2",
+      "predicate": "full_name",
+      "value": "\"M. Chen\"",
+      "valid_from": 1798202373605,
+      "valid_to": 9007199254740991,
+      "tx_from": 3,
+      "tx_to": 14,
+      "source": null
+     },
+     {
+      "row": 9,
+      "fact_id": "f3.7",
+      "subject": "c2",
+      "predicate": "email",
+      "value": "\"maria@example.com\"",
+      "valid_from": 1798202373605,
+      "valid_to": 9007199254740991,
+      "tx_from": 3,
+      "tx_to": 14,
+      "source": null
+     },
+     {
+      "row": 10,
+      "fact_id": "f3.8",
+      "subject": "order-2",
+      "predicate": "customer",
+      "value": "\"c2\"",
+      "valid_from": 1798202373605,
+      "valid_to": 9007199254740991,
+      "tx_from": 3,
+      "tx_to": 14,
+      "source": null
+     },
+     {
+      "row": 11,
+      "fact_id": "f3.9",
+      "subject": "order-2",
+      "predicate": "amount",
+      "value": "80",
+      "valid_from": 1767571200000,
+      "valid_to": 9007199254740991,
+      "tx_from": 3,
+      "tx_to": 9007199254740991,
+      "source": null
+     },
+     {
+      "row": 12,
+      "fact_id": "f3.10",
+      "subject": "order-2",
+      "predicate": "status",
+      "value": "\"placed\"",
+      "valid_from": 1767571200000,
+      "valid_to": 9007199254740991,
+      "tx_from": 3,
+      "tx_to": 9007199254740991,
+      "source": null
+     },
+     {
+      "row": 13,
+      "fact_id": "f3.11",
+      "subject": "order-2",
+      "predicate": "note",
+      "value": "\"Gift wrap, please.\"",
+      "valid_from": 1798202373605,
+      "valid_to": 9007199254740991,
+      "tx_from": 3,
+      "tx_to": 9007199254740991,
+      "source": null
+     },
+     {
+      "row": 14,
+      "fact_id": "f4.0",
+      "subject": "order-1",
+      "predicate": "amount",
+      "value": "90",
+      "valid_from": 1767571200000,
+      "valid_to": 9007199254740991,
+      "tx_from": 4,
+      "tx_to": 9007199254740991,
+      "source": null
+     },
+     {
+      "row": 15,
+      "fact_id": "f11.0",
+      "subject": "order-1",
+      "predicate": "refunded",
+      "value": "20",
+      "valid_from": 1798202373669,
+      "valid_to": 9007199254740991,
+      "tx_from": 11,
+      "tx_to": 9007199254740991,
+      "source": "a10"
+     },
+     {
+      "row": 16,
+      "fact_id": "f14.0",
+      "subject": "order-2",
+      "predicate": "customer",
+      "value": "\"c1\"",
+      "valid_from": 1798202373605,
+      "valid_to": 9007199254740991,
+      "tx_from": 14,
+      "tx_to": 9007199254740991,
+      "source": "a13"
+     }
+    ],
+    "claims": [
+     {
+      "id": "c15.0",
+      "subject": "order-1",
+      "predicate": "shipped",
+      "value": "{\"order\":\"order-1\"}",
+      "valid_from": 1798202373690,
+      "valid_to": 9007199254740991,
+      "evidence": "It is on its way.",
+      "mentions": null,
+      "state": "pending",
+      "waits_for": "review",
+      "tx": 15,
+      "source": null,
+      "decided_tx": null,
+      "decided_by": null,
+      "fact_ids": null
+     }
+    ],
+    "fact_text": [
+     {
+      "rowid": 1,
+      "text": "Gift wrap, please.",
+      "fact_id": "f3.5"
+     },
+     {
+      "rowid": 2,
+      "text": "Gift wrap, please.",
+      "fact_id": "f3.11"
+     }
+    ],
+    "outbox": [],
+    "embed_tries": [],
+    "vectors": [
+     {
+      "fact_id": "f3.5",
+      "data": {
+       "bytes": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADrNEz8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA6zRM/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOs0TPwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+      }
+     },
+     {
+      "fact_id": "f3.11",
+      "data": {
+       "bytes": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADrNEz8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA6zRM/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOs0TPwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+      }
+     },
+     {
+      "fact_id": "r1",
+      "data": {
+       "bytes": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA6zRO/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOs0TPwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOs0TvwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+      }
+     },
+     {
+      "fact_id": "k1",
+      "data": {
+       "bytes": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAj4TBvgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI+Ewb4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAj4TBPgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI+EwT4AAAAAAAAAAI+Ewb4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAj4TBPgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAj4TBvgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+      }
+     },
+     {
+      "fact_id": "m1",
+      "data": {
+       "bytes": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAC/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAL8AAAAAAAAAPwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+      }
+     },
+     {
+      "fact_id": "m2",
+      "data": {
+       "bytes": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADrNE78AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADrNE78AAAAAAAAAAAAAAAA6zRM/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+      }
+     }
+    ],
+    "tokens": [
+     {
+      "id": "568f7b408f0aaa81c50bb7af90c56afc",
+      "name": "of the bot",
+      "actor": "bot",
+      "methods": "[\"head\",\"recall\",\"history\",\"claims\",\"resolve\",\"graph\",\"entity\",\"checkAction\",\"act\",\"explain\",\"jobs\",\"compile\",\"extract\",\"inbox\",\"approvals\",\"startRun\",\"addStep\",\"endRun\",\"run\",\"runs\",\"proposeSkill\",\"useSkill\",\"skills\",\"addMessages\",\"summarize\",\"session\",\"sessions\",\"context\",\"duplicates\"]",
+      "reads": "granted",
+      "spaces": "[\"common\"]",
+      "created_at": 1798202373656,
+      "expires_at": null,
+      "revoked_at": null
+     }
+    ],
+    "waiting": [
+     {
+      "action_id": "a10",
+      "at": 1798202373663,
+      "request": "{\"actor\":\"bot\",\"action\":\"refund\",\"target\":\"order-1\",\"params\":{\"amount\":20},\"effects\":[{\"op\":\"assert\",\"subject\":\"order-1\",\"predicate\":\"refunded\",\"value\":20}]}",
+      "deciders": "[{\"subject\":\"$actor\",\"predicate\":\"role\",\"op\":\"eq\",\"value\":\"manager\"}]",
+      "plan": null,
+      "decided_at": 1798202373669,
+      "decided_by": "mia",
+      "approved": 1,
+      "reason": null
+     },
+     {
+      "action_id": "a12",
+      "at": 1798202373675,
+      "request": "{\"actor\":\"bot\",\"action\":\"refund\",\"target\":\"order-1\",\"params\":{\"amount\":50},\"effects\":[{\"op\":\"assert\",\"subject\":\"order-1\",\"predicate\":\"refunded\",\"value\":50}]}",
+      "deciders": "[{\"subject\":\"$actor\",\"predicate\":\"role\",\"op\":\"eq\",\"value\":\"manager\"}]",
+      "plan": null,
+      "decided_at": null,
+      "decided_by": null,
+      "approved": null,
+      "reason": null
+     }
+    ],
+    "approvals": [
+     {
+      "id": "s11",
+      "actor": "bot",
+      "action": "refund",
+      "request": "{\"actor\":\"bot\",\"action\":\"refund\",\"target\":\"order-1\",\"params\":{\"amount\":20},\"effects\":[{\"op\":\"assert\",\"subject\":\"order-1\",\"predicate\":\"refunded\",\"value\":20}]}",
+      "any_of": "[\"$target\"]",
+      "at_most": "{\"amount\":20}",
+      "until": 4000000000000,
+      "uses": null,
+      "used": 0,
+      "given_by": "mia",
+      "created_at": 1798202373669,
+      "revoked_at": null
+     }
+    ],
+    "unclear": [],
+    "runs": [
+     {
+      "row": 1,
+      "actor": "bot",
+      "goal": "Pack the order",
+      "parent": null,
+      "started_at": 1798202373695,
+      "last_at": 1798202373717,
+      "ended_at": 1798202373717,
+      "result": "reached",
+      "reason": null,
+      "reached": 1,
+      "judged_by": "mia",
+      "judged_reason": null,
+      "judged_at": 1798202373722,
+      "steps": 1,
+      "errors": 0,
+      "ms": 0,
+      "tokens_in": 5,
+      "tokens_out": 7,
+      "cost": 0
+     }
+    ],
+    "steps": [
+     {
+      "run": 1,
+      "n": 1,
+      "at": 1798202373700,
+      "tool": "pack",
+      "input": "{\"order\":1}",
+      "output": "done",
+      "error": null,
+      "ms": null,
+      "tokens_in": 5,
+      "tokens_out": 7,
+      "cost": null,
+      "action_id": null,
+      "ref": null
+     }
+    ],
+    "run_text": [
+     {
+      "rowid": 1,
+      "text": "Pack the order"
+     }
+    ],
+    "skills": [
+     {
+      "row": 1,
+      "name": "pack",
+      "version": 1,
+      "actor": "bot",
+      "at": 1798202373706,
+      "use_when": "an order is to be packed",
+      "how": "Wrap it.",
+      "avoid": null,
+      "audience": "[\"*\"]",
+      "runs": "[]",
+      "state": "active",
+      "reviewed_by": "mia",
+      "reviewed_at": 1798202373727,
+      "review_reason": null
+     }
+    ],
+    "run_skills": [
+     {
+      "skill": 1,
+      "run": 1
+     }
+    ],
+    "skill_text": [
+     {
+      "rowid": 1,
+      "text": "pack\nan order is to be packed"
+     }
+    ],
+    "sessions": [
+     {
+      "row": 1,
+      "id": "s1",
+      "actor": "bot",
+      "other": "c1",
+      "started_at": 1798202373732,
+      "last_at": 1798202373732,
+      "messages": 2,
+      "summary": "Asked for the parcel.",
+      "summary_to": 1
+     }
+    ],
+    "messages": [
+     {
+      "row": 1,
+      "session": 1,
+      "n": 1,
+      "at": 1767571200000,
+      "role": "user",
+      "sender": null,
+      "text": "Where is my parcel?"
+     },
+     {
+      "row": 2,
+      "session": 1,
+      "n": 2,
+      "at": 1767571200001,
+      "role": "assistant",
+      "sender": null,
+      "text": "On its way."
+     }
+    ],
+    "message_text": [
+     {
+      "rowid": 1,
+      "text": "Where is my parcel?"
+     },
+     {
+      "rowid": 2,
+      "text": "On its way."
+     }
+    ],
+    "merged": [
+     {
+      "id": "c2",
+      "into_id": "c1",
+      "names": "[\"M. Chen\",\"Maria Chen\"]",
+      "tx": 14
+     }
+    ],
+    "merge_steps": [
+     {
+      "id": "c2",
+      "into_id": "c1",
+      "tx": 14,
+      "until": 9007199254740991
+     }
+    ],
+    "given_up": [],
+    "apart": [],
+    "about": [],
+    "base": [
+     {
+      "n": 1,
+      "kind": "ontology",
+      "body": "{\"types\":[\"agent\"],\"entities\":{\"customer\":{\"description\":\"A person who buys from us.\",\"name\":\"full_name\"},\"staff\":{\"description\":\"A person who works for us.\"},\"order\":{\"description\":\"What a customer bought.\",\"prefix\":\"order-\"}},\"predicates\":{\"full_name\":{\"domain\":\"customer\",\"kind\":\"string\"},\"email\":{\"domain\":\"customer\",\"kind\":\"string\"},\"customer\":{\"domain\":\"order\",\"kind\":\"ref\",\"range\":\"customer\"},\"amount\":{\"domain\":\"order\",\"kind\":\"number\"},\"refunded\":{\"domain\":\"order\",\"kind\":\"number\"},\"status\":{\"domain\":\"order\",\"kind\":\"string\"},\"note\":{\"domain\":\"order\",\"kind\":\"string\",\"cardinality\":\"many\",\"search\":true},\"role\":{\"domain\":\"staff\",\"kind\":\"string\"}},\"lifecycles\":{\"status\":[[null,\"placed\"],[\"placed\",\"shipped\"]]},\"paths\":{\"last_order\":{\"description\":\"The order placed last.\",\"from\":\"customer\",\"steps\":[{\"predicate\":\"customer\",\"back\":true,\"latest\":true}]}},\"events\":{\"shipped\":{\"description\":\"An order was sent.\",\"fields\":{\"order\":{\"kind\":\"ref\",\"type\":\"order\"}},\"about\":\"order\",\"facts\":[{\"subject\":\"$order\",\"predicate\":\"status\",\"value\":\"shipped\"}]}}}",
+      "error": null
+     },
+     {
+      "n": 2,
+      "kind": "share",
+      "body": "[{\"op\":\"entity\",\"id\":\"mia\",\"type\":\"staff\"},{\"op\":\"assert\",\"subject\":\"mia\",\"predicate\":\"role\",\"value\":\"manager\",\"validFrom\":1798202373597},{\"op\":\"entity\",\"id\":\"bot\",\"type\":\"agent\"}]",
+      "error": null
+     },
+     {
+      "n": 3,
+      "kind": "policy",
+      "body": "{\"id\":\"ask\",\"action\":\"refund\",\"effect\":\"ask\",\"when\":[],\"by\":[{\"subject\":\"$actor\",\"predicate\":\"role\",\"op\":\"eq\",\"value\":\"manager\"}],\"effects\":[{\"op\":\"assert\",\"subject\":\"$target\",\"predicate\":\"refunded\"}]}",
+      "error": null
+     },
+     {
+      "n": 4,
+      "kind": "policy",
+      "body": "{\"id\":\"bot-reads\",\"action\":\"read\",\"effect\":\"allow\",\"reads\":[{\"subject\":\"*\",\"predicate\":\"note\"}]}",
+      "error": null
+     },
+     {
+      "n": 5,
+      "kind": "policy",
+      "body": "{\"id\":\"merge\",\"action\":\"merge\",\"effect\":\"allow\",\"when\":[{\"subject\":\"$actor\",\"predicate\":\"role\",\"op\":\"eq\",\"value\":\"manager\"}]}",
+      "error": null
+     },
+     {
+      "n": 6,
+      "kind": "policy",
+      "body": "{\"id\":\"judgeRun\",\"action\":\"judgeRun\",\"effect\":\"allow\",\"when\":[{\"subject\":\"$actor\",\"predicate\":\"role\",\"op\":\"eq\",\"value\":\"manager\"}]}",
+      "error": null
+     },
+     {
+      "n": 7,
+      "kind": "policy",
+      "body": "{\"id\":\"reviewSkill\",\"action\":\"reviewSkill\",\"effect\":\"allow\",\"when\":[{\"subject\":\"$actor\",\"predicate\":\"role\",\"op\":\"eq\",\"value\":\"manager\"}]}",
+      "error": null
+     }
+    ],
+    "spaces": [
+     {
+      "space": "user:ana",
+      "opened_at": 1798202373743,
+      "waiting": 0,
+      "deleting": 0
+     }
+    ],
+    "shared": [
+     {
+      "id": "mia"
+     },
+     {
+      "id": "bot"
+     }
+    ],
+    "space_uses": [],
+    "common_used": [],
+    "answers": [
+     {
+      "key": "once",
+      "request": "f212146bf1a44ac2493ea13c30dc37402de7574708aea330644b172c7afaf7cb",
+      "answer": "{\"ok\":true,\"value\":{\"decision\":\"ask\",\"policy\":\"ask\",\"reason\":\"policy \\\"ask\\\" asks a person\",\"outcome\":\"waiting\",\"error\":null,\"tx\":10,\"actionId\":\"a10\",\"factIds\":[],\"claimIds\":[],\"jobId\":null}}",
+      "at": 1798202373662
+     }
+    ],
+    "policies": [
+     {
+      "id": "ask",
+      "action": "refund",
+      "effect": "ask",
+      "conditions": "[]",
+      "grants": "{\"effects\":[{\"op\":\"assert\",\"subject\":\"$target\",\"predicate\":\"refunded\"}],\"jobs\":[],\"reads\":[],\"by\":[{\"subject\":\"$actor\",\"predicate\":\"role\",\"op\":\"eq\",\"value\":\"manager\"}]}",
+      "tx_from": 5,
+      "tx_to": 9007199254740991
+     },
+     {
+      "id": "bot-reads",
+      "action": "read",
+      "effect": "allow",
+      "conditions": "[]",
+      "grants": "{\"effects\":[],\"jobs\":[],\"reads\":[{\"subject\":\"*\",\"predicate\":\"note\"}],\"by\":[]}",
+      "tx_from": 6,
+      "tx_to": 9007199254740991
+     },
+     {
+      "id": "merge",
+      "action": "merge",
+      "effect": "allow",
+      "conditions": "[{\"subject\":\"$actor\",\"predicate\":\"role\",\"op\":\"eq\",\"value\":\"manager\"}]",
+      "grants": "{\"effects\":[],\"jobs\":[],\"reads\":[],\"by\":[]}",
+      "tx_from": 7,
+      "tx_to": 9007199254740991
+     },
+     {
+      "id": "judgeRun",
+      "action": "judgeRun",
+      "effect": "allow",
+      "conditions": "[{\"subject\":\"$actor\",\"predicate\":\"role\",\"op\":\"eq\",\"value\":\"manager\"}]",
+      "grants": "{\"effects\":[],\"jobs\":[],\"reads\":[],\"by\":[]}",
+      "tx_from": 8,
+      "tx_to": 9007199254740991
+     },
+     {
+      "id": "reviewSkill",
+      "action": "reviewSkill",
+      "effect": "allow",
+      "conditions": "[{\"subject\":\"$actor\",\"predicate\":\"role\",\"op\":\"eq\",\"value\":\"manager\"}]",
+      "grants": "{\"effects\":[],\"jobs\":[],\"reads\":[],\"by\":[]}",
+      "tx_from": 9,
+      "tx_to": 9007199254740991
+     }
+    ],
+    "actions": [
+     {
+      "id": "a10",
+      "tx": 10,
+      "at": 1798202373663,
+      "actor": "bot",
+      "action": "refund",
+      "target": "order-1",
+      "params": "{\"amount\":20}",
+      "decision": "ask",
+      "policy": "ask",
+      "reason": "policy \"ask\" asks a person",
+      "outcome": "allowed",
+      "error": null
+     },
+     {
+      "id": "a12",
+      "tx": 12,
+      "at": 1798202373675,
+      "actor": "bot",
+      "action": "refund",
+      "target": "order-1",
+      "params": "{\"amount\":50}",
+      "decision": "ask",
+      "policy": "ask",
+      "reason": "policy \"ask\" asks a person",
+      "outcome": "waiting",
+      "error": null
+     },
+     {
+      "id": "a13",
+      "tx": 13,
+      "at": 1798202373681,
+      "actor": "mia",
+      "action": "merge",
+      "target": "c1",
+      "params": "{\"from\":\"c2\",\"reason\":\"the same email\",\"same\":true}",
+      "decision": "allow",
+      "policy": "merge",
+      "reason": "allowed by policy \"merge\"",
+      "outcome": "allowed",
+      "error": null
+     },
+     {
+      "id": "a16",
+      "tx": 16,
+      "at": 1798202373722,
+      "actor": "mia",
+      "action": "judgeRun",
+      "target": null,
+      "params": "{\"run\":\"r1\",\"reached\":true}",
+      "decision": "allow",
+      "policy": "judgeRun",
+      "reason": "allowed by policy \"judgeRun\"",
+      "outcome": "allowed",
+      "error": null
+     },
+     {
+      "id": "a17",
+      "tx": 17,
+      "at": 1798202373727,
+      "actor": "mia",
+      "action": "reviewSkill",
+      "target": null,
+      "params": "{\"skill\":\"k1\",\"approve\":true}",
+      "decision": "allow",
+      "policy": "reviewSkill",
+      "reason": "allowed by policy \"reviewSkill\"",
+      "outcome": "allowed",
+      "error": null
+     }
+    ],
+    "jobs": [],
+    "__miniflare_do_name": [
+     {
+      "id": 1,
+      "name": "old"
+     }
+    ]
+   }
+  },
+  "old/user:ana": {
+   "schema": [
+    "CREATE TABLE __miniflare_do_name (id INTEGER PRIMARY KEY, name TEXT)",
+    "CREATE TABLE txs (\n     tx INTEGER PRIMARY KEY, at INTEGER NOT NULL, kind TEXT NOT NULL)",
+    "CREATE TABLE types (\n     name TEXT PRIMARY KEY, tx INTEGER NOT NULL)",
+    "CREATE TABLE predicates (\n     name TEXT PRIMARY KEY, domain TEXT NOT NULL, kind TEXT NOT NULL,\n     range TEXT, cardinality TEXT NOT NULL, search INTEGER NOT NULL DEFAULT 0, tx INTEGER NOT NULL)",
+    "CREATE TABLE transitions (\n     predicate TEXT NOT NULL, from_state TEXT NOT NULL, to_state TEXT NOT NULL,\n     PRIMARY KEY (predicate, from_state, to_state))",
+    "CREATE TABLE events (\n     name TEXT NOT NULL, def TEXT NOT NULL,\n     tx_from INTEGER NOT NULL, tx_to INTEGER NOT NULL,\n     PRIMARY KEY (name, tx_from))",
+    "CREATE TABLE definitions (\n     kind TEXT NOT NULL, name TEXT NOT NULL, def TEXT NOT NULL,\n     tx_from INTEGER NOT NULL, tx_to INTEGER NOT NULL,\n     PRIMARY KEY (kind, name, tx_from))",
+    "CREATE TABLE entities (\n     row INTEGER PRIMARY KEY,\n     id TEXT NOT NULL, type TEXT NOT NULL,\n     valid_from INTEGER NOT NULL, valid_to INTEGER NOT NULL,\n     tx_from INTEGER NOT NULL, tx_to INTEGER NOT NULL)",
+    "CREATE INDEX entities_id ON entities (id, tx_to)",
+    "CREATE INDEX entities_type ON entities (type, tx_to)",
+    "CREATE TABLE facts (\n     row INTEGER PRIMARY KEY,\n     fact_id TEXT NOT NULL,\n     subject TEXT NOT NULL, predicate TEXT NOT NULL, value TEXT NOT NULL,\n     valid_from INTEGER NOT NULL, valid_to INTEGER NOT NULL,\n     tx_from INTEGER NOT NULL, tx_to INTEGER NOT NULL,\n     source TEXT)",
+    "CREATE INDEX facts_subject ON facts (subject, predicate, tx_to, valid_from)",
+    "CREATE INDEX facts_value ON facts (predicate, value, tx_to)",
+    "CREATE INDEX facts_source ON facts (source) WHERE source IS NOT NULL",
+    "CREATE INDEX facts_id ON facts (fact_id)",
+    "CREATE INDEX facts_now_value ON facts (subject, predicate, value, valid_from) WHERE tx_to = 9007199254740991",
+    "CREATE TABLE claims (\n     id TEXT PRIMARY KEY,\n     subject TEXT NOT NULL, predicate TEXT NOT NULL, value TEXT NOT NULL,\n     valid_from INTEGER NOT NULL, valid_to INTEGER NOT NULL,\n     evidence TEXT, mentions TEXT, state TEXT NOT NULL, waits_for TEXT NOT NULL,\n     tx INTEGER NOT NULL, source TEXT,\n     decided_tx INTEGER, decided_by TEXT, fact_ids TEXT)",
+    "CREATE INDEX claims_state ON claims (state, subject, predicate)",
+    "CREATE INDEX claims_source ON claims (source) WHERE source IS NOT NULL",
+    "CREATE INDEX claims_decided ON claims (decided_by) WHERE decided_by IS NOT NULL",
+    "CREATE VIRTUAL TABLE fact_text USING fts5(text, fact_id UNINDEXED, tokenize = 'porter unicode61')",
+    "CREATE TABLE outbox (fact_id TEXT PRIMARY KEY, text TEXT NOT NULL)",
+    "CREATE TABLE embed_tries (id TEXT PRIMARY KEY, tries INTEGER NOT NULL, error TEXT NOT NULL)",
+    "CREATE TABLE vectors (fact_id TEXT PRIMARY KEY, data BLOB NOT NULL)",
+    "CREATE TABLE tokens (\n     id TEXT PRIMARY KEY, name TEXT NOT NULL, actor TEXT NOT NULL, methods TEXT NOT NULL, reads TEXT NOT NULL, spaces TEXT NOT NULL,\n     created_at INTEGER NOT NULL, expires_at INTEGER, revoked_at INTEGER)",
+    "CREATE TABLE waiting (\n     action_id TEXT PRIMARY KEY, at INTEGER NOT NULL, request TEXT NOT NULL, deciders TEXT NOT NULL, plan TEXT,\n     decided_at INTEGER, decided_by TEXT, approved INTEGER, reason TEXT)",
+    "CREATE INDEX waiting_open ON waiting (at) WHERE decided_at IS NULL",
+    "CREATE TABLE approvals (\n     id TEXT PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, request TEXT NOT NULL,\n     any_of TEXT NOT NULL, at_most TEXT NOT NULL, until INTEGER NOT NULL, uses INTEGER, used INTEGER NOT NULL DEFAULT 0,\n     given_by TEXT NOT NULL, created_at INTEGER NOT NULL, revoked_at INTEGER)",
+    "CREATE INDEX approvals_of ON approvals (actor, action)",
+    "CREATE TABLE unclear (\n     id TEXT PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL, message TEXT NOT NULL,\n     claim TEXT NOT NULL, fields TEXT NOT NULL, same TEXT NOT NULL UNIQUE,\n     settled_at INTEGER, settled_by TEXT, claim_id TEXT)",
+    "CREATE INDEX unclear_open ON unclear (at) WHERE settled_at IS NULL",
+    "CREATE INDEX unclear_claim ON unclear (claim_id) WHERE claim_id IS NOT NULL",
+    "CREATE TABLE runs (\n     row INTEGER PRIMARY KEY, actor TEXT NOT NULL, goal TEXT NOT NULL, parent INTEGER,\n     started_at INTEGER NOT NULL, last_at INTEGER NOT NULL, ended_at INTEGER, result TEXT, reason TEXT,\n     reached INTEGER, judged_by TEXT, judged_reason TEXT, judged_at INTEGER,\n     steps INTEGER NOT NULL DEFAULT 0, errors INTEGER NOT NULL DEFAULT 0, ms INTEGER NOT NULL DEFAULT 0,\n     tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0, cost REAL NOT NULL DEFAULT 0)",
+    "CREATE INDEX runs_actor ON runs (actor)",
+    "CREATE INDEX runs_parent ON runs (parent) WHERE parent IS NOT NULL",
+    "CREATE TABLE steps (\n     run INTEGER NOT NULL, n INTEGER NOT NULL, at INTEGER NOT NULL, tool TEXT NOT NULL,\n     input TEXT, output TEXT, error TEXT, ms INTEGER, tokens_in INTEGER, tokens_out INTEGER, cost REAL, action_id TEXT, ref TEXT,\n     PRIMARY KEY (run, n))",
+    "CREATE VIRTUAL TABLE run_text USING fts5(text, tokenize = 'porter unicode61')",
+    "CREATE TABLE skills (\n     row INTEGER PRIMARY KEY, name TEXT NOT NULL, version INTEGER NOT NULL, actor TEXT NOT NULL, at INTEGER NOT NULL,\n     use_when TEXT NOT NULL, how TEXT NOT NULL, avoid TEXT, audience TEXT NOT NULL, runs TEXT NOT NULL,\n     state TEXT NOT NULL, reviewed_by TEXT, reviewed_at INTEGER, review_reason TEXT,\n     UNIQUE (name, version))",
+    "CREATE TABLE run_skills (\n     skill INTEGER NOT NULL, run INTEGER NOT NULL, PRIMARY KEY (skill, run))",
+    "CREATE INDEX run_skills_run ON run_skills (run)",
+    "CREATE VIRTUAL TABLE skill_text USING fts5(text, tokenize = 'porter unicode61')",
+    "CREATE TABLE sessions (\n     row INTEGER PRIMARY KEY, id TEXT NOT NULL, actor TEXT NOT NULL, other TEXT,\n     started_at INTEGER NOT NULL, last_at INTEGER NOT NULL, messages INTEGER NOT NULL DEFAULT 0,\n     summary TEXT, summary_to INTEGER NOT NULL DEFAULT 0, UNIQUE (actor, id))",
+    "CREATE TABLE messages (\n     row INTEGER PRIMARY KEY, session INTEGER NOT NULL, n INTEGER NOT NULL, at INTEGER NOT NULL,\n     role TEXT NOT NULL, sender TEXT, text TEXT NOT NULL, UNIQUE (session, n))",
+    "CREATE VIRTUAL TABLE message_text USING fts5(text, tokenize = 'porter unicode61')",
+    "CREATE TABLE merged (id TEXT PRIMARY KEY, into_id TEXT NOT NULL, names TEXT NOT NULL, tx INTEGER NOT NULL)",
+    "CREATE TABLE merge_steps (id TEXT PRIMARY KEY, into_id TEXT NOT NULL, tx INTEGER NOT NULL, until INTEGER NOT NULL DEFAULT 9007199254740991)",
+    "CREATE TABLE given_up (id TEXT PRIMARY KEY, into_id TEXT NOT NULL, names TEXT NOT NULL, tx INTEGER NOT NULL)",
+    "CREATE INDEX merged_into ON merged (into_id)",
+    "CREATE TABLE apart (a TEXT NOT NULL, b TEXT NOT NULL, PRIMARY KEY (a, b))",
+    "CREATE TABLE about (name TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    "CREATE TABLE base (n INTEGER PRIMARY KEY, kind TEXT NOT NULL, body TEXT NOT NULL, error TEXT)",
+    "CREATE TABLE spaces (space TEXT PRIMARY KEY, opened_at INTEGER NOT NULL, waiting INTEGER NOT NULL DEFAULT 0, deleting INTEGER NOT NULL DEFAULT 0)",
+    "CREATE TABLE shared (id TEXT PRIMARY KEY)",
+    "CREATE TABLE space_uses (\n     skill INTEGER NOT NULL, space TEXT NOT NULL, run TEXT NOT NULL, reached INTEGER NOT NULL, PRIMARY KEY (skill, space, run))",
+    "CREATE INDEX space_uses_space ON space_uses (space)",
+    "CREATE TABLE common_used (run INTEGER NOT NULL, skill TEXT NOT NULL, PRIMARY KEY (run, skill))",
+    "CREATE TABLE answers (\n     key TEXT PRIMARY KEY, request TEXT NOT NULL, answer TEXT NOT NULL, at INTEGER NOT NULL)",
+    "CREATE INDEX answers_at ON answers (at)",
+    "CREATE TABLE policies (\n     id TEXT NOT NULL, action TEXT NOT NULL, effect TEXT NOT NULL, conditions TEXT NOT NULL,\n     grants TEXT NOT NULL,\n     tx_from INTEGER NOT NULL, tx_to INTEGER NOT NULL,\n     PRIMARY KEY (id, tx_from))",
+    "CREATE INDEX policies_now ON policies (action) WHERE tx_to = 9007199254740991",
+    "CREATE TABLE actions (\n     id TEXT PRIMARY KEY, tx INTEGER NOT NULL, at INTEGER NOT NULL,\n     actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT, params TEXT NOT NULL,\n     decision TEXT NOT NULL, policy TEXT, reason TEXT NOT NULL,\n     outcome TEXT NOT NULL, error TEXT)",
+    "CREATE TABLE jobs (\n     id TEXT PRIMARY KEY, tx INTEGER NOT NULL, action_id TEXT NOT NULL,\n     kind TEXT NOT NULL, payload TEXT NOT NULL, run_at INTEGER NOT NULL,\n     state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, error TEXT, done_tx INTEGER)",
+    "CREATE INDEX jobs_due ON jobs (state, run_at)",
+    "CREATE INDEX jobs_action ON jobs (action_id)"
+   ],
+   "rows": {
+    "__miniflare_do_name": [
+     {
+      "id": 1,
+      "name": "old/user:ana"
+     }
+    ],
+    "txs": [
+     {
+      "tx": 1,
+      "at": 1798202373745,
+      "kind": "ontology"
+     },
+     {
+      "tx": 2,
+      "at": 1798202373746,
+      "kind": "ontology"
+     },
+     {
+      "tx": 3,
+      "at": 1798202373746,
+      "kind": "share"
+     },
+     {
+      "tx": 4,
+      "at": 1798202373746,
+      "kind": "policy"
+     },
+     {
+      "tx": 5,
+      "at": 1798202373746,
+      "kind": "policy"
+     },
+     {
+      "tx": 6,
+      "at": 1798202373746,
+      "kind": "policy"
+     },
+     {
+      "tx": 7,
+      "at": 1798202373746,
+      "kind": "policy"
+     },
+     {
+      "tx": 8,
+      "at": 1798202373746,
+      "kind": "policy"
+     },
+     {
+      "tx": 9,
+      "at": 1798202373746,
+      "kind": "transact"
+     }
+    ],
+    "types": [
+     {
+      "name": "agent",
+      "tx": 1
+     },
+     {
+      "name": "customer",
+      "tx": 1
+     },
+     {
+      "name": "staff",
+      "tx": 1
+     },
+     {
+      "name": "order",
+      "tx": 1
+     }
+    ],
+    "predicates": [
+     {
+      "name": "full_name",
+      "domain": "customer",
+      "kind": "string",
+      "range": null,
+      "cardinality": "one",
+      "search": 0,
+      "tx": 1
+     },
+     {
+      "name": "email",
+      "domain": "customer",
+      "kind": "string",
+      "range": null,
+      "cardinality": "one",
+      "search": 0,
+      "tx": 1
+     },
+     {
+      "name": "customer",
+      "domain": "order",
+      "kind": "ref",
+      "range": "customer",
+      "cardinality": "one",
+      "search": 0,
+      "tx": 1
+     },
+     {
+      "name": "amount",
+      "domain": "order",
+      "kind": "number",
+      "range": null,
+      "cardinality": "one",
+      "search": 0,
+      "tx": 1
+     },
+     {
+      "name": "refunded",
+      "domain": "order",
+      "kind": "number",
+      "range": null,
+      "cardinality": "one",
+      "search": 0,
+      "tx": 1
+     },
+     {
+      "name": "status",
+      "domain": "order",
+      "kind": "string",
+      "range": null,
+      "cardinality": "one",
+      "search": 0,
+      "tx": 1
+     },
+     {
+      "name": "note",
+      "domain": "order",
+      "kind": "string",
+      "range": null,
+      "cardinality": "many",
+      "search": 1,
+      "tx": 1
+     },
+     {
+      "name": "role",
+      "domain": "staff",
+      "kind": "string",
+      "range": null,
+      "cardinality": "one",
+      "search": 0,
+      "tx": 1
+     }
+    ],
+    "transitions": [
+     {
+      "predicate": "status",
+      "from_state": "null",
+      "to_state": "\"placed\""
+     },
+     {
+      "predicate": "status",
+      "from_state": "\"placed\"",
+      "to_state": "\"shipped\""
+     }
+    ],
+    "events": [
+     {
+      "name": "shipped",
+      "def": "{\"description\":\"An order was sent.\",\"fields\":{\"order\":{\"kind\":\"ref\",\"type\":\"order\"}},\"about\":\"order\",\"facts\":[{\"subject\":\"$order\",\"predicate\":\"status\",\"value\":\"shipped\"}]}",
+      "tx_from": 1,
+      "tx_to": 9007199254740991
+     }
+    ],
+    "definitions": [
+     {
+      "kind": "type",
+      "name": "customer",
+      "def": "{\"description\":\"A person who buys from us.\",\"name\":\"full_name\"}",
+      "tx_from": 1,
+      "tx_to": 9007199254740991
+     },
+     {
+      "kind": "type",
+      "name": "staff",
+      "def": "{\"description\":\"A person who works for us.\"}",
+      "tx_from": 1,
+      "tx_to": 9007199254740991
+     },
+     {
+      "kind": "type",
+      "name": "order",
+      "def": "{\"description\":\"What a customer bought.\",\"prefix\":\"order-\"}",
+      "tx_from": 1,
+      "tx_to": 9007199254740991
+     },
+     {
+      "kind": "path",
+      "name": "last_order",
+      "def": "{\"description\":\"The order placed last.\",\"from\":\"customer\",\"steps\":[{\"predicate\":\"customer\",\"back\":true,\"latest\":true}],\"to\":\"order\"}",
+      "tx_from": 1,
+      "tx_to": 9007199254740991
+     }
+    ],
+    "entities": [
+     {
+      "row": 1,
+      "id": "mia",
+      "type": "staff",
+      "valid_from": 0,
+      "valid_to": 9007199254740991,
+      "tx_from": 3,
+      "tx_to": 9007199254740991
+     },
+     {
+      "row": 2,
+      "id": "bot",
+      "type": "agent",
+      "valid_from": 0,
+      "valid_to": 9007199254740991,
+      "tx_from": 3,
+      "tx_to": 9007199254740991
+     },
+     {
+      "row": 3,
+      "id": "c9",
+      "type": "customer",
+      "valid_from": 0,
+      "valid_to": 9007199254740991,
+      "tx_from": 9,
+      "tx_to": 9007199254740991
+     }
+    ],
+    "facts": [
+     {
+      "row": 1,
+      "fact_id": "f3.0",
+      "subject": "mia",
+      "predicate": "role",
+      "value": "\"manager\"",
+      "valid_from": 1798202373597,
+      "valid_to": 9007199254740991,
+      "tx_from": 3,
+      "tx_to": 9007199254740991,
+      "source": null
+     },
+     {
+      "row": 2,
+      "fact_id": "f9.0",
+      "subject": "c9",
+      "predicate": "full_name",
+      "value": "\"Ana Diaz\"",
+      "valid_from": 1798202373746,
+      "valid_to": 9007199254740991,
+      "tx_from": 9,
+      "tx_to": 9007199254740991,
+      "source": null
+     }
+    ],
+    "claims": [],
+    "fact_text": [],
+    "outbox": [],
+    "embed_tries": [],
+    "vectors": [
+     {
+      "fact_id": "m1",
+      "data": {
+       "bytes": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAC/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAC/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAL8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+      }
+     }
+    ],
+    "tokens": [],
+    "waiting": [],
+    "approvals": [],
+    "unclear": [],
+    "runs": [],
+    "steps": [],
+    "run_text": [],
+    "skills": [],
+    "run_skills": [],
+    "skill_text": [],
+    "sessions": [
+     {
+      "row": 1,
+      "id": "a1",
+      "actor": "bot",
+      "other": "c9",
+      "started_at": 1798202373754,
+      "last_at": 1798202373754,
+      "messages": 1,
+      "summary": null,
+      "summary_to": 0
+     }
+    ],
+    "messages": [
+     {
+      "row": 1,
+      "session": 1,
+      "n": 1,
+      "at": 1767571200000,
+      "role": "user",
+      "sender": null,
+      "text": "I like jasmine tea."
+     }
+    ],
+    "message_text": [
+     {
+      "rowid": 1,
+      "text": "I like jasmine tea."
+     }
+    ],
+    "merged": [],
+    "merge_steps": [],
+    "given_up": [],
+    "apart": [],
+    "about": [
+     {
+      "name": "place",
+      "value": "{\"tenant\":\"old\",\"space\":\"user:ana\"}"
+     }
+    ],
+    "base": [
+     {
+      "n": 1,
+      "kind": "ontology",
+      "body": "",
+      "error": null
+     },
+     {
+      "n": 2,
+      "kind": "share",
+      "body": "",
+      "error": null
+     },
+     {
+      "n": 3,
+      "kind": "policy",
+      "body": "",
+      "error": null
+     },
+     {
+      "n": 4,
+      "kind": "policy",
+      "body": "",
+      "error": null
+     },
+     {
+      "n": 5,
+      "kind": "policy",
+      "body": "",
+      "error": null
+     },
+     {
+      "n": 6,
+      "kind": "policy",
+      "body": "",
+      "error": null
+     },
+     {
+      "n": 7,
+      "kind": "policy",
+      "body": "",
+      "error": null
+     }
+    ],
+    "spaces": [],
+    "shared": [
+     {
+      "id": "mia"
+     },
+     {
+      "id": "bot"
+     }
+    ],
+    "space_uses": [],
+    "common_used": [],
+    "answers": [],
+    "policies": [
+     {
+      "id": "ask",
+      "action": "refund",
+      "effect": "ask",
+      "conditions": "[]",
+      "grants": "{\"effects\":[{\"op\":\"assert\",\"subject\":\"$target\",\"predicate\":\"refunded\"}],\"jobs\":[],\"reads\":[],\"by\":[{\"subject\":\"$actor\",\"predicate\":\"role\",\"op\":\"eq\",\"value\":\"manager\"}]}",
+      "tx_from": 4,
+      "tx_to": 9007199254740991
+     },
+     {
+      "id": "bot-reads",
+      "action": "read",
+      "effect": "allow",
+      "conditions": "[]",
+      "grants": "{\"effects\":[],\"jobs\":[],\"reads\":[{\"subject\":\"*\",\"predicate\":\"note\"}],\"by\":[]}",
+      "tx_from": 5,
+      "tx_to": 9007199254740991
+     },
+     {
+      "id": "merge",
+      "action": "merge",
+      "effect": "allow",
+      "conditions": "[{\"subject\":\"$actor\",\"predicate\":\"role\",\"op\":\"eq\",\"value\":\"manager\"}]",
+      "grants": "{\"effects\":[],\"jobs\":[],\"reads\":[],\"by\":[]}",
+      "tx_from": 6,
+      "tx_to": 9007199254740991
+     },
+     {
+      "id": "judgeRun",
+      "action": "judgeRun",
+      "effect": "allow",
+      "conditions": "[{\"subject\":\"$actor\",\"predicate\":\"role\",\"op\":\"eq\",\"value\":\"manager\"}]",
+      "grants": "{\"effects\":[],\"jobs\":[],\"reads\":[],\"by\":[]}",
+      "tx_from": 7,
+      "tx_to": 9007199254740991
+     },
+     {
+      "id": "reviewSkill",
+      "action": "reviewSkill",
+      "effect": "allow",
+      "conditions": "[{\"subject\":\"$actor\",\"predicate\":\"role\",\"op\":\"eq\",\"value\":\"manager\"}]",
+      "grants": "{\"effects\":[],\"jobs\":[],\"reads\":[],\"by\":[]}",
+      "tx_from": 8,
+      "tx_to": 9007199254740991
+     }
+    ],
+    "actions": [],
+    "jobs": []
+   }
+  }
+ },
+ "reads": [
+  {
+   "path": "old",
+   "method": "recall",
+   "arg": {
+    "subject": "order-1"
+   },
+   "answer": [
+    {
+     "factId": "f4.0",
+     "subject": "order-1",
+     "predicate": "amount",
+     "value": 90,
+     "validFrom": 1767571200000,
+     "validTo": null,
+     "txFrom": 4,
+     "txTo": null,
+     "source": null
+    },
+    {
+     "factId": "f3.2",
+     "subject": "order-1",
+     "predicate": "customer",
+     "value": "c1",
+     "validFrom": 1798202373605,
+     "validTo": null,
+     "txFrom": 3,
+     "txTo": null,
+     "source": null
+    },
+    {
+     "factId": "f3.5",
+     "subject": "order-1",
+     "predicate": "note",
+     "value": "Gift wrap, please.",
+     "validFrom": 1798202373605,
+     "validTo": null,
+     "txFrom": 3,
+     "txTo": null,
+     "source": null
+    },
+    {
+     "factId": "f11.0",
+     "subject": "order-1",
+     "predicate": "refunded",
+     "value": 20,
+     "validFrom": 1798202373669,
+     "validTo": null,
+     "txFrom": 11,
+     "txTo": null,
+     "source": "a10"
+    },
+    {
+     "factId": "f3.4",
+     "subject": "order-1",
+     "predicate": "status",
+     "value": "placed",
+     "validFrom": 1767571200000,
+     "validTo": null,
+     "txFrom": 3,
+     "txTo": null,
+     "source": null
+    }
+   ]
+  },
+  {
+   "path": "old",
+   "method": "recall",
+   "arg": {
+    "subject": "order-2"
+   },
+   "answer": [
+    {
+     "factId": "f3.9",
+     "subject": "order-2",
+     "predicate": "amount",
+     "value": 80,
+     "validFrom": 1767571200000,
+     "validTo": null,
+     "txFrom": 3,
+     "txTo": null,
+     "source": null
+    },
+    {
+     "factId": "f14.0",
+     "subject": "order-2",
+     "predicate": "customer",
+     "value": "c1",
+     "validFrom": 1798202373605,
+     "validTo": null,
+     "txFrom": 14,
+     "txTo": null,
+     "source": "a13"
+    },
+    {
+     "factId": "f3.11",
+     "subject": "order-2",
+     "predicate": "note",
+     "value": "Gift wrap, please.",
+     "validFrom": 1798202373605,
+     "validTo": null,
+     "txFrom": 3,
+     "txTo": null,
+     "source": null
+    },
+    {
+     "factId": "f3.10",
+     "subject": "order-2",
+     "predicate": "status",
+     "value": "placed",
+     "validFrom": 1767571200000,
+     "validTo": null,
+     "txFrom": 3,
+     "txTo": null,
+     "source": null
+    }
+   ]
+  },
+  {
+   "path": "old",
+   "method": "recall",
+   "arg": {
+    "subject": "c1"
+   },
+   "answer": [
+    {
+     "factId": "f3.1",
+     "subject": "c1",
+     "predicate": "email",
+     "value": "maria@example.com",
+     "validFrom": 1798202373605,
+     "validTo": null,
+     "txFrom": 3,
+     "txTo": null,
+     "source": null
+    },
+    {
+     "factId": "f3.0",
+     "subject": "c1",
+     "predicate": "full_name",
+     "value": "Maria Chen",
+     "validFrom": 1798202373605,
+     "validTo": null,
+     "txFrom": 3,
+     "txTo": null,
+     "source": null
+    }
+   ]
+  },
+  {
+   "path": "old",
+   "method": "recall",
+   "arg": {
+    "subject": "c2"
+   },
+   "answer": [
+    {
+     "factId": "f3.1",
+     "subject": "c1",
+     "predicate": "email",
+     "value": "maria@example.com",
+     "validFrom": 1798202373605,
+     "validTo": null,
+     "txFrom": 3,
+     "txTo": null,
+     "source": null
+    },
+    {
+     "factId": "f3.0",
+     "subject": "c1",
+     "predicate": "full_name",
+     "value": "Maria Chen",
+     "validFrom": 1798202373605,
+     "validTo": null,
+     "txFrom": 3,
+     "txTo": null,
+     "source": null
+    }
+   ]
+  },
+  {
+   "path": "old",
+   "method": "recall",
+   "arg": {
+    "subject": "mia"
+   },
+   "answer": [
+    {
+     "factId": "f2.0",
+     "subject": "mia",
+     "predicate": "role",
+     "value": "manager",
+     "validFrom": 1798202373597,
+     "validTo": null,
+     "txFrom": 2,
+     "txTo": null,
+     "source": null
+    }
+   ]
+  },
+  {
+   "path": "old",
+   "method": "recall",
+   "arg": {
+    "subject": "c2",
+    "asOfTx": 4
+   },
+   "answer": [
+    {
+     "factId": "f3.7",
+     "subject": "c2",
+     "predicate": "email",
+     "value": "maria@example.com",
+     "validFrom": 1798202373605,
+     "validTo": null,
+     "txFrom": 3,
+     "txTo": 14,
+     "source": null
+    },
+    {
+     "factId": "f3.6",
+     "subject": "c2",
+     "predicate": "full_name",
+     "value": "M. Chen",
+     "validFrom": 1798202373605,
+     "validTo": null,
+     "txFrom": 3,
+     "txTo": 14,
+     "source": null
+    }
+   ]
+  },
+  {
+   "path": "old",
+   "method": "recall",
+   "arg": {
+    "subject": "order-1"
+   },
+   "headers": {
+    "X-Actor": "bot"
+   },
+   "answer": [
+    {
+     "factId": "f3.5",
+     "subject": "order-1",
+     "predicate": "note",
+     "value": "Gift wrap, please.",
+     "validFrom": 1798202373605,
+     "validTo": null,
+     "txFrom": 3,
+     "txTo": null,
+     "source": null
+    }
+   ]
+  },
+  {
+   "path": "old",
+   "method": "history",
+   "arg": {
+    "subject": "order-1",
+    "predicate": "amount"
+   },
+   "answer": [
+    {
+     "factId": "f3.3",
+     "subject": "order-1",
+     "predicate": "amount",
+     "value": 80,
+     "validFrom": 1767571200000,
+     "validTo": null,
+     "txFrom": 3,
+     "txTo": 4,
+     "source": null
+    },
+    {
+     "factId": "f4.0",
+     "subject": "order-1",
+     "predicate": "amount",
+     "value": 90,
+     "validFrom": 1767571200000,
+     "validTo": null,
+     "txFrom": 4,
+     "txTo": null,
+     "source": null
+    }
+   ]
+  },
+  {
+   "path": "old",
+   "method": "claims",
+   "arg": {},
+   "answer": [
+    {
+     "id": "c15.0",
+     "subject": "order-1",
+     "predicate": "shipped",
+     "value": {
+      "order": "order-1"
+     },
+     "validFrom": 1798202373690,
+     "validTo": null,
+     "evidence": "It is on its way.",
+     "mentions": null,
+     "state": "pending",
+     "waitsFor": "review",
+     "tx": 15,
+     "source": null,
+     "decidedTx": null,
+     "decidedBy": null,
+     "factIds": []
+    }
+   ]
+  },
+  {
+   "path": "old",
+   "method": "resolve",
+   "arg": {
+    "type": "order",
+    "name": "M. Chen",
+    "path": "last_order"
+   },
+   "answer": {
+    "id": null,
+    "match": null,
+    "candidates": [
+     "order-1",
+     "order-2"
+    ],
+    "reason": "the path \"last_order\" from \"c1\" leads to more than one",
+    "by": [],
+    "through": [
+     [
+      "c1"
+     ]
+    ]
+   }
+  },
+  {
+   "path": "old",
+   "method": "graph",
+   "arg": {
+    "from": "c2",
+    "hops": 2
+   },
+   "answer": {
+    "entities": [
+     {
+      "id": "c1",
+      "type": "customer",
+      "hops": 0
+     },
+     {
+      "id": "order-1",
+      "type": "order",
+      "hops": 1
+     },
+     {
+      "id": "order-2",
+      "type": "order",
+      "hops": 1
+     }
+    ],
+    "links": [
+     {
+      "subject": "order-1",
+      "predicate": "customer",
+      "value": "c1",
+      "factId": "f3.2"
+     },
+     {
+      "subject": "order-2",
+      "predicate": "customer",
+      "value": "c1",
+      "factId": "f14.0"
+     }
+    ],
+    "ways": [],
+    "truncated": false
+   }
+  },
+  {
+   "path": "old",
+   "method": "explain",
+   "arg": "a10",
+   "answer": {
+    "action": {
+     "id": "a10",
+     "tx": 10,
+     "at": 1798202373663,
+     "actor": "bot",
+     "action": "refund",
+     "target": "order-1",
+     "params": {
+      "amount": 20
+     },
+     "decision": "ask",
+     "policy": "ask",
+     "reason": "policy \"ask\" asks a person",
+     "outcome": "allowed",
+     "error": null
+    },
+    "decided": {
+     "by": "mia",
+     "at": 1798202373669,
+     "approve": true,
+     "reason": null
+    },
+    "facts": [
+     {
+      "factId": "f11.0",
+      "subject": "order-1",
+      "predicate": "refunded",
+      "value": 20,
+      "validFrom": 1798202373669,
+      "validTo": null,
+      "txFrom": 11,
+      "txTo": null,
+      "source": "a10"
+     }
+    ],
+    "claims": [],
+    "jobs": []
+   }
+  },
+  {
+   "path": "old",
+   "method": "explain",
+   "arg": "a12",
+   "answer": {
+    "action": {
+     "id": "a12",
+     "tx": 12,
+     "at": 1798202373675,
+     "actor": "bot",
+     "action": "refund",
+     "target": "order-1",
+     "params": {
+      "amount": 50
+     },
+     "decision": "ask",
+     "policy": "ask",
+     "reason": "policy \"ask\" asks a person",
+     "outcome": "waiting",
+     "error": null
+    },
+    "decided": null,
+    "facts": [],
+    "claims": [],
+    "jobs": []
+   }
+  },
+  {
+   "path": "old",
+   "method": "approvals",
+   "answer": [
+    {
+     "id": "s11",
+     "actor": "bot",
+     "action": "refund",
+     "request": {
+      "actor": "bot",
+      "action": "refund",
+      "target": "order-1",
+      "params": {
+       "amount": 20
+      },
+      "effects": [
+       {
+        "op": "assert",
+        "subject": "order-1",
+        "predicate": "refunded",
+        "value": 20
+       }
+      ]
+     },
+     "any": [
+      "$target"
+     ],
+     "atMost": {
+      "amount": 20
+     },
+     "until": 4000000000000,
+     "uses": null,
+     "used": 0,
+     "givenBy": "mia",
+     "createdAt": 1798202373669,
+     "revokedAt": null
+    }
+   ]
+  },
+  {
+   "path": "old",
+   "method": "run",
+   "arg": {
+    "id": "r1"
+   },
+   "answer": {
+    "id": "r1",
+    "actor": "bot",
+    "goal": "Pack the order",
+    "parent": null,
+    "startedAt": 1798202373695,
+    "lastAt": 1798202373717,
+    "endedAt": 1798202373717,
+    "result": "reached",
+    "reason": null,
+    "verdict": {
+     "reached": true,
+     "by": "mia",
+     "reason": null,
+     "at": 1798202373722
+    },
+    "steps": 1,
+    "errors": 0,
+    "ms": 0,
+    "tokens": {
+     "input": 5,
+     "output": 7
+    },
+    "cost": 0,
+    "skills": [
+     "k1"
+    ],
+    "trace": [
+     {
+      "n": 1,
+      "at": 1798202373700,
+      "tool": "pack",
+      "input": "{\"order\":1}",
+      "output": "done",
+      "error": null,
+      "ms": null,
+      "cost": null,
+      "ref": null,
+      "tokens": {
+       "input": 5,
+       "output": 7
+      },
+      "action": null
+     }
+    ],
+    "parts": []
+   }
+  },
+  {
+   "path": "old",
+   "method": "skills",
+   "arg": {
+    "state": "any"
+   },
+   "answer": [
+    {
+     "id": "k1",
+     "name": "pack",
+     "version": 1,
+     "when": "an order is to be packed",
+     "how": "Wrap it.",
+     "avoid": null,
+     "for": [
+      "*"
+     ],
+     "state": "active",
+     "by": "bot",
+     "at": 1798202373706,
+     "review": {
+      "by": "mia",
+      "at": 1798202373727,
+      "reason": null
+     },
+     "from": [],
+     "record": {
+      "reached": 1,
+      "failed": 0,
+      "unjudged": 0
+     }
+    }
+   ]
+  },
+  {
+   "path": "old",
+   "method": "session",
+   "arg": {
+    "id": "s1",
+    "actor": "bot"
+   },
+   "answer": {
+    "id": "s1",
+    "actor": "bot",
+    "with": "c1",
+    "startedAt": 1798202373732,
+    "lastAt": 1798202373732,
+    "messages": 2,
+    "summary": {
+     "upTo": 1,
+     "text": "Asked for the parcel."
+    },
+    "said": [
+     {
+      "n": 1,
+      "at": 1767571200000,
+      "role": "user",
+      "from": null,
+      "text": "Where is my parcel?"
+     },
+     {
+      "n": 2,
+      "at": 1767571200001,
+      "role": "assistant",
+      "from": null,
+      "text": "On its way."
+     }
+    ]
+   }
+  },
+  {
+   "path": "old",
+   "method": "tokens",
+   "answer": [
+    {
+     "id": "568f7b408f0aaa81c50bb7af90c56afc",
+     "name": "of the bot",
+     "actor": "bot",
+     "methods": [
+      "head",
+      "recall",
+      "history",
+      "claims",
+      "resolve",
+      "graph",
+      "entity",
+      "checkAction",
+      "act",
+      "explain",
+      "jobs",
+      "compile",
+      "extract",
+      "inbox",
+      "approvals",
+      "startRun",
+      "addStep",
+      "endRun",
+      "run",
+      "runs",
+      "proposeSkill",
+      "useSkill",
+      "skills",
+      "addMessages",
+      "summarize",
+      "session",
+      "sessions",
+      "context",
+      "duplicates"
+     ],
+     "reads": "granted",
+     "spaces": [
+      "common"
+     ],
+     "createdAt": 1798202373656,
+     "expiresAt": null,
+     "revokedAt": null
+    }
+   ]
+  },
+  {
+   "path": "old",
+   "method": "compile",
+   "arg": {
+    "query": "gift wrap"
+   },
+   "answer": {
+    "items": [
+     {
+      "factId": "f3.5",
+      "subject": "order-1",
+      "predicate": "note",
+      "value": "Gift wrap, please.",
+      "validFrom": 1798202373605,
+      "validTo": null,
+      "txFrom": 3,
+      "txTo": null,
+      "source": null,
+      "score": 0.03278688524590164,
+      "via": [
+       "keyword",
+       "vector"
+      ],
+      "tokens": 11
+     },
+     {
+      "factId": "f3.11",
+      "subject": "order-2",
+      "predicate": "note",
+      "value": "Gift wrap, please.",
+      "validFrom": 1798202373605,
+      "validTo": null,
+      "txFrom": 3,
+      "txTo": null,
+      "source": null,
+      "score": 0.03225806451612903,
+      "via": [
+       "keyword",
+       "vector"
+      ],
+      "tokens": 11
+     },
+     {
+      "factId": "f11.0",
+      "subject": "order-1",
+      "predicate": "refunded",
+      "value": 20,
+      "validFrom": 1798202373669,
+      "validTo": null,
+      "txFrom": 11,
+      "txTo": null,
+      "source": "a10",
+      "score": 0.03278688524590164,
+      "via": [
+       "hop"
+      ],
+      "tokens": 8
+     },
+     {
+      "factId": "f3.2",
+      "subject": "order-1",
+      "predicate": "customer",
+      "value": "c1",
+      "validFrom": 1798202373605,
+      "validTo": null,
+      "txFrom": 3,
+      "txTo": null,
+      "source": null,
+      "score": 0.03278688524590164,
+      "via": [
+       "hop"
+      ],
+      "tokens": 8
+     },
+     {
+      "factId": "f3.1",
+      "subject": "c1",
+      "predicate": "email",
+      "value": "maria@example.com",
+      "validFrom": 1798202373605,
+      "validTo": null,
+      "txFrom": 3,
+      "txTo": null,
+      "source": null,
+      "score": 0.03278688524590164,
+      "via": [
+       "hop"
+      ],
+      "tokens": 11
+     },
+     {
+      "factId": "f3.0",
+      "subject": "c1",
+      "predicate": "full_name",
+      "value": "Maria Chen",
+      "validFrom": 1798202373605,
+      "validTo": null,
+      "txFrom": 3,
+      "txTo": null,
+      "source": null,
+      "score": 0.03278688524590164,
+      "via": [
+       "hop"
+      ],
+      "tokens": 11
+     },
+     {
+      "factId": "f4.0",
+      "subject": "order-1",
+      "predicate": "amount",
+      "value": 90,
+      "validFrom": 1767571200000,
+      "validTo": null,
+      "txFrom": 4,
+      "txTo": null,
+      "source": null,
+      "score": 0.03278688524590164,
+      "via": [
+       "hop"
+      ],
+      "tokens": 8
+     },
+     {
+      "factId": "f3.4",
+      "subject": "order-1",
+      "predicate": "status",
+      "value": "placed",
+      "validFrom": 1767571200000,
+      "validTo": null,
+      "txFrom": 3,
+      "txTo": null,
+      "source": null,
+      "score": 0.03278688524590164,
+      "via": [
+       "hop"
+      ],
+      "tokens": 9
+     },
+     {
+      "factId": "f14.0",
+      "subject": "order-2",
+      "predicate": "customer",
+      "value": "c1",
+      "validFrom": 1798202373605,
+      "validTo": null,
+      "txFrom": 14,
+      "txTo": null,
+      "source": "a13",
+      "score": 0.03225806451612903,
+      "via": [
+       "hop"
+      ],
+      "tokens": 8
+     },
+     {
+      "factId": "f3.9",
+      "subject": "order-2",
+      "predicate": "amount",
+      "value": 80,
+      "validFrom": 1767571200000,
+      "validTo": null,
+      "txFrom": 3,
+      "txTo": null,
+      "source": null,
+      "score": 0.03225806451612903,
+      "via": [
+       "hop"
+      ],
+      "tokens": 8
+     },
+     {
+      "factId": "f3.10",
+      "subject": "order-2",
+      "predicate": "status",
+      "value": "placed",
+      "validFrom": 1767571200000,
+      "validTo": null,
+      "txFrom": 3,
+      "txTo": null,
+      "source": null,
+      "score": 0.03225806451612903,
+      "via": [
+       "hop"
+      ],
+      "tokens": 9
+     }
+    ],
+    "text": "order-1\n  note: Gift wrap, please. (from 2026-12-25)\n  refunded: 20 (from 2026-12-25)\n  customer: c1 (from 2026-12-25)\n  amount: 90 (from 2026-01-05)\n  status: placed (from 2026-01-05)\norder-2\n  note: Gift wrap, please. (from 2026-12-25)\n  customer: c1 (from 2026-12-25)\n  amount: 80 (from 2026-01-05)\n  status: placed (from 2026-01-05)\nc1\n  email: maria@example.com (from 2026-12-25)\n  full_name: Maria Chen (from 2026-12-25)",
+    "tokens": 107,
+    "omitted": 0,
+    "notes": []
+   }
+  },
+  {
+   "path": "old",
+   "method": "context",
+   "arg": {
+    "actor": "bot",
+    "query": "parcel",
+    "session": "s2",
+    "with": "c1"
+   },
+   "answer": {
+    "text": "# Said before\n{\"at\":\"2026-01-05\",\"from\":\"user\",\"text\":\"Where is my parcel?\"}\n{\"at\":\"2026-01-05\",\"from\":\"assistant\",\"text\":\"On its way.\"}\n\n# Known facts\norder-1\n  note: Gift wrap, please. (from 2026-12-25)\n  refunded: 20 (from 2026-12-25)\n  customer: c1 (from 2026-12-25)\n  amount: 90 (from 2026-01-05)\n  status: placed (from 2026-01-05)\norder-2\n  note: Gift wrap, please. (from 2026-12-25)\n  customer: c1 (from 2026-12-25)\n  amount: 80 (from 2026-01-05)\n  status: placed (from 2026-01-05)\nc1\n  email: maria@example.com (from 2026-12-25)\n  full_name: Maria Chen (from 2026-12-25)\n\n# Skills that may fit\n- pack: an order is to be packed (served in 1 of 1 runs)\n\n# Past work like this\n- r1, reached: Pack the order",
+    "recent": [],
+    "unsummarized": 0,
+    "past": [
+     {
+      "id": "m1",
+      "session": "s1",
+      "n": 1,
+      "at": 1767571200000,
+      "role": "user",
+      "from": null,
+      "text": "Where is my parcel?"
+     },
+     {
+      "id": "m2",
+      "session": "s1",
+      "n": 2,
+      "at": 1767571200001,
+      "role": "assistant",
+      "from": null,
+      "text": "On its way."
+     }
+    ],
+    "facts": [
+     {
+      "factId": "f3.5",
+      "subject": "order-1",
+      "predicate": "note",
+      "value": "Gift wrap, please.",
+      "validFrom": 1798202373605,
+      "validTo": null,
+      "txFrom": 3,
+      "txTo": null,
+      "source": null,
+      "score": 0.01639344262295082,
+      "via": [
+       "vector"
+      ],
+      "tokens": 11
+     },
+     {
+      "factId": "f3.11",
+      "subject": "order-2",
+      "predicate": "note",
+      "value": "Gift wrap, please.",
+      "validFrom": 1798202373605,
+      "validTo": null,
+      "txFrom": 3,
+      "txTo": null,
+      "source": null,
+      "score": 0.016129032258064516,
+      "via": [
+       "vector"
+      ],
+      "tokens": 11
+     },
+     {
+      "factId": "f11.0",
+      "subject": "order-1",
+      "predicate": "refunded",
+      "value": 20,
+      "validFrom": 1798202373669,
+      "validTo": null,
+      "txFrom": 11,
+      "txTo": null,
+      "source": "a10",
+      "score": 0.01639344262295082,
+      "via": [
+       "hop"
+      ],
+      "tokens": 8
+     },
+     {
+      "factId": "f3.2",
+      "subject": "order-1",
+      "predicate": "customer",
+      "value": "c1",
+      "validFrom": 1798202373605,
+      "validTo": null,
+      "txFrom": 3,
+      "txTo": null,
+      "source": null,
+      "score": 0.01639344262295082,
+      "via": [
+       "hop"
+      ],
+      "tokens": 8
+     },
+     {
+      "factId": "f3.1",
+      "subject": "c1",
+      "predicate": "email",
+      "value": "maria@example.com",
+      "validFrom": 1798202373605,
+      "validTo": null,
+      "txFrom": 3,
+      "txTo": null,
+      "source": null,
+      "score": 0.01639344262295082,
+      "via": [
+       "hop"
+      ],
+      "tokens": 11
+     },
+     {
+      "factId": "f3.0",
+      "subject": "c1",
+      "predicate": "full_name",
+      "value": "Maria Chen",
+      "validFrom": 1798202373605,
+      "validTo": null,
+      "txFrom": 3,
+      "txTo": null,
+      "source": null,
+      "score": 0.01639344262295082,
+      "via": [
+       "hop"
+      ],
+      "tokens": 11
+     },
+     {
+      "factId": "f4.0",
+      "subject": "order-1",
+      "predicate": "amount",
+      "value": 90,
+      "validFrom": 1767571200000,
+      "validTo": null,
+      "txFrom": 4,
+      "txTo": null,
+      "source": null,
+      "score": 0.01639344262295082,
+      "via": [
+       "hop"
+      ],
+      "tokens": 8
+     },
+     {
+      "factId": "f3.4",
+      "subject": "order-1",
+      "predicate": "status",
+      "value": "placed",
+      "validFrom": 1767571200000,
+      "validTo": null,
+      "txFrom": 3,
+      "txTo": null,
+      "source": null,
+      "score": 0.01639344262295082,
+      "via": [
+       "hop"
+      ],
+      "tokens": 9
+     },
+     {
+      "factId": "f14.0",
+      "subject": "order-2",
+      "predicate": "customer",
+      "value": "c1",
+      "validFrom": 1798202373605,
+      "validTo": null,
+      "txFrom": 14,
+      "txTo": null,
+      "source": "a13",
+      "score": 0.016129032258064516,
+      "via": [
+       "hop"
+      ],
+      "tokens": 8
+     },
+     {
+      "factId": "f3.9",
+      "subject": "order-2",
+      "predicate": "amount",
+      "value": 80,
+      "validFrom": 1767571200000,
+      "validTo": null,
+      "txFrom": 3,
+      "txTo": null,
+      "source": null,
+      "score": 0.016129032258064516,
+      "via": [
+       "hop"
+      ],
+      "tokens": 8
+     },
+     {
+      "factId": "f3.10",
+      "subject": "order-2",
+      "predicate": "status",
+      "value": "placed",
+      "validFrom": 1767571200000,
+      "validTo": null,
+      "txFrom": 3,
+      "txTo": null,
+      "source": null,
+      "score": 0.016129032258064516,
+      "via": [
+       "hop"
+      ],
+      "tokens": 9
+     }
+    ],
+    "skills": [
+     {
+      "id": "k1",
+      "name": "pack",
+      "version": 1,
+      "when": "an order is to be packed",
+      "how": "Wrap it.",
+      "avoid": null,
+      "for": [
+       "*"
+      ],
+      "state": "active",
+      "by": "bot",
+      "at": 1798202373706,
+      "review": {
+       "by": "mia",
+       "at": 1798202373727,
+       "reason": null
+      },
+      "from": [],
+      "record": {
+       "reached": 1,
+       "failed": 0,
+       "unjudged": 0
+      }
+     }
+    ],
+    "runs": [
+     {
+      "id": "r1",
+      "actor": "bot",
+      "goal": "Pack the order",
+      "parent": null,
+      "startedAt": 1798202373695,
+      "lastAt": 1798202373717,
+      "endedAt": 1798202373717,
+      "result": "reached",
+      "reason": null,
+      "verdict": {
+       "reached": true,
+       "by": "mia",
+       "reason": null,
+       "at": 1798202373722
+      },
+      "steps": 1,
+      "errors": 0,
+      "ms": 0,
+      "tokens": {
+       "input": 5,
+       "output": 7
+      },
+      "cost": 0
+     }
+    ],
+    "tokens": {
+     "recent": 0,
+     "past": 43,
+     "facts": 119,
+     "skills": 27,
+     "runs": 20,
+     "all": 209
+    },
+    "notes": []
+   }
+  },
+  {
+   "path": "old/s/user:ana",
+   "method": "recall",
+   "arg": {
+    "subject": "c9"
+   },
+   "answer": [
+    {
+     "factId": "f9.0",
+     "subject": "c9",
+     "predicate": "full_name",
+     "value": "Ana Diaz",
+     "validFrom": 1798202373746,
+     "validTo": null,
+     "txFrom": 9,
+     "txTo": null,
+     "source": null
+    }
+   ]
+  },
+  {
+   "path": "old/s/user:ana",
+   "method": "context",
+   "arg": {
+    "actor": "bot",
+    "query": "tea",
+    "session": "a2",
+    "with": "c9"
+   },
+   "answer": {
+    "text": "# Said before\n{\"at\":\"2026-01-05\",\"from\":\"user\",\"text\":\"I like jasmine tea.\"}\n\n# Known facts\norder-1\n  note: Gift wrap, please. (from 2026-12-25)\n  refunded: 20 (from 2026-12-25)\n  customer: c1 (from 2026-12-25)\n  amount: 90 (from 2026-01-05)\n  status: placed (from 2026-01-05)\norder-2\n  note: Gift wrap, please. (from 2026-12-25)\n  customer: c1 (from 2026-12-25)\n  amount: 80 (from 2026-01-05)\n  status: placed (from 2026-01-05)\nc1\n  email: maria@example.com (from 2026-12-25)\n  full_name: Maria Chen (from 2026-12-25)\n\n# Skills that may fit\n- pack: an order is to be packed (served in 1 of 1 runs)\n\n# Past work like this\n- common/r1, reached: Pack the order",
+    "recent": [],
+    "unsummarized": 0,
+    "past": [
+     {
+      "id": "m1",
+      "session": "a1",
+      "n": 1,
+      "at": 1767571200000,
+      "role": "user",
+      "from": null,
+      "text": "I like jasmine tea."
+     }
+    ],
+    "facts": [
+     {
+      "factId": "f3.5",
+      "subject": "order-1",
+      "predicate": "note",
+      "value": "Gift wrap, please.",
+      "validFrom": 1798202373605,
+      "validTo": null,
+      "txFrom": 3,
+      "txTo": null,
+      "source": null,
+      "score": 0.01639344262295082,
+      "via": [
+       "vector"
+      ],
+      "tokens": 11,
+      "space": "common"
+     },
+     {
+      "factId": "f3.11",
+      "subject": "order-2",
+      "predicate": "note",
+      "value": "Gift wrap, please.",
+      "validFrom": 1798202373605,
+      "validTo": null,
+      "txFrom": 3,
+      "txTo": null,
+      "source": null,
+      "score": 0.016129032258064516,
+      "via": [
+       "vector"
+      ],
+      "tokens": 11,
+      "space": "common"
+     },
+     {
+      "factId": "f11.0",
+      "subject": "order-1",
+      "predicate": "refunded",
+      "value": 20,
+      "validFrom": 1798202373669,
+      "validTo": null,
+      "txFrom": 11,
+      "txTo": null,
+      "source": "a10",
+      "score": 0.01639344262295082,
+      "via": [
+       "hop"
+      ],
+      "tokens": 8,
+      "space": "common"
+     },
+     {
+      "factId": "f3.2",
+      "subject": "order-1",
+      "predicate": "customer",
+      "value": "c1",
+      "validFrom": 1798202373605,
+      "validTo": null,
+      "txFrom": 3,
+      "txTo": null,
+      "source": null,
+      "score": 0.01639344262295082,
+      "via": [
+       "hop"
+      ],
+      "tokens": 8,
+      "space": "common"
+     },
+     {
+      "factId": "f3.1",
+      "subject": "c1",
+      "predicate": "email",
+      "value": "maria@example.com",
+      "validFrom": 1798202373605,
+      "validTo": null,
+      "txFrom": 3,
+      "txTo": null,
+      "source": null,
+      "score": 0.01639344262295082,
+      "via": [
+       "hop"
+      ],
+      "tokens": 11,
+      "space": "common"
+     },
+     {
+      "factId": "f3.0",
+      "subject": "c1",
+      "predicate": "full_name",
+      "value": "Maria Chen",
+      "validFrom": 1798202373605,
+      "validTo": null,
+      "txFrom": 3,
+      "txTo": null,
+      "source": null,
+      "score": 0.01639344262295082,
+      "via": [
+       "hop"
+      ],
+      "tokens": 11,
+      "space": "common"
+     },
+     {
+      "factId": "f4.0",
+      "subject": "order-1",
+      "predicate": "amount",
+      "value": 90,
+      "validFrom": 1767571200000,
+      "validTo": null,
+      "txFrom": 4,
+      "txTo": null,
+      "source": null,
+      "score": 0.01639344262295082,
+      "via": [
+       "hop"
+      ],
+      "tokens": 8,
+      "space": "common"
+     },
+     {
+      "factId": "f3.4",
+      "subject": "order-1",
+      "predicate": "status",
+      "value": "placed",
+      "validFrom": 1767571200000,
+      "validTo": null,
+      "txFrom": 3,
+      "txTo": null,
+      "source": null,
+      "score": 0.01639344262295082,
+      "via": [
+       "hop"
+      ],
+      "tokens": 9,
+      "space": "common"
+     },
+     {
+      "factId": "f14.0",
+      "subject": "order-2",
+      "predicate": "customer",
+      "value": "c1",
+      "validFrom": 1798202373605,
+      "validTo": null,
+      "txFrom": 14,
+      "txTo": null,
+      "source": "a13",
+      "score": 0.016129032258064516,
+      "via": [
+       "hop"
+      ],
+      "tokens": 8,
+      "space": "common"
+     },
+     {
+      "factId": "f3.9",
+      "subject": "order-2",
+      "predicate": "amount",
+      "value": 80,
+      "validFrom": 1767571200000,
+      "validTo": null,
+      "txFrom": 3,
+      "txTo": null,
+      "source": null,
+      "score": 0.016129032258064516,
+      "via": [
+       "hop"
+      ],
+      "tokens": 8,
+      "space": "common"
+     },
+     {
+      "factId": "f3.10",
+      "subject": "order-2",
+      "predicate": "status",
+      "value": "placed",
+      "validFrom": 1767571200000,
+      "validTo": null,
+      "txFrom": 3,
+      "txTo": null,
+      "source": null,
+      "score": 0.016129032258064516,
+      "via": [
+       "hop"
+      ],
+      "tokens": 9,
+      "space": "common"
+     }
+    ],
+    "skills": [
+     {
+      "id": "common/k1",
+      "name": "pack",
+      "version": 1,
+      "when": "an order is to be packed",
+      "how": "Wrap it.",
+      "avoid": null,
+      "for": [
+       "*"
+      ],
+      "state": "active",
+      "by": "bot",
+      "at": 1798202373706,
+      "review": {
+       "by": "mia",
+       "at": 1798202373727,
+       "reason": null
+      },
+      "from": [],
+      "record": {
+       "reached": 1,
+       "failed": 0,
+       "unjudged": 0
+      }
+     }
+    ],
+    "runs": [
+     {
+      "id": "common/r1",
+      "actor": "bot",
+      "goal": "Pack the order",
+      "parent": null,
+      "startedAt": 1798202373695,
+      "lastAt": 1798202373717,
+      "endedAt": 1798202373717,
+      "result": "reached",
+      "reason": null,
+      "verdict": {
+       "reached": true,
+       "by": "mia",
+       "reason": null,
+       "at": 1798202373722
+      },
+      "steps": 1,
+      "errors": 0,
+      "ms": 0,
+      "tokens": {
+       "input": 5,
+       "output": 7
+      },
+      "cost": 0
+     }
+    ],
+    "tokens": {
+     "recent": 0,
+     "past": 28,
+     "facts": 119,
+     "skills": 27,
+     "runs": 22,
+     "all": 196
+    },
+    "notes": []
+   }
+  }
+ ]
+}
