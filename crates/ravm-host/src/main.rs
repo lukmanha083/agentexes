@@ -1,7 +1,7 @@
 //! Runs a shard over a SQLite file (`ravm_host::native`).
 //!
 //! ```text
-//! ravm-host STORE MODULE... [--start MODULE:FUNCTION] [--slices N] [--shard N]
+//! ravm-host STORE MODULE... [--start MODULE:FUNCTION] [--grant NAMES] [--slices N] [--shard N]
 //! ```
 
 use std::ffi::OsString;
@@ -13,18 +13,20 @@ use ravm_core::shard::Config;
 use ravm_host::native::{Options, Rest, SystemClock, run};
 
 const USAGE: &str =
-    "usage: ravm-host STORE MODULE... [--start MODULE:FUNCTION] [--slices N] [--shard N]
+    "usage: ravm-host STORE MODULE... [--start MODULE:FUNCTION] [--grant NAMES] [--slices N] [--shard N]
 
 Runs the shard whose store is the SQLite file STORE, with the modules of
 the files MODULE (RASM text if a name ends in .rasm). A store in which
 nothing was started begins with MODULE:FUNCTION/0; any other goes on
-where it was. It ends when no actor is runnable and none waits with a
+where it was. With --grant, a list of clock, random and log with commas
+between, it begins with MODULE:FUNCTION/1 instead, which is given a map
+of the capabilities of those resources. It ends when no actor is runnable and none waits with a
 timeout, or after N shard slices.";
 
 /// What the arguments ask for: `None` if it is the usage.
 fn options(arguments: &[OsString]) -> Result<Option<Options>, String> {
     let mut paths = Vec::new();
-    let (mut start, mut slices, mut shard) = (None, None, 1);
+    let (mut start, mut slices, mut shard, mut grants) = (None, None, 1, Vec::new());
     let mut arguments = arguments.iter();
     while let Some(argument) = arguments.next() {
         // A file may have any name; an option is text.
@@ -46,6 +48,10 @@ fn options(arguments: &[OsString]) -> Result<Option<Options>, String> {
                     .split_once(':')
                     .ok_or_else(|| format!("{value} is not MODULE:FUNCTION"))?;
                 start = Some((String::from(module), String::from(function)));
+            }
+            "--grant" => {
+                let value = value()?;
+                grants.extend(value.split(',').map(String::from));
             }
             "--slices" => {
                 let value = value()?;
@@ -70,6 +76,7 @@ fn options(arguments: &[OsString]) -> Result<Option<Options>, String> {
         store,
         modules: paths.collect(),
         start,
+        grants,
         slices,
         shard,
         config: Config::default(),

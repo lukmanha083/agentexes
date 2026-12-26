@@ -30,6 +30,13 @@ The actor of a case ends with its result as its reason, which is not
 `normal`: an actor the case is still linked with ends with it, and one that
 traps exits is told.
 
+The cases of `capabilities.rasm` are the exported functions of arity 1 of
+that file instead: each is started from outside with the resource `clock`
+granted (contract 09 §2.6), takes the map of its capabilities, and ends
+with its result as its reason, so its line says `; ! exit TERM`. It gives
+the capability on to an actor of the library. No other function of that
+file is exported with one argument.
+
 Every exported function of the library must be called by name somewhere in
 the file of the suite that is for its module; a test checks that. The
 functions in which an actor begins (`server:enter/2`) are not called and

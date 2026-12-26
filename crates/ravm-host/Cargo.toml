@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 ravm-core.workspace = true
 ravm-format.workspace = true
+getrandom.workspace = true
 rusqlite.workspace = true
 thiserror = { workspace = true, features = ["std"] }
 

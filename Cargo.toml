@@ -37,6 +37,8 @@ criterion = "0.8.2"
 # The Wasmtime host only (`ravm-wasmtime`): to compile and run a module, no more.
 wasmtime = { version = "51.0.2", default-features = false, features = ["runtime", "cranelift", "std"] }
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }
+# The native host only (`ravm-host`): the random bytes of `random.bytes`.
+getrandom = "0.4.4"
 
 # Used for the Wasm artefact deployed to Cloudflare (M6).
 [profile.wasm-release]

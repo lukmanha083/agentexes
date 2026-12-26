@@ -1059,6 +1059,7 @@ name = "ravm-host"
 version = "0.7.0"
 dependencies = [
  "criterion",
+ "getrandom",
  "ravm-core",
  "ravm-format",
  "rusqlite",

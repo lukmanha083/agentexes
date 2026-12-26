@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 
 use ravm_core::atoms::AtomTable;
 use ravm_core::code::{LoadedModule, Release};
+use ravm_core::host::{Kind, Resource, Seeded};
 use ravm_core::interp::Class;
 use ravm_core::shard::{Config, Exit, Priority, Progress, Record, Shard};
 use ravm_format::module::{DEFAULT_MAX_MODULE_BYTES, Module};
@@ -26,7 +27,15 @@ const SOURCES: &[(&str, &str)] = &[
     ("supervisor", include_str!("suite/supervisor.rasm")),
     ("task", include_str!("suite/task.rasm")),
     ("timer", include_str!("suite/timer.rasm")),
+    ("capabilities", include_str!("suite/capabilities.rasm")),
 ];
+
+/// The file whose cases are started from outside with the resource
+/// [`GRANTED`] granted (contract 09 §2.6): exported functions of arity
+/// 1, which take the map of their capabilities and end with their
+/// result as their reason.
+const CAPABILITIES: &str = "capabilities";
+const GRANTED: &str = "clock";
 
 /// Exported functions that are not called: an actor begins in them.
 const ENTRIES: &[(&str, &str, u8)] = &[
@@ -63,6 +72,8 @@ struct Case {
     /// The module of the suite it is in.
     module: String,
     function: String,
+    /// Whether it is a case of [`CAPABILITIES`].
+    granted: bool,
     expected: Res,
 }
 
@@ -113,8 +124,8 @@ fn module_name(source: &str) -> &str {
 }
 
 /// Every exported function of arity 0 of a source, with what its line says
-/// it does.
-fn cases(source: &str) -> Vec<Case> {
+/// it does; of arity 1 instead if the cases are `granted`.
+fn cases(source: &str, granted: bool) -> Vec<Case> {
     let module = module_name(source);
     let mut cases = Vec::new();
     for line in source.lines() {
@@ -130,7 +141,7 @@ fn cases(source: &str) -> Vec<Case> {
             .next()
             .and_then(|word| word.split_once('/'))
             .expect("name/arity");
-        if arity != "0" || words.next() != Some("export") {
+        if arity != ["0", "1"][usize::from(granted)] || words.next() != Some("export") {
             continue;
         }
         let comment =
@@ -138,6 +149,7 @@ fn cases(source: &str) -> Vec<Case> {
         cases.push(Case {
             module: module.to_string(),
             function: name.to_string(),
+            granted,
             expected: expectation(comment),
         });
     }
@@ -172,7 +184,13 @@ fn suite() -> &'static Suite {
             let module = assemble(source, DEFAULT_MAX_MODULE_BYTES)
                 .unwrap_or_else(|error| panic!("{file}.rasm:{}: {error} ({:?})", error.line, error.kind));
             add(&module);
-            for case in self::cases(source) {
+            for case in self::cases(source, *file == CAPABILITIES) {
+                // Such a case is an actor by itself: the runner could
+                // not be started with what it is granted.
+                if case.granted {
+                    cases.push(case);
+                    continue;
+                }
                 writeln!(
                     run,
                     "func {}/0 export locals 0 stack 2\n    ATOM {RETURNED}\n    CALL_EXT {}:{}/0\n    MAKE_TUPLE 2\n    RAISE exit\nend",
@@ -196,8 +214,14 @@ fn suite() -> &'static Suite {
 /// How the actor that runs `function` of `module` ends, in a shard of its
 /// own with slices of `actor_slice` reductions. With `collect`, every actor
 /// is asked to collect before every shard slice. Also gives how many actor
-/// slices it took.
-fn run(module: &str, function: &str, actor_slice: u64, collect: bool) -> (Res, usize) {
+/// slices it took. A `granted` one is started with its capabilities.
+fn run(
+    module: &str,
+    function: &str,
+    granted: bool,
+    actor_slice: u64,
+    collect: bool,
+) -> (Res, usize) {
     let suite = suite();
     let config = Config {
         actor_slice,
@@ -210,9 +234,21 @@ fn run(module: &str, function: &str, actor_slice: u64, collect: bool) -> (Res, u
     shard.trace_slices(true);
     let module = shard.atoms().lookup(module).expect("module atom");
     let name = shard.atoms().lookup(function).expect("function atom");
-    let root = shard
-        .spawn(module, name, &[], Priority::Normal)
-        .expect("spawns");
+    let root = if granted {
+        let (host, _) = Seeded::new(7);
+        shard
+            .resources(vec![Resource::plain(GRANTED, Kind::Clock)], Box::new(host))
+            .expect("resources");
+        let (root, left_out) = shard
+            .start(module, name, &[], Priority::Normal, false, &[GRANTED])
+            .expect("starts");
+        assert_eq!(left_out, 0, "{function}");
+        root
+    } else {
+        shard
+            .spawn(module, name, &[], Priority::Normal)
+            .expect("spawns")
+    };
     let mut records = Vec::new();
     // Until nothing is runnable and no timeout is left.
     loop {
@@ -279,9 +315,13 @@ fn every_case_does_what_its_line_says_however_it_is_sliced() {
     // takes a turn to its ceiling.
     for case in suite.cases.iter().filter(|case| case.module != LARGE) {
         let name = format!("{}:{}", case.module, case.function);
-        let function = runner(case);
+        let (module, function) = if case.granted {
+            (case.module.as_str(), case.function.clone())
+        } else {
+            (RUNNER, runner(case))
+        };
         for (actor_slice, collect) in [(2_000, false), (1, false), (7, false), (2_000, true)] {
-            let (res, _) = run(RUNNER, &function, actor_slice, collect);
+            let (res, _) = run(module, &function, case.granted, actor_slice, collect);
             assert_eq!(
                 res, case.expected,
                 "{name} in slices of {actor_slice}, collecting: {collect}"
@@ -328,7 +368,7 @@ fn a_function_over_a_long_list_or_a_large_map_runs_in_slices() {
         .collect();
     assert_eq!(large.len(), 3);
     for case in large {
-        let (res, slices) = run(RUNNER, &runner(case), 2_000, false);
+        let (res, slices) = run(RUNNER, &runner(case), false, 2_000, false);
         assert_eq!(res, case.expected, "{}", case.function);
         assert!(slices >= 100, "{} took {slices} slices", case.function);
     }

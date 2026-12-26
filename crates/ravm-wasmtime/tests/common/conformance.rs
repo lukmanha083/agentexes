@@ -138,6 +138,13 @@ const LIBRARY: &[(&str, &str)] = &[
     ),
 ];
 
+/// The cases of the library's actors with a capability, which are
+/// started as those of [`HOSTS`] are.
+const CAPABILITIES: &[(&str, &str)] = &[(
+    "capabilities",
+    include_str!("../../../ravm-std/tests/suite/capabilities.rasm"),
+)];
+
 /// How an actor ended, as a record of `ravm_take` has it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ended {
@@ -329,6 +336,15 @@ fn suite(
 
 /// The suites, with every case of them.
 pub fn suites() -> Vec<Suite> {
+    let resources = || {
+        Some(resourcing(&RESOURCES.map(|(name, kind, rights, scope)| {
+            Resource {
+                rights,
+                scope: scope.as_bytes().to_vec(),
+                ..Resource::plain(name, kind)
+            }
+        })))
+    };
     vec![
         suite(
             "semantic",
@@ -343,13 +359,14 @@ pub fn suites() -> Vec<Suite> {
             HOSTS,
             &["hosts"],
             vec![(4, SEMANTIC_WORDS)],
-            Some(resourcing(&RESOURCES.map(|(name, kind, rights, scope)| {
-                Resource {
-                    rights,
-                    scope: scope.as_bytes().to_vec(),
-                    ..Resource::plain(name, kind)
-                }
-            }))),
+            resources(),
+        ),
+        suite(
+            "capabilities",
+            CAPABILITIES,
+            &["capabilities"],
+            Vec::new(),
+            resources(),
         ),
     ]
 }

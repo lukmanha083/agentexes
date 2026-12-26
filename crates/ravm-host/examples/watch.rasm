@@ -1,0 +1,96 @@
+module watch abi 1
+const #{durable => true}
+const <<99,108,111,99,107>>             ; "clock"
+const <<114,97,110,100,111,109>>        ; "random"
+const <<108,111,103>>                   ; "log"
+const <<116,105,99,107>>                ; "tick"
+
+; Started with the resources of the host granted (`--grant`): gives a
+; durable actor the capabilities it was granted, in the arguments of its
+; spawn (contract 09 §2.3), and returns. That actor has them in every
+; life: a host that is stopped and started again finds it reading the
+; clock and writing the log on.
+func main/1 export locals 3 stack 7
+    slots granted clock log random
+    LOAD_LOCAL granted
+    CONST 1
+    MAP_GET @absent
+    STORE_LOCAL clock
+    LOAD_LOCAL granted
+    CONST 3
+    MAP_GET @absent
+    STORE_LOCAL log
+    LOAD_LOCAL granted
+    CONST 2
+    MAP_GET @absent
+    STORE_LOCAL random
+    ATOM watch
+    ATOM steps
+    LOAD_LOCAL clock
+    LOAD_LOCAL log
+    LOAD_LOCAL random
+    INT 16
+    HOST_CALL random.bytes 2
+    SIZE
+    INT 0
+    NIL
+    CONS
+    CONS
+    CONS
+    CONS
+    CONST 0
+    SPAWN
+    RETURN
+absent:
+    ATOM not_granted
+    RAISE exit
+end
+
+; Writes a line every 10 ms, and ends at the third with what it read of
+; the clock then, less what it read at the first, and how many random
+; bytes its spawner drew: {Milliseconds, Bytes}.
+func steps/4 export locals 0 stack 5
+    slots clock log bytes step
+    LOAD_LOCAL step
+    INT 0
+    EQ
+    JUMP_IF_FALSE @wait
+    ; The first step: the time it began at is kept in the place of the
+    ; count of bytes, beside it.
+    LOAD_LOCAL clock
+    HOST_CALL clock.now 1
+    LOAD_LOCAL bytes
+    MAKE_TUPLE 2
+    STORE_LOCAL bytes
+wait:
+    INT 10
+    RECEIVE @tick
+    POP
+tick:
+    LOAD_LOCAL log
+    ATOM info
+    CONST 4
+    HOST_CALL log.write 3
+    POP
+    LOAD_LOCAL step
+    INT 2
+    EQ
+    JUMP_IF_TRUE @done
+    LOAD_LOCAL clock
+    LOAD_LOCAL log
+    LOAD_LOCAL bytes
+    LOAD_LOCAL step
+    INT 1
+    ADD
+    TAIL_CALL steps/4
+done:
+    LOAD_LOCAL clock
+    HOST_CALL clock.now 1
+    LOAD_LOCAL bytes
+    GET_ELEMENT 0
+    SUB
+    LOAD_LOCAL bytes
+    GET_ELEMENT 1
+    MAKE_TUPLE 2
+    RAISE exit
+end
