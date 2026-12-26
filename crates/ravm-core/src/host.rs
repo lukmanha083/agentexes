@@ -11,11 +11,11 @@
 //! `clock.now`, `random.bytes` and `log.write`. The clock is the shard's
 //! own time; the other two reach a [`Host`] during the instruction.
 //!
-//! The asynchronous ones are those of `http`, `r2`, `d1` and `sandbox`:
+//! The asynchronous ones are those of `http`, `r2`, `d1`, `sandbox` and
+//! `container`:
 //! the instruction checks its arguments against the resource (`check`)
 //! and makes a [`Request`], which the shard holds from the commit of its
-//! turn until its one reply (09 §3.4). That of `container` comes with
-//! its issue.
+//! turn until its one reply (09 §3.4).
 //!
 //! Which capability a shard made for which name is in its table
 //! `capability` (09 §7.1), so one that a durable actor kept is the same
@@ -71,6 +71,11 @@ pub const MAX_TIMEOUT: u64 = 300_000;
 pub const DEFAULT_EXEC_TIMEOUT: u64 = 60_000;
 /// See [`DEFAULT_EXEC_TIMEOUT`].
 pub const MAX_EXEC_TIMEOUT: u64 = 600_000;
+/// The time of a request to a Container when it names none, and the
+/// greatest it may name, in milliseconds (09 §5.4).
+pub const DEFAULT_CONTAINER_TIMEOUT: u64 = 60_000;
+/// See [`DEFAULT_CONTAINER_TIMEOUT`].
+pub const MAX_CONTAINER_TIMEOUT: u64 = 900_000;
 /// The most bytes of the path of a file of a sandbox (09 §4.5).
 pub const MAX_PATH_BYTES: usize = 1024;
 
@@ -236,12 +241,13 @@ pub(crate) enum Function {
     SandboxExec = 10,
     SandboxRead = 11,
     SandboxWrite = 12,
+    /// A request to a Container, as one of HTTP (09 §4.6).
+    ContainerRequest = 13,
 }
 
 impl Function {
-    /// The function of this name that this build has: that of
-    /// `container` is not built yet, and a module that names it is
-    /// refused (contract 03 §5.2).
+    /// The function of this name, if there is one: a module that names
+    /// another is refused (contract 03 §5.2).
     pub(crate) fn named(name: &str) -> Option<Self> {
         Some(match name {
             "clock.now" => Self::ClockNow,
@@ -256,6 +262,7 @@ impl Function {
             "sandbox.exec" => Self::SandboxExec,
             "sandbox.read" => Self::SandboxRead,
             "sandbox.write" => Self::SandboxWrite,
+            "container.request" => Self::ContainerRequest,
             _ => return None,
         })
     }
@@ -275,6 +282,7 @@ impl Function {
             10 => Self::SandboxExec,
             11 => Self::SandboxRead,
             12 => Self::SandboxWrite,
+            13 => Self::ContainerRequest,
             _ => return None,
         })
     }
@@ -285,7 +293,11 @@ impl Function {
             Self::ClockNow => 1,
             Self::RandomBytes => 2,
             Self::LogWrite | Self::HttpFetch | Self::R2Get | Self::R2Delete | Self::R2List => 3,
-            Self::R2Put | Self::D1Query | Self::SandboxExec | Self::SandboxRead => 4,
+            Self::R2Put
+            | Self::D1Query
+            | Self::SandboxExec
+            | Self::SandboxRead
+            | Self::ContainerRequest => 4,
             Self::SandboxWrite => 5,
         }
     }
@@ -300,6 +312,7 @@ impl Function {
             Self::R2Get | Self::R2Put | Self::R2Delete | Self::R2List => Kind::R2,
             Self::D1Query => Kind::D1,
             Self::SandboxExec | Self::SandboxRead | Self::SandboxWrite => Kind::Sandbox,
+            Self::ContainerRequest => Kind::Container,
         }
     }
 
@@ -649,8 +662,8 @@ fn timed(
     Some((timeout, entries))
 }
 
-/// The name of a sandbox (09 §4.5): 1 to 64 bytes of letters, digits,
-/// `_` and `-`.
+/// The name of a sandbox or of a Container (09 §4.5, §4.6): 1 to 64
+/// bytes of letters, digits, `_` and `-`.
 fn sandbox(arena: &Arena, word: Word, scanned: &mut usize) -> Option<Vec<u8>> {
     let name = bytes(arena, word, MAX_NAME_BYTES)?;
     *scanned += name.len();
@@ -696,6 +709,13 @@ fn is_url(url: &[u8]) -> bool {
     {
         return false;
     }
+    is_path(rest)
+}
+
+/// Whether the path of `rest`, a path with what may follow it of a
+/// URL, has nothing that is or could be decoded into a dot segment or
+/// another boundary (09 §2.1).
+fn is_path(rest: &[u8]) -> bool {
     let path = rest.split(|byte| *byte == b'?').next().unwrap_or(rest);
     let escaped = path.windows(3).any(|window| {
         window[0] == b'%'
@@ -709,6 +729,17 @@ fn is_url(url: &[u8]) -> bool {
         && !path
             .split(|byte| *byte == b'/')
             .any(|segment| segment == b"." || segment == b"..")
+}
+
+/// The method of a request, `GET` when it names none: 1 to 16
+/// upper-case letters of ASCII (09 §4.2).
+fn method(arena: &Arena, request: &[(u32, Word)]) -> Option<Vec<u8>> {
+    match entry(request, known::METHOD) {
+        None => Some(b"GET".to_vec()),
+        Some(word) => bytes(arena, word, MAX_METHOD_BYTES)
+            .filter(|method| !method.is_empty())
+            .filter(|method| method.iter().all(u8::is_ascii_uppercase)),
+    }
 }
 
 /// The headers of a request: a list of `{Name, Value}`, both Binaries
@@ -819,12 +850,7 @@ pub(crate) fn check(
                         *request,
                         &[known::METHOD, known::URL, known::HEADERS, known::BODY],
                     )?;
-                    let method = match entry(&request, known::METHOD) {
-                        None => b"GET".to_vec(),
-                        Some(word) => bytes(arena, word, MAX_METHOD_BYTES)
-                            .filter(|method| !method.is_empty())
-                            .filter(|method| method.iter().all(u8::is_ascii_uppercase))?,
-                    };
+                    let method = method(arena, &request)?;
                     let url = bytes(arena, entry(&request, known::URL)?, MAX_URL_BYTES)?;
                     scanned += url.len();
                     if !is_url(&url) {
@@ -921,6 +947,41 @@ pub(crate) fn check(
                     binary(arena, *body)?;
                     let (timeout, _) = opts(arena, *options, &[])?;
                     (timeout, WRITE, name, Some(Class::Again))
+                }
+                (Function::ContainerRequest, [name, request, options]) => {
+                    let name = sandbox(arena, *name, &mut scanned)?;
+                    let request = entries(
+                        arena,
+                        *request,
+                        &[known::METHOD, known::PATH, known::HEADERS, known::BODY],
+                    )?;
+                    let method = method(arena, &request)?;
+                    let path = bytes(arena, entry(&request, known::PATH)?, MAX_URL_BYTES)?;
+                    scanned += path.len();
+                    let fits = path.starts_with(b"/")
+                        && path.iter().all(|byte| (0x21..=0x7E).contains(byte))
+                        && !path.contains(&b'#')
+                        && is_path(&path);
+                    if !fits {
+                        return None;
+                    }
+                    if let Some(list) = entry(&request, known::HEADERS) {
+                        headers(arena, list, resource, &mut scanned)?;
+                    }
+                    if let Some(body) = entry(&request, known::BODY) {
+                        binary(arena, body)?;
+                    }
+                    let (timeout, _) = timed(
+                        arena,
+                        *options,
+                        &[],
+                        DEFAULT_CONTAINER_TIMEOUT,
+                        MAX_CONTAINER_TIMEOUT,
+                    )?;
+                    let reads = method == b"GET" || method == b"HEAD";
+                    // Keyed or Once by the resource.
+                    let class = reads.then_some(Class::Again);
+                    (timeout, if reads { READ } else { WRITE }, name, class)
                 }
                 _ => return None,
             };

@@ -468,9 +468,11 @@ fn a_module_names_only_what_the_host_has_with_the_arguments_it_takes() {
     assert!(load(&calling("sandbox.exec", 4)).is_ok());
     assert!(load(&calling("sandbox.read", 4)).is_ok());
     assert!(load(&calling("sandbox.write", 5)).is_ok());
+    assert!(load(&calling("container.request", 4)).is_ok());
+    assert_eq!(load(&calling("container.request", 3)).err(), unknown);
     assert_eq!(load(&calling("sandbox.write", 4)).err(), unknown);
     assert_eq!(load(&calling("r2.put", 3)).err(), unknown);
-    // A function no host has, and one this build has not yet.
+    // A function no host has.
     assert_eq!(load(&calling("clock.set", 1)).err(), unknown);
     assert_eq!(load(&calling("sandbox.exec", 3)).err(), unknown);
     // Declared and never called is held the same.

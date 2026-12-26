@@ -691,7 +691,7 @@ fn the_conformance_suites_are_the_same_through_the_module_as_without_wasm() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert!(cases >= 480, "{cases} cases");
+    assert!(cases >= 483, "{cases} cases");
 }
 
 /// The cases across shards end as their lines say, and every answer of

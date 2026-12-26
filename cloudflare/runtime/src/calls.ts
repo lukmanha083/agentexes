@@ -6,6 +6,7 @@
  *  as bytes: `{ok, Value}` or `{error, Reason}`. */
 import { KINDS as KIND_NAMES, type Declared } from "./registry";
 import { decode, textOf, uleb as put } from "./terms";
+import type { Answered, Asked } from "./vessel";
 
 /** The functions, by their numbers (contract 09 §11). */
 const HTTP_FETCH = 4;
@@ -17,12 +18,14 @@ const D1_QUERY = 9;
 const SANDBOX_EXEC = 10;
 const SANDBOX_READ = 11;
 const SANDBOX_WRITE = 12;
+const CONTAINER_REQUEST = 13;
 
 /** The kinds of a resource, by their numbers (contract 09 §9.1). */
 const KIND_HTTP = 4;
 const KIND_R2 = 5;
 const KIND_D1 = 6;
 const KIND_SANDBOX = 7;
+const KIND_CONTAINER = 8;
 
 /** The kind of resource each function is made by. */
 const KINDS: Record<number, number> = {
@@ -35,6 +38,7 @@ const KINDS: Record<number, number> = {
   [SANDBOX_EXEC]: KIND_SANDBOX,
   [SANDBOX_READ]: KIND_SANDBOX,
   [SANDBOX_WRITE]: KIND_SANDBOX,
+  [CONTAINER_REQUEST]: KIND_CONTAINER,
 };
 
 const READ = 1;
@@ -259,6 +263,32 @@ async function body(response: Response): Promise<Uint8Array | null> {
   return whole;
 }
 
+/** The headers of a request (contract 09 §4.2): those of the program,
+ *  the key of one that is not a read, and those the deployment adds, or
+ *  null when the host has not all of these. */
+function headed(asked: Map<string, unknown>, reads: boolean, resource: Resource, bound: Bound, env: Record<string, unknown>, key: string): Headers | null {
+  const headers = new Headers();
+  for (const pair of (asked.get("headers") as { tuple: [unknown, unknown] }[] | undefined) ?? []) {
+    const name = textual(pair.tuple[0]);
+    // Where a request goes is its URL, which was held against the
+    // scope, and nothing a program says beside it.
+    if (name.toLowerCase() === "host") throw new Invalid();
+    headers.append(name, textual(pair.tuple[1]));
+  }
+  if (!reads) headers.set("Idempotency-Key", key);
+  // A header the deployment says it adds and the host has nothing
+  // for, or no secret: the service is not asked without its
+  // credential.
+  const added = Object.entries(bound.headers ?? {});
+  if (resource.headers.some((name) => !added.some(([has]) => has.toLowerCase() === name))) return null;
+  for (const [name, { secret, prefix }] of added) {
+    const value = env[secret];
+    if (typeof value !== "string") return null;
+    headers.set(name, `${prefix ?? ""}${value}`);
+  }
+  return headers;
+}
+
 async function fetched(args: unknown[], resource: Resource, bound: Bound, env: Record<string, unknown>, exports: Record<string, unknown>, key: string, signal: AbortSignal): Promise<unknown> {
   const asked = fields(args[0]);
   const method = asked.has("method") ? textual(asked.get("method")) : "GET";
@@ -276,27 +306,10 @@ async function fetched(args: unknown[], resource: Resource, bound: Bound, env: R
     throw new Denied();
   }
   if (parsed.href !== address) throw new Denied();
-  const headers = new Headers();
   let request: Request;
   try {
-    for (const pair of (asked.get("headers") as { tuple: [unknown, unknown] }[] | undefined) ?? []) {
-      const name = textual(pair.tuple[0]);
-      // Where a request goes is its URL, which was held against the
-      // scope, and nothing a program says beside it.
-      if (name.toLowerCase() === "host") throw new Invalid();
-      headers.append(name, textual(pair.tuple[1]));
-    }
-    if (!reads) headers.set("Idempotency-Key", key);
-    // A header the deployment says it adds and the host has nothing
-    // for, or no secret: the service is not asked without its
-    // credential.
-    const added = Object.entries(bound.headers ?? {});
-    if (resource.headers.some((name) => !added.some(([has]) => has.toLowerCase() === name))) return refused("unavailable");
-    for (const [name, { secret, prefix }] of added) {
-      const value = env[secret];
-      if (typeof value !== "string") return refused("unavailable");
-      headers.set(name, `${prefix ?? ""}${value}`);
-    }
+    const headers = headed(asked, reads, resource, bound, env, key);
+    if (headers === null) return refused("unavailable");
     const sent = asked.get("body");
     if (sent !== undefined && !(sent instanceof Uint8Array)) throw new Invalid();
     request = new Request(address, { method, headers, body: sent, redirect: "manual", signal });
@@ -585,6 +598,91 @@ async function sandboxed(call: Call, args: unknown[], resource: Resource, sandbo
   }
 }
 
+/** The objects of a Container class, by a binding of the Worker. */
+interface Vessels {
+  idFromName(name: string): DurableObjectId;
+  get(id: DurableObjectId): { request(asked: Asked, until: number, most: number, key?: string): Promise<Answered> };
+}
+
+/** How often a Container is asked when its object is lost under a
+ *  request, and how long is waited before the next. */
+const VESSEL_TRIES = 3;
+const VESSEL_WAIT_MS = 500;
+
+/** A request to a Container (contract 09 §4.6). Its object is found by
+ *  the name; one that is lost under the request is asked again when the
+ *  request may be made twice, and with its key when the Container knows
+ *  keys. */
+async function contained(call: Call, args: unknown[], resource: Resource, bound: Bound, env: Record<string, unknown>, vessels: Vessels, key: string, signal: AbortSignal): Promise<unknown> {
+  if (!(args[0] instanceof Uint8Array) || !within(args[0], resource.scope)) throw new Denied();
+  const name = textual(args[0]);
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(name)) throw new Invalid();
+  const asked = fields(args[1]);
+  const method = asked.has("method") ? textual(asked.get("method")) : "GET";
+  const reads = method === "GET" || method === "HEAD";
+  if ((resource.rights & (reads ? READ : WRITE)) === 0) throw new Denied();
+  const path = textual(asked.get("path"));
+  // The path is sent as the bytes that were checked, or not at all.
+  let parsed: URL;
+  try {
+    parsed = new URL(`http://container${path}`);
+  } catch {
+    throw new Invalid();
+  }
+  if (!path.startsWith("/") || `${parsed.pathname}${parsed.search}` !== path) throw new Invalid();
+  const sent = asked.get("body");
+  if (sent !== undefined && !(sent instanceof Uint8Array)) throw new Invalid();
+  let headers: Headers | null;
+  try {
+    headers = headed(asked, reads, resource, bound, env, key);
+    // What the platform does not send is refused here, before an
+    // instance is started for it: a method it does not know, a body
+    // with a method that has none, a header it cannot write.
+    if (headers !== null) new Request(`http://container${path}`, { method, headers, body: sent });
+  } catch {
+    throw new Invalid();
+  }
+  if (headers === null) return refused("unavailable");
+  const request: Asked = { method, path, headers: [...headers], ...(sent === undefined ? {} : { body: sent }) };
+  // What is said when nothing more can be tried: a request with a key
+  // that may have been made is not said to be undone.
+  let tried = false;
+  const given_up = (): unknown => refused(call.class === KEYED && tried ? "interrupted" : "unavailable");
+  for (let tries = 0; ; tries += 1) {
+    // No longer wanted: nothing more is started or sent for it.
+    if (signal.aborted) return given_up();
+    const last = tries + 1 >= VESSEL_TRIES;
+    let answered: Answered;
+    try {
+      answered = await vessels.get(vessels.idFromName(name)).request(request, call.until, RESULT_BYTES, call.class === KEYED ? key : undefined);
+    } catch {
+      // The object was lost under the request, and whether the
+      // Container was asked is not known.
+      if (call.class === ONCE) return refused("interrupted");
+      tried = true;
+      if (last) return given_up();
+      await scheduler.wait(VESSEL_WAIT_MS * (tries + 1));
+      continue;
+    }
+    if (answered.ok) {
+      const given = answered.headers.map(([header, value]) => ({ tuple: [utf8(header.toLowerCase()), utf8(value)] }));
+      return ok({ map: [[atom("status"), answered.status], [atom("headers"), given], [atom("body"), answered.body]] });
+    }
+    if (answered.code === "too_large") return refused("too_large");
+    // Sent before with this key, to an instance that has ended: what it
+    // did of the request is not known, and no other instance makes it.
+    if (answered.code === "gone") return refused("interrupted");
+    // The server was not asked by this try: the Container did not
+    // start, or the time of the request has passed.
+    if (answered.code !== "lost") return given_up();
+    // Asked, and the answer lost: the instance ended under it.
+    if (call.class === ONCE) return failed(answered.said ?? "lost");
+    tried = true;
+    if (last) return given_up();
+    await scheduler.wait(VESSEL_WAIT_MS * (tries + 1));
+  }
+}
+
 /** Makes the request and gives its result. It does not throw: what
  *  cannot be made is a result too. `resource` is the one of the name as
  *  the host has it now, and `signal` ends what can be ended of a
@@ -615,6 +713,7 @@ export async function make(
     const binding = bound?.binding === undefined ? undefined : env[bound.binding];
     if (binding === undefined) return refused("unavailable");
     if (kind === KIND_SANDBOX) return await sandboxed(call, args, resource, binding as Sandboxes, key);
+    if (kind === KIND_CONTAINER) return await contained(call, args, resource, bound ?? {}, env, binding as Vessels, key, signal);
     if (kind === KIND_R2) return await stored(call, args, resource, binding as R2Bucket);
     return await queried(args, resource, binding as D1Database);
   } catch (thrown) {

@@ -41,6 +41,9 @@
 //                 against the stand-in of the Worker: the sandbox lost
 //                 under a call, the object of the shard ended while a
 //                 command runs, and no command run twice
+//   containers    requests of a Container through a capability: the
+//                 object of the shard and the instance ended under a
+//                 request, what a start takes, and what a call takes
 //   sandbox-real  the same commands and files in sandboxes of the
 //                 sandbox's own Worker, and what a call takes
 //   deploy        with RUNTIME_WORKER, beside the losses: two shards
@@ -56,7 +59,7 @@
 // Every part is run, also after one that failed. With --save the result
 // is kept as results/remote.json, and those of the conformance run, of
 // the clients and of the losses as results/conformance.json,
-// clients.json, clients-lose.json, plans.json, names.json, place.json, channels.json, channels-deploy.json, hosts.json, keys.json, sandbox.json, sandbox-real.json and losses.json. The clients need the
+// clients.json, clients-lose.json, plans.json, names.json, place.json, channels.json, channels-deploy.json, hosts.json, keys.json, sandbox.json, containers.json, sandbox-real.json and losses.json. The clients need the
 // deployment's shard open with its modules (`npm run bootstrap`).
 import { spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
@@ -90,6 +93,7 @@ const PARTS = [
   ["hosts", ["hosts.mjs", ...(save ? ["--save"] : [])]],
   ["keys", ["keys.mjs", ...(save ? ["--save"] : [])]],
   ["sandbox", ["sandbox.mjs", ...(save ? ["--save"] : [])]],
+  ["containers", ["containers.mjs", ...(save ? ["--save"] : [])]],
   ["sandbox-real", ["sandbox.mjs", "--binding=SANDBOX", "--real", ...(save ? ["--save=sandbox-real"] : [])]],
   ["losses", ["losses.mjs", ...LOSSES, ...(save ? ["--save"] : [])]],
 ];
