@@ -13,7 +13,7 @@
 //   node --env-file=.dev.vars eval/profile.mjs --url ... --out <file> [--ask yes] [--max-usd 0.4] [--model claude-opus-5-5]
 
 import { appendFileSync } from "node:fs";
-import { args, call, flush, lines } from "./lme.mjs";
+import { args, call, fillOnce, flush, lines } from "./lme.mjs";
 
 const RUN = args.run ?? "a";
 const ALL = Number(args.customers ?? 60);
@@ -54,7 +54,6 @@ const questions = {
 
 const text = { domain: "customer", kind: "string", search: true };
 async function open(tenant) {
-  if ((await call(tenant, "head")) > 0) return false;
   await call(tenant, "defineOntology", {
     types: ["agent"],
     entities: { customer: { description: "Buys from us.", name: "full_name" }, order: { description: "What was bought." } },
@@ -64,7 +63,6 @@ async function open(tenant) {
     },
   });
   await call(tenant, "share", [{ op: "entity", id: BOT, type: "agent" }]);
-  return true;
 }
 async function customer(tenant, i) {
   const id = `c${i}`;
@@ -82,9 +80,12 @@ async function customer(tenant, i) {
 const shared = `prof-${RUN}-all`;
 const company = `prof-${RUN}-company`;
 const own = (i) => `${company}/s/customer:c${i}`;
-if (await open(shared)) for (let i = 0; i < ALL; i++) await customer(shared, i);
-await open(company);
-for (const i of tested) if ((await call(own(i), "entity", `c${i}`)) === null) await customer(own(i), i);
+await fillOnce(shared, async () => {
+  await open(shared);
+  for (let i = 0; i < ALL; i++) await customer(shared, i);
+});
+await fillOnce(company, () => open(company));
+for (const i of tested) await fillOnce(own(i), () => customer(own(i), i), async () => (await call(own(i), "entity", `c${i}`)) !== null);
 for (const t of [shared, ...tested.map(own)]) await flush(t);
 if (args.settle) await new Promise((r) => setTimeout(r, Number(args.settle) * 1000));
 
@@ -98,7 +99,10 @@ for (const [where, of] of [["one memory", () => shared], ["own space", own]]) {
 const { ask, MODEL, SMALL } = args.ask ? await import("./claude.mjs") : {};
 const model = args.model ?? SMALL;
 const schema = { type: "object", properties: { choice: { type: "string", enum: [...LETTERS, "unknown"] } }, required: ["choice"], additionalProperties: false };
-const done = new Set(lines(args.out).map((r) => `${r.arm}|${r.kind}|${r.i}`));
+const keyOf = (r) => `${r.arm}|${r.kind}|${r.i}`;
+/** Of each case the last row; with --ask only one that has an answer. */
+const kept = () => [...new Map(lines(args.out).filter((r) => !args.ask || r.right !== undefined).map((r) => [keyOf(r), r])).values()];
+const done = new Set(kept().map(keyOf));
 for (const [arm, { of, budget, shares }] of Object.entries(ARMS)) {
   if (args.budget && Number(args.budget) !== budget) continue;
   await Promise.all(tested.map(async (i) => {
@@ -121,13 +125,14 @@ for (const [arm, { of, budget, shares }] of Object.entries(ARMS)) {
   }));
 }
 
-const rows = lines(args.out);
+const rows = kept();
 const kinds = Object.keys(questions);
 console.log(`\n| Context | ${kinds.join(" | ")} | all | wrong, not "unknown" | tokens | of these profile |\n|---|${kinds.map(() => "---|").join("")}---|---|---|---|`);
 for (const arm of Object.keys(ARMS)) {
   const mine = rows.filter((r) => r.arm === arm);
   if (mine.length === 0) continue;
-  const count = (f) => mine.filter(f).length;
+  // Without --ask nobody answered, and so nobody was wrong.
+  const count = (f) => (args.ask ? mine.filter(f).length : "-");
   const mean = (f) => Math.round(mine.reduce((n, r) => n + f(r), 0) / mine.length);
   console.log(`| ${arm} | ${kinds.map((k) => count((r) => r.kind === k && r.right)).join(" | ")} | ${count((r) => r.right)} of ${mine.length} | ${count((r) => !r.right && !r.unknown)} | ${mean((r) => r.tokens)} | ${mean((r) => r.profile)} |`);
 }

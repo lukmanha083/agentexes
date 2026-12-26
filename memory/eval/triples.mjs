@@ -133,6 +133,9 @@ async function pool(items, work, width = 8) {
   }));
   if (failed.length > 0) throw failed[0];
 }
+const endOf = (start) => Math.min(start + BATCH, first);
+/** Whether a batch that was kept is one of this run: the last of another --first may be shorter. */
+const fits = (r) => r.start < first && (r.end ?? r.start + BATCH) === endOf(r.start);
 const starts = Array.from({ length: Math.ceil(first / BATCH) }, (_, i) => i * BATCH);
 
 /** The messages said again as people type them, by the same model; the facts must stay. Checked by code. */
@@ -141,7 +144,7 @@ const entries = (text) => (text.match(/\d[\d-]*/g) ?? []).map((n) => n.replace(/
 const NAMES = new RegExp(`\\b(${[...STAFF, ...FIRST].join("|")})\\b`, "g");
 const names = (text) => [...new Set(text.match(NAMES) ?? [])].sort().join();
 async function messy() {
-  await pool(starts.filter((s) => !kept.some((r) => r.variant === "messy" && r.start === s)), async (start) => {
+  await pool(starts.filter((s) => !kept.some((r) => r.variant === "messy" && r.start === s && fits(r))), async (start) => {
     const batch = year.slice(start, Math.min(start + BATCH, first));
     const { text, usd } = await ask({
       model: SMALL,
@@ -154,9 +157,9 @@ async function messy() {
       const m = year[message];
       if (m && entries(said) === entries(m.text) && names(said) === names(m.text)) texts[message] = said;
     }
-    keep({ variant: "messy", start, texts, usd });
+    keep({ variant: "messy", start, end: endOf(start), texts, usd });
   });
-  return Object.assign({}, ...kept.filter((r) => r.variant === "messy").map((r) => r.texts));
+  return Object.assign({}, ...kept.filter((r) => r.variant === "messy" && fits(r)).map((r) => r.texts));
 }
 const rewritten = args.messy ? await messy() : {};
 const log = year.slice(0, first).map((m, i) => ({ ...m, text: rewritten[i] ?? m.text }));
@@ -165,7 +168,7 @@ const shown = (i) => `[${i}] ${day(log[i].at)} ${log[i].from}: ${log[i].text}`;
 
 async function extract(variant) {
   const { system, schema } = VARIANTS[variant];
-  await pool(starts.filter((s) => !kept.some((r) => r.variant === variant && r.style === STYLE && r.start === s)), async (start) => {
+  await pool(starts.filter((s) => !kept.some((r) => r.variant === variant && r.style === STYLE && r.start === s && fits(r))), async (start) => {
     const numbers = Array.from({ length: Math.min(BATCH, first - start) }, (_, i) => start + i);
     const { text, input_tokens, output_tokens, usd } = await ask({
       model: SMALL,
@@ -174,9 +177,9 @@ async function extract(variant) {
       messages: [{ role: "user", content: numbers.map(shown).join("\n") }],
     });
     const items = Object.values(JSON.parse(text))[0].filter((x) => numbers.includes(x.message));
-    keep({ variant, style: STYLE, start, items, input_tokens, output_tokens, usd });
+    keep({ variant, style: STYLE, start, end: endOf(start), items, input_tokens, output_tokens, usd });
   });
-  const rows = kept.filter((r) => r.variant === variant && r.style === STYLE && r.start < first);
+  const rows = kept.filter((r) => r.variant === variant && r.style === STYLE && fits(r));
   return { items: rows.flatMap((r) => r.items), usd: sum(rows, (r) => r.usd), tokens: sum(rows, (r) => r.input_tokens + r.output_tokens) };
 }
 

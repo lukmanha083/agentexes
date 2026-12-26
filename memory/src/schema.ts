@@ -26,7 +26,9 @@ export const STEPS: ((sql: Sql) => void)[] = [
 const versionOf = (sql: Sql): number | undefined => {
   if (!hasTables(sql)) return undefined;
   const row = sql.all<{ value: string }>("SELECT value FROM about WHERE name = 'version'")[0];
-  return row && Number(row.value);
+  if (row === undefined) return undefined;
+  if (!/^[1-9]\d{0,8}$/.test(row.value)) throw new Error(`${UNFIT} is of version "${row.value}", which is none`);
+  return Number(row.value);
 };
 
 /** Makes the tables, or brings them to this version: all the steps, or if one fails none. It throws if it cannot. */

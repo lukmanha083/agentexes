@@ -221,6 +221,15 @@ describe("the ontology is enforced", () => {
     ).rejects.toThrow(/cannot go from "done" to "review"/);
   });
 
+  it("checks each lifecycle a transaction wrote to, whatever is in the names", async () => {
+    const s = await shard();
+    await s.defineOntology({ types: ["thing"], predicates: { "s": { domain: "thing", kind: "string" }, "b\ns": { domain: "thing", kind: "string" } }, lifecycles: { "s": [[null, "new"]], "b\ns": [[null, "new"]] } });
+    await s.transact([{ op: "entity", id: "a", type: "thing" }, { op: "entity", id: "a\nb", type: "thing" }]);
+    await expect(s.transact([
+      { op: "assert", subject: "a\nb", predicate: "s", value: "bad" }, { op: "assert", subject: "a", predicate: "b\ns", value: "new" },
+    ])).rejects.toThrow(/cannot go from null to "bad"/);
+  });
+
   it("does not give a lifecycle to a predicate whose facts break it", async () => {
     const s = await shard();
     await s.remember([{ subject: "ann", predicate: "email", value: "anything", validFrom: 100 }]);
@@ -394,6 +403,19 @@ describe("the gate and the action are one transaction", () => {
     expect(await s.act(submit)).toMatchObject({ decision: "deny", policy: "no-suspended" });
     // The gate reads the facts at the time of the action: before the suspension it was allowed.
     expect(await s.checkAction({ ...submit, at: 300 })).toMatchObject({ decision: "allow" });
+  });
+
+  it("judges by all the facts there are, however many", async () => {
+    const s = await shard();
+    await s.defineOntology({ types: ["person"], predicates: { tag: { domain: "person", kind: "string", cardinality: "many" } } });
+    await s.transact([{ op: "entity", id: "zed", type: "person" }]);
+    const tag = (value: string) => ({ op: "assert" as const, subject: "zed", predicate: "tag", value, validFrom: 100 });
+    for (let k = 0; k < 2; k++) await s.transact(Array.from({ length: 500 }, (_, i) => tag(`t${k * 500 + i}`)));
+    await s.definePolicy({ id: "all-may", action: "wave", effect: "allow" });
+    await s.definePolicy({ id: "not-blocked", action: "wave", effect: "deny", when: [{ subject: "$actor", predicate: "tag", op: "eq", value: "blocked" }] });
+    expect(await s.checkAction({ actor: "zed", action: "wave" })).toMatchObject({ decision: "allow" });
+    await s.transact([tag("blocked")]);
+    expect(await s.checkAction({ actor: "zed", action: "wave" })).toMatchObject({ decision: "deny", policy: "not-blocked" });
   });
 
   it("writes none of an action whose effect breaks the ontology, and records the attempt as failed", async () => {
@@ -1142,6 +1164,19 @@ describe("which entity is meant", () => {
     expect(await s.resolve({ type: "order", name: "José Ortiz", path: "last_order", validAt: 20_000 })).toMatchObject({ id: ids[5] });
   });
 
+  it("takes the id of a sender for that one, though another is named so", async () => {
+    const { s, stub } = await shop();
+    // The name of cust-2 is the id of cust-1.
+    await s.transact([{ op: "assert", subject: "cust-2", predicate: "full_name", value: "cust-1", validFrom: 1 }]);
+    const mean = { words: "my", how: "sender", name: "", path: "last_order" };
+    await runInDurableObject(stub, (shard) => {
+      shard.reader = async () => ({ text: JSON.stringify({ events: [0, 1].map((message) => ({ message, since: "1970-01-01", what: { event: "arrived", field_order: mean } })) }), input: 1, output: 1 });
+    });
+    const { unclear } = (await s.extract({ actor: "reader", messages: [{ at: 300, sender: "cust-1", text: "My last order came." }, { at: 300, from: "cust-1", text: "My last order came." }] }));
+    // From the name alone it cannot be told.
+    expect(unclear.map((u) => u.message)).toEqual(["1"]);
+  });
+
   it("refuses a path or a name that cannot work", async () => {
     const { s } = await shop();
     const path = (...steps: object[]) => s.defineOntology({ paths: { p: { description: "x", from: "customer", steps: steps as never } } });
@@ -1402,6 +1437,20 @@ describe("the context compiler", () => {
     expect(few.tokens).toBeLessThanOrEqual(30);
     expect(few.omitted).toBe(4 - few.items.length);
     expect(few.items[0].factId).toBe(all.items[0].factId);
+  });
+
+  it("counts the ends of the lines too", async () => {
+    const s = await shard();
+    // Of every length, as what is rounded up may hide it.
+    for (const more of ["", "x", "xx", "xxx"]) {
+      const subject = `ann${more}`;
+      await s.transact([{ op: "entity", id: subject, type: "person" }]);
+      await s.remember(Array.from({ length: 40 }, (_, i) => ({ subject, predicate: "note", value: `race${more} ${String(i).padStart(2, "0")}`, validFrom: 100 })));
+      const { text, tokens } = await s.compile({ query: `race${more}`, sources: ["keyword"], hop: false, validAt: 500, budget: 300 });
+      expect(text).toContain(`race${more} `);
+      expect(Math.ceil(text.length / 4)).toBeLessThanOrEqual(tokens);
+      expect(tokens).toBeLessThanOrEqual(300);
+    }
   });
 
   it("searches only strings, and rejects a request that is not well formed", async () => {
@@ -2141,15 +2190,15 @@ describe("the trace of an agent at work", () => {
     const key = `sk-ant-${"a1".repeat(20)}`;
     const run = await start(`Use the key ${key}`);
     await step(run, "http", {
-      input: { url: "https://bob:hunter22@x.org", headers: { Authorization: "Bearer abcdef123456" }, dbPassword: "hunter22", max_tokens: 100, tokens: "three" },
+      input: { url: "https://bob:hunter22@x.org", headers: { Authorization: "Bearer abcdef123456" }, dbPassword: "hunter22", max_tokens: 100, tokens: "three", has_token: true, "set-cookie": ["sid=hunter22; HttpOnly"], credentials: { user: "hunter22" }, pin_token: 4711228 },
       output: `password=hunter22&x=1 {"api_key": "hunter22"} DB_PASSWORD: hunter22 ${`eyJ${"h".repeat(20)}.eyJzdWIi.hunter22`} AKIAABCDEFGHIJKLMNOP`,
       error: `-----BEGIN RSA PRIVATE KEY-----\nhunter22\n-----END RSA PRIVATE KEY----- refused for ${key}`,
       ref: "https://files/x?token=hunter22",
     });
     await s.endRun({ actor: "bot", run, result: "failed", reason: `with ${key}` });
     const kept = JSON.stringify(await s.run({ id: run }));
-    for (const secret of ["hunter22", "a1a1", "abcdef123456", "AKIA"]) expect(kept).not.toContain(secret);
-    expect(JSON.parse((await s.run({ id: run }))!.trace[0].input!)).toMatchObject({ max_tokens: 100, tokens: "three" });
+    for (const secret of ["hunter22", "a1a1", "abcdef123456", "AKIA", "4711228"]) expect(kept).not.toContain(secret);
+    expect(JSON.parse((await s.run({ id: run }))!.trace[0].input!)).toMatchObject({ max_tokens: 100, tokens: "three", has_token: true, "set-cookie": "[removed]" });
     const plain = "The author passed 3 tests; tokenizer: fast. The secretary said the passage is open, sku-1 and task-force.";
     await step(await start("Plain"), "say", { output: plain });
     expect((await s.run({ id: "r2" }))!.trace[0].output).toBe(plain);
@@ -2336,6 +2385,17 @@ describe("skills", () => {
     // Nor does a no open a way around the trial.
     await expect(s.reviewSkill({ actor: "mia", id, approve: true })).rejects.toThrow(/no run that used/);
     expect((await s.proposeSkill(skill({ how: "Something better." }))).state).toBe("trial");
+  });
+
+  it("shows nobody what another tries, though they propose the same", async () => {
+    const { s, skill } = await school();
+    const run = (await s.startRun({ actor: "bot", goal: "secret goal" })).id;
+    const { id } = await s.proposeSkill(skill({ runs: [run] }));
+    const theirs = await s.proposeSkill(skill({ actor: "helper" }));
+    expect(theirs).toMatchObject({ by: "helper", from: [], state: "trial" });
+    expect(theirs.id).not.toBe(id);
+    expect((await s.proposeSkill(skill({ actor: "helper" }))).id).toBe(theirs.id);
+    expect((await s.proposeSkill(skill())).id).toBe(id);
   });
 
   it("is on trial by its author until it served, and dropped if it does not", async () => {
@@ -2828,6 +2888,11 @@ describe("spaces: a memory for each user, project or whatever is smallest", () =
     // Nor by way of another space.
     expect((await post("/s/user:ana/context", ana, { query: "tea", also: ["user:ben"] })).status).toBe(403);
     expect((await post("/s/user:ana/context", ana, { query: "tea" })).status).toBe(200);
+    // One whose time ends is not taken any more, though the space knew it a moment ago.
+    const brief = await make({ spaces: ["user:brief"], expiresAt: Date.now() + 1500 });
+    expect((await post("/s/user:brief/head", brief)).status).toBe(200);
+    await new Promise((done) => setTimeout(done, 1600));
+    expect((await post("/s/user:brief/head", brief)).status).toBe(401);
     expect((await post("/s/a%2Fb/head", "test-admin")).status).toBe(400);
     expect((await post("/s/user:ana/deleteSpace", "test-admin", { space: "user:ben" })).status).toBe(422);
     expect((await post("/deleteSpace", plain, { space: "user:ana" })).status).toBe(403);

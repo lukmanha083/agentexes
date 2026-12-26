@@ -140,7 +140,8 @@ function verdict(t, text) {
   const found = wrong({ ...t.x, text });
   if (found !== null) return found;
   const expected = t.before.map((o) => ({ ...o, ...(t.kind === "cancel" || o.id === t.x.o.id ? change(o, t.x) : {}) }));
-  return JSON.stringify(expected) === JSON.stringify(t.x.w.orders) ? null : "something was changed that was not asked for";
+  const given = t.kind !== "voucher" && t.x.w.vouchers.length > 0;
+  return !given && JSON.stringify(expected) === JSON.stringify(t.x.w.orders) ? null : "something was changed that was not asked for";
 }
 
 const tools = Object.entries(TOOLS).map(([name, [description, fields]]) => ({
@@ -246,9 +247,18 @@ async function learn(kind, runs, before) {
 
 async function each(list, width, body) {
   const rest = [...list.entries()];
+  const failed = [];
   await Promise.all(Array.from({ length: width }, async () => {
-    for (let next = rest.shift(); next !== undefined; next = rest.shift()) await body(next[1], next[0]);
+    // After one failed no other begins, and those that run are waited for.
+    for (let next; failed.length === 0 && (next = rest.shift()) !== undefined; ) {
+      try {
+        await body(next[1], next[0]);
+      } catch (e) {
+        failed.push(e);
+      }
+    }
   }));
+  if (failed.length > 0) throw failed[0];
 }
 const keep = (row) => args.out && appendFileSync(args.out, `${JSON.stringify(row)}\n`);
 const row = (t, arm, r) => ({ model: AGENT, arm, kind: t.kind, seed: t.seed, other: t.other, goal: t.goal, offered: t.offered, failed: t.failed, ...r });

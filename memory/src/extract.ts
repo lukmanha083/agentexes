@@ -59,7 +59,7 @@ export interface Lexicon {
   types: Record<string, TypeDef>;
   paths: Record<string, PathDef & { to: string }>;
 }
-type Resolve = (input: ResolveInput) => Resolved;
+type Resolve = (input: ResolveInput, byId?: boolean) => Resolved;
 
 export interface ReadRequest {
   system: string;
@@ -162,11 +162,11 @@ function find(type: string, r: ReadMention, messages: Message[], i: number, path
   }
   // An id the software gives is that entity, never one with a name like it.
   const start = path === undefined ? type : paths[path].from;
-  if (r.how === "sender" && m.sender !== undefined && resolve({ type: start, name, validAt: m.at }).id !== name) {
+  if (r.how === "sender" && m.sender !== undefined && resolve({ type: start, name, validAt: m.at }, true).id !== name) {
     return unclear(`the sender is no ${start} that is known`);
   }
   const context = r.how === "unclear" ? {} : { text: m.text, near: m.sender === undefined ? [] : [m.sender] };
-  const { id, match, candidates, reason, by, through } = resolve({ type, name, path, ...context, validAt: m.at });
+  const { id, match, candidates, reason, by, through } = resolve({ type, name, path, ...context, validAt: m.at }, r.how === "sender" && m.sender !== undefined);
   if (r.how === "unclear") return unclear("the message does not say which", id === null || match === "unknown" ? candidates : [id]);
   if (id === null) return unclear(reason!, candidates, by);
   if (r.how === "sender" && match === "unknown") return unclear(`the sender is no ${type} that is known`);

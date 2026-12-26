@@ -187,7 +187,8 @@ function tellApart(sql: Sql, found: Resolved, near: string[], at: number, headTx
   return { ...found, id, match: "linked", by, reason: null, candidates: others };
 }
 
-export function resolve(sql: Sql, input: ResolveInput, headTx: number, now: number): Resolved {
+/** `byId`: the name is an id the software gave, and so that entity, if there is one, whoever is named like it. */
+export function resolve(sql: Sql, input: ResolveInput, headTx: number, now: number, byId = false): Resolved {
   const { type, name, text } = input;
   const at = input.validAt ?? now;
   const settle = (found: Resolved) => {
@@ -195,15 +196,16 @@ export function resolve(sql: Sql, input: ResolveInput, headTx: number, now: numb
     const near = new Set([...(input.near ?? []), ...(text === undefined ? [] : mentioned(sql, text, at))]);
     return tellApart(sql, found, [...near], at, headTx);
   };
-  if (input.path === undefined) return settle(byName(sql, type, name, at));
+  const start = (type: string) => (byId && named(sql, type, at).some((e) => e.id === name) ? known(name, "exact") : settle(byName(sql, type, name, at)));
+  if (input.path === undefined) return start(type);
 
   const p = path(sql, input.path);
   if (p.to !== type) throw new Rejected("request", `the path "${input.path}" leads to a ${p.to}, not a ${type}`);
-  const start = settle(byName(sql, p.from, name, at));
-  if (start.id === null) return start;
-  if (start.match === "unknown") return untold(`no ${p.from} is known as "${name}"`);
-  const end = settle(follow(sql, input.path, p, start.id, at, headTx));
-  if (end.id === null || start.match === "exact") return end;
+  const first = start(p.from);
+  if (first.id === null) return first;
+  if (first.match === "unknown") return untold(`no ${p.from} is known as "${name}"`);
+  const end = settle(follow(sql, input.path, p, first.id, at, headTx));
+  if (end.id === null || first.match === "exact") return end;
   // The end is no surer than the start was.
-  return { ...end, match: start.match, by: [...start.by, ...end.by], candidates: [...start.candidates, ...end.candidates] };
+  return { ...end, match: first.match, by: [...first.by, ...end.by], candidates: [...first.candidates, ...end.candidates] };
 }

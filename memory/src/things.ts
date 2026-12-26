@@ -186,7 +186,9 @@ export function patternsOf(sql: Sql, { type, about: wanted, within, limit = LIMI
   const all = [...things.values()];
   const known = new Map<string, Set<string>>();
   for (const t of all) for (const [what, values] of Object.entries(t.values)) for (const v of values) known.set(what, (known.get(what) ?? new Set()).add(v));
-  if (wanted !== undefined && !known.has(wanted)) throw new Rejected("request", `nothing to count is known of "${wanted}"; there is ${[...known.keys()].sort().join(", ") || "nothing"}`);
+  // What is over is so of none now, and yet it may have come after something.
+  const was = within !== undefined && all.some((t) => t.changes.some((c) => c.what === wanted));
+  if (wanted !== undefined && !known.has(wanted) && !was) throw new Rejected("request", `nothing to count is known of "${wanted}"; there is ${[...known.keys()].sort().join(", ") || "nothing"}`);
   const wide = [...known].filter(([, values]) => values.size > DISTINCT).map(([what]) => what).sort();
   if (wide.length > 0) notes.push(`left out, as they have more than ${DISTINCT} different values: ${wide.join(", ")}`);
 

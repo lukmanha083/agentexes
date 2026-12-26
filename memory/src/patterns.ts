@@ -100,7 +100,7 @@ export function patterns(things: Thing[], { about, within, made = () => false, n
     if (!seen.has(what)) seen.set(what, countsOf(things, order, what));
     return seen.get(what)!;
   };
-  const found: (Omit<Pattern, "ids" | "but" | "through"> & { again: (limit: number) => number; some: (so: 0 | 1) => number[]; x?: Feature; y?: Feature; t?: Table })[] = [];
+  const found: (Omit<Pattern, "ids" | "but" | "through"> & { again: (limit: number) => number; some: (so: 0 | 1) => number[]; x?: Feature; y?: Feature })[] = [];
   let pairs = 0;
 
   for (const [i, x] of features.entries()) {
@@ -129,7 +129,7 @@ export function patterns(things: Thing[], { about, within, made = () => false, n
         return Math.max(over(alone), worst(besides(groups, x, y), (g) => 2 * Math.min(over(g.of), apart(alone, g.each, x, y)), limit));
       };
       const some = (so: 0 | 1) => [...things.keys()].filter((i) => has(where.has, i) && has(goes.known, i) && has(goes.has, i) === so);
-      found.push({ shape: "with", where: side(where), goes: side(goes), holds: s.both, among: s.x, othersHold: s.y - s.both, others: s.all - s.x, p: fisher(s), again, some, x, y, t });
+      found.push({ shape: "with", where: side(where), goes: side(goes), holds: s.both, among: s.x, othersHold: s.y - s.both, others: s.all - s.x, p: fisher(s), again, some, x, y });
     }
   }
   if (within !== undefined) {
@@ -168,7 +168,7 @@ export function patterns(things: Thing[], { about, within, made = () => false, n
   const told = sure.filter((f, i) => !sure.some((g, j) => mirrors(f, g) && (times(g) > times(f) || (times(g) === times(f) && j < i))));
   const examples = (of: number[]) => of.slice(0, EXAMPLES).map((i) => things[i].id);
   return {
-    patterns: told.map(({ x, y, t: _t, again: _a, some, ...f }) => ({
+    patterns: told.map(({ x, y, again: _a, some, ...f }) => ({
       ...f, ids: examples(some(1)), but: examples(some(0)),
       through: x === undefined || y === undefined ? [] : features.filter((z) => z.what !== x.what && z.what !== y.what && explains(z, x, y)).map(side),
     })),
@@ -187,9 +187,12 @@ function worst<T>(list: T[], p: (one: T) => number, limit: number): number {
 const times = (f: Pick<Pattern, "holds" | "among" | "others" | "othersHold">) => (f.holds / f.among) * (f.others / Math.max(f.othersHold, 0.5));
 
 /** Whether the two say one thing, the one of what is so and the other of what is not: that the late are refunded, and the punctual not. The one that says more is told. */
-const mirrors = (f: { x?: Feature; y?: Feature; t?: Table }, g: typeof f) =>
-  f.x !== undefined && g.x !== undefined && f.x.what === g.x.what && f.y!.what === g.y!.what && f.x !== g.x && f.y !== g.y &&
-  f.t!.x === g.t!.all - g.t!.x && f.t!.both === g.t!.all - g.t!.x - g.t!.y + g.t!.both;
+const mirrors = (f: { x?: Feature; y?: Feature }, g: typeof f) =>
+  f.x !== undefined && g.x !== undefined && f.x.what === g.x.what && f.y!.what === g.y!.what &&
+  f.x.known.every((known, w) => {
+    const both = known & f.y!.known[w];
+    return ((f.x!.has[w] ^ g.x!.has[w]) & both) === both && ((f.y!.has[w] ^ g.y!.has[w]) & both) === both;
+  });
 
 const side = ({ what, value }: Side): Side => ({ what, value });
 export const sum = (list: number[]) => list.reduce((a, b) => a + b, 0);

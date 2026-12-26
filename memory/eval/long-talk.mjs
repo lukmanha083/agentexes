@@ -71,7 +71,13 @@ async function run(q) {
     const { compact } = await call(tenant, "context", { actor: "bot", session: "s", query: messages[0].text.slice(0, 2000), budget: BUDGET });
     if (compact) summaries += await summarize(tenant, compact, args.old ? [call, older] : [call]);
   }
-  for (const [, at, t] of ways) while ((await at(t, "flushIndex")).pending > 0);
+  for (const [, at, t] of ways) {
+    for (let left = 1; left > 0; ) {
+      const { pending, error } = await at(t, "flushIndex");
+      if (error) throw new Error(`index: ${error}`);
+      left = pending;
+    }
+  }
   const contexts = { full: talk.map(said).join("\n") };
   const row = { id: q.question_id, type: q.question_type, messages: talk.length, summaries, tokens: {}, right: {}, said: {}, question: q.question, answer: q.answer, contexts };
   for (const [name, at, t] of ways) contexts[name] = shown(await at(t, "context", { actor: "bot", session: "s", query: q.question, budget: BUDGET }));

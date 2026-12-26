@@ -48,6 +48,13 @@ function fold(raw: string): Folded {
     else put("\\", i, j);
     i = j;
   }
+  // Marks on one letter may be written in any order.
+  for (const { 0: marks, index } of letters.join("").matchAll(/\p{M}{2,}/gu)) {
+    const sorted = marks.normalize("NFD");
+    if (sorted === marks) continue;
+    const [a, b] = [from[index], to[index + marks.length - 1]];
+    for (let i = 0; i < marks.length; i++) [letters[index + i], from[index + i], to[index + i]] = [sorted[i], a, b];
+  }
   return { text: letters.join(""), from, to };
 }
 
@@ -72,7 +79,9 @@ function partsOf(value: string): string[] {
   const one = (c: string) => /[a-hj-z0-9]/.test(c) || (/\p{Lo}/u.test(c) && c.normalize("NFD") === c);
   const all = [...value.normalize("NFC").toLowerCase()].map((c) => (one(c) ? c : " ")).join("").split(" ");
   const part = all.sort((a, b) => b.length - a.length)[0].slice(0, 100);
-  return /^[a-z0-9]*$/.test(part) ? [part] : [part, `\\u${part.charCodeAt(part.search(/[^a-z0-9]/)).toString(16).padStart(4, "0")}`];
+  // Any letter may be written by its number.
+  const parts = [part, "\\u00"];
+  return /^[a-z0-9]*$/.test(part) ? parts : [...parts, `\\u${part.charCodeAt(part.search(/[^a-z0-9]/)).toString(16).padStart(4, "0")}`];
 }
 
 /** `whole`: not as a part of a longer word or number. */

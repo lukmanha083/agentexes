@@ -229,6 +229,19 @@ describe("patterns, the count", () => {
     expect(p).toMatchObject({ shape: "with", where: { value: "yes" }, among: 100, others: 100, through: [] });
   });
 
+  it("takes two patterns for one only if each says what the other does not", () => {
+    // One cohort has more of A, the other of B; some of the second have C, so that B is not the rest of A.
+    const counts = [[160, 40, 0], [60, 120, 20]];
+    const things = Array.from({ length: 400 }, (_, i): Thing => {
+      const k = Math.floor(i / 2);
+      const [a, b] = counts[i % 2];
+      const nth = (k * 77) % 200;
+      return { id: `t${i}`, born: NOW - DAY * (400 - i), changes: [], groups: {}, values: { cohort: [i % 2 ? "two" : "one"], outcome: [nth < a ? "A" : nth < a + b ? "B" : "C"] } };
+    });
+    const told = patterns(things, { now: NOW, about: "outcome" }).patterns.map((p) => [p.where.value, p.goes.value].sort().join());
+    expect(told).toEqual(expect.arrayContaining(["A,one", "B,two"]));
+  });
+
   it("finds what follows, against others of the same age", () => {
     seed = 1;
     const found = worlds({ n: 200, predicates: 2, events: 12 }, { about: "refunded", within: 7 }, (things) => things.forEach((t, i) => {
@@ -331,6 +344,12 @@ describe("patterns over a store", () => {
     expect(p.patterns).toEqual([]);
     expect(p.text).toMatch(/^No pattern among 20 of type order: \d+ pairs/);
     await expect(s.patterns({ type: "order", about: "colour" })).rejects.toThrow(/there is channel, .*refunded/);
+    // What is over for all may still have followed something.
+    const refunds = await s.recall({ predicate: "refunded" });
+    await s.transact(refunds.map((f) => ({ op: "retract" as const, subject: f.subject, predicate: "refunded", validFrom: Date.now() - 1000 })) as never);
+    await expect(s.patterns({ type: "order", about: "refunded" })).rejects.toThrow(/nothing to count is known of "refunded"/);
+    expect((await s.patterns({ type: "order", about: "refunded", within: 7 })).patterns).toEqual([]);
+    await expect(s.patterns({ type: "order", about: "colour", within: 7 })).rejects.toThrow(/nothing to count/);
     await expect(s.patterns({ type: "thing" })).rejects.toThrow(/unknown type/);
     await expect(s.patterns({ type: "visit" })).rejects.toThrow(/lets nobody count/);
     await expect(s.patterns({ type: "order", within: 0 })).rejects.toThrow(/within/);

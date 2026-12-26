@@ -52,6 +52,13 @@ describe("the version of a store", () => {
       const what = `${path} ${method} ${JSON.stringify(arg)}`;
       // How a context is put together may change, and not what it is made of.
       if (method === "context") for (const part of ["recent", "past", "skills", "runs"] as const) expect((result as Row)[part], what).toEqual((answer as Row)[part]);
+      // So may the rough count of tokens.
+      else if (method === "compile") {
+        const { tokens: _t, ...rest } = result as { tokens: number; items: Row[] };
+        const { tokens: _u, ...before } = answer as typeof rest & { tokens: number };
+        const uncounted = (c: typeof rest) => ({ ...c, items: c.items.map(({ tokens: _, ...i }) => i) });
+        expect(uncounted(rest), what).toEqual(uncounted(before));
+      }
       // Since version 2 it also says what of it was erased: nothing.
       else expect(result, what).toEqual(method === "explain" && answer !== null ? { ...(answer as Row), erased: [] } : answer);
     }
@@ -124,6 +131,19 @@ describe("the version of a store", () => {
       expect(() => up()).toThrow(/its "facts" is of another shape/);
       expect(shapeOf(sql)).toEqual(before);
     });
+  });
+
+  it("refuses a store whose version is no number, and leaves it", async () => {
+    for (const version of ["abc", "", "0", "1.5", "-1"]) {
+      await inEmpty((sql, up) => {
+        up([]);
+        sql.run("UPDATE about SET value = ? WHERE name = 'version'", version);
+        const before = shapeOf(sql);
+        expect(() => up()).toThrow(/which is none/);
+        expect(shapeOf(sql)).toEqual(before);
+        expect(versionIn(sql)).toBe(version);
+      });
+    }
   });
 
   it("refuses a store that is too new, says so, and leaves it", async () => {

@@ -178,8 +178,8 @@ function within(e: Lifetime, from: number, to: number): void {
   }
 }
 
-function touch(sql: Sql, tx: Tx, subject: string, predicateName: string): void {
-  if (hasLifecycle(sql, predicateName)) tx.touched.set(`${subject}\n${predicateName}`, { subject, predicate: predicateName });
+export function touch(sql: Sql, tx: Tx, subject: string, predicateName: string): void {
+  if (hasLifecycle(sql, predicateName)) tx.touched.set(JSON.stringify([subject, predicateName]), { subject, predicate: predicateName });
 }
 
 /**

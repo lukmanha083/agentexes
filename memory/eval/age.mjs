@@ -16,7 +16,8 @@ const done = new Set(lines(args.out).map((r) => r.id));
 
 for (const q of chosen) {
   if (done.has(q.question_id)) continue;
-  const tenant = `age-${q.question_id}`;
+  // Its own, as a run that stopped left some of the messages.
+  const tenant = `age-${process.pid}-${q.question_id}`;
   await call(tenant, "defineOntology", { types: ["agent"], predicates: {} });
   const evidence = new Set();
   for (const [s, turns] of q.haystack_sessions.entries()) {

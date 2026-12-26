@@ -1,5 +1,6 @@
 import type { ActInput } from "./memory";
-import { hasLifecycle, idsOf } from "./ontology";
+import { touch } from "./facts";
+import { idsOf } from "./ontology";
 import { toIndex } from "./search";
 import { canonical, END, Rejected, type Sql, type Tx } from "./sql";
 import { CUT, GONE, Words } from "./words";
@@ -71,6 +72,8 @@ interface Triple {
   subjects: string[];
   predicate: string;
   values: string[];
+  /** The entity it leads to, as it is known now, if it is a link. */
+  ref: string | null;
 }
 
 const MOST = 1000;
@@ -124,7 +127,7 @@ function each<T>(sql: Sql, ids: string[], query: (holes: string) => string): T[]
 const ownerOf = (sql: Sql, id: string, tx: number): string =>
   sql.all<{ into_id: string }>("SELECT into_id FROM merged WHERE id = ?1 UNION ALL SELECT into_id FROM given_up WHERE id = ?1 AND tx > ?2 LIMIT 1", id, tx)[0]?.into_id ?? id;
 /** Every id that something was ever written under. */
-const everIds = (sql: Sql, now: string): string => JSON.stringify([...idsOf(sql, now), ...sql.all<{ id: string }>("SELECT id FROM given_up WHERE into_id = ?", now).map((r) => r.id)]);
+const everIds = (sql: Sql, now: string): string[] => [...idsOf(sql, now), ...sql.all<{ id: string }>("SELECT id FROM given_up WHERE into_id = ?", now).map((r) => r.id)];
 
 const around = (text: string, at: number) => {
   const from = Math.max(0, at - 80);
@@ -257,10 +260,11 @@ function triplesOf(sql: Sql, e: ErasureInput): Triple[] {
   if (unknown !== undefined) throw new Rejected("request", `no ${e.facts?.includes(unknown) ? "fact" : "claim"} "${unknown}"`);
   if (named.some((n) => n.subject !== named[0].subject)) throw new Rejected("request", "an erasure is of one entity: name those of another apart");
   const triples = new Map<string, Triple>();
-  for (const { subject, predicate, value } of named) {
+  for (const { subject, predicate, value, tx } of named) {
     const said: unknown = JSON.parse(value);
-    const values = isRef(sql, predicate) && typeof said === "string" ? idsOf(sql, said).map(canonical) : [value];
-    triples.set(canonical([predicate, values[0]]), { subjects: idsOf(sql, subject), predicate, values });
+    const ref = isRef(sql, predicate) && typeof said === "string" ? ownerOf(sql, said, tx) : null;
+    const values = ref === null ? [value] : idsOf(sql, ref).map(canonical);
+    triples.set(canonical([predicate, values[0]]), { subjects: idsOf(sql, subject), predicate, values, ref });
   }
   return [...triples.values()];
 }
@@ -276,11 +280,20 @@ function look(sql: Sql, e: ErasureInput): Search {
   const parts = new Words(values.flatMap(({ value }) => (typeof value === "object" ? leaves(value) : [])));
   const shownAt = (text: string) => around(text, Math.max(0, words.at(text)));
   const byLink = new Eraser(triples, words, true);
+  // What was written then may have ids that were given up since.
+  const ever = triples.map((t) => ({ ...t, subjects: everIds(sql, t.subjects[0]), values: t.ref === null ? t.values : everIds(sql, t.ref).map(canonical) }));
+  /** By the ids as they were at a transaction. */
+  const byThen = (tx: number) => new Eraser(triples.map((t, i) => ({
+    ...t, subjects: ever[i].subjects.filter((id) => ownerOf(sql, id, tx) === t.subjects[0]),
+    values: t.ref === null ? t.values : ever[i].values.filter((v) => ownerOf(sql, JSON.parse(v) as string, tx) === t.ref),
+  })), words, true);
+  const says = (t: Triple, r: { subject: string; value: string }, tx: number) =>
+    ownerOf(sql, r.subject, tx) === t.subjects[0] && (t.ref === null ? t.values.includes(r.value) : ownerOf(sql, JSON.parse(r.value) as string, tx) === t.ref);
   const byChoice = new Eraser(triples, words, false);
 
-  const facts = triples.flatMap((t) => sql.all<{ row: number; fact_id: string; source: string | null; subject: string; predicate: string; value: string; tx_from: number }>(
-    "SELECT row, fact_id, source, subject, predicate, value, tx_from FROM facts WHERE subject IN (SELECT value FROM json_each(?)) AND predicate = ? AND value IN (SELECT value FROM json_each(?))", everIds(sql, t.subjects[0]), t.predicate, JSON.stringify(t.values))
-    .filter((f) => ownerOf(sql, f.subject, f.tx_from) === t.subjects[0]));
+  const facts = triples.flatMap((t, i) => sql.all<{ row: number; fact_id: string; source: string | null; subject: string; predicate: string; value: string; tx_from: number }>(
+    "SELECT row, fact_id, source, subject, predicate, value, tx_from FROM facts WHERE subject IN (SELECT value FROM json_each(?)) AND predicate = ? AND value IN (SELECT value FROM json_each(?))", JSON.stringify(ever[i].subjects), t.predicate, JSON.stringify(ever[i].values))
+    .filter((f) => says(t, f, f.tx_from)));
   const factIds = new Set(facts.map((f) => f.fact_id));
   const made = (c: ClaimRow): string[] => (c.fact_ids === null ? [] : (JSON.parse(c.fact_ids) as string[]));
   const claims = new Map(
@@ -288,8 +301,8 @@ function look(sql: Sql, e: ErasureInput): Search {
       `SELECT rowid AS rid, id, subject, predicate, value, tx, source, decided_by, fact_ids FROM claims
        WHERE (predicate IN (SELECT value FROM json_each(?1)) AND value IN (SELECT value FROM json_each(?2)))
           OR EXISTS (SELECT 1 FROM json_each(fact_ids) j WHERE j.value IN (SELECT value FROM json_each(?3)))`,
-      JSON.stringify(triples.map((t) => t.predicate)), JSON.stringify(triples.flatMap((t) => t.values)), JSON.stringify([...factIds]))
-      .filter((c) => triples.some((t) => c.predicate === t.predicate && t.values.includes(c.value) && ownerOf(sql, c.subject, c.tx) === t.subjects[0]) || made(c).some((id) => factIds.has(id)))
+      JSON.stringify(triples.map((t) => t.predicate)), JSON.stringify(ever.flatMap((t) => t.values)), JSON.stringify([...factIds]))
+      .filter((c) => triples.some((t) => c.predicate === t.predicate && says(t, c, c.tx)) || made(c).some((id) => factIds.has(id)))
       .map((c) => [c.id, c]),
   );
   const actions = new Set([...facts.map((f) => f.source), ...[...claims.values()].flatMap((c) => [c.source, c.decided_by])].filter((id) => id !== null));
@@ -340,7 +353,7 @@ function look(sql: Sql, e: ErasureInput): Search {
       changes[name] = now;
       text ||= shownAt(old);
     }
-    if (by === byLink && table === "claims") {
+    if (by !== byChoice && table === "claims") {
       // What a claim rests on may say it in other words.
       for (const [name, now] of [["evidence", GONE], ["mentions", null]] as const) if (got[name] !== null && got[name] !== now) changes[name] = now;
       text ||= around(got.value!, 0);
@@ -349,8 +362,10 @@ function look(sql: Sql, e: ErasureInput): Search {
     if (table === "unclear") changes.same = `${GONE} ${got.id}`;
     return { table, row, changes, place: { id, in: table, of: String(got["of "]), text } };
   };
+  const writtenAt = (table: string, row: number) => sql.all<{ tx: number }>(
+    table === "waiting" ? "SELECT a.tx FROM waiting w JOIN actions a ON a.id = w.action_id WHERE w.rowid = ?" : table === "approvals" ? "SELECT CAST(substr(id, 2) AS INTEGER) AS tx FROM approvals WHERE rowid = ?" : `SELECT tx FROM ${table} WHERE rowid = ?`, row)[0].tx;
   const link = (table: string, row: number) => {
-    const found = find(table, row, byLink);
+    const found = find(table, row, byThen(writtenAt(table, row)));
     if (found !== null) sure.set(found.place.id, found);
   };
 
@@ -360,14 +375,14 @@ function look(sql: Sql, e: ErasureInput): Search {
   for (const c of claims.values()) link("claims", c.rid);
   // An action may have asked to write it, and never did.
   if (triples.length > 0) {
-    const scalars = triples.every((t) => !/^[[{]/.test(t.values[0])) ? triples.flatMap((t) => t.values) : [""];
-    const says = (v: unknown): boolean => v !== null && typeof v === "object" && ((isObject(v) && byLink.says(v)) || Object.values(v).some(says));
+    const scalars = triples.every((t) => !/^[[{]/.test(t.values[0])) ? ever.flatMap((t) => t.values) : [""];
+    const within = (v: unknown, by: Eraser): boolean => v !== null && typeof v === "object" && ((isObject(v) && by.says(v)) || Object.values(v).some((x) => within(x, by)));
     for (const [table, column, key] of [["waiting", "request", "action_id"], ["approvals", "request", "id"], ["jobs", "payload", "action_id"], ["base", "body", "n"]]) {
       // The parts of an object may stand in any order, so there each is read.
       for (const part of scalars) {
         for (const r of sql.all<{ rid: number; key: string; text: string }>(`SELECT rowid AS rid, ${key} AS key, ${column} AS text FROM ${table} WHERE ${column} <> ''${table === "base" ? " AND kind = 'share'" : ""} AND instr(${column}, ?) > 0`, part)) {
           const body: unknown = JSON.parse(r.text);
-          if (!says(body)) continue;
+          if (!within(body, table === "base" ? byLink : byThen(writtenAt(table, r.rid)))) continue;
           if (table === "waiting" || table === "jobs") actions.add(r.key);
           if (table !== "base") {
             link(table, r.rid);
@@ -537,7 +552,7 @@ export function erase(sql: Sql, tx: Tx, e: EraseInput, s: Search, actionId: stri
   // The states of what is left must still follow each other.
   const about = s.triples.map(({ subjects, predicate }) => ({ subject: subjects[0], predicate }));
   for (const { subject, predicate } of about) {
-    if (hasLifecycle(sql, predicate)) tx.touched.set(`${subject}\n${predicate}`, { subject, predicate });
+    touch(sql, tx, subject, predicate);
   }
   const kept: Erasure = { id: `e${tx.id}`, at: tx.at, by: e.actor, reason: e.reason, actionId, about, facts: s.facts, claims: s.claims, places };
   sql.run("INSERT INTO erased (id, at, action_id, by, reason, about, facts, claims, sources, places) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",

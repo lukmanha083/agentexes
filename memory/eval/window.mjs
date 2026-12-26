@@ -25,7 +25,8 @@ async function run(name, budget, when) {
     await call("addMessages", { actor: "bot", session: "s", with: "ana", messages: [m] });
     n++;
     if (m.role !== "user") continue;
-    if (++turns > TURNS) break;
+    if (turns === TURNS) break;
+    turns++;
     let c = await call("context", { ...ask, query: m.text });
     const upTo = when(c, n);
     if (upTo > covered) {

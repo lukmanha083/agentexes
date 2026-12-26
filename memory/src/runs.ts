@@ -142,7 +142,7 @@ function clean(v: unknown): unknown {
   if (typeof v === "string") return withoutSecrets(v);
   if (Array.isArray(v)) return v.map(clean);
   if (v === null || typeof v !== "object") return v;
-  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === "string" && SECRET_NAME.test(k) ? REMOVED : clean(x)]));
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, x !== null && typeof x !== "boolean" && SECRET_NAME.test(k) ? REMOVED : clean(x)]));
 }
 
 function cut(text: string | null): string | null {

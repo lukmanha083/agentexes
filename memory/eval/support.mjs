@@ -16,7 +16,7 @@
 import { appendFileSync } from "node:fs";
 import { converse, final, MODEL, spent } from "./claude.mjs";
 import { DAY, day, get, int, log, NOW, ORDERS, pick, shuffle, slug, STAFF, truth, writes } from "./desk.mjs";
-import { args, call, flush, lines } from "./lme.mjs";
+import { args, call, fillOnce, flush, lines } from "./lme.mjs";
 
 const RUN = args.run ?? "b";
 
@@ -131,21 +131,20 @@ const POLICY = {
   effects: [{ op: "assert", subject: "$target", predicate: "status" }],
 };
 
-async function fill(tenant) {
-  if ((await call(tenant, "head")) > 0) return;
+const fill = (tenant) => fillOnce(tenant, async () => {
   await call(tenant, "defineOntology", ONTOLOGY);
   await call(tenant, "definePolicy", POLICY);
   for (const { ops } of writes) await call(tenant, "transact", ops);
-}
+});
 async function fillLog() {
-  if ((await call(LOG, "head")) === 0) {
+  await fillOnce(LOG, async () => {
     await call(LOG, "defineOntology", { types: ["message"], predicates: { text: { domain: "message", kind: "string", search: true } } });
     const ops = log.flatMap((m, i) => [
       { op: "entity", id: `m${i}`, type: "message" },
       { op: "assert", subject: `m${i}`, predicate: "text", value: `${m.from}: ${m.text}`, validFrom: m.at },
     ]);
     for (let i = 0; i < ops.length; i += 400) await call(LOG, "transact", ops.slice(i, i + 400));
-  }
+  });
   await flush(LOG);
 }
 

@@ -10,7 +10,7 @@
 // takes the model as its second argument: BAAI/bge-base-en-v1.5.
 
 import { writeFileSync } from "node:fs";
-import { args, call, choose, flush, time } from "./lme.mjs";
+import { args, call, choose, fillOnce, flush, time } from "./lme.mjs";
 
 const RUN = args.run ?? "a";
 const DAY = 86_400_000;
@@ -53,10 +53,10 @@ for (const q of chosen) {
       ];
     }),
   );
-  if ((await call(tenant, "head")) === 0) {
+  await fillOnce(tenant, async () => {
     await call(tenant, "defineOntology", ONTOLOGY);
     for (let i = 0; i < ops.length; i += 100) writes.push((await timed(() => call(tenant, "transact", ops.slice(i, i + 100)))).ms);
-  }
+  });
   const { ms } = await timed(() => flush(tenant));
   corpora.push({ q, tenant, sessionOf, last: ops.at(-1) });
   console.error(`${q.question_type}: ${sessionOf.size} turns written, embedded and sent in ${(ms / 1000).toFixed(1)} s`);
@@ -109,10 +109,11 @@ for (let i = 0; i < LAG_TRIES; i++) {
   const byKeyword = await call(lagTenant, "compile", { query: id, sources: ["keyword"], hop: false });
   // Workers AI fails now and then; the fact waits in the outbox and is sent again.
   const { ms } = await timed(async () => {
-    for (;;) {
+    for (let tries = 1; ; tries++) {
       try {
         return await flush(lagTenant);
       } catch (e) {
+        if (tries === 60) throw e;
         console.error(e.message);
         await wait(1000);
       }

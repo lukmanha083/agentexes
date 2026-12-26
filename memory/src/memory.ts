@@ -430,9 +430,9 @@ export class Memory {
   }
 
   /** Which entity a name means, or the end of a path from it: see resolve.ts. */
-  resolve(input: ResolveInput): Resolved {
+  resolve(input: ResolveInput, byId = false): Resolved {
     valid.resolveInput(input);
-    return resolve(this.sql, { ...input, ...(input.near !== undefined && { near: input.near.map((id) => nowKnownAs(this.sql, id)) }) }, this.head(), this.clock());
+    return resolve(this.sql, { ...input, ...(input.near !== undefined && { near: input.near.map((id) => nowKnownAs(this.sql, id)) }) }, this.head(), this.clock(), byId);
   }
 
   /** The claims that wait to be decided, or those decided. */

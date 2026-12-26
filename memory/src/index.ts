@@ -271,7 +271,7 @@ export class Shard extends DurableObject<Env> {
       // The platform itself may come in and put right what hinders: it goes past the policies anyway.
       if (this.place === null || who.token !== undefined || who.actor !== undefined) return { ok: false, status: 503, error: `the space could not have the rules of the common memory: ${e instanceof Error ? e.message : String(e)}` };
     }
-    if (who.token !== undefined && token === null) return { ok: false, status: 401, error: "not authorized" };
+    if (who.token !== undefined && (token === null || (token.expiresAt !== null && token.expiresAt <= Date.now()))) return { ok: false, status: 401, error: "not authorized" };
     if (token !== null && !opens(token.spaces, place.space)) return forbidden(`the token does not open the space "${place.space}"`);
     if (COMMON_ONLY.has(method)) return attempt(() => { throw refused(method); });
     let answer: Answer;
@@ -719,7 +719,7 @@ export class Shard extends DurableObject<Env> {
     try {
       const { text, ...tokens } = await within(READ_TIMEOUT, (signal) => model(readRequest(lexicon, input.messages), signal));
       result.tokens = tokens;
-      read = toClaims(lexicon, this.memory.sentBy(input.messages), text, (r) => this.memoryOf(reader).resolve(r));
+      read = toClaims(lexicon, this.memory.sentBy(input.messages), text, (r, byId) => this.memoryOf(reader).resolve(r, byId));
     } catch (e) {
       return { ok: true, value: { ...result, error: `the messages were not read: ${e instanceof Error ? e.message : String(e)}` } };
     }

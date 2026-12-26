@@ -88,7 +88,7 @@ describe("erasing", () => {
     expect(new Set(p.perhaps.map((x) => x.in))).toEqual(new Set(["messages", "sessions", "runs", "steps", "skills", "unclear"]));
     expect(p.stays).toEqual([]);
     expect(p.perhaps.find((x) => x.in === "messages")).toMatchObject({ of: "bot / t, message 1", text: "I cannot eat quorvex  zylthar!" });
-    expect(await everywhere(stub, "uorvex")).toEqual(await everywhere(stub, "uorvex"));
+    expect(await everywhere(stub, "vex zylthar", "uorvex", "ylthar")).toEqual(before);
 
     const done = await s.erase({ ...ask, plan: p.plan, reason: "asked by the customer", also: p.perhaps.map((x) => x.id) });
     expect(done.outcome).toBe("allowed");
@@ -479,6 +479,59 @@ describe("erasing", () => {
     await s.definePolicy({ id: "not-c1", action: "note", effect: "allow" });
     await wipe(s, { facts: factIds });
     expect(await everywhere(stub, "uorvex")).toEqual([]);
+  });
+
+  it("knows whom a link led to when it was written", async () => {
+    const { s, stub } = await shop();
+    const helped = (value: string) => ({ op: "assert" as const, subject: "c1", predicate: "helped_by", value });
+    const old = await s.act({ actor: "bot", action: "note", target: "c1", params: { who: "tom" }, effects: [helped("tom")], job: { kind: "transact", payload: { ops: [helped("tom")] }, runAt: Date.now() + 1e9 } });
+    // Asked for and said yes to, for some time.
+    const { actionId } = await s.act({ actor: "bot", action: "big", effects: [helped("tom")] });
+    await s.decide({ actor: "mia", actions: [actionId], approve: true, standing: { until: Date.now() + 1e9 } });
+    await s.definePolicy({ id: "m", action: "merge", effect: "allow" });
+    await s.transact([{ op: "entity", id: "tom2", type: "staff" }]);
+    await s.merge({ actor: "mia", from: "tom", into: "tom2" });
+    await runInDurableObject(stub, (_, state) => {
+      state.storage.sql.exec("INSERT INTO given_up (id, into_id, names, tx) SELECT id, into_id, names, tx + 1 FROM merged WHERE id = 'tom'");
+      state.storage.sql.exec("DELETE FROM merged WHERE id = 'tom'");
+    });
+    // Another is Tom now, and helped c2; and c1 was helped once more by the one of old.
+    const other = await s.transact([{ op: "entity", id: "tom", type: "staff" }, { ...helped("tom"), subject: "c2" }] as never);
+    await s.transact([{ op: "retract", subject: "c1", predicate: "helped_by" }]);
+    // It names the Tom of now too.
+    const again = await s.act({ actor: "bot", action: "note", target: "c1", params: { by: "tom2", told: "tom" }, effects: [helped("tom2")] });
+    await s.transact([{ op: "retract", subject: "c1", predicate: "helped_by" }]);
+    const newer = await s.transact([helped("tom")]);
+    await only(s, "mia");
+    const p = await s.erasure({ actor: "mia", facts: old.factIds });
+    const rows = new Set(p.sure.filter((x) => x.in === "facts").map((x) => x.of.split(", ")[1]));
+    for (const id of [...old.factIds, ...again.factIds]) expect(rows).toContain(id);
+    for (const id of [...other.factIds, ...newer.factIds]) expect(rows).not.toContain(id);
+    await s.erase({ actor: "mia", facts: old.factIds, plan: p.plan, reason: "x", also: p.perhaps.map((x) => x.id) });
+    expect((await s.explain(old.actionId))!.action.params).toEqual({ who: "[erased]" });
+    expect((await s.explain(again.actionId))!.action.params).toEqual({ by: "[erased]", told: "tom" });
+    await runInDurableObject(stub, (_, state) => {
+      const left = [["waiting", "request"], ["approvals", "request"], ["jobs", "payload"]].map(([table, column]) => state.storage.sql.exec(`SELECT ${column} AS text FROM ${table}`).toArray().map((x) => String(x.text)));
+      for (const texts of left) {
+        expect(texts.length).toBeGreaterThan(0);
+        for (const text of texts) expect(text).toMatch(/"value":"\[erased\]"/);
+      }
+    });
+    expect(await s.recall({ subject: "c1", predicate: "helped_by" })).toMatchObject([{ factId: newer.factIds[0], value: "tom" }]);
+    expect(await s.recall({ subject: "c2", predicate: "helped_by" })).toMatchObject([{ factId: other.factIds[0], value: "tom" }]);
+  });
+
+  it("finds a value whose letters are written by their numbers, or their marks in another order", async () => {
+    const { s, stub } = await shop("Tr\u1eadnvex Zylthar");
+    const { factIds } = await s.transact([said("Tr\u1eadnvex Zylthar")]);
+    const ways = ["eat Tr\u00e2\u0323nvex Zylthar", "eat Tra\u0302\u0323nvex Zylthar", "eat Tra\u0323\u0302nvex Zylthar", "eat Tr\\u1eadnvex \\u005aylthar", "eat Tr\u1eadnvex \\u005a\\u0079lthar"];
+    await s.addMessages({ actor: "bot", session: "t", messages: ways.map((text) => ({ role: "user" as const, text })) });
+    await only(s, "mia");
+    const p = await s.erasure({ actor: "mia", facts: factIds });
+    expect(p.perhaps.filter((x) => x.in === "messages").length).toBe(ways.length);
+    await wipe(s, { facts: factIds });
+    expect((await s.session({ actor: "bot", id: "t" }))!.said.map((m) => m.text)).toEqual(ways.map(() => "eat [erased]"));
+    expect(await everywhere(stub, "nvex", "lthar")).toEqual([]);
   });
 
   it("takes what is very long, and one of very many ids", async () => {

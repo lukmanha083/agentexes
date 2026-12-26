@@ -385,16 +385,19 @@ for (const c of cases) {
   const said = c.read.claimIds.map((id) => claims.get(id)).filter((x) => x.evidence.endsWith(last))
     .map((x) => [x.predicate, ...Object.keys(ONTOLOGY.events[x.predicate].fields).map((f) => x.value[f])].join(" ")).sort();
   const unclear = (c.read.unclear ?? []).map((u) => `?${u.event}`);
+  // Who is meant cannot be told: a person is to be asked of this event, and of no other.
+  const doubts = c.answer.split("; ").filter((a) => a.startsWith("?"));
+  const asks = new Set(unclear).size === new Set(doubts).size && doubts.every((d) => unclear.includes(d));
   const want = c.answer === "" ? [] : c.answer.split("; ").filter((a) => !a.startsWith("?")).sort();
   const row = (table[c.kind] ??= { messages: 0, right: 0, wrong: 0, "nothing said": 0, "asks a person": 0 });
   row.messages++;
   // A claim that should not be is a wrong one. Where it cannot be told, a person must be asked.
   const wrong = said.filter((x) => !want.includes(x));
   if (wrong.length > 0) row.wrong++;
-  else if (said.length === want.length && c.answer.startsWith("?") === unclear.length > 0) row.right++;
+  else if (said.length === want.length && asks) row.right++;
   else if (unclear.length > 0) row["asks a person"]++;
   else row["nothing said"]++;
-  if (wrong.length > 0 || said.length !== want.length || c.answer.startsWith("?") !== unclear.length > 0) {
+  if (wrong.length > 0 || said.length !== want.length || !asks) {
     wrongs.push(`${c.kind} | ${c.said.join(" / ")}\n    wanted ${c.answer || "nothing"}; got ${[...said, ...unclear].join("; ") || "nothing"}${(c.read.unclear ?? []).map((u) => ` ${JSON.stringify(u.fields)}`).join("")}${c.read.refused.map((r) => ` refused: ${r.reason}`).join("")}`);
   }
 }

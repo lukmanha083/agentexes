@@ -91,10 +91,10 @@ export function habits(sql: Sql, { id, zone, when, since, limit = LIMIT }: Habit
              WHERE w.subject = f.subject AND w.predicate = ? AND w.tx_to = ${END} AND w.valid_from <= ? ORDER BY w.valid_from DESC, w.row DESC LIMIT 1)
            ELSE min(f.valid_from) END AS at
          FROM predicates p JOIN facts f ON f.predicate = p.name
-         WHERE p.kind = 'ref' AND f.value = ? AND f.tx_to = ${END} GROUP BY p.name, f.subject)
+         WHERE p.kind = 'ref' AND f.value = ? AND f.tx_to = ${END} AND f.valid_from <= ? GROUP BY p.name, f.subject)
        WHERE at BETWEEN ? AND ?)
      WHERE nth <= ${LOOKED_AT} ORDER BY link, nth`,
-    timed?.domain ?? null, when ?? null, now, canonical(id), since ?? now - SINCE, now,
+    timed?.domain ?? null, when ?? null, now, canonical(id), now, since ?? now - SINCE, now,
   ).filter((h) => may(h.type));
 
   // What is of the person alone, and what an entity comes to by its lifecycle, is no habit.

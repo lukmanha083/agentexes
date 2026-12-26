@@ -14,7 +14,7 @@
 
 import { appendFileSync } from "node:fs";
 import { answer, ask, converse, final, judge, MODEL, render, SMALL, spent } from "./claude.mjs";
-import { args, call, choose, flush, ingest, lines, time } from "./lme.mjs";
+import { args, call, choose, fillOnce, flush, ingest, lines, time } from "./lme.mjs";
 
 const RUN = args.run ?? "linked";
 const DAY = 86_400_000;
@@ -190,7 +190,6 @@ const done = lines(args.out);
 
 /** Fills the shard of a question from its sessions, the oldest first. */
 async function remember(tenant, q) {
-  if ((await call(tenant, "head")) > 0) return; // --run names a new one
   await call(tenant, "defineOntology", ONTOLOGY);
   const order = q.haystack_sessions.map((_, s) => s).sort((a, b) => time(q.haystack_dates[a]) - time(q.haystack_dates[b]));
   const ids = new Set();
@@ -301,10 +300,14 @@ async function byLedger(q) {
 }
 
 async function run(q) {
-  if (args.only !== "answer") await remember(`lme-${RUN}-${q.question_id}`, q);
+  if (args.only !== "answer") {
+    const tenant = `lme-${RUN}-${q.question_id}`;
+    await fillOnce(tenant, () => remember(tenant, q));
+  }
   if (args.only === "extract") return;
   const full = `lme-full-${q.question_id}`;
-  if ((await call(full, "head")) === 0) await ingest(full, q);
+  await fillOnce(full, () => ingest(full, q));
+  await flush(full);
   for (const context of ONLY) {
     for (let n = done.filter((d) => d.id === q.question_id && d.context === context).length; n < TIMES; n++) {
       const given = await CONTEXTS[context](q);

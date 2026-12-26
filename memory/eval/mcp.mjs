@@ -30,7 +30,7 @@ async function connect(tenant) {
 }
 
 const talks = new Map(lines(args.talks).map((r) => [r.id, r]));
-const chosen = choose(args.data, talks.size).chosen.filter((q) => talks.has(q.question_id));
+const chosen = choose(args.data, Infinity).chosen.filter((q) => talks.has(q.question_id));
 const done = new Set(lines(args.out).map((r) => `${r.id} ${r.round}`));
 const queue = Array.from({ length: Number(args.rounds ?? 1) }, (_, i) => i + 1)
   .flatMap((round) => chosen.map((q) => ({ q, round })))

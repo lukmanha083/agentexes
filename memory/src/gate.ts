@@ -188,7 +188,8 @@ export function holds(sql: Sql, c: Condition, resolve: (operand: unknown) => unk
   const said = resolve(c.subject);
   if (typeof said !== "string") return false;
   const subject = nowKnownAs(sql, said);
-  const values = recall(sql, { subject, predicate: c.predicate, validAt: at }, headTx, at).map((f) => f.value);
+  // All of them, as the one that denies may be the last.
+  const values = recall(sql, { subject, predicate: c.predicate, validAt: at, limit: -1 }, headTx, at).map((f) => f.value);
   const wanted = wantedOf(sql, c, resolve(c.value));
   const same = (a: unknown, b: unknown) => canonical(a) === canonical(b);
   const compare = (test: (a: number, b: number) => boolean) =>

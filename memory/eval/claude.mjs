@@ -20,10 +20,11 @@ export let spent = 0;
 
 export async function ask(request) {
   if (spent >= MAX_USD) throw new Error(`stopped: $${spent.toFixed(2)} spent of $${MAX_USD}`);
+  const price = PRICES[request.model ?? MODEL];
+  if (price === undefined) throw new Error(`no price is known of ${request.model}: add it to PRICES`);
   const started = performance.now();
   const message = await client.messages.stream({ model: MODEL, max_tokens: 16000, ...request }).finalMessage();
   const { input_tokens: fresh, output_tokens, cache_creation_input_tokens: written, cache_read_input_tokens: read } = message.usage;
-  const price = PRICES[request.model ?? MODEL];
   const usd = (fresh * price.input + output_tokens * price.output + written * price.cacheWrite + read * price.cacheRead) / 1e6;
   const input_tokens = fresh + written + read;
   spent += usd;

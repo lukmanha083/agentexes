@@ -467,7 +467,7 @@ What was said between an actor and one other. (`sessions.ts`)
 
 - **`addMessages({ actor, session, with?, messages })`** → the session, which begins with its first message. `session` is an id of your own. A message is `{ role, text, from?, at? }`, `role` being `user` or `assistant`; 100 in a call. **`with`: whom the talk is with, as the id of the customer.** It cannot change later.
 - **`summarize({ actor, session, upTo, text })`** → the session. From then on `context` gives `text` in place of the messages up to number `upTo`. **You write the text**, with a model of yours: all that matters so far, an earlier summary included: `toSummarize` gives both. The messages stay and can be found. A text under 40 letters is refused (422) if it stands for more than some 1,000 tokens, or for an earlier summary that said more.
-- **`toSummarize({ actor, session, upTo, budget? })`** → `{ text, upTo, tokens, left }`: what the summary up to message `upTo` must stand for, the earlier summary first. If it is more than `budget` tokens (default 30,000), it is the first part: `upTo` is where that ends, and `left` how many messages are to come.
+- **`toSummarize({ actor, session, upTo, budget? })`** → `{ text, upTo, tokens, left }`: what the summary up to message `upTo` must stand for, the earlier summary first. If it is more than `budget` tokens (default 30,000), it is the first part: `upTo` is where that ends, and `left` how many messages are to come. The earlier summary and one message are always given, though they be more than `budget`, or it would never end.
 - **`toCompact({ actor?, quiet?, since?, budget?, shares?, limit? })`** → sessions to summarize while nobody waits, the latest first: `[{ actor, session, with, lastAt, upTo, tokens, most }]`. Nothing was said in them for `quiet` ms (default 10 minutes), but something was since `since` (default a day before that), and they take over 60% of their share. Give the `budget` and `shares` you give `context`. An actor sees its own; those of others, if a policy allows it `readSessions`.
 - **`session({ id, actor?, after?, limit? })`** → the session with its messages in `said`, or `null`. **`sessions({ actor?, with?, limit? })`** → sessions, the latest first.
 
@@ -983,7 +983,7 @@ Products on the market have several of these. What they have and TeslaDB has not
 | `EMBED_URL`, `EMBED_MODEL` | A server with OpenAI's embeddings API | `EMBED_MODEL`: `@cf/baai/bge-base-en-v1.5` |
 | `VECTORIZE` | The vector index of the common memory. Spaces do not use it | One in SQLite, for some thousands of facts |
 
-Locally these go in `.dev.vars`; on Cloudflare use `wrangler secret put`. For Workers AI and Vectorize, `wrangler.jsonc` has the environment `cloud`: make the index with the command written there, then `npx wrangler deploy --env cloud`.
+Locally these go in `.dev.vars`; on Cloudflare use `npx wrangler secret put <name> --env cloud`, as each environment has its own. For Workers AI and Vectorize, `wrangler.jsonc` has the environment `cloud`: make the index with the command written there, then `npx wrangler deploy --env cloud`.
 
 | Library | For |
 |---|---|

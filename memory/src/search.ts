@@ -164,7 +164,7 @@ export function compile(sql: Sql, input: CompileInput, vectorHits: string[], hea
       if (++rank > k) break;
       const score = 1 / (RRF + rank);
       const item = found.get(id);
-      if (item === undefined) found.set(id, { ...f, score, via: [source], tokens: tokens(line(f)) });
+      if (item === undefined) found.set(id, { ...f, score, via: [source], tokens: tokens(`${line(f)}\n`) });
       else {
         item.score += score;
         item.via.push(source);
@@ -184,7 +184,7 @@ export function compile(sql: Sql, input: CompileInput, vectorHits: string[], hea
       for (const subject of new Set(around)) {
         for (const f of recall(sql, { subject, validAt, asOfTx: asOf, limit: FACTS_PER_NEIGHBOUR }, headTx, now)) {
           if (found.has(f.factId) || reached.has(f.factId)) continue;
-          reached.set(f.factId, { ...f, score: seed.score, via: ["hop"], tokens: tokens(line(f)) });
+          reached.set(f.factId, { ...f, score: seed.score, via: ["hop"], tokens: tokens(`${line(f)}\n`) });
         }
       }
     }

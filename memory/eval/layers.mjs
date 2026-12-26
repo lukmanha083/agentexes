@@ -15,11 +15,13 @@
 //   node --env-file=.dev.vars eval/layers.mjs --url ... --data <longmemeval> --out <file> [--ask yes] [--max-usd 0.5]
 
 import { appendFileSync, readFileSync } from "node:fs";
-import { args, call, flush, lines } from "./lme.mjs";
+import { args, call, fillOnce, flush, lines } from "./lme.mjs";
 
 const RUN = args.run ?? "a";
 const ALL = Number(args.customers ?? 60);
 const TESTED = Number(args.tested ?? 8);
+// The words of a customer come round again after so many.
+if (ALL > 60) throw new Error("60 customers at most");
 const BOT = "bot";
 const NAMES = ["Maria", "Anton", "Siti", "Chen", "Olga", "Pedro", "Amina", "Lars", "Yuki", "Budi", "Clara", "Omar", "Nina", "Tom", "Ines"];
 const LAST = ["Keller", "Santoso", "Novak", "Rossi", "Haddad"];
@@ -63,11 +65,9 @@ const ONTOLOGY = { types: ["agent", "staff", "customer"], predicates: { address:
 const OLD = Date.UTC(2026, 10, 2);
 
 async function open(tenant) {
-  if ((await call(tenant, "head")) > 0) return false;
   await call(tenant, "defineOntology", ONTOLOGY);
   await call(tenant, "share", [{ op: "entity", id: BOT, type: "agent" }, { op: "entity", id: "ci", type: "staff" }]);
   await call(tenant, "definePolicy", { id: "judge", action: "judgeRun", effect: "allow" });
-  return true;
 }
 async function customer(tenant, i) {
   const id = `c${i}`;
@@ -97,12 +97,16 @@ async function skills(tenant) {
   }
 }
 
-if (await open(shared)) {
+await fillOnce(shared, async () => {
+  await open(shared);
   for (let i = 0; i < ALL; i++) await customer(shared, i);
   await skills(shared);
-}
-if (await open(company)) await skills(company);
-for (let i = 0; i < TESTED; i++) if ((await call(own(i), "entity", `c${i}`)) === null) await customer(own(i), i);
+});
+await fillOnce(company, async () => {
+  await open(company);
+  await skills(company);
+});
+for (let i = 0; i < TESTED; i++) await fillOnce(own(i), () => customer(own(i), i), async () => (await call(own(i), "entity", `c${i}`)) !== null);
 for (const t of [shared, company, ...Array.from({ length: TESTED }, (_, i) => own(i))]) await flush(t);
 if (args.settle) await new Promise((r) => setTimeout(r, Number(args.settle) * 1000));
 console.error("written");
@@ -155,7 +159,10 @@ async function reply(i, question, c) {
   return { said: "", usd };
 }
 
-const done = new Set(lines(args.out).map((r) => `${r.arm}|${r.kind}|${r.i}`));
+const keyOf = (r) => `${r.arm}|${r.kind}|${r.i}`;
+/** Of each case the last row; with --ask only one that has an answer. */
+const kept = () => [...new Map(lines(args.out).filter((r) => !args.ask || r.right !== undefined).map((r) => [keyOf(r), r])).values()];
+const done = new Set(kept().map(keyOf));
 for (const [arm, how] of Object.entries(ARMS)) {
   const at = Object.keys(ARMS).indexOf(arm);
   if (args.arms ? !args.arms.split(",").includes(String(at)) : at >= FIRST) continue;
@@ -176,7 +183,7 @@ for (const [arm, how] of Object.entries(ARMS)) {
   }));
 }
 
-const rows = lines(args.out);
+const rows = kept();
 const kinds = Object.keys(asked);
 const count = (list, f) => list.filter(f).length;
 console.log(`\n| Context | ${kinds.join(" | ")} | other customers in it | tokens | median ms |\n|---|${kinds.map(() => "---|").join("")}---|---|---|`);

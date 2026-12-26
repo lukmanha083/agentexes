@@ -75,6 +75,18 @@ describe("the habits of someone", () => {
     expect(await s.habits({ id: "nobody" })).toBeNull();
   });
 
+  it("does not count one who joins only later, though the meeting was", async () => {
+    const { s } = await shop();
+    for (const d of [35, 28, 21, 14, 7]) {
+      await s.transact([
+        { op: "entity", id: `m${d}`, type: "meeting" }, { op: "assert", subject: `m${d}`, predicate: "starts_at", value: ago(d), validFrom: ago(50) },
+        { op: "assert", subject: `m${d}`, predicate: "attendee", value: "c1", validFrom: ago(50) }, { op: "assert", subject: `m${d}`, predicate: "attendee", value: "c2", validFrom: ago(-5) },
+      ]);
+    }
+    expect((await s.habits({ id: "c1", when: "starts_at", zone: "UTC" }))!.habits.length).toBeGreaterThan(0);
+    expect((await s.habits({ id: "c2", when: "starts_at", zone: "UTC" }))!.habits).toEqual([]);
+  });
+
   it("names the entity, and lets old habits go", async () => {
     const { s, order } = await shop();
     for (const d of [400, 370, 340, 310, 280]) await order(d, { item: ["beans"], gift: true });
