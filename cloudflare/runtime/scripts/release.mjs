@@ -102,6 +102,9 @@ config.name = name;
 config.d1_databases = config.d1_databases.map((bound) =>
   bound.binding in databases ? { ...bound, database_name: databases[bound.binding], database_id: found(databases[bound.binding]) } : bound,
 );
+// The Containers of this Worker, under names of its own: a preview is
+// removed with them (`.github/workflows/deploy.yml`).
+config.containers = (config.containers ?? []).map((container) => ({ ...container, name: `${name}-${container.class_name.toLowerCase()}` }));
 writeFileSync(join(root, CONFIG), `${JSON.stringify(config, null, 2)}\n`);
 
 // The migrations, before the Worker that needs them serves.
@@ -179,7 +182,9 @@ if (built.status !== 0) fail("the transcript was not built: nothing is deployed"
 
 const before = await serving();
 const deploy = () => {
-  const deployed = wrangler(["deploy", "--name", name, "--config", CONFIG]);
+  // The image of a Container is built here, which needs Docker, and
+  // every instance is on the new one at once: nothing in one lasts.
+  const deployed = wrangler(["deploy", "--name", name, "--config", CONFIG, "--containers-rollout=immediate"]);
   process.stdout.write(deployed.stdout ?? "");
   return deployed;
 };

@@ -1,0 +1,179 @@
+/**
+ * The object of a Container (contract 09 §4.6; docs/ravm/platform.md
+ * §31): it starts the instance of its name when a request comes and none
+ * runs, waits until the server in it listens, and hands the request on.
+ * Nothing of the work is here (specification §12.3): the instance sleeps
+ * when it is left alone and starts anew, and the object stores only
+ * which of its instances a request with a key was sent to, so that one
+ * that comes again is not made by an instance that never saw it.
+ */
+
+import { DurableObject } from "cloudflare:workers";
+
+/** The port the server of a Container listens on. */
+const PORT = 8080;
+/** How long an instance is kept when nothing asks it. */
+const IDLE_MS = 60_000;
+/** How long a start may take until the server answers `GET /health`. */
+const START_MS = 30_000;
+const PROBE_MS = 100;
+/** How long past its time the key of a request is kept. */
+const KEPT_MS = 60_000;
+
+/** A request as the object of a shard hands it over. */
+export interface Asked {
+  method: string;
+  /** The path with what follows it, which begins with `/`. */
+  path: string;
+  headers: [string, string][];
+  body?: Uint8Array;
+}
+
+/** What came of it: the answer of the server in the Container, or why
+ *  there is none. `not_started` and `too_late` say that the server was
+ *  not asked by this request, and `gone` that the request was sent
+ *  before, to an instance that has ended. */
+export type Answered =
+  | { ok: true; status: number; headers: [string, string][]; body: Uint8Array; started_ms: number }
+  | { ok: false; code: "not_started" | "too_late" | "too_large" | "lost" | "gone"; said?: string };
+
+export class Vessel extends DurableObject {
+  /** The start that is under way, for the requests that come meanwhile. */
+  #starting: Promise<number> | null = null;
+  /** Whether this life of the object has seen the server answer and
+   *  told the instance when to sleep: a restart of the object forgets
+   *  both, and the platform the second. */
+  #readied = false;
+
+  constructor(ctx: DurableObjectState, env: unknown) {
+    super(ctx, env as never);
+    // Which instance a request with a key was sent to, until its time.
+    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS sent (key TEXT PRIMARY KEY, instance INTEGER NOT NULL, until INTEGER NOT NULL) WITHOUT ROWID");
+  }
+
+  /** The number of the instance that runs, or that ran last. */
+  #instance(): number {
+    return this.ctx.storage.kv.get<number>("instance") ?? 0;
+  }
+
+  /** The instance running and its server listening: how long that took,
+   *  0 for one that was. The start has a time of its own, whoever asked
+   *  for it first. */
+  #ready(): Promise<number> {
+    const container = this.ctx.container;
+    if (container === undefined) return Promise.reject(new Error("this class has no Container"));
+    if (container.running && this.#readied) return Promise.resolve(0);
+    this.#starting ??= (async () => {
+      const began = Date.now();
+      try {
+        const fresh = !container.running;
+        if (fresh) {
+          this.#readied = false;
+          // Counted before it runs: a request is never taken for one of
+          // an instance that it was not sent to.
+          this.ctx.storage.kv.put("instance", this.#instance() + 1);
+          container.start({ enableInternet: false });
+          // An instance that ends by itself is seen: the next request
+          // starts one, and asks nothing of a server that is gone.
+          const ended = (): void => {
+            this.#readied = false;
+          };
+          void container.monitor().then(ended, ended);
+        }
+        const port = container.getTcpPort(PORT);
+        for (;;) {
+          try {
+            const health = await port.fetch("http://container/health", { signal: AbortSignal.timeout(1000) });
+            await health.body?.cancel();
+            // Any answer is a server that listens.
+            break;
+          } catch {
+            // Not listening yet.
+          }
+          if (Date.now() + PROBE_MS > began + START_MS) throw new Error("the Container did not start in time");
+          await scheduler.wait(PROBE_MS);
+        }
+        await container.setInactivityTimeout(IDLE_MS);
+        this.#readied = true;
+        return fresh ? Date.now() - began : 0;
+      } finally {
+        this.#starting = null;
+      }
+    })();
+    return this.#starting;
+  }
+
+  /** Makes a request of the server, of at most `most` bytes of answer,
+   *  by the time `until`. `key` is that of a request which is sent again
+   *  with it: one that was sent to an instance before this one is not
+   *  made, since the server that knew its key is gone. */
+  async request(asked: Asked, until: number, most: number, key?: string): Promise<Answered> {
+    let started_ms: number;
+    try {
+      const late = new Promise<null>((leave) => setTimeout(() => leave(null), Math.max(until - Date.now(), 0)));
+      const ready = await Promise.race([this.#ready(), late]);
+      // The time of this request passed while the instance started.
+      if (ready === null || Date.now() >= until) return { ok: false, code: "too_late" };
+      started_ms = ready;
+    } catch (thrown) {
+      return { ok: false, code: "not_started", said: String(thrown) };
+    }
+    if (key !== undefined) {
+      const sql = this.ctx.storage.sql;
+      const instance = this.#instance();
+      const [before] = [...sql.exec<{ instance: number }>("SELECT instance FROM sent WHERE key = ?", key)];
+      if (before !== undefined && before.instance !== instance) return { ok: false, code: "gone" };
+      if (before === undefined) {
+        sql.exec("DELETE FROM sent WHERE until < ?", Date.now() - KEPT_MS);
+        sql.exec("INSERT INTO sent (key, instance, until) VALUES (?, ?, ?)", key, instance, until);
+      }
+    }
+    let response: Response;
+    try {
+      response = await this.ctx.container!.getTcpPort(PORT).fetch(`http://container${asked.path}`, {
+        method: asked.method,
+        headers: asked.headers,
+        body: asked.body,
+        redirect: "manual",
+        signal: AbortSignal.timeout(until - Date.now()),
+      });
+    } catch (thrown) {
+      // Sent, or on its way: whether the server acted is not known. The
+      // server is asked whether it listens before the next request.
+      this.#readied = false;
+      return { ok: false, code: "lost", said: String(thrown) };
+    }
+    const parts: Uint8Array[] = [];
+    let length = 0;
+    try {
+      if (response.body !== null) {
+        for await (const part of response.body) {
+          length += part.length;
+          if (length > most) {
+            await response.body.cancel().catch(() => undefined);
+            return { ok: false, code: "too_large" };
+          }
+          parts.push(part);
+        }
+      }
+    } catch (thrown) {
+      return { ok: false, code: "lost", said: String(thrown) };
+    }
+    const body = new Uint8Array(length);
+    let at = 0;
+    for (const part of parts) {
+      body.set(part, at);
+      at += part.length;
+    }
+    return { ok: true, status: response.status, headers: [...response.headers], body, started_ms };
+  }
+
+  /** Ends the instance at once, for a test of a start. */
+  async stop(): Promise<boolean> {
+    const container = this.ctx.container;
+    if (container === undefined || !container.running) return false;
+    await container.destroy();
+    this.#readied = false;
+    return true;
+  }
+}

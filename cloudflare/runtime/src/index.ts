@@ -11,6 +11,7 @@ import { TROUBLES, type Trouble } from "./stand";
 
 export { Shard } from "./shard";
 export { Stand } from "./stand";
+export { Vessel } from "./vessel";
 
 /** A service for the tests of `http.fetch`, which a resource names by
  *  its binding (`ctx.exports.Echo`) and nothing reaches from outside:
@@ -84,6 +85,7 @@ const CALLS: readonly string[] = [...TAKES, ...GIVES, ...COUNTS, "batch"];
  *    POST /shard/NAME/clear          deletes its storage
  *    POST /stand/NAME/troubles       `["lose-before", …]`: what happens to the next calls of the stand-in of a sandbox, for a test
  *    POST /stand/NAME/clear          deletes what it holds
+ *    POST /vessel/NAME/stop          ends the instance of the Container NAME, one of a test (`vs-…`)
  *    POST /sandbox/NAME/clear        deletes the sandbox NAME of the binding `SANDBOX`, one of a test (`sb-…`)
  */
 export default {
@@ -177,6 +179,17 @@ export default {
         const bytes = await body(request, MODULE_BYTES);
         if (bytes === null) return answer(413, { error: `a module file is at most ${MODULE_BYTES} bytes` });
         return await modules(bytes, env);
+      } catch (error) {
+        return answer(500, { error: said(error) });
+      }
+    }
+
+    // Only a Container of a test, by the prefix `scripts/containers.mjs` gives.
+    const held = /^\/vessel\/(vs-[A-Za-z0-9_-]{1,61})\/stop$/.exec(url.pathname);
+    if (held !== null) {
+      if (request.method !== "POST") return answer(405, { error: "POST" });
+      try {
+        return answer(200, { stopped: await env.VESSEL.get(env.VESSEL.idFromName(held[1]!)).stop() });
       } catch (error) {
         return answer(500, { error: said(error) });
       }

@@ -105,8 +105,8 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        # Through the API: `wrangler delete` also reads KV and containers,
-        # which the token does not need and is not given.
+        # Through the API: `wrangler delete` also reads KV, which the token
+        # does not need and is not given.
         run: |
           name="ravm-runtime-pr-$PR_NUMBER"
           # 404 is a preview that was never made: nothing to remove.
@@ -135,6 +135,27 @@ jobs:
             if [ "$found" = yes ]; then
               npx wrangler d1 delete "$database" --skip-confirmation
             fi
+          done
+      - name: Delete the Containers of the preview
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        # After the Worker whose class they were of, by the name a release
+        # gives them (`scripts/release.mjs`), and whatever came of the
+        # databases. A list that cannot be read fails the step, so that no
+        # Container is left unseen.
+        if: always()
+        run: |
+          set -euo pipefail
+          npx wrangler containers list --json --per-page 1000 > "$RUNNER_TEMP/containers.json"
+          ids=$(PREFIX="ravm-runtime-pr-$PR_NUMBER-" node -e '
+            const text = require("fs").readFileSync(process.argv[1], "utf8");
+            const listed = JSON.parse(text.slice(text.indexOf("[")));
+            for (const entry of listed) if (String(entry.name).startsWith(process.env.PREFIX)) console.log(entry.id);
+          ' "$RUNNER_TEMP/containers.json")
+          for id in $ids; do
+            npx wrangler containers delete "$id"
           done
 
   # A merge to main: the staging Worker, checked by the gateway and by the

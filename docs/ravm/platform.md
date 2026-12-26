@@ -1421,7 +1421,7 @@ In the preview of this change, a Worker on the platform, 2026-12-25, as a part o
 - `http.fetch` over the network: the service of the test is an entrypoint of the Worker, by a binding. A URL the platform would write otherwise, and a body past the bound, were not sent.
 - A request that is under way when a release replaces the object is one that ends with its object, as at any step above; it was not run beside a deploy.
 - The window between the commit of a turn and the alarm that guards its requests: an object lost in it comes back at the time of the request, or with the next event, and not after two seconds.
-- `container.request` (contract 09 §4.6), with its issue; `sandbox.*` is §30.
+- `container.request` (contract 09 §4.6) is §31, and `sandbox.*` §30.
 
 ---
 
@@ -1520,3 +1520,40 @@ A command that is made once has a commit more in the shard, for its mark (2.2 co
 - The grants of the sandbox's tools on other systems: no command of an actor is passed one (contract 09 §4.5, §12).
 - Checkpoints, transfers, the store and the deletion of a sandbox are not host functions: a program reaches them by the guest's own commands, and a deployment by the sandbox's Worker.
 - A command cannot be ended: one that is no longer wanted runs to its end in the sandbox, and its result is dropped.
+
+## 31. Containers through a capability (issue #213)
+
+A Container is where work goes that is too heavy for an isolate or needs programs an isolate has not (specification §12.3; contract 09 §4.6). An actor makes a request of the server in one, as one of HTTP, by a host call through a capability of kind `container`, which names the Containers whose names begin with its scope. The object of a shard makes such a request as it makes the others (§28).
+
+**How the object reaches a Container.** A Container belongs to a Durable Object class of the Worker (`"containers"` of `wrangler.jsonc`: the class and its image), and there is an instance for every object of that class. The class is `Vessel` (`src/vessel.ts`, the binding `VESSEL`), which a resource names as its binding. Its object is found by the name the actor gave and has one method, `request`: it starts the instance when none runs (`ctx.container.start`, without a way to the Internet), asks `GET /health` of the port 8080 until the server answers, has the instance end when it is left alone for a minute (`setInactivityTimeout`), and hands the request on. An instance that ends by itself is seen (`monitor`), and one whose request failed is asked for its health before the next. The object stores one thing: which of its instances a request with a key was sent to (the table `sent`, a number that is counted up at every start), until a minute past the time of the request. Nothing of the package `@cloudflare/containers` is used: the API of the object is enough, and the package is marked as deprecated.
+
+**What becomes the reply** (`contained` of `calls.ts`):
+
+| The Container | The reply |
+|---|---|
+| The server answered, with any status | `{ok, #{status, headers, body}}`, as of `http.fetch` |
+| The body of the answer is past 1 MiB | `too_large` |
+| The instance did not start in 30 s or by the time of the request; the resource has no binding, or a header it adds has no secret | `unavailable`: the server was not asked |
+| A method, a body or a header the platform does not send | `invalid`, before an instance is started |
+| The object of the Container was lost under the request | Made again for a `GET` or a `HEAD`, and with its key for a `keyed` resource, three times at most; `interrupted` for a request that is made once |
+| The instance ended under the request | Made again for a `GET` or a `HEAD`, by the new instance; `interrupted` for a `keyed` resource, whose key the new instance never saw; `{failed, Text}` for a request that is made once: it was sent |
+| A request with a key that was tried and cannot be tried again | `interrupted`, and not `unavailable`: it may have been made |
+
+**The object of the shard ended under a request** is the exit criterion of M8 (specification §15). Its alarm brings it back within two seconds, and the recovery gives it the request again unless it was begun as one that is made once (contract 09 §5.3). The instance has gone on meanwhile: a `GET` is made a second time, a request of a `keyed` resource arrives with the key of the first and is answered with what came of the first, and one that is made once is answered `interrupted` and was made once at most (in the runs below once: the object was ended after the request had left).
+
+**Nothing in a Container lasts.** An instance that ended starts from its image, and the keys its server knew are gone with it. So a `keyed` request whose instance ended is not given to the new one, which would make it a second time: it is `interrupted`, and the program decides. A Container whose work must be found again after its own end keeps it elsewhere.
+
+**The image** of this Worker is the server of the tests (`container/`: Node on Alpine, some 50 MB), which says what it was asked, counts, waits and computes. `wrangler deploy` and `wrangler dev` build it, so both need Docker, and a release has every instance on a new image at once (`--containers-rollout=immediate`). A release names the Container after its Worker (`NAME-vessel`), and the job that removes a preview deletes it by that name.
+
+### 31.1 How to run it
+
+`npm run containers -- [--save[=AS]] [--starts=N]`, against `npx wrangler dev` (with Docker running) or a deployment; it is a part of `npm run remote`. Its shards are its own (`containers-…`), opened with three resources of the binding `VESSEL` under a prefix of the run (`vs-RUN-`): `tank`, which knows no key, `ktank`, which does, and `rtank`, which may only be read. Its actors are those of `modules/calls.rasm`. An instance of a test is ended by the door `POST /vessel/NAME/stop`, which takes a name of a test alone (`vs-…`).
+
+### 31.3 What is not there yet
+
+- **The hand-over from a sandbox** (contract 09 §12): a Container has no binding, so it reads a transfer of a sandbox through the Worker (an entrypoint its outbound requests are routed to) or not at all, and what that takes by size is not measured.
+- **One image.** Every resource of kind `container` names the one class of this Worker. A deployment with several kinds of work has a class for each, which is a line of the configuration and a subclass.
+- **The size of an instance** is that of the configuration (`lite`: 1/16 of a processor, 256 MiB), for every request.
+- **A rollback** of the Worker (`wrangler rollback`) does not bring back the image before.
+- A request cannot be ended: one that is no longer wanted runs to its end in the Container, and its answer is dropped.
+
