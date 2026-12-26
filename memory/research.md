@@ -1215,7 +1215,7 @@ The test: 32 questions over three made-up systems that share no id, each asked t
 
 What a clear gain is was fixed before: 15 points more right answers where a measure is defined (it was 7.7, 95%: 0.0 to 17.9), fewer wrong answers said as if right (0 against 1), and no worse over all (it was 6.3 points worse, 95%: 20.8 worse to 7.3 better).
 
-- **A model of today writes this SQL well** once it is told what the columns mean and has the links between the systems. So the 16% of §23.3 does not hold any more. Whether an agent does worse without that knowledge was not tried, as both sides had it.
+- **In this test the model wrote the SQL well**, told what the columns mean and given the links between the systems. The 16% of §23.3 is of other questions, over the data of an insurer, and was not tried again. Whether an agent does worse without that knowledge was not tried, as both sides had it.
 - Five of the six misses of SQL were stopped by our limit of 10 rounds.
 - Measures were better in this: what could not be counted was told rightly in 78 of 78 answers against 56 of 78, in a third of the time and at about a sixth of the cost.
 - Not tried: real data, other models, unclear names of columns, and keeping customers apart, which free SQL does not do.
