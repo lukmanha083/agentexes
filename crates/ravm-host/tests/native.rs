@@ -25,6 +25,7 @@ fn options(name: &str, slices: Option<u64>) -> Options {
         store,
         modules: vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/counter.rasm")],
         start: Some((String::from("counter"), String::from("main"))),
+        grants: Vec::new(),
         slices,
         shard: 1,
         config: Config::default(),
@@ -196,4 +197,103 @@ fn a_store_that_is_in_use_is_said_to_be() {
     ));
     drop(held);
     run(&options, &mut Told(0), &mut out).expect("runs");
+}
+
+/// The example that is started with the resources of the host.
+fn watching(name: &str, slices: Option<u64>, grants: &[&str]) -> Options {
+    Options {
+        modules: vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/watch.rasm")],
+        start: Some((String::from("watch"), String::from("main"))),
+        grants: grants.iter().map(|name| String::from(*name)).collect(),
+        ..fresh(name, slices)
+    }
+}
+
+#[test]
+fn an_actor_reaches_the_clock_the_random_bytes_and_the_log_by_its_grants() {
+    let options = watching("granted", None, &["clock", "random", "log"]);
+    let mut clock = Told(1_000);
+    let (report, lines) = start(&options, &mut clock);
+    assert_eq!((report.rest, report.actors), (Rest::Rested, 0));
+    // Three lines of the log, each written out when it was written, and
+    // the time of three steps by the clock the actor read.
+    assert_eq!(
+        lines,
+        [
+            "spawned 1 volatile",
+            "exited 1 normal",
+            "spawned 2 durable",
+            "log info \"tick\"",
+            "log info \"tick\"",
+            "log info \"tick\"",
+            "exited 2 Exit {30, 16}"
+        ]
+    );
+}
+
+#[test]
+fn a_durable_actor_has_its_capabilities_at_the_next_start() {
+    let whole = start(
+        &watching("granted-whole", None, &["clock", "random", "log"]),
+        &mut Told(1_000),
+    )
+    .1;
+    // Stopped after every slice: every life of the shard is given the
+    // resources again, and the actor's capabilities name them.
+    let options = watching("granted-stopped", Some(1), &["clock", "random", "log"]);
+    let mut clock = Told(1_000);
+    let mut lines = Vec::new();
+    let mut starts = 0;
+    loop {
+        let (report, told) = start(&options, &mut clock);
+        lines.extend(told);
+        starts += 1;
+        if report.rest == Rest::Rested {
+            break;
+        }
+        assert!(starts < 100, "it does not come to its rest");
+    }
+    assert!(starts > 3, "{starts}");
+    let of = |lines: &[String], prefix: &str| -> Vec<String> {
+        lines
+            .iter()
+            .filter(|line| line.starts_with(prefix))
+            .cloned()
+            .collect()
+    };
+    assert_eq!(of(&lines, "log ").len(), 3);
+    assert_eq!(of(&lines, "exited 2 "), of(&whole, "exited 2 "));
+}
+
+#[test]
+fn a_start_is_granted_what_it_is_told_and_a_name_that_is_none_is_said() {
+    let mut out = Vec::new();
+    let options = watching("granted-unknown", None, &["clock", "bucket"]);
+    let unknown = run(&options, &mut Told(0), &mut out);
+    assert!(
+        matches!(&unknown, Err(HostError::Start(_, _, why)) if why == "bucket is no resource of this host"),
+        "{unknown:?}"
+    );
+    // Nothing was started: the same store starts with grants that are.
+    let granted = Options {
+        grants: ["clock", "random", "log"].map(String::from).to_vec(),
+        ..options
+    };
+    let (report, lines) = start(&granted, &mut Told(0));
+    assert!(report.started);
+    // A later life of the store has later serials.
+    assert!(
+        lines
+            .last()
+            .is_some_and(|line| line.ends_with(" Exit {30, 16}")),
+        "{lines:?}"
+    );
+    // With nothing granted the function is one of no arguments, which
+    // the example does not have.
+    let mut out = Vec::new();
+    let bare = run(&watching("granted-none", None, &[]), &mut Told(0), &mut out);
+    assert!(matches!(&bare, Err(HostError::Start(..))), "{bare:?}");
+    // Granted the clock alone, it does not find the others in its map.
+    let (_, lines) = start(&watching("granted-less", None, &["clock"]), &mut Told(0));
+    assert_eq!(lines, ["spawned 1 volatile", "exited 1 Exit not_granted"]);
 }

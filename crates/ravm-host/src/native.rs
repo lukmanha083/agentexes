@@ -14,10 +14,20 @@
 //!    transaction of the spawn: a start that was lost before it was
 //!    committed is made again, and one that was committed never is. An
 //!    actor spawned from outside is volatile: what must go on after a
-//!    stop is a durable actor that it spawns.
+//!    stop is a durable actor that it spawns. With grants
+//!    ([`Options::grants`]) the function is started with a map of the
+//!    capabilities of those resources as its one argument (contract 09
+//!    §2.6), and gives them on in the arguments of what it spawns.
 //! 4. It runs shard slices, and sleeps until the next timeout when
 //!    nothing is runnable, until nothing is left to wait for or it has
 //!    run as many slices as it may.
+//!
+//! The host is one of the immediate calls of contract 09 (§4.1): it
+//! declares the resources [`RESOURCES`] to every life of the shard, so
+//! that a capability a durable actor keeps is good in the next, gives
+//! random bytes of the machine, and writes a line of the log out when
+//! it is written, which is not taken back when its turn is. It declares
+//! no resource of an asynchronous function, so no actor of it asks one.
 //!
 //! A commit is durable when it returns (contract 06 §2.3, the first
 //! case), and the host says nothing of what happened in the shard before
@@ -32,6 +42,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ravm_core::atoms::AtomTable;
 use ravm_core::code::{LoadedModule, Release};
+use ravm_core::host::{Host, Kind, Level, Resource};
 use ravm_core::shard::{Config, Exit, Priority, Progress, Record, Shard};
 use ravm_core::store::{Row, Store, StoreError};
 use ravm_format::module::{DEFAULT_MAX_MODULE_BYTES, Module};
@@ -69,6 +80,43 @@ impl Clock for SystemClock {
     }
 }
 
+/// The resources this host declares, by their names: those of the
+/// immediate functions (contract 09 §4.1).
+pub const RESOURCES: [(&str, Kind); 3] = [
+    ("clock", Kind::Clock),
+    ("random", Kind::Random),
+    ("log", Kind::Log),
+];
+
+/// The lines of the log that were written and not yet written out.
+type Lines = Rc<RefCell<Vec<u8>>>;
+
+/// What the immediate calls of the shard reach (contract 09 §9.2).
+#[derive(Debug)]
+struct Native {
+    lines: Lines,
+}
+
+impl Host for Native {
+    fn random(&mut self, out: &mut [u8]) {
+        // A machine that has no random bytes to give ends the host: no
+        // actor is given bytes that could be guessed.
+        getrandom::fill(out).expect("the machine gives random bytes");
+    }
+
+    fn log(&mut self, level: Level, text: &str) {
+        let level = match level {
+            Level::Debug => "debug",
+            Level::Info => "info",
+            Level::Warn => "warn",
+            Level::Error => "error",
+        };
+        // The text is data of the line: what would end it is escaped.
+        let line = format!("log {level} {text:?}\n");
+        self.lines.borrow_mut().extend_from_slice(line.as_bytes());
+    }
+}
+
 /// What a start of the host is given.
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -79,6 +127,10 @@ pub struct Options {
     /// The module and the function, of no arguments, that is spawned
     /// if none was started in this store before.
     pub start: Option<(String, String)>,
+    /// The names of the resources of [`RESOURCES`] the starting function
+    /// is granted. With any, it is a function of one argument, the map
+    /// of their capabilities; with none, one of no arguments.
+    pub grants: Vec<String>,
     /// How many shard slices are run at most, those of a recovery not
     /// counted. `None`: until the shard rests.
     pub slices: Option<u64>,
@@ -126,8 +178,11 @@ pub enum HostError {
     #[error("the shard: {0}")]
     Shard(#[from] ravm_core::shard::OpenError),
     /// The starting function was not spawned.
-    #[error("{0}:{1}/0 cannot be started: {2}")]
+    #[error("{0}:{1} cannot be started: {2}")]
     Start(String, String, String),
+    /// The shard did not take the resources of the host.
+    #[error("the resources: {0}")]
+    Resources(#[from] ravm_core::host::ResourceError),
     /// The store failed, and the shard has stopped (contract 06 §9.1).
     #[error("the store failed: {0}")]
     Failed(String),
@@ -273,6 +328,16 @@ pub fn run(
         ravm_core::shard::OpenError::Store(_) => failed(),
         other => HostError::Shard(other),
     })?;
+    // In every life, before the shard runs (contract 09 §9.4).
+    let lines = Lines::default();
+    let resources = RESOURCES
+        .iter()
+        .map(|(name, kind)| Resource::plain(name, *kind))
+        .collect();
+    let host = Native {
+        lines: Rc::clone(&lines),
+    };
+    shard.resources(resources, Box::new(host))?;
     shard.advance(clock.now());
     let mut started = false;
     if let Some((module, function)) = &options.start
@@ -283,9 +348,32 @@ pub fn run(
         let (Some(module_atom), Some(function_atom)) = names else {
             return Err(unstarted(String::from("undef")));
         };
-        shard
-            .spawn(module_atom, function_atom, &[], Priority::Normal)
-            .map_err(|error| unstarted(error.to_string()))?;
+        // Before anything is started: a name that is none of the host's
+        // would be left out of the map without a word.
+        if let Some(unknown) = options
+            .grants
+            .iter()
+            .find(|grant| RESOURCES.iter().all(|(name, _)| name != grant))
+        {
+            return Err(unstarted(format!("{unknown} is no resource of this host")));
+        }
+        if options.grants.is_empty() {
+            shard
+                .spawn(module_atom, function_atom, &[], Priority::Normal)
+                .map_err(|error| unstarted(error.to_string()))?;
+        } else {
+            let grants: Vec<&str> = options.grants.iter().map(String::as_str).collect();
+            shard
+                .start(
+                    module_atom,
+                    function_atom,
+                    &[],
+                    Priority::Normal,
+                    false,
+                    &grants,
+                )
+                .map_err(|error| unstarted(error.to_string()))?;
+        }
         // In the transaction of the spawn, which the next run ends.
         store.put(HOST, STARTED, &[]).map_err(|_| failed())?;
         started = true;
@@ -301,6 +389,8 @@ pub fn run(
         // would otherwise never come to run an actor.
         slices += u64::from(!shard.is_recovering());
         let progress = shard.run();
+        // A line of the log is written out whatever comes of its turn.
+        out.write_all(&lines.take())?;
         tell(&mut shard, &mut pending)?;
         if progress == Progress::Stopped {
             return Err(failed());

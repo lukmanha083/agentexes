@@ -1,0 +1,176 @@
+; Cases for capabilities in the actors of the library (contract 09 §2.3).
+; See README.md.
+;
+; Each case is started from outside with the resource `clock` granted,
+; and takes the map of its capabilities. It gives the capability to
+; another actor in one of the ways a term is given: as the argument of
+; a server's Init, in what the work of a task captured, and in what the
+; Start of a supervisor's child captured, which the child is started
+; with again. The other actor reads the clock by it.
+module t_capabilities abi 1
+const <<99,108,111,99,107>>     ; "clock"
+
+; The capability of the clock, of the map a case was started with.
+func clock/1 locals 0 stack 2
+    LOAD_LOCAL 0
+    CONST 0
+    MAP_GET @absent
+    RETURN
+absent:
+    ATOM absent
+    RAISE exit
+end
+
+; Whether the clock is read by what is given: a call with anything but
+; its capability raises.
+func reads/1 locals 0 stack 1
+    LOAD_LOCAL 0
+    HOST_CALL clock.now 1
+    IS_INT @no
+    ATOM true
+    RETURN
+no:
+    ATOM false
+    RETURN
+end
+
+; A server whose state is the capability it was started with. It takes
+; {read, ReplyTo}, which it answers with reads/1 of its state, and
+; `crash`, at which it raises the error `crashed`.
+func init/1 locals 0 stack 2
+    ATOM ok
+    LOAD_LOCAL 0
+    MAKE_TUPLE 2
+    RETURN
+end
+func handle/2 locals 0 stack 2
+    LOAD_LOCAL 0
+    IS_TUPLE @crash
+    LOAD_LOCAL 0
+    GET_ELEMENT 1
+    LOAD_LOCAL 1
+    CALL reads/1
+    CALL_EXT call:reply/2
+    POP
+    ATOM continue
+    LOAD_LOCAL 1
+    MAKE_TUPLE 2
+    RETURN
+crash:
+    ATOM crashed
+    RAISE error
+end
+func other/2 locals 0 stack 2
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    CALL_EXT server:ignore/2
+    RETURN
+end
+func terminate/2 locals 0 stack 1
+    ATOM ok
+    RETURN
+end
+func holder/0 locals 0 stack 5
+    ATOM server
+    MAKE_CLOSURE init/1 0
+    MAKE_CLOSURE handle/2 0
+    MAKE_CLOSURE other/2 0
+    MAKE_CLOSURE terminate/2 0
+    MAKE_TUPLE 5
+    RETURN
+end
+func read_request/1 locals 0 stack 2
+    ATOM read
+    LOAD_LOCAL 0
+    MAKE_TUPLE 2
+    RETURN
+end
+; What the holder To, a Pid or a name, answers.
+func read/1 locals 0 stack 3
+    LOAD_LOCAL 0
+    MAKE_CLOSURE read_request/1 0
+    INT 1000
+    CALL_EXT call:call/3
+    RETURN
+end
+; The Start of a child: a holder under the name `held`, with the
+; capability that was captured.
+func start_held/1 locals 0 stack 4
+    ATOM held
+    CALL holder/0
+    LOAD_LOCAL 0
+    INT 1000
+    TAIL_CALL_EXT server:start_link/4
+end
+
+func a_server_keeps_the_capability_it_was_started_with/1 export locals 1 stack 4    ; ! exit {{ok, true}, {ok, true}}
+    CALL holder/0
+    LOAD_LOCAL 0
+    CALL clock/1
+    INT 1000
+    CALL_EXT server:start_link/3
+    GET_ELEMENT 1
+    STORE_LOCAL 1
+    LOAD_LOCAL 1
+    CALL read/1
+    LOAD_LOCAL 1
+    CALL read/1
+    MAKE_TUPLE 2
+    RAISE exit
+end
+func a_task_has_the_capability_its_work_captured/1 export locals 0 stack 2  ; ! exit {ok, true}
+    LOAD_LOCAL 0
+    CALL clock/1
+    MAKE_CLOSURE reads/1 1
+    CALL_EXT task:start/1
+    INT 1000
+    CALL_EXT task:wait/2
+    RAISE exit
+end
+; The child is asked, made to crash, and asked again once it has ended
+; and its supervisor has had a tenth of a second to start it again.
+func a_child_that_is_started_again_has_the_capability_of_its_start/1 export locals 1 stack 9    ; ! exit {{ok, true}, {ok, true}}
+    ATOM supervisor
+    ATOM one_for_one
+    INT 3
+    INT 100000
+    ATOM child
+    ATOM held
+    LOAD_LOCAL 0
+    CALL clock/1
+    MAKE_CLOSURE start_held/1 1
+    ATOM permanent
+    ATOM kill
+    MAKE_TUPLE 5
+    NIL
+    CONS
+    MAKE_TUPLE 5
+    INT 5000
+    CALL_EXT supervisor:start_link/2
+    POP
+    ATOM held
+    CALL read/1
+    STORE_LOCAL 1
+    ATOM held
+    WHEREIS
+    MONITOR
+    ATOM held
+    ATOM crash
+    SEND
+    ATOM infinity
+    RECEIVE_REF @never
+    POP
+    MAKE_REF
+    INT 100
+    RECEIVE_REF @woke
+    POP
+woke:
+    LOAD_LOCAL 1
+    ATOM held
+    CALL read/1
+    MAKE_TUPLE 2
+    RAISE exit
+never:
+    ATOM never
+    RAISE exit
+end
