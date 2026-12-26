@@ -1,0 +1,246 @@
+// The keys of callers from outside, and the entries a root actor gets
+// its capabilities by (issue #211, contract 09 §2.6, §8): a keeper of
+// notes (`modules/keeper.rasm`) is started through an entry of
+// `deployment.json` that grants it a bucket, and asked through others,
+// by keys that each allow some of it.
+//
+// - A request without a key, or with a secret that is no key's, is
+//   answered 401, and one beyond its key 403, before a shard is asked:
+//   the door and the registry, a start by a module and a function, an
+//   entry or a name the key does not list.
+// - A keeper that was granted the bucket puts and gets by its
+//   capability; one that was started through an entry without the grant
+//   has none, and nothing a caller sends is one.
+// - The keeper has its capability in its next life.
+// - A resource the deployment takes away is refused by the host at
+//   once, and by the shard from its next life; declared again, it is
+//   good again.
+// - A key that is taken away is refused within the time the gateway
+//   keeps its copy.
+// - What a key costs a request.
+//
+// The deployment has the module, the resource and the entries
+// (`npm run bootstrap -- --test-shards`, which a release with the suite
+// runs). The keys are made here, with secrets of this run, and taken
+// away at the end.
+//
+//   RUNTIME_URL=… RUNTIME_TOKEN=… npm run keys -- [--save[=AS]]
+import { createHash, randomBytes } from "node:crypto";
+
+import { about, ask, homes, keep, saving } from "./door.mjs";
+
+const as = saving(process.argv.slice(2), "keys");
+const url = new URL(process.env.RUNTIME_URL);
+const ADMIN = process.env.RUNTIME_TOKEN;
+const run = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
+/** One request with the secret `secret` as its bearer token, or without
+ *  one: its status and its answer. */
+async function call(secret, path, json, method = "POST") {
+  const response = await fetch(new URL(path, url), {
+    method,
+    headers: { ...(secret === null ? {} : { Authorization: `Bearer ${secret}` }), "Content-Type": "application/json" },
+    ...(method === "GET" ? {} : { body: JSON.stringify(json ?? {}) }),
+  });
+  return { status: response.status, answer: await response.json().catch(() => null) };
+}
+
+/** A request until it is answered 200: an object that is ending fails
+ *  the calls that find it so. */
+async function settled(secret, path, json) {
+  let answered = await call(secret, path, json);
+  for (let tries = 1; tries < 25 && answered.status !== 200; tries += 1) {
+    await sleep(200);
+    answered = await call(secret, path, json);
+  }
+  return answered;
+}
+
+const atom = (name) => ({ atom: name });
+const said = (answered) => JSON.stringify(answered.answer?.reason ?? answered.answer);
+/** Whether a request ended with {ok, Value}. */
+const ok = (answered) => answered.status === 200 && answered.answer.reason?.tuple?.[0]?.atom === "ok";
+const forbidden = (answered) => answered.status === 403 && answered.answer?.error === "forbidden";
+
+/** The least, the median and the ninth decile of `times`, in ms. */
+function spread(times) {
+  const sorted = [...times].sort((a, b) => a - b);
+  const at = (part) => Number(sorted[Math.min(sorted.length - 1, Math.floor(part * sorted.length))].toFixed(1));
+  return { least: at(0), median: at(0.5), p90: at(0.9) };
+}
+
+const wrong = [];
+const expect = (holds, what) => holds || wrong.push(what);
+const result = await about();
+
+// The keys of this run: who starts, who asks the keeper `k0`, who asks
+// by an address, and one that allows nothing.
+const keys = {
+  starter: { start: ["keeper", "keeper-anon"] },
+  user: { reach: { names: ["k0"], entries: ["keeper-put", "keeper-get"] } },
+  addresser: { address: { entries: ["keeper-fetch"] } },
+  idle: {},
+};
+const secrets = Object.fromEntries(Object.keys(keys).map((name) => [name, randomBytes(32).toString("hex")]));
+const named = (name) => `keys-${run}-${name}`;
+const note = `keys/${run}/a`;
+const HOME = (await homes())("k0");
+let registry = null;
+let address = null;
+
+/** Writes the registry with `resources` in the place of those it has,
+ *  and gives them to the shard of the keeper. */
+async function declare(resources) {
+  const { shards, modules } = registry;
+  await ask("/registry", JSON.stringify({ shards, modules, resources }));
+  return ask(`${HOME}/resources`, "");
+}
+
+try {
+  ({ registry } = await ask("/registry"));
+  expect(registry.resources.some(({ name }) => name === "notes") && registry.entries.some(({ name }) => name === "keeper"), "the deployment has the resource and the entries of this test: npm run bootstrap -- --test-shards");
+  // Keepers that an earlier run left are stopped.
+  for (const name of ["k0", "k1"]) await call(ADMIN, `/gateway/${name}/send`, { message: atom("stop") });
+
+  for (const [name, rights] of Object.entries(keys)) {
+    const made = await call(ADMIN, "/keys", { name: named(name), digest: createHash("sha256").update(secrets[name]).digest("hex"), rights });
+    expect(made.status === 200, `the key ${name} is made: ${made.status} ${JSON.stringify(made.answer)}`);
+  }
+  const listed = await call(ADMIN, "/keys", null, "GET");
+  expect(listed.status === 200 && Object.keys(keys).every((name) => listed.answer.keys.some((key) => key.name === named(name))) && !JSON.stringify(listed.answer).includes("digest"), "the keys are listed by their names, without their digests");
+  const twice = await call(ADMIN, "/keys", { name: named("twice"), digest: createHash("sha256").update(secrets.user).digest("hex"), rights: {} });
+  expect(twice.status === 409, "one secret is one key's");
+  const odd = await call(ADMIN, "/keys", { name: named("odd"), digest: "0".repeat(64), rights: { start: ["keeper"], admin: true } });
+  expect(odd.status === 400, "rights that are none are refused");
+  // A key that is new is found within a second by every place the
+  // gateway answers from.
+  await sleep(1_200);
+  const { starter, user, addresser, idle } = secrets;
+
+  // Who is not answered at all.
+  const starting = { entry: "keeper", args: [atom("k0")] };
+  const without = await call(null, "/gateway/k0/start", starting);
+  const unknown = await call(randomBytes(32).toString("hex"), "/gateway/k0/start", starting);
+  const short = await call("secret", "/gateway/k0/start", starting);
+  expect(without.status === 401 && unknown.status === 401 && short.status === 401, `a request without a key is not answered: ${without.status} ${unknown.status} ${short.status}`);
+
+  // What is beyond a key.
+  const beyond = {
+    "the registry": await call(user, "/registry", null, "GET"),
+    "the keys": await call(user, "/keys", { name: named("more"), digest: "0".repeat(64), rights: { admin: true } }),
+    "the door of a shard": await call(user, `${HOME}/rows`),
+    "a start by a module and a function": await call(starter, "/gateway/k0/start", { module: "keeper", function: "start", args: [{ map: [] }, atom("k0")] }),
+    "a start through an entry it does not list": await call(starter, "/gateway/k0/start", { entry: "keeper-bare", args: [atom("k0")] }),
+    "a start by a key that starts nothing": await call(user, "/gateway/k0/start", starting),
+    "a placement by a key that starts nothing": await call(idle, "/gateway/start", { entry: "keeper-anon" }),
+    "a message to a name it does not list": await call(user, "/gateway/k1/send", { message: atom("stop") }),
+    "a request of a name it does not list": await call(user, "/gateway/k1/request", { entry: "keeper-get", args: [atom("k1"), note] }),
+    "a request through an entry it does not list": await call(user, "/gateway/k0/request", { entry: "keeper-peek", args: [note] }),
+    "a request by a module and a function": await call(user, "/gateway/k0/request", { module: "keeper", function: "get", args: [{ map: [] }, atom("k0"), note] }),
+    "a name by a key of addresses": await call(addresser, "/gateway/k0/request", { entry: "keeper-fetch", args: [note] }),
+    "an address by a key of names": await call(user, "/gateway/1.1/send", { message: atom("stop") }),
+    "anything by a key that allows nothing": await call(idle, "/gateway/k0/send", { message: atom("stop") }),
+  };
+  for (const [what, answered] of Object.entries(beyond)) expect(forbidden(answered), `${what} is beyond the key: ${answered.status}`);
+  const none = await call(ADMIN, "/gateway/k0/start", { entry: "no-such-entry" });
+  expect(none.status === 404 && none.answer.error === "no_entry", "an entry the deployment does not have is said");
+  result.refused = { without: without.status, unknown: unknown.status, beyond: Object.fromEntries(Object.entries(beyond).map(([what, { status }]) => [what, status])) };
+
+  // A keeper with the bucket, by the entry: put and got by its capability.
+  const started = await call(starter, "/gateway/k0/start", starting);
+  expect(started.status === 200 && started.answer.left_out === 0, `a keeper is started through its entry, with what that grants: ${started.status} ${JSON.stringify(started.answer)}`);
+  const put = await call(user, "/gateway/k0/request", { entry: "keeper-put", args: [atom("k0"), note, "one"] });
+  expect(ok(put), `the keeper puts by its capability: ${said(put)}`);
+  const got = await call(user, "/gateway/k0/request", { entry: "keeper-get", args: [atom("k0"), note] });
+  expect(ok(got) && said(got).includes('"one"'), `and gets what it put: ${said(got)}`);
+  // An entry that grants the bucket to the request itself, and names a
+  // resource the deployment does not have, which is left out.
+  const peeked = await call(ADMIN, "/gateway/k0/request", { entry: "keeper-peek", args: [note] });
+  expect(ok(peeked) && said(peeked).includes('"one"'), `a request is granted what its entry has: ${said(peeked)}`);
+
+  // One without the grant has no capability, and none can be sent.
+  const bare = await call(ADMIN, "/gateway/k1/start", { entry: "keeper-bare", args: [atom("k1")] });
+  const refused = await settled(ADMIN, "/gateway/k1/request", { entry: "keeper-put", args: [atom("k1"), note, "two"] });
+  expect(bare.status === 200 && refused.answer.reason?.atom === "absent", `a keeper that was not granted the bucket does not reach it: ${said(refused)}`);
+  const forged = await call(ADMIN, "/gateway/k1/send", { message: { capability: { shard: 1, serial: "1" } } });
+  expect(forged.status === 400 && forged.answer.error === "bad_term", `nothing a caller sends is a capability: ${forged.status}`);
+  const after = await call(user, "/gateway/k0/request", { entry: "keeper-get", args: [atom("k0"), note] });
+  expect(said(after).includes('"one"'), "and the note is as it was");
+
+  // A keeper without a name, by its address.
+  const placed = await call(starter, "/gateway/start", { entry: "keeper-anon" });
+  expect(placed.status === 200 && placed.answer.left_out === 0, `a keeper is placed through an entry: ${placed.status} ${JSON.stringify(placed.answer)}`);
+  address = placed.answer?.address ?? null;
+  const fetched = await call(addresser, `/gateway/${address}/request`, { entry: "keeper-fetch", args: [note] });
+  expect(ok(fetched) && said(fetched).includes('"one"'), `it is asked by its address: ${said(fetched)}`);
+  const other = await call(addresser, `/gateway/${address}/request`, { entry: "keeper-get", args: [atom("k0"), note] });
+  expect(forbidden(other), "and not through an entry the key does not list");
+
+  // The next life of the keeper has its capability.
+  await call(ADMIN, `${HOME}/end`);
+  const next = await settled(user, "/gateway/k0/request", { entry: "keeper-get", args: [atom("k0"), note] });
+  expect(ok(next) && said(next).includes('"one"'), `the keeper has its capability in its next life: ${said(next)}`);
+  const more = await call(user, "/gateway/k0/request", { entry: "keeper-put", args: [atom("k0"), `keys/${run}/b`, "two"] });
+  expect(ok(more), `and puts with it: ${said(more)}`);
+
+  // The resource is taken away. The shard runs on with the list of its
+  // life, and the host refuses at once (contract 09 §2.4).
+  const taken = await declare(registry.resources.filter(({ name }) => name !== "notes"));
+  expect(taken.result >= 0 && taken.changed && taken.running, `the shard is given the list without the bucket: ${JSON.stringify(taken)}`);
+  const denied = await call(user, "/gateway/k0/request", { entry: "keeper-get", args: [atom("k0"), note] });
+  expect(said(denied) === JSON.stringify({ tuple: [atom("error"), atom("denied")] }), `a resource that is taken away is refused by the host at once: ${said(denied)}`);
+  // In the next life the capability names nothing: the call raises.
+  await call(ADMIN, `${HOME}/end`);
+  const stale = await settled(user, "/gateway/k0/request", { entry: "keeper-get", args: [atom("k0"), note] });
+  expect(!ok(stale) && said(stale).includes('"denied"'), `and by the shard from its next life: ${said(stale)}`);
+  const left = await settled(ADMIN, "/gateway/k0/request", { entry: "keeper-peek", args: [note] });
+  expect(left.answer.reason?.atom === "absent", `an entry grants nothing of it: ${said(left)}`);
+  // Declared again, it is good again for a keeper that is started then.
+  const back = await declare(registry.resources);
+  expect(back.result >= 0 && back.changed, "the shard is given the bucket again");
+  await call(ADMIN, `${HOME}/end`);
+  await settled(ADMIN, "/gateway/k0/send", { message: atom("stop") });
+  const again = await settled(starter, "/gateway/k0/start", starting);
+  const regot = await call(user, "/gateway/k0/request", { entry: "keeper-get", args: [atom("k0"), note] });
+  expect(again.status === 200 && ok(regot) && said(regot).includes('"one"'), `declared again, the resource is good again: ${again.status} ${said(regot)}`);
+  result.revoked = { at_once: said(denied), next_life: said(stale) };
+
+  // What a key costs: the same request by a key and by the token.
+  const times = { key: [], token: [] };
+  const asking = { entry: "keeper-get", args: [atom("k0"), note] };
+  for (let round = 0; round < 30; round += 1) {
+    for (const [who, secret] of [["key", user], ["token", ADMIN]]) {
+      const began = performance.now();
+      const answered = await call(secret, "/gateway/k0/request", asking);
+      times[who].push(performance.now() - began);
+      expect(ok(answered), `round ${round}: the request by the ${who} is answered`);
+    }
+  }
+  result.request_ms = { rounds: 30, key: spread(times.key), token: spread(times.token) };
+
+  // A key that is taken away is refused once the copies of the gateway
+  // are past their time (`KEYS_AGE_MS` of `src/registry.ts`).
+  const removed = await call(ADMIN, "/keys", { name: named("user"), remove: true });
+  expect(removed.status === 200 && removed.answer.removed === true, "a key is taken away");
+  await sleep(11_000);
+  const gone = await call(user, "/gateway/k0/request", asking);
+  expect(gone.status === 401, `and is refused from then on: ${gone.status}`);
+} catch (error) {
+  wrong.push(String(error.message ?? error));
+} finally {
+  // The deployment as it was, whatever failed: its resources, no key of
+  // this run, and no keeper.
+  try {
+    if (registry !== null) await declare(registry.resources);
+    for (const name of [...Object.keys(keys), "twice", "odd", "more"]) await call(ADMIN, "/keys", { name: named(name), remove: true });
+    for (const name of ["k0", "k1", ...(address === null ? [] : [address])]) await call(ADMIN, `/gateway/${name}/send`, { message: atom("stop") });
+  } catch (error) {
+    wrong.push(`the deployment was not left as it was: ${error.message ?? error}`);
+  }
+}
+
+result.wrong = wrong;
+console.log(JSON.stringify(result, null, 2));
+await keep(as, result);
+if (wrong.length > 0) process.exit(1);

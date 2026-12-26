@@ -7,8 +7,9 @@
 // - A deployment that is none is refused and changes nothing: ranges
 //   that leave a slot out, a range on a shard the namespace does not
 //   have, a shard under the number of another, a module that was not
-//   kept.
-// - The same deployment written again is no new version of anything.
+//   kept, a resource or an entry that is none (contract 09 §2).
+// - The same deployment written again is no new version of anything,
+//   and one without resources or entries keeps those there are.
 // - With `--move`, a new slot table, with the slot of one name on another
 //   shard: the gateway asks that shard for the name, in every place it
 //   answers from, within the time its copy of the table is good for.
@@ -105,6 +106,15 @@ for (const { name, number, test } of deployment.shards) {
 // Slot by slot: the registry has neighbours of one shard as one range.
 expect(spread(first.slots) === spread(deployment.slots), `the registry has the slot table of the file: ${JSON.stringify(first.slots)}`);
 expect(first.modules.length === deployment.modules.length, "the registry has a module for each of the file");
+// The resources and the entries, those for a test where the deployment
+// was written with them.
+for (const [what, list] of [["resources", first.resources], ["entries", first.entries]]) {
+  const wanted = (deployment[what] ?? []).filter(({ test }) => !test || list.some(({ name }) => (deployment[what] ?? []).some((of) => of.test && of.name === name)));
+  expect(
+    wanted.length === list.length && wanted.every(({ test, ...of }) => list.some((has) => Object.entries(of).every(([field, value]) => JSON.stringify(has[field]) === JSON.stringify(value)))),
+    `the registry has the ${what} of the file: ${JSON.stringify(list.map(({ name }) => name))}`,
+  );
+}
 expect(first.slot_count === 4096 && first.table_version >= 1 && first.release >= 1, "the namespace has its slots, a table and a release");
 expect(first.deployments.length >= 1 && typeof first.deployments[0].worker_version === "string", "the registry says which Worker wrote it");
 
@@ -120,6 +130,13 @@ const refusals = {
   "a shard that is null": [{ ...held, shards: [null] }, 400],
   "a range that is null": [{ ...held, slots: [null] }, 400],
   "a table held against a version that is not the one": [{ ...held, if_table_version: first.table_version + 7 }, 409],
+  "a resource of no kind": [{ ...held, resources: [{ name: "a", kind: "disk" }] }, 400],
+  "two resources of one name": [{ ...held, resources: [{ name: "a", kind: "clock" }, { name: "a", kind: "log" }] }, 400],
+  "a prefix of URLs that could be continued": [{ ...held, resources: [{ name: "a", kind: "http", rights: ["read"], scope: "https://api.example/v1" }] }, 400],
+  "a clock with a scope": [{ ...held, resources: [{ name: "a", kind: "clock", scope: "x" }] }, 400],
+  "a header that is given its secret": [{ ...held, resources: [{ name: "a", kind: "http", scope: "https://api.example/", headers: { Authorization: { secret: "Bearer abc" } } }] }, 400],
+  "an entry with more grants than a start takes": [{ ...held, entries: [{ name: "a", module: "m", function: "f", grants: Array.from({ length: 33 }, (_, n) => `r${n}`) }] }, 400],
+  "an entry without a function": [{ ...held, entries: [{ name: "a", module: "m" }] }, 400],
   "what is no deployment": [[1, 2, 3], 400],
 };
 result.refused = {};
@@ -130,7 +147,10 @@ for (const [what, [wanted, status]] of Object.entries(refusals)) {
 }
 const { registry: after } = await ask("/registry");
 expect(
-  after.table_version === first.table_version && after.release === first.release && after.shards.length === first.shards.length,
+  after.table_version === first.table_version &&
+    after.release === first.release &&
+    after.shards.length === first.shards.length &&
+    JSON.stringify([after.resources, after.entries]) === JSON.stringify([first.resources, first.entries]),
   "a deployment that is refused changes nothing",
 );
 
@@ -142,7 +162,8 @@ for (const [what, wanted] of [["the same deployment again", held], ["a deploymen
     again.status === 200 &&
       again.answer.registry.table_version === first.table_version &&
       again.answer.registry.release === first.release &&
-      JSON.stringify(again.answer.registry.slots) === JSON.stringify(first.slots),
+      JSON.stringify(again.answer.registry.slots) === JSON.stringify(first.slots) &&
+      JSON.stringify([again.answer.registry.resources, again.answer.registry.entries]) === JSON.stringify([first.resources, first.entries]),
     `${what} is the same table and release: ${again.status}`,
   );
 }

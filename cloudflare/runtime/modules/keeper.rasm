@@ -1,0 +1,189 @@
+; A keeper of notes: an actor that is started through an entry of the
+; deployment (contract 09 §2.6), keeps the capabilities it was granted,
+; and puts and gets objects of the resource `notes` for whoever asks.
+; What `scripts/keys.mjs` reaches through the gateway with keys that
+; allow some of it.
+;
+; It takes {put, Key, Value, From} and {get, Key, From}, and sends From
+; the result of the host call, or `absent` if it was not granted the
+; resource; and `stop`, at which it ends.
+module keeper abi 1
+; The names a keeper may be given from outside: a request holds no atom
+; that the shard does not know (contract 02 §5).
+const [k0, k1, k2, k3]
+const <<110,111,116,101,115>>   ; "notes"
+const #{}
+
+; Takes the capabilities and the name.
+func start/2 export locals 0 stack 2
+    LOAD_LOCAL 1
+    SELF
+    REGISTER
+    LOAD_LOCAL 0
+    TAIL_CALL keep/1
+end
+
+; The same without a name: reached by its address.
+func anon/1 export locals 0 stack 1
+    LOAD_LOCAL 0
+    TAIL_CALL keep/1
+end
+
+; The keeper, with its capabilities.
+func keep/1 export locals 2 stack 5
+    ATOM infinity
+    RECEIVE @again
+    STORE_LOCAL 1
+    LOAD_LOCAL 1
+    ATOM stop
+    EQ
+    JUMP_IF_TRUE @stop
+    LOAD_LOCAL 1
+    TEST_ARITY 4 @get           ; {put, Key, Value, From}
+    LOAD_LOCAL 0
+    CONST 1
+    MAP_GET @absent_put
+    LOAD_LOCAL 1
+    GET_ELEMENT 1
+    LOAD_LOCAL 1
+    GET_ELEMENT 2
+    CONST 2
+    HOST_CALL r2.put 4
+    ATOM infinity
+    RECEIVE_REF @again
+    GET_ELEMENT 2
+    STORE_LOCAL 2
+    LOAD_LOCAL 1
+    GET_ELEMENT 3
+    LOAD_LOCAL 2
+    SEND
+    JUMP @again
+get:
+    LOAD_LOCAL 1
+    TEST_ARITY 3 @again         ; {get, Key, From}; anything else is dropped
+    LOAD_LOCAL 0
+    CONST 1
+    MAP_GET @absent_get
+    LOAD_LOCAL 1
+    GET_ELEMENT 1
+    CONST 2
+    HOST_CALL r2.get 3
+    ATOM infinity
+    RECEIVE_REF @again
+    GET_ELEMENT 2
+    STORE_LOCAL 2
+    LOAD_LOCAL 1
+    GET_ELEMENT 2
+    LOAD_LOCAL 2
+    SEND
+again:
+    LOAD_LOCAL 0
+    TAIL_CALL keep/1
+absent_put:
+    LOAD_LOCAL 1
+    GET_ELEMENT 3
+    ATOM absent
+    SEND
+    JUMP @again
+absent_get:
+    LOAD_LOCAL 1
+    GET_ELEMENT 2
+    ATOM absent
+    SEND
+    JUMP @again
+stop:
+    ATOM stopped
+    RAISE exit
+end
+
+; Sends the keeper Pid the message and ends with what comes first: its
+; answer, or that it has ended and why; with `timeout` after ten seconds.
+func ask/2 locals 0 stack 2
+    LOAD_LOCAL 0
+    MONITOR
+    POP
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    SEND
+    INT 10000
+    RECEIVE @late
+    RAISE exit
+late:
+    ATOM timeout
+    RAISE exit
+end
+
+; A request: has the keeper Name put Value under Key. The capabilities
+; of its entry come first, as at every start through one.
+func put/4 export locals 1 stack 5
+    LOAD_LOCAL 1
+    WHEREIS
+    STORE_LOCAL 4
+    LOAD_LOCAL 4
+    ATOM undefined
+    EQ
+    JUMP_IF_TRUE @none
+    LOAD_LOCAL 4
+    ATOM put
+    LOAD_LOCAL 2
+    LOAD_LOCAL 3
+    SELF
+    MAKE_TUPLE 4
+    TAIL_CALL ask/2
+none:
+    ATOM no_keeper
+    RAISE exit
+end
+
+; A request: asks the keeper Name for what is under Key.
+func get/3 export locals 1 stack 4
+    LOAD_LOCAL 1
+    WHEREIS
+    STORE_LOCAL 3
+    LOAD_LOCAL 3
+    ATOM undefined
+    EQ
+    JUMP_IF_TRUE @none
+    LOAD_LOCAL 3
+    ATOM get
+    LOAD_LOCAL 2
+    SELF
+    MAKE_TUPLE 3
+    TAIL_CALL ask/2
+none:
+    ATOM no_keeper
+    RAISE exit
+end
+
+; A request about a keeper, by its address: its Pid comes first, then
+; the capabilities of the entry.
+func fetch/3 export locals 0 stack 4
+    LOAD_LOCAL 0
+    ATOM get
+    LOAD_LOCAL 2
+    SELF
+    MAKE_TUPLE 3
+    TAIL_CALL ask/2
+end
+
+; A request that reaches the resource itself, by what its entry grants:
+; ends with what is under Key, or with `absent` if the resource was not
+; granted.
+func peek/2 export locals 0 stack 3
+    LOAD_LOCAL 0
+    CONST 1
+    MAP_GET @absent
+    LOAD_LOCAL 1
+    CONST 2
+    HOST_CALL r2.get 3
+    INT 10000
+    RECEIVE_REF @late
+    GET_ELEMENT 2
+    RAISE exit
+late:
+    ATOM timeout
+    RAISE exit
+absent:
+    ATOM absent
+    RAISE exit
+end

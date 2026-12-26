@@ -9,12 +9,18 @@
  *                                 has room, and answers its address (§10.6)
  *    POST /gateway/ADDRESS/send, /request   the same for the actor of an address
  *
+ *  A start and a request name an entry of the deployment (`"entry"`),
+ *  which fixes the module and the function and grants the actor its
+ *  resources (contract 09 §2.6), or, with a key that may do everything,
+ *  a module and a function. Every request is held against the key it
+ *  carries before a shard is asked (contract 09 §8).
+ *
  *  Each body is JSON, in the JSON form of terms (`terms.ts`). */
 
 import { FULL, MODULE_BYTES, ROOM, type Asked, type Given, type Shard } from "./shard";
 import { answer, body, said } from "./http";
 import { append, bytesOf, decode, encode, TermError, textOf, uleb } from "./terms";
-import { full, shardOf, shardsOf } from "./registry";
+import { entryNamed, full, shardOf, shardsOf, type Entry, type Key } from "./registry";
 
 /** The most a request or an answer may hold: one message (contract 02 §6.2). */
 const REQUEST_BYTES = MODULE_BYTES;
@@ -26,6 +32,9 @@ const NAME = /^[a-z0-9_-]{1,64}$/;
  *  of its shard and the serial of its Pid (contract 01 §1.3), which no
  *  name is. It is what the gateway gave when it placed the actor. */
 const ADDRESS = /^([1-9][0-9]{0,9})\.([1-9][0-9]{0,19})$/;
+
+/** The name of an entry. */
+const ENTRY = /^[a-z0-9_-]{1,64}$/;
 
 /** The most shards one placement asks. */
 const MOST_ASKED = 8;
@@ -62,13 +71,14 @@ function failure(error: unknown): Response {
  *  A call to a shard that fails is not known to have placed nothing,
  *  so no other shard is asked after it. A request that is sent again
  *  after such an answer may still start a second actor. */
-export async function place(request: Request, shards: DurableObjectNamespace<Shard>, registry: D1Database): Promise<Response> {
+export async function place(request: Request, shards: DurableObjectNamespace<Shard>, registry: D1Database, key: Key): Promise<Response> {
   const fields = await fieldsIn(request);
   if (fields instanceof Response) return fields;
+  const what = await target(fields, "start", null, key, registry);
+  if (what instanceof Response) return what;
   let input: Uint8Array;
   try {
-    const { module, function: fn, args, durable } = fieldsOf(fields, ["module", "function"], ["args", "durable"]);
-    input = spawning(module, fn, args, durable === true);
+    input = what.input(null);
   } catch (error) {
     return failure(error);
   }
@@ -87,7 +97,7 @@ export async function place(request: Request, shards: DurableObjectNamespace<Sha
   for (const shard of [...roomy, ...saidFull].slice(0, MOST_ASKED)) {
     let given: Given;
     try {
-      given = await shards.get(shards.idFromName(shard.object)).place(input);
+      given = await shards.get(shards.idFromName(shard.object)).place(input, what.by);
     } catch (error) {
       // The object may have spawned the actor before it failed: no
       // other shard is asked, which would start a second.
@@ -108,7 +118,7 @@ export async function place(request: Request, shards: DurableObjectNamespace<Sha
     // What every shard would refuse.
     if (given.result < 0) return refusal(given.result);
     const pid = serial(given.output);
-    return answer(200, { pid, shard: shard.number, address: `${shard.number}.${pid}` }, { "Ravm-Shard": shard.object });
+    return answer(200, { pid, shard: shard.number, address: `${shard.number}.${pid}`, ...leftOut(given.output, what) }, { "Ravm-Shard": shard.object });
   }
   if (!refused) return answer(503, { error: "no_shard", message: "no shard of the namespace took the request: none is open, or none answered" }, { "Retry-After": "1" });
   return answer(503, { error: "no_room", message: "no shard of the namespace has room for a root actor" }, { "Retry-After": "10" });
@@ -123,12 +133,23 @@ export async function gateway(
   what: string,
   shards: DurableObjectNamespace<Shard>,
   registry: D1Database,
+  key: Key,
 ): Promise<Response> {
   const address = ADDRESS.exec(name);
   if (address === null && !NAME.test(name)) return answer(400, { error: "a name is 1 to 64 of a-z, 0-9, _ and -, and an address a shard and a serial" });
   const fields = await fieldsIn(request);
   if (fields instanceof Response) return fields;
-  if (address !== null) return addressed(Number(address[1]), BigInt(address[2]!), what, fields, shards, registry);
+  // What the key allows is settled here, before a shard is found.
+  const named = address === null ? name : null;
+  let of: Target | null = null;
+  if (what === "send") {
+    if (!may(key, "send", named, null)) return forbidden();
+  } else if (address === null || what !== "start") {
+    const found = await target(fields, what as "start" | "request", named, key, registry);
+    if (found instanceof Response) return found;
+    of = found;
+  }
+  if (address !== null) return addressed(Number(address[1]), BigInt(address[2]!), what, fields, of, shards, registry);
   // The shard of the name, by the slot table of the registry
   // (specification §10.3): a copy in memory, held against D1 now and then.
   let object: string | null;
@@ -138,7 +159,7 @@ export async function gateway(
     return answer(503, { error: "no_registry", message: said(error) }, { "Retry-After": "1" });
   }
   if (object === null) return answer(503, { error: "no_namespace", message: "the deployment has no slot table yet" });
-  const response = await asked(shards.get(shards.idFromName(object)), name, what, fields, null);
+  const response = await asked(shards.get(shards.idFromName(object)), name, what, fields, of, null);
   // Which object the slot table chose, for whoever looks into a request.
   response.headers.set("Ravm-Shard", object);
   return response;
@@ -152,6 +173,7 @@ async function addressed(
   pid: bigint,
   what: string,
   fields: Record<string, unknown>,
+  of: Target | null,
   shards: DurableObjectNamespace<Shard>,
   registry: D1Database,
 ): Promise<Response> {
@@ -167,29 +189,26 @@ async function addressed(
     return answer(503, { error: "no_registry", message: said(error) }, { "Retry-After": "1" });
   }
   if (object === undefined) return answer(404, { error: "no_shard", shard: number });
-  const response = await asked(shards.get(shards.idFromName(object)), `${number}.${pid}`, what, fields, pid);
+  const response = await asked(shards.get(shards.idFromName(object)), `${number}.${pid}`, what, fields, of, pid);
   response.headers.set("Ravm-Shard", object);
   return response;
 }
 
 /** What the shard of a name answers a request of the gateway with; of
  *  an address, when `pid` is the serial of its actor. */
-async function asked(shard: DurableObjectStub<Shard>, name: string, what: string, fields: Record<string, unknown>, pid: bigint | null): Promise<Response> {
+async function asked(shard: DurableObjectStub<Shard>, name: string, what: string, fields: Record<string, unknown>, of: Target | null, pid: bigint | null): Promise<Response> {
   // An address whose actor is not there, as a name that nobody holds.
   const none = (result: number): Response => (pid !== null && result === -6 ? answer(404, { error: "no_actor", name }) : refusal(result));
   try {
-    if (what === "start") {
-      const { module, function: fn, args, durable } = fieldsOf(fields, ["module", "function"], ["args", "durable"]);
-      const given = await shard.give("spawn", spawning(module, fn, args, durable === true));
+    if (of !== null && what === "start") {
+      const given = await shard.give(of.by, of.input(null));
       if (given.result < 0) return refusal(given.result);
-      return answer(200, { pid: serial(given.output) });
+      return answer(200, { pid: serial(given.output), ...leftOut(given.output, of) });
     }
-    if (what === "request") {
-      const { module, function: fn, args } = fieldsOf(fields, ["module", "function"], ["args"]);
+    if (of !== null) {
       // For an address the request actor is about its actor, whose Pid
       // is its first argument (contract 07 §3.4).
-      const input = spawning(module, fn, args, false);
-      const given = await shard.request(pid === null ? input : Uint8Array.from([...input, ...u64(pid)]));
+      const given = await shard.request(of.input(pid), of.by);
       if (given.result < 0) return none(given.result);
       const ended = given as Asked;
       return answer(200, { how: ended.how, reason: ended.reason.length > 0 ? decode(ended.reason) : null });
@@ -213,6 +232,77 @@ async function asked(shard: DurableObjectStub<Shard>, name: string, what: string
   }
 }
 
+/** The answer to a request that goes beyond its key (contract 09 §8). */
+function forbidden(): Response {
+  return answer(403, { error: "forbidden", message: "the key of this request does not allow it" });
+}
+
+/** Whether `key` allows `what` of the actor under `name`, or of an
+ *  address when `name` is null, through `entry`, or by a module and a
+ *  function when that is null (contract 09 §8). A start is of no actor. */
+function may(key: Key, what: "start" | "send" | "request", name: string | null, entry: string | null): boolean {
+  const { admin, start, reach, address } = key.rights;
+  if (admin === true) return true;
+  if (what === "start") return entry !== null && (start ?? []).includes(entry);
+  const through = name === null ? address : reach;
+  if (through === undefined) return false;
+  if (name !== null && !reach!.names.some((prefix) => name.startsWith(prefix))) return false;
+  return what === "send" || (entry !== null && through.entries.includes(entry));
+}
+
+/** What a start or a request spawns: the call of the boundary, and its
+ *  input, about the actor `about` if there is one. */
+interface Target {
+  by: "spawn" | "start";
+  input: (about: bigint | null) => Uint8Array;
+}
+
+/** The target of a start or a request by its fields, held against the
+ *  key first: an entry of the deployment, or a module and a function. An
+ *  answer if it is refused. */
+async function target(fields: Record<string, unknown>, what: "start" | "request", name: string | null, key: Key, registry: D1Database): Promise<Target | Response> {
+  const request = what === "request";
+  // The input of a request about an actor ends with the serial of that actor.
+  const of = (by: Target["by"], input: Uint8Array): Target => ({ by, input: (about) => (about === null ? input : Uint8Array.from([...input, ...u64(about)])) });
+  try {
+    if (!("entry" in fields)) {
+      if (!may(key, what, name, null)) return forbidden();
+      const { module, function: fn, args, durable } = fieldsOf(fields, ["module", "function"], request ? ["args"] : ["args", "durable"]);
+      const input = spawning(module, fn, args, !request && durable === true);
+      return of("spawn", input);
+    }
+    const { args } = fieldsOf(fields, ["entry"], ["args"]);
+    const named = fields.entry;
+    if (typeof named !== "string" || !ENTRY.test(named)) throw new TermError("bad_term", "entry is the name of an entry");
+    if (!may(key, what, name, named)) return forbidden();
+    let entry: Entry | null;
+    try {
+      entry = await entryNamed(registry, named);
+    } catch (error) {
+      return answer(503, { error: "no_registry", message: said(error) }, { "Retry-After": "1" });
+    }
+    if (entry === null) return answer(404, { error: "no_entry", entry: named });
+    // The actor of a request ends with its answer, and is not durable.
+    const input = starting(entry, args, !request && entry.durable);
+    return of("start", input);
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+/** How many of an entry's resources the actor was not granted
+ *  (contract 09 §2.6), which `ravm_start` says after the Pid. */
+function leftOut(output: Uint8Array, of: Target): { left_out?: number } {
+  if (of.by !== "start") return {};
+  let [value, shift] = [0, 0];
+  for (const byte of output.subarray(8)) {
+    value += (byte & 0x7f) * 2 ** shift;
+    shift += 7;
+    if (byte < 0x80) break;
+  }
+  return { left_out: value };
+}
+
 /** The fields of a body: the required ones, and the optional ones as they
  *  are when they are given. Fields with other names are refused. */
 function fieldsOf(
@@ -225,7 +315,7 @@ function fieldsOf(
     if (!known.includes(key)) throw new TermError("bad_term", `${key} is not a field of this request`);
   }
   for (const key of required) {
-    if (!(key in fields)) throw new TermError("bad_term", `${key} is required`);
+    if (!(key in fields)) throw new TermError("bad_term", `${key} is required: a start and a request name an entry, or a module and a function`);
   }
   const module = fields.module;
   const fn = fields.function;
@@ -250,6 +340,19 @@ function spawning(module: string, fn: string, args: unknown[], durable: boolean)
   const out = [...textOf(module), ...textOf(fn), 2, durable ? 1 : 0];
   uleb(BigInt(args.length), out);
   for (const argument of args) append(out, bytesOf(encodeTerm(argument)));
+  return Uint8Array.from(out);
+}
+
+/** The input of `ravm_start` (contract 09 §9.1) for an entry: its module
+ *  and function, a normal priority, the durable flag, the arguments as
+ *  documents, and the names of the resources it grants. */
+function starting(entry: Entry, args: unknown[], durable: boolean): Uint8Array {
+  if (args.length > 253) throw new TermError("bad_term", "at most 253 arguments through an entry");
+  const out = [...textOf(entry.module), ...textOf(entry.function), 2, durable ? 1 : 0];
+  uleb(BigInt(args.length), out);
+  for (const argument of args) append(out, bytesOf(encodeTerm(argument)));
+  uleb(BigInt(entry.grants.length), out);
+  for (const grant of entry.grants) out.push(...textOf(grant));
   return Uint8Array.from(out);
 }
 

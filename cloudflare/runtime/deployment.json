@@ -34,6 +34,85 @@
   "modules": [
     "crates/ravm-host/examples/durable_counter.rasm",
     "cloudflare/runtime/modules/tally.rasm",
-    "cloudflare/runtime/modules/room.rasm"
+    "cloudflare/runtime/modules/room.rasm",
+    "cloudflare/runtime/modules/keeper.rasm"
+  ],
+  "resources": [
+    {
+      "name": "notes",
+      "kind": "r2",
+      "rights": [
+        "read",
+        "write"
+      ],
+      "scope": "keys/",
+      "binding": "MODULES",
+      "test": true
+    }
+  ],
+  "entries": [
+    {
+      "name": "keeper",
+      "module": "keeper",
+      "function": "start",
+      "durable": true,
+      "grants": [
+        "notes"
+      ],
+      "test": true
+    },
+    {
+      "name": "keeper-bare",
+      "module": "keeper",
+      "function": "start",
+      "durable": true,
+      "grants": [],
+      "test": true
+    },
+    {
+      "name": "keeper-anon",
+      "module": "keeper",
+      "function": "anon",
+      "durable": true,
+      "grants": [
+        "notes"
+      ],
+      "test": true
+    },
+    {
+      "name": "keeper-put",
+      "module": "keeper",
+      "function": "put",
+      "durable": false,
+      "grants": [],
+      "test": true
+    },
+    {
+      "name": "keeper-get",
+      "module": "keeper",
+      "function": "get",
+      "durable": false,
+      "grants": [],
+      "test": true
+    },
+    {
+      "name": "keeper-fetch",
+      "module": "keeper",
+      "function": "fetch",
+      "durable": false,
+      "grants": [],
+      "test": true
+    },
+    {
+      "name": "keeper-peek",
+      "module": "keeper",
+      "function": "peek",
+      "durable": false,
+      "grants": [
+        "notes",
+        "nothing"
+      ],
+      "test": true
+    }
   ]
 }

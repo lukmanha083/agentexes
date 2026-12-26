@@ -33,6 +33,10 @@
 //                 left idle and reset with records for each other; a
 //                 channel at its limit; and what a message between two
 //                 shards costs, and an exit told across them
+//   keys          callers with keys that allow some of the gateway, a
+//                 root actor that gets its capabilities by an entry and
+//                 has them in its next life, and a resource that the
+//                 deployment takes away
 //   deploy        with RUNTIME_WORKER, beside the losses: two shards
 //                 that send to each other while the deploy of the losses
 //                 replaces them, each in its own time
@@ -46,7 +50,7 @@
 // Every part is run, also after one that failed. With --save the result
 // is kept as results/remote.json, and those of the conformance run, of
 // the clients and of the losses as results/conformance.json,
-// clients.json, clients-lose.json, plans.json, names.json, place.json, channels.json, channels-deploy.json, hosts.json and losses.json. The clients need the
+// clients.json, clients-lose.json, plans.json, names.json, place.json, channels.json, channels-deploy.json, hosts.json, keys.json and losses.json. The clients need the
 // deployment's shard open with its modules (`npm run bootstrap`).
 import { spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
@@ -78,6 +82,7 @@ const PARTS = [
   ["place", ["place.mjs", ...(save ? ["--save"] : [])]],
   ["channels", ["channels.mjs", ...(save ? ["--save"] : [])]],
   ["hosts", ["hosts.mjs", ...(save ? ["--save"] : [])]],
+  ["keys", ["keys.mjs", ...(save ? ["--save"] : [])]],
   ["losses", ["losses.mjs", ...LOSSES, ...(save ? ["--save"] : [])]],
 ];
 

@@ -13,8 +13,9 @@
 //
 //   RUNTIME_URL=… RUNTIME_TOKEN=… npm run bootstrap -- [--move-slots] [--test-shards]
 //
-// `--test-shards` takes the shards of the file that are marked `"test"`
-// too: the small shard of the placement test (`scripts/place.mjs`).
+// `--test-shards` takes what the file marks `"test"` too: the small
+// shard of the placement test (`scripts/place.mjs`), and the resources
+// and entries of the test of the keys (`scripts/keys.mjs`).
 //
 // A slot table that gives a slot to another shard than the one that
 // holds it is written only with `--move-slots`: the actors that hold the
@@ -33,6 +34,15 @@
 //            version of the table
 //   modules  RASM sources, from the root of the repository. Modules other
 //            than those of the last release are a new release
+//   resources  what the programs of the deployment may reach (contract 09
+//            §2.1): a name, a kind, rights, a scope, and what stands
+//            behind the name, a binding of the Worker and headers from
+//            its secrets by their names. Every shard is given them, for
+//            its lives from the next on
+//   entries  the ways to start a root actor and to make a request
+//            (contract 09 §2.6): a module, a function, and the names of
+//            the resources it is granted. The list of the file takes
+//            the place of the one before, as that of the resources does
 import { readFileSync } from "node:fs";
 
 import { ask, bytes, spread, transcript } from "./door.mjs";
@@ -51,7 +61,10 @@ const deployment = JSON.parse(readFileSync(new URL("../deployment.json", import.
 // A shard the file has for a test is a shard of the deployment only
 // with `--test-shards`: one with few actors would be the first that
 // root actors without a name are placed on (specification §10.6).
-deployment.shards = deployment.shards.filter(({ test }) => !test || process.argv.slice(2).includes("--test-shards")).map(({ test, ...shard }) => shard);
+const taken = (list) => (list ?? []).filter(({ test }) => !test || process.argv.slice(2).includes("--test-shards")).map(({ test, ...rest }) => rest);
+deployment.shards = taken(deployment.shards);
+/** What every write of the registry has beside its slot table. */
+const written = { shards: deployment.shards, resources: taken(deployment.resources), entries: taken(deployment.entries) };
 const modules = transcript("assemble", ...deployment.modules).modules.map(bytes);
 
 /** A `uleb` of `n` (contract 02 §2). */
@@ -96,7 +109,7 @@ for (const module of modules) {
 // gateway sends no name to a shard that is not (specification §10.3).
 let registry;
 try {
-  ({ registry } = await ask("/registry", JSON.stringify({ shards: deployment.shards, modules: identities })));
+  ({ registry } = await ask("/registry", JSON.stringify({ ...written, modules: identities })));
 } catch (error) {
   console.error(`the registry was not written: ${error.brief ?? error.message}`);
   process.exit(1);
@@ -123,7 +136,7 @@ const answering = async (name) => {
 };
 if (registry.table_version === 0 && (await Promise.all(registry.shards.map(({ name }) => answering(name)))).every((open) => open)) {
   try {
-    ({ registry } = await ask("/registry", JSON.stringify({ shards: deployment.shards, slots: early, modules: identities })));
+    ({ registry } = await ask("/registry", JSON.stringify({ ...written, slots: early, modules: identities })));
   } catch (error) {
     console.error(`the slot table was not written early: ${error.brief ?? error.message}`);
   }
@@ -134,6 +147,16 @@ const result = {
   shards: {},
 };
 for (const { name, number, config } of registry.shards) {
+  // The resources of the deployment, before anything brings the shard
+  // into memory: a life that begins after this has them (contract 09
+  // §2.1), and one that runs keeps its own until it ends.
+  try {
+    const given = await ask(`/shard/${name}/resources`, "");
+    if (given.result < 0) wrong.push(`shard ${name} did not take the resources: ${given.result}`);
+    else if (given.changed && given.running) (result.later ??= []).push(`shard ${name} has the new resources from its next life`);
+  } catch (error) {
+    wrong.push(`shard ${name} was not given the resources: ${error.brief ?? error.message}`);
+  }
   // A shard that was opened before is brought into memory first, so that
   // nothing below is taken for the opening of a new one. Asking where a
   // name is does that, and waits for one commit and not until the shard
@@ -187,7 +210,7 @@ if (moves && !moving) {
     const before = registry.table_version;
     // Held against the version that was looked at: a table that
     // another wrote meanwhile is not the one that was checked for moves.
-    ({ registry } = await ask("/registry", JSON.stringify({ shards: deployment.shards, slots: deployment.slots, modules: identities, if_table_version: before })));
+    ({ registry } = await ask("/registry", JSON.stringify({ ...written, slots: deployment.slots, modules: identities, if_table_version: before })));
     result.registry.table_version = registry.table_version;
     // A table in the place of another is used by every place the gateway
     // answers from only when their copies of the old one are past their

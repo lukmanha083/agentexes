@@ -3,7 +3,8 @@
  *  resources as the host has them, and fetch, R2 and D1 by them. A
  *  result is a term of the JSON form of `terms.ts`, with its binaries
  *  as bytes: `{ok, Value}` or `{error, Reason}`. */
-import { decode } from "./terms";
+import { KINDS as KIND_NAMES, type Declared } from "./registry";
+import { decode, textOf, uleb as put } from "./terms";
 
 /** The functions, by their numbers (contract 09 §11). */
 const HTTP_FETCH = 4;
@@ -75,6 +76,23 @@ export interface Resource {
 export interface Bound {
   binding?: string;
   headers?: Record<string, { secret: string; prefix?: string }>;
+}
+
+/** The resources of a deployment as the input of `ravm_resources`
+ *  (contract 09 §9.1), in the order they are given in, which is that of
+ *  their names; and what stands behind each name. */
+export function given(list: Declared[]): { input: Uint8Array; bound: Record<string, Bound> } {
+  const out: number[] = [];
+  put(BigInt(list.length), out);
+  const bound: Record<string, Bound> = {};
+  for (const { name, kind, rights, scope, keyed, binding, headers } of list) {
+    out.push(...textOf(name), KIND_NAMES[kind]!, (rights.includes("read") ? READ : 0) | (rights.includes("write") ? WRITE : 0), keyed ? 1 : 0, ...textOf(scope));
+    const names = Object.keys(headers);
+    put(BigInt(names.length), out);
+    for (const header of names) out.push(...textOf(header));
+    bound[name] = { ...(binding === null ? {} : { binding }), ...(names.length === 0 ? {} : { headers }) };
+  }
+  return { input: Uint8Array.from(out), bound };
 }
 
 function uleb(bytes: Uint8Array, at: number): [number, number] {
