@@ -16,6 +16,14 @@ updates:
     groups:
       fuzz:
         patterns: ["*"]
+  - package-ecosystem: cargo
+    directory: /sandbox
+    schedule:
+      interval: weekly
+    labels: [deps, sandbox]
+    groups:
+      sandbox:
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

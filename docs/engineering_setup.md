@@ -23,6 +23,8 @@
 | GitHub settings and templates | `SECURITY.md`, `.github/` | See §6.4 |
 | Licence | `LICENSE` | MIT |
 | Edge runtime (second component) | `edge/`, `docs/edge/`, `crates/edge-*` | ESP32 firmware and its test containers, each a workspace of its own (Xtensa toolchain, `build-std`, `unsafe` FFI), with their own `[lints]`, lock files and `deny.toml`; WAMR as a submodule (`.gitmodules`). Setup and status in `edge/README.md`. What runs on a laptop is in the workspace, under its rules: `edge-core` (the image store, over a flash the firmware supplies, tested with power cuts at every byte; a running container's handles, timers, pins, events, compute time and exit codes; the manifest of contract C1 with its rules, in the data model of C3 §2; and the grants a manifest makes, as each host call asks them), `edge-proto` (the development channel's request signing and announcement), both of which the firmware also builds on, and `edge-cli` (the `edge` command, with the JSON form of a manifest; its JSON reader is written by hand, as the CBOR of `edge-core` is) |
+| Sandbox (third component) | `sandbox/` | A Linux user space for an agent's shell commands, in a Durable Object: a Cargo workspace of its own with its guide, documents and Worker, which is deployed by hand. Its one dependency is `libm` (floating point without `std`, for the emulator), declared in its own `[workspace.dependencies]` |
+| Sandbox CI | `.github/workflows/sandbox.yml` | Runs when `sandbox/` changes; see §6.1 |
 | Edge CI | `.github/workflows/edge.yml` | Runs when `edge/`, `crates/edge-core` or `crates/edge-proto` changes; see §6.1 |
 
 Not created yet, on purpose: the Cloudflare project and deploy workflow (M6).
@@ -339,6 +341,7 @@ Every pull request carries a component label and a type label. They are applied 
 |---|---|---|
 | Component | `ravm` | Changes under `crates/ravm-*`, `fuzz/`, `cloudflare/` or `docs/ravm/` |
 | Component | `edge` | Changes under `edge/`, `crates/edge-*` or `docs/edge/`, or to `.github/workflows/edge.yml` |
+| Component | `sandbox` | Changes under `sandbox/`, or to `.github/workflows/sandbox.yml` |
 | Component | `repo` | Changes to `.github/`, CodeRabbit config, root files (including `Cargo.lock`), top-level docs |
 | Type | `design` | Changes under `docs/` |
 | Type | `ci` | Changes to workflows, labeler, release or Dependabot config |

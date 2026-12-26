@@ -2,10 +2,15 @@
 # Fetches the BusyBox the tests and the image use: Alpine's static RISC-V 64
 # build, checked against a pinned SHA-256. BusyBox is GPL-2.0; it is a guest
 # program of the sandbox and is not linked into it.
+#
+# Alpine keeps only the newest revision of a package, so this address is
+# gone at its next rebuild: the version and the sum are then changed
+# together, and the tests run again. A changed BusyBox is a changed image
+# for `worker/build.sh` (specification §5.8).
 set -eu
 cd "$(dirname "$0")/.."
-version=1.37.0-r21
-sum=e9bc598b9277095912fbc72f99571b5a48511450db39cec798905b5f0bdb0308
+version=1.37.0-r24
+sum=f612211ede485d2b369d52cc7391339b3f0b10a1a3517116222089747c7a4664
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 curl -fsSL -o "$tmp/busybox.apk" \
