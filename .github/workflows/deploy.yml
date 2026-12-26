@@ -38,11 +38,15 @@ env:
 jobs:
   # A pull request's Worker: the name carries the number, so each has a
   # Durable Object namespace of its own.
+  # A pull request of Dependabot has none: its runs are given no secret of
+  # the environment, so a release there fails before it begins. What it
+  # changes is deployed and tried by the staging run after its merge.
   preview:
     name: Preview
     if: >-
       github.event_name == 'pull_request' && github.event.action != 'closed' &&
-      github.event.pull_request.head.repo.full_name == github.repository
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: preview
@@ -80,7 +84,8 @@ jobs:
     name: Remove the preview
     if: >-
       github.event_name == 'pull_request' && github.event.action == 'closed' &&
-      github.event.pull_request.head.repo.full_name == github.repository
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: preview
