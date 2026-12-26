@@ -1441,12 +1441,20 @@ What contract 09 §2.6 and §8 need of a deployment of Durable Objects: where it
 
 ### 29.2 What was found
 
-To be written from the run of the preview.
+Run against `npx wrangler dev` (27 December 2026); the times of a deployment are to be added from the run of a preview.
+
+- **Without a key nothing is answered, and beyond a key nothing is asked.** A request with no token, with a secret that is no key's, or with one shorter than a key's is `401`. Fourteen requests beyond their keys are each `403`: the registry, the keys and the door of a shard by a key that is not the deployment's; a start by a module and a function, through an entry the key does not list, and by a key that starts nothing; a message and a request to a name outside the key's prefixes, a request through an entry it does not list, a name by a key of addresses and an address by a key of names. An entry the deployment does not have is `404` `no_entry`, for a key that may ask for it.
+- **An entry grants.** A keeper that was started through the entry with the bucket puts and gets by its capability, and the start says that nothing was left out. One that was started through an entry without the grant answers `absent`: it was given an empty map. A request through an entry that grants the bucket to the request itself reads the object, and the resource that entry names and the deployment does not have is left out of its map without a failure. A message that is written as a capability is `400` `bad_term`.
+- **The capability is good in the next life.** The object of the keeper was ended, and the next request was answered with the object the keeper had put, and a put after it with `{ok, true}`.
+- **A resource that is taken away.** With the list of the registry written without the bucket and given to the object, which ran: the next get was answered `{error, denied}`, by the host, since the shard still had the list of its life. With the object ended, the keeper's call raised `denied` in the next life, and the keeper ended with it; a request through the entry that grants the bucket was given a map without it. With the bucket declared again and a keeper started again, the object that was put at the beginning was read: the name had its capability still.
+- **A key that is taken away** was refused with `401` eleven seconds later.
+- **What a key costs** was not seen beside a request: the same request by a key and by the token of the deployment took the same time, the copy of the keys being in memory.
 
 ### 29.3 What is not there yet
 
 - A key's secret is made and kept by whoever makes the key: nothing here issues one, rotates one, or says when one was last used.
-- A key that is taken away is good for up to 10 seconds more, in an isolate that has its copy.
+- A key that is taken away is good for up to 10 seconds more, in an isolate that has its copy, and for up to a minute where the registry is not reached; after that minute a request that needs the keys or the entries is `503` until it is.
+- The names a key may reach are held against the name a request is sent to, which chooses the shard, and not against what the function of its entry then does: it runs with the arguments of its caller, and can find any actor of that shard (contract 09 §8). An entry whose function takes a name as an argument, as those of the test do, is one for callers that may reach every actor of the shard.
 - The rights of a key are entries and prefixes of names. A limit on how much a key may ask, by time or by cost, is not there.
 - A resource of `deployment.json` is the same for every shard of the namespace, and its headers come from secrets of the Worker: a secret for each tenant is a Worker for each tenant (D11).
 - A shard that is added between two bootstraps has no resources until the next one.

@@ -231,13 +231,19 @@ try {
 } finally {
   // The deployment as it was, whatever failed: its resources, no key of
   // this run, and no keeper.
-  try {
-    if (registry !== null) await declare(registry.resources);
-    for (const name of [...Object.keys(keys), "twice", "odd", "more"]) await call(ADMIN, "/keys", { name: named(name), remove: true });
-    for (const name of ["k0", "k1", ...(address === null ? [] : [address])]) await call(ADMIN, `/gateway/${name}/send`, { message: atom("stop") });
-  } catch (error) {
-    wrong.push(`the deployment was not left as it was: ${error.message ?? error}`);
-  }
+  // Each by itself: one that fails does not leave the rest undone.
+  const leave = async (what, done) => {
+    try {
+      const answered = await done();
+      if (answered !== undefined && ![200, 404].includes(answered.status)) throw new Error(`answered ${answered.status}`);
+    } catch (error) {
+      wrong.push(`the deployment was not left as it was, ${what}: ${error.brief ?? error.message ?? error}`);
+    }
+  };
+  if (registry !== null) await leave("its resources", async () => void (await declare(registry.resources)));
+  for (const name of [...Object.keys(keys), "twice", "odd", "more"]) await leave(`the key ${name}`, () => call(ADMIN, "/keys", { name: named(name), remove: true }));
+  // A keeper that is not there is answered 404.
+  for (const name of ["k0", "k1", ...(address === null ? [] : [address])]) await leave(`the keeper ${name}`, () => call(ADMIN, `/gateway/${name}/send`, { message: atom("stop") }));
 }
 
 result.wrong = wrong;

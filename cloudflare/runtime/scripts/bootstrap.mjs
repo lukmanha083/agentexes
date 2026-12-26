@@ -152,10 +152,14 @@ for (const { name, number, config } of registry.shards) {
   // §2.1), and one that runs keeps its own until it ends.
   try {
     const given = await ask(`/shard/${name}/resources`, "");
-    if (given.result < 0) wrong.push(`shard ${name} did not take the resources: ${given.result}`);
-    else if (given.changed && given.running) (result.later ??= []).push(`shard ${name} has the new resources from its next life`);
+    if (given.result < 0) throw new Error(`refused with ${given.result}`);
+    if (given.changed && given.running) (result.later ??= []).push(`shard ${name} has the new resources from its next life`);
   } catch (error) {
+    // Not opened without them: a shard that is opened so has none for
+    // its whole first life.
     wrong.push(`shard ${name} was not given the resources: ${error.brief ?? error.message}`);
+    result.shards[name] = "failed";
+    continue;
   }
   // A shard that was opened before is brought into memory first, so that
   // nothing below is taken for the opening of a new one. Asking where a

@@ -540,7 +540,12 @@ export class Shard extends DurableObject<Env> {
         // those the deployment gave its object (`declare`).
         if (this.#resources === null && this.#binding === null && !this.#opened) {
           const kept = this.#declared();
-          if (kept.resources !== null && runtime.takes("resources", kept.resources)[0] >= 0) [this.#resources, this.#binding] = [kept.resources, kept.binding];
+          if (kept.resources !== null) {
+            // As at an activation: a shard is not opened without the
+            // resources its object keeps for it.
+            if (runtime.takes("resources", kept.resources)[0] < 0) throw new Failed("the resources the object keeps were refused");
+            [this.#resources, this.#binding] = [kept.resources, kept.binding];
+          }
         }
         const [modules, resources, binding] = [this.#given, this.#resources, this.#binding];
         store.beside = () => this.#keep(input, modules, resources, binding);

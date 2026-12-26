@@ -109,9 +109,11 @@ expect(first.modules.length === deployment.modules.length, "the registry has a m
 // The resources and the entries, those for a test where the deployment
 // was written with them.
 for (const [what, list] of [["resources", first.resources], ["entries", first.entries]]) {
+  // As the registry keeps them: the rights in their order, a grant once.
+  const kept = (value) => JSON.stringify(Array.isArray(value) ? [...new Set(value)].sort() : value);
   const wanted = (deployment[what] ?? []).filter(({ test }) => !test || list.some(({ name }) => (deployment[what] ?? []).some((of) => of.test && of.name === name)));
   expect(
-    wanted.length === list.length && wanted.every(({ test, ...of }) => list.some((has) => Object.entries(of).every(([field, value]) => JSON.stringify(has[field]) === JSON.stringify(value)))),
+    wanted.length === list.length && wanted.every(({ test, ...of }) => list.some((has) => Object.entries(of).every(([field, value]) => kept(has[field]) === kept(value)))),
     `the registry has the ${what} of the file: ${JSON.stringify(list.map(({ name }) => name))}`,
   );
 }

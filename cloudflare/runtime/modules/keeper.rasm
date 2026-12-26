@@ -4,6 +4,12 @@
 ; What `scripts/keys.mjs` reaches through the gateway with keys that
 ; allow some of it.
 ;
+; The requests below take the name of the keeper as an argument, which
+; is the caller's: a key that lists their entries reaches every keeper
+; of the shard its request goes to, whatever names it may send to
+; (contract 09 §8: a function can find any actor of its shard). The
+; test gives such a key to one caller only.
+;
 ; It takes {put, Key, Value, From} and {get, Key, From}, and sends From
 ; the result of the host call, or `absent` if it was not granted the
 ; resource; and `stop`, at which it ends.

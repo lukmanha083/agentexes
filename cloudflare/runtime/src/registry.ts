@@ -314,6 +314,12 @@ function entryOf(row: Record<string, unknown>): Entry {
  *  within this time. */
 export const KEYS_AGE_MS = 10_000;
 
+/** For how long a copy that cannot be read again is still gone by: a
+ *  registry that fails for a moment does not take the gateway with it,
+ *  and one that fails for longer does not leave a key that was taken
+ *  away good. */
+const KEYS_STALE_MS = 60_000;
+
 /** After how long a key or an entry that the copy does not have is
  *  looked for in the registry again: a new one is found within this
  *  time, and secrets that are no key's cost one query in it. */
@@ -321,29 +327,40 @@ const MISSED_AGE_MS = 1_000;
 
 /** The keys, by the digests of their secrets, and the entries of this
  *  isolate, and when they were read. */
-let access: { keys: Map<string, Key>; entries: Map<string, Entry>; at: number } | null = null;
+let access: { keys: Map<string, Key>; entries: Map<string, Entry>; at: number; read: number } | null = null;
+
+/** The read of the copy that is under way, if one is. */
+let reading: Promise<void> | null = null;
 
 /** The copy of the keys and the entries, read again when it is older
- *  than `age`. A database that fails leaves the copy there is in use. */
+ *  than `age`. A database that fails leaves the copy there is in use
+ *  until it was read [`KEYS_STALE_MS`] ago, and fails the request then. */
 async function accessOf(db: D1Database, age: number): Promise<NonNullable<typeof access>> {
-  const now = Date.now();
-  if (access === null || now - access.at >= age) {
-    try {
-      const [keys, entries] = await db.batch<Record<string, unknown>>([
-        db.prepare("SELECT name, digest, rights FROM keys WHERE namespace = ?1").bind(NAMESPACE),
-        db.prepare(ENTRIES).bind(NAMESPACE),
-      ]);
-      access = {
-        keys: new Map(keys!.results.map((row) => [row.digest as string, { name: row.name as string, rights: JSON.parse(row.rights as string) as Rights }])),
-        entries: new Map(entries!.results.map((row) => [row.name as string, entryOf(row)])),
-        at: now,
-      };
-    } catch (error) {
-      if (access === null) throw error;
-      access.at = now;
-    }
+  if (access === null || Date.now() - access.at >= age) {
+    // One read for all who find the copy old at once.
+    reading ??= (async () => {
+      const now = Date.now();
+      try {
+        const [keys, entries] = await db.batch<Record<string, unknown>>([
+          db.prepare("SELECT name, digest, rights FROM keys WHERE namespace = ?1").bind(NAMESPACE),
+          db.prepare(ENTRIES).bind(NAMESPACE),
+        ]);
+        access = {
+          keys: new Map(keys!.results.map((row) => [row.digest as string, { name: row.name as string, rights: JSON.parse(row.rights as string) as Rights }])),
+          entries: new Map(entries!.results.map((row) => [row.name as string, entryOf(row)])),
+          at: now,
+          read: now,
+        };
+      } catch (error) {
+        if (access === null || now - access.read >= KEYS_STALE_MS) throw error;
+        access.at = now;
+      } finally {
+        reading = null;
+      }
+    })();
+    await reading;
   }
-  return access;
+  return access!;
 }
 
 /** The key whose secret has the SHA-256 `digest`, in hex; null if
@@ -500,13 +517,15 @@ const bytes = (text: string): number => new TextEncoder().encode(text).length;
  *  names as bytes. What a list must hold beyond this is the runtime's
  *  to say (`ravm_resources`), which is asked before one is written. */
 function declared(value: unknown, bad: (message: string) => never): Declared[] {
-  if (!Array.isArray(value) || value.length > 1024) bad("resources are a list of at most 1,024");
+  if (!Array.isArray(value) || value.length > 256) bad("resources are a list of at most 256");
   const list: Declared[] = [];
   for (const given of value as unknown[]) {
     if (typeof given !== "object" || given === null || Array.isArray(given)) bad("a resource is name, kind, rights, scope, keyed, binding and headers");
     const { name, kind, rights = [], scope = "", keyed = false, binding = null, headers = {}, ...rest } = given as Record<string, unknown>;
     if (Object.keys(rest).length > 0) bad(`${Object.keys(rest)[0]} is not a field of a resource`);
-    if (typeof name !== "string" || bytes(name) < 1 || bytes(name) > 64) bad("the name of a resource is 1 to 64 bytes");
+    // A name is a key of an object where the host looks up what stands
+    // behind it.
+    if (typeof name !== "string" || bytes(name) < 1 || bytes(name) > 64 || name === "__proto__") bad("the name of a resource is 1 to 64 bytes");
     if (typeof kind !== "string" || !Object.hasOwn(KINDS, kind)) bad(`the kind of a resource is one of ${Object.keys(KINDS).join(", ")}`);
     if (!Array.isArray(rights) || !rights.every((right) => right === "read" || right === "write")) bad("the rights of a resource are a list of read and write");
     if (typeof scope !== "string" || bytes(scope) > 1024) bad("the scope of a resource is at most 1,024 bytes");
@@ -542,7 +561,7 @@ function declared(value: unknown, bad: (message: string) => never): Declared[] {
 
 /** `value` as the entries of a deployment, in the order of their names. */
 function entered(value: unknown, bad: (message: string) => never): Entry[] {
-  if (!Array.isArray(value) || value.length > 1024) bad("entries are a list of at most 1,024");
+  if (!Array.isArray(value) || value.length > 256) bad("entries are a list of at most 256");
   const list: Entry[] = [];
   for (const given of value as unknown[]) {
     if (typeof given !== "object" || given === null || Array.isArray(given)) bad("an entry is name, module, function, durable and grants");
