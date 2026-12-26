@@ -180,6 +180,9 @@ pub enum HostError {
     /// The starting function was not spawned.
     #[error("{0}:{1} cannot be started: {2}")]
     Start(String, String, String),
+    /// The shard did not take the resources of the host.
+    #[error("the resources: {0}")]
+    Resources(#[from] ravm_core::host::ResourceError),
     /// The store failed, and the shard has stopped (contract 06 §9.1).
     #[error("the store failed: {0}")]
     Failed(String),
@@ -334,9 +337,7 @@ pub fn run(
     let host = Native {
         lines: Rc::clone(&lines),
     };
-    shard
-        .resources(resources, Box::new(host))
-        .map_err(|error| HostError::Failed(error.to_string()))?;
+    shard.resources(resources, Box::new(host))?;
     shard.advance(clock.now());
     let mut started = false;
     if let Some((module, function)) = &options.start
@@ -347,13 +348,22 @@ pub fn run(
         let (Some(module_atom), Some(function_atom)) = names else {
             return Err(unstarted(String::from("undef")));
         };
+        // Before anything is started: a name that is none of the host's
+        // would be left out of the map without a word.
+        if let Some(unknown) = options
+            .grants
+            .iter()
+            .find(|grant| RESOURCES.iter().all(|(name, _)| name != grant))
+        {
+            return Err(unstarted(format!("{unknown} is no resource of this host")));
+        }
         if options.grants.is_empty() {
             shard
                 .spawn(module_atom, function_atom, &[], Priority::Normal)
                 .map_err(|error| unstarted(error.to_string()))?;
         } else {
             let grants: Vec<&str> = options.grants.iter().map(String::as_str).collect();
-            let (_, left_out) = shard
+            shard
                 .start(
                     module_atom,
                     function_atom,
@@ -363,14 +373,6 @@ pub fn run(
                     &grants,
                 )
                 .map_err(|error| unstarted(error.to_string()))?;
-            // A name that is none of the host's would be left out of the
-            // map without a word: nothing is started with less than was
-            // asked for.
-            if left_out > 0 {
-                return Err(unstarted(format!(
-                    "{left_out} of the grants are no resources of this host"
-                )));
-            }
         }
         // In the transaction of the spawn, which the next run ends.
         store.put(HOST, STARTED, &[]).map_err(|_| failed())?;

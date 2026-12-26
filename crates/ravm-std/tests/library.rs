@@ -310,6 +310,7 @@ fn run(
 fn every_case_does_what_its_line_says_however_it_is_sliced() {
     let suite = suite();
     assert!(suite.cases.len() > 60, "{} cases", suite.cases.len());
+    assert_eq!(suite.cases.iter().filter(|case| case.granted).count(), 3);
     // The large cases are for the test below: a collection before every
     // slice is paid for by the turn, and with a long list alive that alone
     // takes a turn to its ceiling.

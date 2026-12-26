@@ -266,19 +266,33 @@ fn a_durable_actor_has_its_capabilities_at_the_next_start() {
 }
 
 #[test]
-fn a_start_without_a_grant_has_no_capability_and_a_name_that_is_none_is_said() {
-    // The function of the example is found by its name: with nothing
-    // granted it would be spawned without its argument.
+fn a_start_is_granted_what_it_is_told_and_a_name_that_is_none_is_said() {
     let mut out = Vec::new();
-    let unknown = run(
-        &watching("granted-unknown", None, &["clock", "bucket"]),
-        &mut Told(0),
-        &mut out,
-    );
+    let options = watching("granted-unknown", None, &["clock", "bucket"]);
+    let unknown = run(&options, &mut Told(0), &mut out);
     assert!(
-        matches!(&unknown, Err(HostError::Start(_, _, why)) if why.contains("no resources of this host")),
+        matches!(&unknown, Err(HostError::Start(_, _, why)) if why == "bucket is no resource of this host"),
         "{unknown:?}"
     );
+    // Nothing was started: the same store starts with grants that are.
+    let granted = Options {
+        grants: ["clock", "random", "log"].map(String::from).to_vec(),
+        ..options
+    };
+    let (report, lines) = start(&granted, &mut Told(0));
+    assert!(report.started);
+    // A later life of the store has later serials.
+    assert!(
+        lines
+            .last()
+            .is_some_and(|line| line.ends_with(" Exit {30, 16}")),
+        "{lines:?}"
+    );
+    // With nothing granted the function is one of no arguments, which
+    // the example does not have.
+    let mut out = Vec::new();
+    let bare = run(&watching("granted-none", None, &[]), &mut Told(0), &mut out);
+    assert!(matches!(&bare, Err(HostError::Start(..))), "{bare:?}");
     // Granted the clock alone, it does not find the others in its map.
     let (_, lines) = start(&watching("granted-less", None, &["clock"]), &mut Told(0));
     assert_eq!(lines, ["spawned 1 volatile", "exited 1 Exit not_granted"]);
