@@ -35,11 +35,20 @@
       { "name": "STAND", "class_name": "Stand" },
       // The sandboxes themselves: the class of the sandbox's own Worker
       // (sandbox/worker), which is deployed before this one.
-      { "name": "SANDBOX", "class_name": "Sandbox", "script_name": "agentexes-sandbox" }
+      { "name": "SANDBOX", "class_name": "Sandbox", "script_name": "agentexes-sandbox" },
+      // The Containers (contract 09 §4.6): an object for each name, which
+      // starts the instance of its image (src/vessel.ts).
+      { "name": "VESSEL", "class_name": "Vessel" }
     ]
   },
+  // The image is built by `wrangler deploy` and by `wrangler dev`, which
+  // need Docker. This one is the server of the tests (container/).
+  "containers": [
+    { "class_name": "Vessel", "image": "./container/Dockerfile", "instance_type": "lite", "max_instances": 20 }
+  ],
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["Shard"] },
-    { "tag": "v2", "new_sqlite_classes": ["Stand"] }
+    { "tag": "v2", "new_sqlite_classes": ["Stand"] },
+    { "tag": "v3", "new_sqlite_classes": ["Vessel"] }
   ]
 }

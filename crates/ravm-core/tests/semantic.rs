@@ -45,7 +45,7 @@ const ACTORS: &str = "actors";
 const HOSTS: &str = "hosts";
 /// What the cases of [`HOSTS`] are granted, and a name no deployment
 /// declares.
-const RESOURCES: [(&str, Kind, u8, &str); 7] = [
+const RESOURCES: [(&str, Kind, u8, &str); 8] = [
     ("clock", Kind::Clock, 0, ""),
     ("random", Kind::Random, 0, ""),
     ("log", Kind::Log, 0, ""),
@@ -53,6 +53,7 @@ const RESOURCES: [(&str, Kind, u8, &str); 7] = [
     ("base", Kind::D1, 2, ""),
     ("web", Kind::Http, 3, "https://api.example/v1/"),
     ("box", Kind::Sandbox, 3, "t-"),
+    ("tank", Kind::Container, 3, "t-"),
 ];
 
 struct Case {
@@ -195,7 +196,7 @@ fn actor(
                     Priority::Normal,
                     false,
                     &[
-                        "clock", "random", "log", "bucket", "base", "web", "box", "absent",
+                        "clock", "random", "log", "bucket", "base", "web", "box", "tank", "absent",
                     ],
                 )
                 .expect("starts");

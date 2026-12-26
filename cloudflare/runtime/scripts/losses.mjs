@@ -360,7 +360,7 @@ const LOSSES = {
         deployed ??= code ?? 1;
         began ??= Date.now();
       };
-      spawn("npx", ["wrangler", "deploy", "--name", worker, ...CONFIG], { cwd: root, stdio: ["ignore", "ignore", "inherit"], timeout: 180_000 })
+      spawn("npx", ["wrangler", "deploy", "--name", worker, ...CONFIG, "--containers-rollout=none"], { cwd: root, stdio: ["ignore", "ignore", "inherit"], timeout: 180_000 })
         .on("error", () => done(1))
         .on("close", done);
       let replaced_ms = null;
