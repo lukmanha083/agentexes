@@ -98,8 +98,18 @@ const PARTS = [
   ["losses", ["losses.mjs", ...LOSSES, ...(save ? ["--save"] : [])]],
 ];
 
-const result = { ...(await about()), parts: {} };
+/** The parts a caller leaves out (`--without=PART,…`, or `all`): what
+ *  the change does not call for (`scripts/light.mjs`). */
+const without = (process.argv.find((word) => word.startsWith("--without="))?.slice(10) ?? "").split(",").filter((part) => part !== "");
+const unknown = without.filter((part) => part !== "all" && !PARTS.some(([name]) => name === part));
+if (unknown.length > 0) {
+  console.error(`no such part: ${unknown.join(", ")}`);
+  process.exit(2);
+}
+
+const result = { ...(await about()), parts: {}, without };
 for (const [name, [script, ...words]] of PARTS) {
+  if (without.includes("all") || without.includes(name)) continue;
   const began = Date.now();
   console.log(`\n== ${name}`);
   // Beside the losses, whose deploy replaces every object of the Worker:

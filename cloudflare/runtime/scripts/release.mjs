@@ -1,5 +1,5 @@
 // Puts the runtime on one Worker and checks it through the gateway
-// (docs/engineering_setup.md §7): `npm run release -- NAME [--suite]`.
+// (docs/engineering_setup.md §7): `npm run release -- NAME [--suite [--without=PART,…]]`.
 // With --suite the remote suite is run against it too (`scripts/remote.mjs`).
 //
 // Needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID (the pipeline's
@@ -28,6 +28,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..");
 const name = process.argv[2];
 const suite = process.argv.slice(3).includes("--suite");
+/** The parts of the suite that are left out, as `scripts/light.mjs` says them. */
+const without = process.argv.slice(3).filter((word) => /^--without=[a-z,-]+$/.test(word));
 const token = process.env.RUNTIME_TOKEN;
 
 const fail = (message) => {
@@ -257,7 +259,7 @@ if (registry.status !== 0) {
 if (suite) {
   // With the name of the Worker, so that it is deployed anew in the
   // middle of the suite, as it is: the loss of a shard by a deploy.
-  const remote = spawnSync("node", ["scripts/remote.mjs"], { ...against, env: { ...against.env, RUNTIME_WORKER: name } });
+  const remote = spawnSync("node", ["scripts/remote.mjs", ...without], { ...against, env: { ...against.env, RUNTIME_WORKER: name } });
   if (remote.status !== 0) {
     rollback("the remote suite failed", before);
     fail("the remote suite failed");
