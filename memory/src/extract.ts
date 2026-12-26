@@ -1,6 +1,7 @@
 import type { Claim, ClaimInput, Mention } from "./claims";
 import type { EventDef, FieldDef, PathDef, TypeDef } from "./ontology";
 import { words, type ResolveInput, type Resolved } from "./resolve";
+import { day } from "./search";
 import { Rejected } from "./sql";
 
 // Events read out of messages by a model. The model is given the events of
@@ -70,8 +71,6 @@ export type Reader = (request: ReadRequest, signal: AbortSignal) => Promise<{ te
 
 /** Says of a claim whether it is so, from what the software knows; null if it cannot tell, and then a person decides. */
 export type Check = (claim: Claim, env: Env) => boolean | null | Promise<boolean | null>;
-
-const day = (at: number) => new Date(at).toISOString().slice(0, 10);
 
 const object = (properties: Record<string, unknown>) => ({
   type: "object",

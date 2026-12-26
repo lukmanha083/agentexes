@@ -841,6 +841,7 @@ describe("events make facts, by their rules", () => {
 
     await s.definePolicy({ id: "jobs", action: "job", effect: "allow", jobs: ["check"] });
     await expect(s.act({ actor: "omar", action: "job", job: { kind: "check", payload: { claim: id } } })).rejects.toThrow(/left by a claim only/);
+    await expect(s.act({ actor: "omar", action: "job", job: { kind: "verdict", payload: { run: "r1" } } })).rejects.toThrow(/left by a run that is judged only/);
   });
 
   describe("read out of messages", () => {
@@ -1072,6 +1073,11 @@ describe("which entity is meant", () => {
     expect(await mr("M. Chen phoned about #1002.")).toMatchObject({ id: "cust-1", match: "linked", by: ["order-1002"], candidates: ["cust-2"] });
     expect(await mr("Tom took the call from M. Chen.")).toMatchObject({ id: null, by: ["tom"], candidates: ["cust-1", "cust-2"], reason: expect.stringMatching(/more than one/) });
     expect(await mr("M. Chen phoned.", ["order-1001"])).toMatchObject({ id: "cust-1", match: "linked" });
+    // Of too many others none is weighed, as one left out might speak against it.
+    const more = (n: number) => `M. Chen phoned about #1002, ${Array.from({ length: n }, (_, i) => `#${7000 + i}`).join(", ")}.`;
+    await s.transact(Array.from({ length: 50 }, (_, i) => ({ op: "entity" as const, id: `order-${7000 + i}`, type: "order" })));
+    expect(await mr(more(49))).toMatchObject({ id: "cust-1", match: "linked", by: ["order-1002"] });
+    expect(await mr(more(50))).toMatchObject({ id: null, by: [], candidates: ["cust-1", "cust-2"], reason: expect.stringMatching(/more than one customer, and more than 50 others/) });
     // Those who speak for different ones settle nothing.
     await s.transact([
       { op: "entity", id: "order-1003", type: "order" },
@@ -2489,6 +2495,9 @@ describe("the layers of a turn", () => {
     const few = await context("tea", { session: "now", shares: { facts: 0, runs: 0, recent: 0 } });
     expect([few.facts, few.runs, few.recent]).toEqual([[], [], []]);
     await expect(context("tea", { shares: { old: 1 } })).rejects.toThrow(/layer/);
+    // Weights whose sum is no number any more would be shared out for ever.
+    for (const n of [1e308, 1_000_001, -1, Infinity]) await expect(context("tea", { shares: { facts: n, past: n } })).rejects.toThrow(/from 0 to 1000000/);
+    expect((await context("tea", { shares: { facts: 1_000_000, past: 1e-300 } })).tokens.all).toBeLessThanOrEqual(8000);
   });
 
   it("gives an actor only the facts it may read", async () => {

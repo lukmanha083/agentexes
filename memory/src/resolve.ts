@@ -49,7 +49,7 @@ export interface Resolved {
   through: string[][];
 }
 
-/** More than this at one step of a path is no answer to "which". */
+/** More than this at one step of a path is no answer to "which". Nor are the links of more than this weighed to tell some apart. */
 const MOST = 50;
 /** The links read at one step. Of an entity with more, not all would be weighed. */
 const LINKS = 10_000;
@@ -173,6 +173,8 @@ function mentioned(sql: Sql, text: string, at: number): string[] {
 function tellApart(sql: Sql, found: Resolved, near: string[], at: number, headTx: number): Resolved {
   const unlinked = { ...found, candidates: found.candidates.slice(0, CANDIDATES) };
   if (found.candidates.length < 2 || found.candidates.length > MOST) return unlinked;
+  // To weigh only some could choose one where another speaks against it.
+  if (near.filter((id) => !found.candidates.includes(id)).length > MOST) return { ...unlinked, reason: `${found.reason}, and more than ${MOST} others are named to tell by` };
   const spoken = (hops: number) => connected(sql, found.candidates, near, hops, headTx, at);
   const direct = spoken(CHOOSE);
   const likely = direct.length === 0 ? spoken(SUGGEST) : direct;

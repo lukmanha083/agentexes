@@ -74,7 +74,8 @@ interface Walk {
 export const typeAsOf = (sql: Sql, id: string, asOf: number): string | null =>
   sql.all<{ type: string }>("SELECT type FROM entities WHERE id = ? AND tx_from <= ? AND tx_to > ?", id, asOf, asOf)[0]?.type ?? null;
 
-function walk(sql: Sql, from: string, to: string | undefined, hops: number, limit: number, s: Scope): Walk {
+/** `whole`: only the whole is of use, so it ends once it is truncated. */
+function walk(sql: Sql, from: string, to: string | undefined, hops: number, limit: number, s: Scope, whole = false): Walk {
   const reached: Walk["reached"] = new Map([[from, { hops: 0, by: [] }]]);
   let truncated = false;
   let here = [from];
@@ -83,6 +84,7 @@ function walk(sql: Sql, from: string, to: string | undefined, hops: number, limi
     for (const id of here) {
       const links = linksOf(sql, id, s, limit + 1);
       if (links.length > limit) truncated = true;
+      if (whole && truncated) return { reached, truncated };
       for (const { link, other } of links) {
         const seen = reached.get(other);
         if (seen?.hops === hop) seen.by.push({ link, before: id });
@@ -136,7 +138,7 @@ export function connected(sql: Sql, candidates: string[], near: string[], hops: 
   const by = new Map<string, string[]>();
   for (const id of near) {
     if (candidates.includes(id)) continue;
-    const { reached, truncated } = walk(sql, id, undefined, hops, 1000, { asOf, validAt });
+    const { reached, truncated } = walk(sql, id, undefined, hops, 1000, { asOf, validAt }, true);
     // One of whom not all links were seen, as a manager of thousands, says nothing.
     if (truncated) continue;
     const at = candidates.flatMap((c) => reached.get(c)?.hops ?? []);

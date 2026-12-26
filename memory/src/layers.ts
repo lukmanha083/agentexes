@@ -195,7 +195,7 @@ export function offer(sql: Sql, facts: Sql, c: ContextInput, near: Near, headTx:
   const inOrder = <T extends { id: string }>(byWords: T[], ids: string[], get: (id: string) => T | undefined) =>
     fuse([byWords, ids.flatMap((id) => get(id) ?? []).slice(0, NEAREST)], (x) => x.id);
   const reader = readerOf(sql, c.actor, now);
-  const mine = new Map(near.k.length === 0 ? [] : listSkills(sql, { limit: 10_000 }, reader, c.actor).map((k) => [k.id, k]));
+  const mine = new Map(near.k.length === 0 ? [] : listSkills(sql, { limit: near.k.length }, reader, c.actor, near.k).map((k) => [k.id, k]));
   const useful = (r: Run) => r.verdict !== null && r.id !== c.run;
   return {
     facts: c.shares?.facts === 0 ? [] : compile(facts, { query: c.query, budget: c.budget ?? DEFAULT_BUDGET }, near.f, headTx, now).items,

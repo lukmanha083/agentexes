@@ -123,6 +123,7 @@ export function job(v: unknown): void {
   const j = object(v, "a job");
   text(j.kind, "the kind of a job", 128);
   if (j.kind === "check") throw bad('a job of kind "check" is left by a claim only');
+  if (j.kind === "verdict") throw bad('a job of kind "verdict" is left by a run that is judged only');
   optional(j.runAt, (t) => time(t, "runAt"));
   if ((JSON.stringify(j.payload ?? null) ?? "").length > MAX_PAYLOAD) throw bad("the payload of a job is 64 KiB at most");
 }
@@ -426,7 +427,7 @@ function budgetOf(c: Record<string, unknown>, layers: readonly string[]): void {
   optional(c.budget, (b) => count(b, "budget", 1_000_000));
   for (const [name, n] of Object.entries(optional(c.shares, (s) => object(s, "shares")) ?? {})) {
     oneOf(name, "a layer", layers);
-    if (typeof n !== "number" || !Number.isFinite(n) || n < 0) throw bad(`the share of "${name}" is a number, 0 at least`);
+    if (typeof n !== "number" || !(n >= 0 && n <= 1_000_000)) throw bad(`the share of "${name}" is a number from 0 to 1000000`);
   }
 }
 

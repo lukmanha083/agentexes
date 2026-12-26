@@ -231,8 +231,8 @@ export const skillsOf = (sql: Sql, run: string): string[] => [
 /** How many wait for a person. */
 export const countProposed = (sql: Sql): number => sql.all<{ n: number }>(`SELECT count(*) AS n FROM ${SKILLS} WHERE state = 'waiting'`)[0].n;
 
-/** `reader`: only the active skills for this actor, and those it proposed. `own`: whose skills on trial are given too. */
-export function listSkills(sql: Sql, q: SkillsQuery, reader?: Reader, own?: string): Skill[] {
+/** `reader`: only the active skills for this actor, and those it proposed. `own`: whose skills on trial are given too. `ids`: only of these. */
+export function listSkills(sql: Sql, q: SkillsQuery, reader?: Reader, own?: string, ids?: string[]): Skill[] {
   const tests: string[] = [];
   const args: (string | number)[] = [];
   const test = (t: string, ...a: (string | number)[]) => {
@@ -255,6 +255,7 @@ export function listSkills(sql: Sql, q: SkillsQuery, reader?: Reader, own?: stri
   } else if (state === "failing") test("state = 'active' AND failed >= 3 AND failed > reached");
   else if (state !== "any") test("state = ?", state);
   if (q.name !== undefined) test("name = ?", q.name);
+  if (ids !== undefined) test("row IN (SELECT value FROM json_each(?))", JSON.stringify(ids.map(rowOfSkill)));
   if (reader !== undefined) {
     const [t, ...a] = isFor(reader);
     test(`(actor = ? OR (state = 'active' AND ${t}))`, reader.id, ...a);

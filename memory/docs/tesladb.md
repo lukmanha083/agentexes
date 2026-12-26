@@ -486,7 +486,7 @@ What was said between an actor and one other. (`sessions.ts`)
 | `runs` | Past work with a goal like it that was judged, and what was found. Five at most | 10 |
 | `skills` | Names, and when each is of use, with its record. Five at most. The rest comes with `useSkill` | 5 |
 
-What a layer does not need goes to the others, but not to `past`: **that gets its share at most, and 3,000 tokens at most unless you give its share yourself.** There are always more old messages, and as they are others at each turn, no cache helps. `shares` sets other weights, as `{ "past": 60, "runs": 0 }`; 0 leaves a layer out.
+What a layer does not need goes to the others, but not to `past`: **that gets its share at most, and 3,000 tokens at most unless you give its share yourself.** There are always more old messages, and as they are others at each turn, no cache helps. `shares` sets other weights, as `{ "past": 60, "runs": 0 }`; 0 leaves a layer out, and 1,000,000 is the most.
 
 The answer:
 
@@ -595,7 +595,7 @@ for (let left = compact ? 1 : 0; left > 0; ) {
   - **It tells what is so now.** What has ended is not counted, and an order that was moved counts for the customer who has it.
   - What an event makes so is left out, and so is what the policies of one action write or are judged by: if `refund` may write `refunded` and `closed`, the two are never told as a pattern. So give an action only the effects it needs. What a type with `habits: false` says is left out as well. Links to people, which are types with `refuses`, are left out as well: what one person does is a habit. **Set `refuses` on the types of people.**
 - **`claims({ subject?, predicate?, state?, waitsFor?, limit? })`** → claims. Default `state`: `pending`. `waitsFor: "review"` is the list to show to a person. (`claims.ts`)
-- **`resolve({ type, name, path?, text?, near?, validAt? })`** → `{ id, match, candidates, reason, by, through }`. `type` is that of the entity wanted, and so of the end of the path. Give `text`, the words it was said in, and in `near` the id of who said it: if more than one fits, their links may tell them apart. (`resolve.ts`)
+- **`resolve({ type, name, path?, text?, near?, validAt? })`** → `{ id, match, candidates, reason, by, through }`. `type` is that of the entity wanted, and so of the end of the path. Give `text`, the words it was said in, and in `near` the id of who said it: if more than one fits, their links may tell them apart. If more than 50 others are named there, none is chosen, and `reason` says so. (`resolve.ts`)
 
   | `match` | |
   |---|---|
@@ -667,7 +667,7 @@ A retraction says that something is not so, and keeps it. An erasure is for what
 - **`extract({ actor, messages })`** → see section 8.
 - **`flushIndex()`** → `{ indexed, pending, leftOut, error }`. `leftOut`: texts the embedder did not take in 5 tries while it took others; they are found by their words only, why is written to the log, and they are not tried again, also not by another embedder. The first 4,000 characters of a text are embedded. New text is sent to the vector index a few seconds after it is written; this sends it now. **Vectorize then takes its own time to show it to queries: about 2 minutes when measured once with 130 facts, and Cloudflare gives no bound.** `pending` and `notes` know only what was sent, not what Vectorize shows already. Keyword search has it at once.
 
-`limit` is 1 to 10,000, by default 1,000. Lists are not paged.
+`limit` is 1 to 10,000. By default it is 1,000 for `recall`, `history`, `claims`, `inbox`, `jobs`, the messages of `session`, and the steps and the parts of `run`; 100 for `runs`, `sessions`, `skills`, `toCompact`, `duplicates`, `erasures` and `spaces`; 20 for `patterns`; for the others it is said with them. Lists are not paged.
 
 ## 7. Policies: what an actor may do
 
@@ -828,7 +828,7 @@ These are code, in the release of the Worker.
 | Point | Where | Contract |
 |---|---|---|
 | Check of a claim | `checks` in `src/handlers.ts` | `(claim, env) => true \| false \| null`, may be async. `true` confirms, `false` rejects, `null` leaves it to a person. Errors are tried 5 times, then it goes to a person |
-| Handler of a job | `handlers` in `src/handlers.ts` | `(job, env, signal) => Operation[] \| void`. What it returns is written as the job is marked done. **It may run more than once**, and has 60 seconds; then `signal` is aborted: give it to `fetch` |
+| Handler of a job | `handlers` in `src/handlers.ts` | `(job, env, signal) => Operation[] \| void`. What it returns is written as the job is marked done. **It may run more than once**, and has 60 seconds; then `signal` is aborted: give it to `fetch`. The kinds `check` and `verdict` are TeslaDB's own: no action leaves one, and a handler of yours by that name is not called |
 | Model that reads | `Reader` in `src/extract.ts`, set in `src/index.ts` | `({ system, schema, text }) => { text, input, output }`: JSON of the schema, and the tokens |
 | Embeddings | `Embedder` in `src/vectors.ts` | `embed(texts) => number[][]` |
 | Vector index | `VectorIndex` in `src/vectors.ts` | `upsert(items)`, `query(values, topK) => ids` |
