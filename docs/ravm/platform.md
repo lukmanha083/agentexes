@@ -1549,6 +1549,23 @@ A Container is where work goes that is too heavy for an isolate or needs program
 
 `npm run containers -- [--save[=AS]] [--starts=N]`, against `npx wrangler dev` (with Docker running) or a deployment; it is a part of `npm run remote`. Its shards are its own (`containers-…`), opened with three resources of the binding `VESSEL` under a prefix of the run (`vs-RUN-`): `tank`, which knows no key, `ktank`, which does, and `rtank`, which may only be read. Its actors are those of `modules/calls.rasm`. An instance of a test is ended by the door `POST /vessel/NAME/stop`, which takes a name of a test alone (`vs-…`).
 
+### 31.2 What was found on Cloudflare
+
+From the previews of the pull request (26 December 2026; an instance of `lite`, the image of the tests), four runs of the suite, of which the last had every part right.
+
+| | Found |
+|---|---|
+| The first requests of a new Container: ten, with its start | 1.5 to 2.6 s for all of them |
+| A request of an instance that runs, by an actor: `GET`; `POST`, made once; `POST` with a key; `POST` of 8 KiB | 50 to 78 ms; 44 to 77 ms; 64 to 86 ms; 69 to 93 ms (each the mean of twenty, in three runs). 5 to 9 ms under `wrangler dev` |
+| The object of the shard ended under a request of 3 s | Back after 2.1 s in every run. The `GET` answered after 8.2 s, made a second time; the `POST` with a key after 6.3 s, with what came of the first, counted once; the `POST` made once `interrupted` after 5.2 s, counted once |
+| An instance ended under a request | The `GET` answered by a new instance; the `POST` with a key `interrupted`; the `POST` made once `{failed, "Error: Network connection lost."}` |
+| A start right after the instance of the same object was ended | 1.4, 12.8 and 25.8 s in the run that had them: far longer than a first start |
+| An actor answered while a request of another computes for 4 s | After 0.16 to 0.26 s |
+
+- **A start after an end is slow, and not as `wrangler dev` has it** (0.25 s there). Within a second of `destroy`, the platform takes 1 to 26 s until the new instance answers, and a port that was taken before the instance listened never came to answer: in the first runs the request waited its 30 s and was `unavailable`, and the next one, with a port taken anew, was answered at once. So the object takes the port at every try of the health (`#ready` of `vessel.ts`). An instance that sleeps after a minute alone and is asked again later was not timed.
+- **A call costs some 50 ms more than under `wrangler dev`**, the way from the object of the shard to that of the Container and into the instance. A statement of D1 costs the like (§28.2).
+- The requests of the table are of one instance. Many instances at once, and what a start takes with a large image, are not measured.
+
 ### 31.3 What is not there yet
 
 - **The hand-over from a sandbox** (contract 09 §12): a Container has no binding, so it reads a transfer of a sandbox through the Worker (an entrypoint its outbound requests are routed to) or not at all, and what that takes by size is not measured.
