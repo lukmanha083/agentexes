@@ -24,11 +24,12 @@
 set -eu
 cd "$(dirname "$0")/.."
 mirror=https://dl-cdn.alpinelinux.org/alpine/v3.22/main/riscv64
-out=assets/packages
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-
-rm -rf "$out"
+# Built beside what is there, which is replaced only when every package is
+# fetched, checked and unpacked: a fetch that fails leaves no half of an
+# image for worker/build.sh.
+out=$tmp/packages
 mkdir -p "$out/root"
 while read -r sum package; do
   [ -n "$sum" ] || continue
@@ -126,5 +127,8 @@ left=$(find "$py" -name '*.py' -not -path '*/site-packages/*')
   exit 1
 }
 
-echo "$out/root: $(tr '\n' ' ' <"$out/list")"
-du -sh "$out/root" | cut -f1
+rm -rf assets/packages
+mkdir -p assets
+mv "$out" assets/packages
+echo "assets/packages/root: $(tr '\n' ' ' <assets/packages/list)"
+du -sh assets/packages/root | cut -f1
