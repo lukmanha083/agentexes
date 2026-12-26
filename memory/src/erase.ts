@@ -212,7 +212,7 @@ interface Found {
   place: PlaceHeld;
 }
 
-interface Search {
+export interface Search {
   triples: Triple[];
   /** Whether a text tells of what is erased. */
   tells: (text: string) => boolean;
@@ -284,7 +284,11 @@ function look(sql: Sql, e: ErasureInput): Search {
   const factIds = new Set(facts.map((f) => f.fact_id));
   const made = (c: ClaimRow): string[] => (c.fact_ids === null ? [] : (JSON.parse(c.fact_ids) as string[]));
   const claims = new Map(
-    triples.length === 0 ? [] : sql.all<ClaimRow>("SELECT rowid AS rid, id, subject, predicate, value, tx, source, decided_by, fact_ids FROM claims")
+    triples.length === 0 ? [] : sql.all<ClaimRow>(
+      `SELECT rowid AS rid, id, subject, predicate, value, tx, source, decided_by, fact_ids FROM claims
+       WHERE (predicate IN (SELECT value FROM json_each(?1)) AND value IN (SELECT value FROM json_each(?2)))
+          OR EXISTS (SELECT 1 FROM json_each(fact_ids) j WHERE j.value IN (SELECT value FROM json_each(?3)))`,
+      JSON.stringify(triples.map((t) => t.predicate)), JSON.stringify(triples.flatMap((t) => t.values)), JSON.stringify([...factIds]))
       .filter((c) => triples.some((t) => c.predicate === t.predicate && t.values.includes(c.value) && ownerOf(sql, c.subject, c.tx) === t.subjects[0]) || made(c).some((id) => factIds.has(id)))
       .map((c) => [c.id, c]),
   );
@@ -458,19 +462,19 @@ const tellsIn = (v: unknown, tells: (text: string) => boolean, key = ""): boolea
   return (typeof v === "string" || key === "value") && tells(String(v));
 };
 
-/** Refuses what was not shown, or what would be kept by saying why: `reasons` are of who erases and of who allows it. */
-export function erasable(sql: Sql, e: EraseInput, reasons = [e.reason]): void {
+/** Refuses what was not shown, or what would be kept by saying why: `reasons` are of who erases and of who allows it. Gives what it found, for `erase`. */
+export function erasable(sql: Sql, e: EraseInput, reasons = [e.reason]): Search {
   const s = look(sql, e);
   if (reasons.some(s.tells)) throw new Rejected("request", "the reason is kept, so it cannot hold what is erased");
   if (planOf(s) !== e.plan) throw new Rejected("request", "what would be erased is not what was shown: look again, by erasure");
   const other = (e.also ?? []).find((id) => !s.perhaps.some((f) => f.place.id === id));
   if (other !== undefined) throw new Rejected("request", `"${other}" is none of the places that were shown under perhaps`);
   if (s.sure.length === 0 && (e.also ?? []).length === 0) throw new Rejected("request", "nothing is named that would be erased");
+  return s;
 }
 
-/** Erases what was shown, and of `perhaps` what is named. */
-export function erase(sql: Sql, tx: Tx, e: EraseInput, actionId: string): Erasure {
-  const s = look(sql, e);
+/** Erases what was shown, and of `perhaps` what is named. `s` is what `erasable` found, with nothing written since. */
+export function erase(sql: Sql, tx: Tx, e: EraseInput, s: Search, actionId: string): Erasure {
   const chosen = [...s.sure, ...s.perhaps.filter((f) => e.also?.includes(f.place.id))];
   const places: Record<string, number> = {};
   const indexes = new Set<string>();
@@ -543,16 +547,16 @@ export function erase(sql: Sql, tx: Tx, e: EraseInput, actionId: string): Erasur
 
 interface ErasedRow { id: string; at: number; action_id: string; by: string; reason: string; about: string; facts: string; claims: string; places: string }
 
-/** The erasures, the last first: of a subject, or of what an action wrote, or all. */
-export function erasures(sql: Sql, q: { subject?: string; source?: string; limit?: number }): Erasure[] {
+/** The erasures, the last first: of a subject, or all. `source`: only of what that action wrote. */
+export function erasures(sql: Sql, q: { subject?: string; limit?: number }, source?: string): Erasure[] {
   let test = "1";
   const args: string[] = [];
   if (q.subject !== undefined) {
     test = "EXISTS (SELECT 1 FROM json_each(about) j WHERE json_extract(j.value, '$.subject') IN (SELECT value FROM json_each(?)))";
     args.push(JSON.stringify(idsOf(sql, q.subject)));
-  } else if (q.source !== undefined) {
+  } else if (source !== undefined) {
     test = "EXISTS (SELECT 1 FROM json_each(sources) j WHERE j.value = ?)";
-    args.push(q.source);
+    args.push(source);
   }
   return sql.all<ErasedRow>(`SELECT * FROM erased WHERE ${test} ORDER BY rowid DESC LIMIT ?`, ...args, q.limit ?? 100).map((r) => ({
     id: r.id, at: r.at, by: r.by, reason: r.reason, actionId: r.action_id, about: JSON.parse(r.about) as Erasure["about"],

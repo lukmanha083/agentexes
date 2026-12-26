@@ -125,6 +125,9 @@ const WAITING = "SELECT w.*, a.policy FROM waiting w JOIN actions a ON a.id = w.
 export const waiting = (sql: Sql, now: number, plan?: string) =>
   sql.all<WaitingRow>(`${WAITING}${plan === undefined ? "" : " AND w.plan = ?"} ORDER BY w.rowid`, now - WAITS, ...(plan === undefined ? [] : [plan])).map(toWaiting);
 
+export const countWaiting = (sql: Sql, now: number): number =>
+  sql.all<{ n: number }>("SELECT count(*) AS n FROM waiting WHERE decided_at IS NULL AND at > ?", now - WAITS)[0].n;
+
 export function waitingAction(sql: Sql, id: string, now: number) {
   const row = sql.all<WaitingRow>(`${WAITING} AND w.action_id = ?`, now - WAITS, id)[0];
   if (row === undefined) throw new Rejected("request", `no action "${id}" waits to be decided`);
@@ -324,6 +327,8 @@ export function keepUnclear(sql: Sql, tx: Tx, actor: string, message: string, cl
 
 export const unclear = (sql: Sql, limit: number): UnclearEvent[] =>
   sql.all<UnclearRow>("SELECT * FROM unclear WHERE settled_at IS NULL ORDER BY rowid LIMIT ?", limit).map(toUnclear);
+
+export const countUnclear = (sql: Sql): number => sql.all<{ n: number }>("SELECT count(*) AS n FROM unclear WHERE settled_at IS NULL")[0].n;
 
 export function unclearEvent(sql: Sql, id: string): UnclearEvent {
   const row = sql.all<UnclearRow>("SELECT * FROM unclear WHERE id = ? AND settled_at IS NULL", id)[0];

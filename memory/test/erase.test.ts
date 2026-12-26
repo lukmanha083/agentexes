@@ -100,6 +100,8 @@ describe("erasing", () => {
 
     // That it was done can be read, and what is left goes on.
     expect(await s.erasures({ subject: "c1" })).toEqual([done.erased]);
+    // What `explain` asks by is not asked from outside, whatever it is.
+    for (const source of [{}, "a1", [1]]) expect(await s.erasures({ source } as never)).toEqual([done.erased]);
     const audit = (await s.explain(did.actionId))!;
     expect(audit.facts).toEqual([]);
     expect(audit.erased).toMatchObject([{ id: done.erased!.id }]);

@@ -279,7 +279,8 @@ export class Shard extends DurableObject<Env> {
     else if (method === "desk") answer = forbidden("MCP takes the token of an agent");
     else if (who.actor !== undefined) answer = await this.as(who.actor, method, arg, key);
     else answer = await this.call(method, arg, key);
-    if (!STILL.has(method) || Date.now() - this.toldAt >= TELL) await this.report();
+    // What is refused wrote nothing.
+    if ((answer.ok && !STILL.has(method)) || Date.now() - this.toldAt >= TELL) await this.report();
     return answer;
   }
 

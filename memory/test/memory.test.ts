@@ -3621,5 +3621,46 @@ describe("what the cloud review found", () => {
     await one.recall({ predicate: "text" });
     await one.recall({ predicate: "text" });
     expect(await asked()).toBe(2);
+    // One that is refused wrote nothing.
+    await expect(one.transact([{ op: "entity", id: "x", type: "nothing" }])).rejects.toThrow();
+    expect(await asked()).toBe(2);
+  });
+
+  it("counts what waits as the inbox lists it", async () => {
+    const stub = env.SHARD.get(env.SHARD.idFromName(`cloud-${n++}`));
+    const s = client(stub);
+    await s.defineOntology({ types: ["staff", "customer"], predicates: { role: { domain: "staff", kind: "string" }, likes: { domain: "customer", kind: "string", cardinality: "many" } } } as never);
+    await s.transact([{ op: "entity", id: "c", type: "customer" }, ...["bot", "lea"].map((id) => ({ op: "entity" as const, id, type: "staff" }))]);
+    await s.definePolicy({ id: "ask", action: "pay", effect: "ask", by: [{ subject: "$actor", predicate: "role", op: "eq", value: "lead" }] } as never);
+    await s.definePolicy({ id: "say", action: "say", effect: "allow", effects: [{ op: "claim", subject: "*", predicate: "likes" }] } as never);
+    await s.definePolicy({ id: "judge", action: "judgeRun", effect: "allow" } as never);
+    const both = () => runInDurableObject(stub, (shard) => {
+      const { memory } = shard as unknown as { memory: { toReport(): number | null; inbox(): Record<string, unknown[]> } };
+      return [memory.toReport() ?? 0, Object.values(memory.inbox()).flat().length];
+    });
+    expect(await both()).toEqual([0, 0]);
+    const ids: string[] = [];
+    for (let i = 0; i < 3; i++) ids.push((await s.act({ actor: "bot", action: "pay" })).actionId);
+    await s.act({ actor: "bot", action: "say", effects: ["tea", "milk"].map((value) => ({ op: "claim", subject: "c", predicate: "likes", value })) } as never);
+    // A skill waits once it has served, and not while it is tried.
+    for (const name of ["served", "tried"]) {
+      const { id } = await s.proposeSkill({ actor: "bot", name, when: `When it is ${name}`, how: "Do it.", for: ["*"] });
+      if (name === "tried") continue;
+      const run = (await s.startRun({ actor: "bot", goal: "x" })).id;
+      await s.useSkill({ actor: "bot", run, id });
+      await s.endRun({ actor: "bot", run, result: "reached" });
+      await s.judgeRun({ actor: "lea", run, reached: true });
+    }
+    await runInDurableObject(stub, (_, state) => {
+      const { sql } = state.storage;
+      for (const [id, at] of [["u1", null], ["u2", 1]] as const) sql.exec("INSERT INTO unclear (id, at, actor, message, claim, fields, same, settled_at) VALUES (?1, 1, 'bot', 'm', '{}', '{}', ?1, ?2)", id, at);
+      sql.exec("UPDATE claims SET waits_for = 'check' WHERE value = '\"milk\"'");
+      // One was decided, and one is over.
+      sql.exec("UPDATE waiting SET decided_at = 1 WHERE action_id = ?", ids[0]);
+      sql.exec("UPDATE waiting SET at = 1 WHERE action_id = ?", ids[1]);
+    });
+    const [count, listed] = await both();
+    expect(count).toBe(listed);
+    expect(count).toBe(4);
   });
 });

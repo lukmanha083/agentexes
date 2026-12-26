@@ -228,6 +228,9 @@ export const skillsOf = (sql: Sql, run: string): string[] => [
   ...usedCommon(sql, rowOf(run)).map((id) => elsewhere(COMMON, id)),
 ];
 
+/** How many wait for a person. */
+export const countProposed = (sql: Sql): number => sql.all<{ n: number }>(`SELECT count(*) AS n FROM ${SKILLS} WHERE state = 'waiting'`)[0].n;
+
 /** `reader`: only the active skills for this actor, and those it proposed. `own`: whose skills on trial are given too. */
 export function listSkills(sql: Sql, q: SkillsQuery, reader?: Reader, own?: string): Skill[] {
   const tests: string[] = [];

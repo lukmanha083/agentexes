@@ -221,6 +221,9 @@ export function claims(sql: Sql, q: ClaimQuery): Claim[] {
   return sql.all<Row>(`SELECT * FROM claims WHERE ${where} ORDER BY rowid LIMIT ?`, ...args, q.limit ?? 1000).map(toClaim);
 }
 
+/** How many wait for a person. */
+export const countReview = (sql: Sql): number => sql.all<{ n: number }>("SELECT count(*) AS n FROM claims WHERE state = 'pending' AND waits_for = 'review'")[0].n;
+
 /** The claims an action made, or decided. */
 export function claimsOf(sql: Sql, source: string): Claim[] {
   return sql.all<Row>("SELECT * FROM claims WHERE source = ? OR decided_by = ? ORDER BY rowid", source, source).map(toClaim);

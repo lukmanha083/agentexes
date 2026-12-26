@@ -1,10 +1,10 @@
-import { approvals, decided, decisionOf, giveApproval, keepUnclear, revokeApproval, settled, unclear, unclearEvent, useApproval, wait, waiting, waitingAction, type Approval, type Decided, type DecideInput, type Inbox, type SettleInput, type Waiting } from "./approvals";
+import { approvals, countUnclear, countWaiting, decided, decisionOf, giveApproval, keepUnclear, revokeApproval, settled, unclear, unclearEvent, useApproval, wait, waiting, waitingAction, type Approval, type Decided, type DecideInput, type Inbox, type SettleInput, type Waiting } from "./approvals";
 import { addStep, endRun, getRun, judgeable, judged, listRuns, RESULTS, rowOf, startRun, stepsOf, type Added, type EndRun, type JudgeRun, type Run, type RunQuery, type RunsQuery, type StartRun, type Step, type StepInput } from "./runs";
-import { getSkill, listSkills, proposeSkill, readerOf, reviewable, reviewed, SKILL_STATES, skillFor, skillsOf, useSkill, type ProposeSkill, type ReviewSkill, type Skill, type SkillsQuery, type UseSkill } from "./skills";
+import { countProposed, getSkill, listSkills, proposeSkill, readerOf, reviewable, reviewed, SKILL_STATES, skillFor, skillsOf, useSkill, type ProposeSkill, type ReviewSkill, type Skill, type SkillsQuery, type UseSkill } from "./skills";
 import { LAYERS, offer, toCompact, turnContext, type Compactable, type ContextInput, type Near, type Offer, type ToCompact, type TurnContext } from "./layers";
 import { addToBase, baseHead, baseSince, countUse, deletingSpace, forgetSpace, isShared, listSpaces, openSpace, placeOf, reported, setReported, setShared, settleIn, shareable, usedCommon, waitsIn, type BaseEntry, type Place, type SpaceInfo, type SpacesQuery } from "./spaces";
 import { addMessages, getSession, listSessions, messagesOf, summarize, toSummarize, type AddMessages, type Message, type Session, type SessionQuery, type SessionsQuery, type Summarize, type SummaryPart, type ToSummarize } from "./sessions";
-import { claim, claims, claimsOf, confirmClaim, makeClaim, rejectClaim, toReview, type Claim, type ClaimInput, type ClaimQuery } from "./claims";
+import { claim, claims, claimsOf, confirmClaim, countReview, makeClaim, rejectClaim, toReview, type Claim, type ClaimInput, type ClaimQuery } from "./claims";
 import { wordsFor, type Words } from "./desk";
 import { recordEvent } from "./events";
 import { duplicates, giveUp, merge, mergeable, nowEvent, nowPath, nowPolicy, nowRequest, renamed, setApart, type Differed, type Duplicate, type MergeInput } from "./merge";
@@ -381,8 +381,7 @@ export class Memory {
 
   /** How much waits for a person, if that is not what was last reported. */
   toReport(): number | null {
-    const { actions, claims, unclear, skills } = this.inboxOf();
-    const waiting = actions.length + claims.length + unclear.length + skills.length;
+    const waiting = countWaiting(this.sql, this.clock()) + countReview(this.sql) + countUnclear(this.sql) + countProposed(this.sql);
     return waiting === reported(this.sql) ? null : waiting;
   }
 
@@ -852,8 +851,8 @@ export class Memory {
   }
 
   private eraseNow(input: EraseInput, actionId: string, yes = ""): Erasure {
-    erasable(this.sql, input, [input.reason, yes]);
-    return this.write("erase", (tx) => erase(this.sql, tx, input, actionId));
+    const found = erasable(this.sql, input, [input.reason, yes]);
+    return this.write("erase", (tx) => erase(this.sql, tx, input, found, actionId));
   }
 
   /** That something was erased: of what, by whom, when and why, and never what it was. */
@@ -1092,7 +1091,7 @@ export class Memory {
       claims: claimsOf(this.sql, actionId),
       jobs: this.sql.all<JobRow>("SELECT * FROM jobs WHERE action_id = ?", actionId).map(toJob),
       // It wrote more than is here.
-      erased: erasures(this.sql, { source: actionId }).map(({ id, at, facts, claims }) => ({ id, at, facts, claims })),
+      erased: erasures(this.sql, {}, actionId).map(({ id, at, facts, claims }) => ({ id, at, facts, claims })),
     };
   }
 
