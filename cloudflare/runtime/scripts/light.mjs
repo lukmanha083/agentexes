@@ -11,15 +11,19 @@
 // the runtime.
 import { readFileSync } from "node:fs";
 
+/** How the module is built: the manifest of the workspace has its
+ *  profile, and the toolchain and the configuration of Cargo their say. */
+const BUILD = /^(Cargo\.(toml|lock)|rust-toolchain(\.toml)?|\.cargo\/.*)$/;
+
 /** What the runtime on Cloudflare is made of: the paths of the deploy
- *  workflow. */
-const RUNTIME = [/^crates\/ravm-(cf|core|format|std|wasmtime)\//, /^crates\/ravm-host\/examples\//, /^Cargo\.lock$/, /^cloudflare\/runtime\//, /^\.github\/workflows\/deploy\.yml$/];
+ *  workflow, and how the module is built. */
+const RUNTIME = [/^crates\/ravm-(cf|core|format|std|wasmtime)\//, /^crates\/ravm-host\/examples\//, BUILD, /^cloudflare\/runtime\//, /^\.github\/workflows\/deploy\.yml$/];
 
 /** What the conformance run holds: the runtime behind the boundary, the
  *  suites and the library, and how an object gives it its store. */
 const CONFORMANCE = [
   /^crates\//,
-  /^Cargo\.lock$/,
+  BUILD,
   /^cloudflare\/runtime\/src\/(module|store|terms)\.ts$/,
   /^cloudflare\/runtime\/scripts\/conformance\.mjs$/,
 ];
@@ -29,11 +33,21 @@ const CONFORMANCE = [
 const CHANNELS = [
   /^crates\/ravm-core\/src\/(channel|shard|store|pending)\.rs$/,
   /^crates\/ravm-cf\//,
-  /^Cargo\.lock$/,
+  BUILD,
   /^cloudflare\/runtime\/src\/(shard|module|store)\.ts$/,
   /^cloudflare\/runtime\/modules\/far\.rasm$/,
   /^cloudflare\/runtime\/scripts\/channels\.mjs$/,
 ];
+
+/** The parts of the suite, in the order `remote.mjs` runs them. */
+export const PARTS = ["conformance", "replay", "sim", "plans", "pump", "clients", "clients-lose", "names", "place", "channels", "hosts", "keys", "sandbox", "containers", "sandbox-real", "losses"];
+
+/** The parts a word `--without=PART,…` names, or null for one that
+ *  names none or one that is none. */
+export function named(word) {
+  const parts = word.slice("--without=".length).split(",");
+  return parts.every((part) => part === "all" || PARTS.includes(part)) ? parts : null;
+}
 
 /** The parts left out for the paths that changed. */
 export function without(kind, changed) {

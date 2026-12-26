@@ -66,6 +66,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { about, keep } from "./door.mjs";
+import { named, PARTS as NAMES } from "./light.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const save = process.argv.includes("--save");
@@ -100,10 +101,9 @@ const PARTS = [
 
 /** The parts a caller leaves out (`--without=PART,…`, or `all`): what
  *  the change does not call for (`scripts/light.mjs`). */
-const without = (process.argv.find((word) => word.startsWith("--without="))?.slice(10) ?? "").split(",").filter((part) => part !== "");
-const unknown = without.filter((part) => part !== "all" && !PARTS.some(([name]) => name === part));
-if (unknown.length > 0) {
-  console.error(`no such part: ${unknown.join(", ")}`);
+const without = process.argv.filter((word) => word.startsWith("--without=")).flatMap((word) => named(word) ?? [null]);
+if (without.includes(null) || PARTS.map(([name]) => name).join() !== NAMES.join()) {
+  console.error(`no such part, or the parts of scripts/light.mjs are not these: ${process.argv.slice(2).join(" ")}`);
   process.exit(2);
 }
 

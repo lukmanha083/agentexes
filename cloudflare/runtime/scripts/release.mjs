@@ -17,6 +17,7 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { named } from "./light.mjs";
 
 // The most the module may weigh once compressed, as the Worker is sent.
 // Measured at 199,774 bytes in December 2026, and at 249,832 with the
@@ -29,7 +30,7 @@ const root = join(here, "..");
 const name = process.argv[2];
 const suite = process.argv.slice(3).includes("--suite");
 /** The parts of the suite that are left out, as `scripts/light.mjs` says them. */
-const without = process.argv.slice(3).filter((word) => /^--without=[a-z,-]+$/.test(word));
+const without = process.argv.slice(3).filter((word) => word.startsWith("--without="));
 const token = process.env.RUNTIME_TOKEN;
 
 const fail = (message) => {
@@ -37,7 +38,10 @@ const fail = (message) => {
   process.exit(1);
 };
 
-if (!name || !/^[a-z0-9][a-z0-9-]*$/.test(name)) fail("usage: npm run release -- NAME [--suite]");
+if (!name || !/^[a-z0-9][a-z0-9-]*$/.test(name)) fail("usage: npm run release -- NAME [--suite [--without=PART,…]]");
+// Before anything is deployed: a word that names no part would have the
+// whole suite run, or the release rolled back for it.
+for (const word of without) if (named(word) === null) fail(`no such part of the suite: ${word}`);
 if (!token) fail("RUNTIME_TOKEN is not set");
 if (!process.env.CLOUDFLARE_API_TOKEN || !process.env.CLOUDFLARE_ACCOUNT_ID) {
   fail("CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID are not set");
