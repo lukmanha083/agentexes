@@ -65,9 +65,21 @@ jobs:
           cache: npm
           cache-dependency-path: cloudflare/runtime/package-lock.json
       - run: npm ci
+      - name: Probe (not to be merged) what the runner and the token have for Containers
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          mask() { sed -E 's/[0-9a-f]{32}/<id>/g'; }
+          echo "== docker"; docker version --format '{{.Server.Version}}' && docker buildx version | cut -d' ' -f1-2
+          echo "== build"; printf 'FROM alpine:3.22\nCMD ["true"]\n' | docker build -q -t probe - >/dev/null && echo "image built"
+          echo "== containers list"; npx wrangler containers list 2>&1 | mask | tail -5; echo "exit ${PIPESTATUS[0]}"
+          echo "== images list"; npx wrangler containers images list 2>&1 | mask | tail -5; echo "exit ${PIPESTATUS[0]}"
       - name: Build the module of ravm-cf
+        if: false
         run: npm run module
       - name: Release the preview
+        if: false
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
