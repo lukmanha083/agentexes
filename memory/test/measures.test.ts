@@ -279,6 +279,9 @@ describe("measures over several systems", () => {
       expect(measure(sql, meaning, { measure: "orders" }).total.value).toBe(2);
       // The same id again is the same row.
       put({ st: "O" })();
+      put({ st: "O", date: "0099-02-28" })();
+      expect(put({ date: "0099-02-29" })).toThrow(/time with a zone/);
+      expect(put({ date: "0000-01-01" })).toThrow(/time with a zone/);
       expect(measure(sql, meaning, { measure: "revenue" }).total).toEqual({ value: 100, rows: 1 });
       expect(() => measure(sql, meaning, { measure: "revenue", by: ["city"] })).toThrow(/"accounts.parties" were never written/);
       expect(() => putLinks(sql, meaning, [link("shop", 1, "shop:2")])).toThrow(/cannot be told/);
@@ -343,6 +346,8 @@ describe("measures over several systems", () => {
       const other = meaningOf(ontology, { ...MODEL, tables: { ...MODEL.tables, "accounts.parties": { ...t, columns: { plan, city, agent } } } });
       makeTables(sql, other);
       putRows(sql, other, "accounts.parties", ROWS["accounts.parties"], 2);
+      // Nor are rows lost by another order, also where the kinds are not the same in turn.
+      makeTables(sql, meaningOf(ontology, { ...MODEL, tables: { ...MODEL.tables, "accounts.parties": { ...t, columns: { agent, plan, city } } } }));
       expect(told(measure(sql, other, { measure: "revenue", by: ["city"] }))).toEqual({ Jakarta: 10_000, Bandung: 3499 });
     }));
 
@@ -381,6 +386,24 @@ describe("measures over several systems", () => {
       expect(put({ date: 1e15 })).toThrow(/time with a zone/);
       expect(put({ date: "9999-12-31T23:00:00-05:00" })).toThrow(/time with a zone/);
       expect(put({}, { ...order, no: "1" })).toThrow(/row 2: a row before it has the id "1"/);
+    }));
+
+  it("takes no system whose records could be taken for an entity that is linked", () =>
+    world((sql, meaning, ontology) => {
+      const { "desk.tickets": _, "desk.users": __, ...tables } = MODEL.tables;
+      const { revenue, orders } = MODEL.measures;
+      const before = meaningOf(ontology, { tables, measures: { revenue, orders } });
+      makeTables(sql, before);
+      const { "desk.tickets": ___, "desk.users": ____, ...rows } = ROWS;
+      fill(sql, before, rows, [link("shop", 17, "desk:u9"), link("shop", 18, "desks")]);
+      expect(() => makeTables(sql, meaning)).toThrow(/"desk:u9", which cannot be told from a record of "desk"/);
+      // Nothing was changed.
+      expect(measure(sql, before, { measure: "orders" }).total.value).toBe(9);
+      putLinks(sql, before, [link("shop", 17, "maria")]);
+      makeTables(sql, meaning);
+      expect(() => putLinks(sql, before, [link("shop", 21, "desk:u9")])).toThrow(/cannot be told/);
+      putRows(sql, meaning, "desk.tickets", ROWS["desk.tickets"], 1);
+      expect(measure(sql, meaning, { measure: "tickets" }, { customer: "maria" }).total.value).toBe(0);
     }));
 
   it("makes a table anew if its meaning changed, and asks for its rows again", () =>

@@ -215,7 +215,7 @@ function timeOf(v: unknown): number | null {
   if (typeof v !== "string") return null;
   const m = /^(\d{4})-(\d\d)-(\d\d)(T\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d))?$/.exec(v);
   // JavaScript takes the 30th of February for the 2nd of March.
-  if (m === null || new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).toISOString().slice(0, 10) !== v.slice(0, 10)) return null;
+  if (m === null || new Date(new Date(0).setUTCFullYear(+m[1], +m[2] - 1, +m[3])).toISOString().slice(0, 10) !== v.slice(0, 10)) return null;
   const at = Date.parse(v);
   return at >= TIMES[0] && at <= TIMES[1] ? at : null;
 }
@@ -227,9 +227,14 @@ export function makeTables(sql: Sql, { tables, predicates }: Meaning): void {
   sql.run("CREATE TABLE IF NOT EXISTS row_tables (name TEXT PRIMARY KEY, def TEXT NOT NULL, written_at INTEGER)");
   sql.run("CREATE TABLE IF NOT EXISTS ids (system TEXT NOT NULL, type TEXT NOT NULL, id TEXT NOT NULL, entity TEXT NOT NULL, known INTEGER NOT NULL, PRIMARY KEY (system, type, id)) WITHOUT ROWID");
   sql.run("CREATE INDEX IF NOT EXISTS ids_entity ON ids (system, type, entity)");
+  // Linked before there was a system of this name: "desk:u9" would be two customers, and one could see the other's rows.
+  for (const system of new Set(Object.keys(tables).map(systemOf))) {
+    const taken = sql.all<{ entity: string }>("SELECT entity FROM ids WHERE substr(entity, 1, ?) = ? LIMIT 1", system.length + 1, `${system}:`)[0];
+    if (taken !== undefined) throw bad(`a link names the entity "${taken.entity}", which cannot be told from a record of "${system}": link it anew under another id`);
+  }
   const had = new Map(sql.all<{ name: string; def: string }>("SELECT name, def FROM row_tables").map((r) => [r.name, r.def]));
   for (const [name, t] of Object.entries(tables)) {
-    const def = canonical([t, Object.keys(t.columns).map((c) => predicates[c].kind)]);
+    const def = canonical([t, Object.keys(t.columns).sort().map((c) => predicates[c].kind)]);
     if (had.get(name) !== def) {
       sql.run(`DROP TABLE IF EXISTS ${quoted(name)}`);
       sql.run(`CREATE TABLE ${quoted(name)} (${["id TEXT PRIMARY KEY", ...Object.keys(t.columns).map(columnOf)].join(", ")}) WITHOUT ROWID`);
@@ -312,7 +317,8 @@ export interface Link {
 }
 
 export function putLinks(sql: Sql, { tables, predicates }: Meaning, links: Link[]): void {
-  const systems = new Set(Object.keys(tables).map(systemOf));
+  // Those of the store: `tables` may be of a model from before.
+  const systems = new Set(sql.all<{ name: string }>("SELECT name FROM row_tables").map((r) => systemOf(r.name)));
   // A system may name customers in its orders and have no table of them.
   const spokenOf = new Set(Object.entries(tables).flatMap(([name, t]) => {
     const types = [t.of, ...Object.keys(t.columns).map((c) => predicates[c].range)];
