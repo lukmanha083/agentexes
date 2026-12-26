@@ -1117,3 +1117,84 @@ The gate knew two answers of a condition: it holds, or not. Of "deny if over `$p
 - **Left as it was: what TeslaDB asks by itself**, as whether an actor may read. It makes those requests, so nobody leaves anything out.
 - **Left open: a target of another type.** A rule that denies what holds of an order says nothing of a customer. Only an action that may write to `*` is open to that.
 - **It is stricter for software that calls `act`**: an action that passed without what a rule looks at is now denied, with the reason. Nothing stored changes.
+
+## 23. Analytics over several systems, and an ontology on top
+
+*Research of 26 December 2026. Nothing of it is built. Pages were read by an agent; the times of SQLite are measured here.*
+
+The question: a database for analysis, as DuckDB is, on agentexes (RAVM, Durable Objects or Cloudflare Basin), with an ontology that joins data kept apart: shop, accounts, support.
+
+**Answer: do not build an engine; build the layer that says what the tables mean.** Engines can be had: SQLite in a Durable Object for small data, Basin for large. Basin's pages name no semantic layer, no ontology and no way to query other databases. TeslaDB has half of that layer.
+
+### 23.1 The engines
+
+| | What it is | For | Against |
+|---|---|---|---|
+| **SQLite in a Durable Object** | What TeslaDB runs on | Nothing new. An object for each customer keeps customers apart. Can be changed at once. [10 GB for each object](https://developers.cloudflare.com/durable-objects/platform/limits/) | Reads whole rows on one thread, and the object answers nobody meanwhile |
+| **[Basin](https://blog.cloudflare.com/cloudflare-basin/)** | Pipelines, Iceberg tables on R2, SQL. GA since 1 October 2026 | Terabytes, nothing to run. Joins, CTEs, window functions. DuckDB, Spark and Snowflake can read the same tables | Below |
+| **DuckDB in a [Container](https://developers.cloudflare.com/containers/platform/limits/)** | The real one, up to 4 vCPU and 12 GiB | Everything DuckDB can; [reads and writes Basin's tables](https://developers.cloudflare.com/r2/data-catalog/config-examples/duckdb/) | Starts in 1 to 3 s; its disk is empty after sleep; billed while it runs |
+| **DuckDB in a Worker or Durable Object** | Wasm | | [128 MB, and no threads](https://developers.cloudflare.com/workers/platform/limits/). The one package made for it, `@dotdo/duckdb`, is a `0.1.0-rc.1` last changed in January. Not tried |
+| **DuckDB within RAVM** | | | RAVM runs bytecode of its own for actors. It calls an engine, and is none |
+
+Of Basin, to design with:
+
+- **SQL only reads.** Rows come in by Pipelines or by an engine such as DuckDB. A sink writes files every 300 s, [60 at least](https://developers.cloudflare.com/basin-pipelines/sinks/available-sinks/r2-data-catalog/): it is for yesterday, not for "is this order paid". No page read speaks of upserts, so keep each change as a row and take the last.
+- **No binding for queries was found**: it is [a POST with a token](https://developers.cloudflare.com/basin-sql/query-data/). The form of the answer is not documented there.
+- **Half of the queries took under 0.95 s, 1 in 20 over 3.6 s** (Cloudflare's own figures, of an unnamed load).
+- **Tables do not keep customers apart.** Rights on one table are of its metadata; [reading data needs rights on the whole bucket](https://developers.cloudflare.com/basin-catalog/platform/role-based-access-control/). So a bucket for each customer, or a layer of ours that writes every query. No rights on rows were found.
+- **[20 streams, sinks and pipelines for an account](https://developers.cloudflare.com/basin-pipelines/platform/limits/)**, more on request: not one for each customer.
+- **[Price](https://developers.cloudflare.com/basin-sql/platform/pricing/)**: $2.50 for a TB read, 10 MB at least for each query, 10 GB a month free, which is 1,000 of the smallest queries. [Writing to Iceberg](https://developers.cloudflare.com/basin-pipelines/platform/pricing/): $0.06 a GB after 50 GB.
+
+### 23.2 How far SQLite goes
+
+Made-up orders and customers, native SQLite in memory on our machine. A Durable Object will be slower; by how much is not measured.
+
+| Orders | Size | Sum by month | Refund rate by city, a join | Top 10 items |
+|---|---|---|---|---|
+| 100,000 | 3 MB | 37 ms | 47 ms | 22 ms |
+| 1,000,000 | 35 MB | 0.43 s | 0.60 s | 0.22 s |
+| 5,000,000 | 180 MB | 2.1 s | 3.3 s | 1.4 s |
+
+**One shop with up to about a million orders needs no other engine**, if the rows are in an object of their own, so that a long query does not hold up the memory.
+
+### 23.3 The layer: what others have, and what is here
+
+[Palantir's Ontology](https://www.palantir.com/docs/foundry/ontology/core-concepts/) is the nearest: a dataset is an object type, a row an object, a column a property, a join a link, and actions change them. [Ontop](https://ontop-vkg.org/guide/) leaves the data where it is and turns questions into SQL; it runs on DuckDB. [Cube](https://docs.cube.dev/docs/introduction) and [dbt](https://docs.getdbt.com/docs/build/build-metrics-intro) add measures, and agents ask them over MCP.
+
+| Part | TeslaDB |
+|---|---|
+| Types, properties, links | **Has them**: types, predicates, paths |
+| Who may read, and what may be done | **Has it**: the gate, actions, a log. Cube and dbt have no actions on the pages read |
+| The same customer in two systems | **Half.** `duplicates` proposes and a person merges, made for a store's own entities, not for a hundred thousand rows. Palantir and Ontop need a common key. [Splink](https://moj-analytical-services.github.io/splink/) matches without one, on DuckDB |
+| Which table and column is which type and predicate | **Missing** |
+| Measures: "revenue is the sum of amount of paid orders" | **Missing** |
+| From a question by names to SQL | **Missing** |
+
+**Does it help a model?** In [one test](https://arxiv.org/abs/2311.07509) GPT-4 was right in 16% of questions over plain SQL and in 54% over a knowledge graph; [with checks by the ontology](https://arxiv.org/abs/2405.11706) in 72%. It is of 2023 and 2024, by people who work on knowledge graphs. Models are better at SQL now, so it has to be measured again.
+
+### 23.4 What it would be
+
+```
+Shop, accounts, support  ->  rows, by system  ->  SQLite (small) or Basin (large)
+                                                        ^ SQL, written by the layer
+Agent -> measure("revenue", by: "customer.city", when)  ->  TeslaDB: types, mapping, measures, who may read
+```
+
+- **Rows stay out of the facts.** A fact has a source, a history and rules; a million order lines need none of it. TeslaDB keeps what they mean, which ids are one customer, and what was concluded.
+- **The model names measures and never writes SQL.** So a customer's filter cannot be left out, a sum means the same each time, and the same question can go to either engine.
+- **A link between systems is known, proposed or not there.** Only known ones are counted, and the answer says how many rows were left out: a total that lacks a fifth of the customers must not look whole.
+- **From RAVM** it is `http.fetch` with a capability; the host adds the token, so no agent sees it (contract 09). It needs M8.
+
+### 23.5 Steps
+
+| | Step | Needs |
+|---|---|---|
+| 1 | Mapping, measures and the query by names, on SQLite, with three made-up systems that do not agree on ids. Every answer checked against one counted by hand | Nothing: local |
+| 2 | **Does it help?** Haiku with raw SQL against Haiku with measures, the same questions | About $1 of API credit |
+| 3 | The same on Basin | R2 and a bucket on the account; cents |
+| 4 | Ids across systems at size: rules first, then as Splink does | Step 1 |
+| 5 | A real shop | A person's word that its data may be copied |
+
+If step 2 finds no gain, stop there.
+
+**Not known**: how fast it is in a Durable Object, the form of Basin's answers, whether Basin's SQL heeds rights on one table, and whether Pipelines can choose a table by a field.
