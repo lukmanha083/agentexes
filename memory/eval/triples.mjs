@@ -134,8 +134,8 @@ async function pool(items, work, width = 8) {
   if (failed.length > 0) throw failed[0];
 }
 const endOf = (start) => Math.min(start + BATCH, first);
-/** Whether a batch that was kept is one of this run: the last of another --first may be shorter. */
-const fits = (r) => r.start < first && (r.end ?? r.start + BATCH) === endOf(r.start);
+/** Whether a batch that was kept is one of this run: the last of another --first may be shorter, and of one without an end nobody knows. */
+const fits = (r) => r.start < first && r.end === endOf(r.start);
 const starts = Array.from({ length: Math.ceil(first / BATCH) }, (_, i) => i * BATCH);
 
 /** The messages said again as people type them, by the same model; the facts must stay. Checked by code. */

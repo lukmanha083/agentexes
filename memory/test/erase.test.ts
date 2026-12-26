@@ -534,6 +534,15 @@ describe("erasing", () => {
     expect(await everywhere(stub, "nvex", "lthar")).toEqual([]);
   });
 
+  it("finds a word of which only some letters are written by their numbers", async () => {
+    const { s } = await shop();
+    const { factIds } = await s.transact([said("\u6771\u4eac\u90fd\u5e81")]);
+    const ways = ["\u6771\\u4eac\u90fd\u5e81", "\\u6771\u4eac\u90fd\u5e81", "\u6771\u4eac\u90fd\\u5E81"];
+    await s.addMessages({ actor: "bot", session: "t", messages: ways.map((text) => ({ role: "user" as const, text })) });
+    await only(s, "mia");
+    expect((await s.erasure({ actor: "mia", facts: factIds })).perhaps.filter((x) => x.in === "messages").length).toBe(ways.length);
+  });
+
   it("takes what is very long, and one of very many ids", async () => {
     const { s, stub } = await shop();
     const long = `Quorvex ${"many words ".repeat(5400)}`;

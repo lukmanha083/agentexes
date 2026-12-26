@@ -13,7 +13,7 @@ const PRICES = {
   [SMALL]: { input: 0.1, output: 0.5, cacheWrite: 0.125, cacheRead: 0.01 },
 };
 const MAX_USD = Number(args["max-usd"] ?? 5);
-if (!(MAX_USD > 0) || Object.keys(args).some((k) => k.includes("="))) throw new Error("write the limit as --max-usd 0.8");
+if (!(MAX_USD > 0) || args["max-usd"] === true) throw new Error("write the limit as --max-usd 0.8");
 
 const client = new Anthropic({ maxRetries: 5 });
 export let spent = 0;

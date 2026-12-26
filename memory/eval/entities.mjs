@@ -393,11 +393,12 @@ for (const c of cases) {
   row.messages++;
   // A claim that should not be is a wrong one. Where it cannot be told, a person must be asked.
   const wrong = said.filter((x) => !want.includes(x));
+  const same = String(said) === String(want);
   if (wrong.length > 0) row.wrong++;
-  else if (said.length === want.length && asks) row.right++;
+  else if (same && asks) row.right++;
   else if (unclear.length > 0) row["asks a person"]++;
   else row["nothing said"]++;
-  if (wrong.length > 0 || said.length !== want.length || !asks) {
+  if (wrong.length > 0 || !same || !asks) {
     wrongs.push(`${c.kind} | ${c.said.join(" / ")}\n    wanted ${c.answer || "nothing"}; got ${[...said, ...unclear].join("; ") || "nothing"}${(c.read.unclear ?? []).map((u) => ` ${JSON.stringify(u.fields)}`).join("")}${c.read.refused.map((r) => ` refused: ${r.reason}`).join("")}`);
   }
 }

@@ -155,11 +155,12 @@ export function proposeSkill(sql: Sql, p: ProposeSkill, now: number, seen: (run:
   const [when, how] = [withoutSecrets(p.when), withoutSecrets(p.how)];
   const avoid = p.avoid === undefined ? null : withoutSecrets(p.avoid);
   const audience = canonical(p.for)!;
+  const [forThem, ...whom] = isFor(readerOf(sql, p.actor, now));
   const same = sql.all<SkillRow>(
-    // What another tries is theirs to see: this one tries it too.
-    `SELECT * FROM ${SKILLS} WHERE name = ? AND use_when = ? AND how = ? AND avoid IS ? AND audience = ? AND (state NOT IN ('trial', 'waiting') OR actor = ?)
+    // What another tries, or what is for others, is not theirs to see: they try it too.
+    `SELECT * FROM ${SKILLS} WHERE name = ? AND use_when = ? AND how = ? AND avoid IS ? AND audience = ? AND (actor = ? OR state NOT IN ('trial', 'waiting', 'active') OR (state = 'active' AND ${forThem}))
      ORDER BY state = 'active' DESC, state IN ('trial', 'waiting') DESC, row LIMIT 1`,
-    p.name, when, how, avoid, audience, p.actor,
+    p.name, when, how, avoid, audience, p.actor, ...whom,
   )[0];
   if (same !== undefined) {
     if (["trial", "waiting", "active"].includes(same.state)) return toSkill(sql, same);

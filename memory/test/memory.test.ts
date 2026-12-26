@@ -2388,7 +2388,7 @@ describe("skills", () => {
   });
 
   it("shows nobody what another tries, though they propose the same", async () => {
-    const { s, skill } = await school();
+    const { s, skill, approved } = await school();
     const run = (await s.startRun({ actor: "bot", goal: "secret goal" })).id;
     const { id } = await s.proposeSkill(skill({ runs: [run] }));
     const theirs = await s.proposeSkill(skill({ actor: "helper" }));
@@ -2396,6 +2396,10 @@ describe("skills", () => {
     expect(theirs.id).not.toBe(id);
     expect((await s.proposeSkill(skill({ actor: "helper" }))).id).toBe(theirs.id);
     expect((await s.proposeSkill(skill())).id).toBe(id);
+    // Nor what is had by those it is for alone.
+    const secret = await approved({ name: "mine", for: ["helper"] });
+    expect(await s.proposeSkill(skill({ name: "mine", for: ["helper"], actor: "maria" }))).toMatchObject({ by: "maria", from: [], state: "trial" });
+    expect((await s.proposeSkill(skill({ name: "mine", for: ["helper"], actor: "helper" }))).id).toBe(secret);
   });
 
   it("is on trial by its author until it served, and dropped if it does not", async () => {

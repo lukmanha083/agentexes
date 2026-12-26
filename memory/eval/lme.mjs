@@ -3,9 +3,14 @@
 
 import { existsSync, readFileSync } from "node:fs";
 
-/** `--name value`; a value may have spaces. */
+/** `--name value`, `--name=value` for one that begins with "--", or `--name` alone, which is true. A value may have spaces. */
 export const args = {};
-for (const [i, a] of process.argv.entries()) if (i > 1 && a.startsWith("--")) args[a.slice(2)] = process.argv[i + 1]?.startsWith("--") ? undefined : process.argv[i + 1];
+for (const [i, a] of process.argv.entries()) {
+  if (i < 2 || !a.startsWith("--")) continue;
+  const [, name, value] = /^--([^=]*)(?:=(.*))?$/s.exec(a);
+  const next = process.argv[i + 1];
+  args[name] = value ?? (next === undefined || next.startsWith("--") ? true : next);
+}
 const URL_ = args.url ?? "http://127.0.0.1:8787";
 const TOKEN = process.env.CLOUD_ADMIN_TOKEN ?? "eval";
 
@@ -39,12 +44,13 @@ export async function flush(tenant) {
 }
 
 const FILLED = "eval-filled";
+export const isFilled = async (tenant) => (await call(tenant, "entity", FILLED)) !== null;
 /**
  * Fills a tenant or a space if it is not filled, and says whether it did. One
  * that was left half filled is refused, as what is measured there says nothing.
  */
 export async function fillOnce(tenant, fill, begun = async () => (await call(tenant, "head")) > 0) {
-  if ((await call(tenant, "entity", FILLED)) !== null) return false;
+  if (await isFilled(tenant)) return false;
   if (await begun()) throw new Error(`${tenant} was filled in part, or before that was marked: take another --run, or an empty store`);
   await fill();
   await markFilled(tenant);
@@ -53,7 +59,7 @@ export async function fillOnce(tenant, fill, begun = async () => (await call(ten
 async function markFilled(tenant) {
   // A space has the types of its tenant.
   if (!tenant.includes("/s/")) await call(tenant, "defineOntology", { types: ["eval"] });
-  if ((await call(tenant, "entity", FILLED)) === null) await call(tenant, "transact", [{ op: "entity", id: FILLED, type: "eval" }]);
+  if (!(await isFilled(tenant))) await call(tenant, "transact", [{ op: "entity", id: FILLED, type: "eval" }]);
 }
 
 export async function ingest(tenant, q, reuse = false) {

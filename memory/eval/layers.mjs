@@ -21,7 +21,7 @@ const RUN = args.run ?? "a";
 const ALL = Number(args.customers ?? 60);
 const TESTED = Number(args.tested ?? 8);
 // The words of a customer come round again after so many.
-if (ALL > 60) throw new Error("60 customers at most");
+if (ALL > 60 || TESTED > ALL) throw new Error("60 customers at most, and no more tested than there are");
 const BOT = "bot";
 const NAMES = ["Maria", "Anton", "Siti", "Chen", "Olga", "Pedro", "Amina", "Lars", "Yuki", "Budi", "Clara", "Omar", "Nina", "Tom", "Ines"];
 const LAST = ["Keller", "Santoso", "Novak", "Rossi", "Haddad"];

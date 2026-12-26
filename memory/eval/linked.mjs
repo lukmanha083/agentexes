@@ -14,7 +14,7 @@
 
 import { appendFileSync } from "node:fs";
 import { answer, ask, converse, final, judge, MODEL, render, SMALL, spent } from "./claude.mjs";
-import { args, call, choose, fillOnce, flush, ingest, lines, time } from "./lme.mjs";
+import { args, call, choose, fillOnce, flush, ingest, isFilled, lines, time } from "./lme.mjs";
 
 const RUN = args.run ?? "linked";
 const DAY = 86_400_000;
@@ -300,10 +300,9 @@ async function byLedger(q) {
 }
 
 async function run(q) {
-  if (args.only !== "answer") {
-    const tenant = `lme-${RUN}-${q.question_id}`;
-    await fillOnce(tenant, () => remember(tenant, q));
-  }
+  const tenant = `lme-${RUN}-${q.question_id}`;
+  if (args.only !== "answer") await fillOnce(tenant, () => remember(tenant, q));
+  else if (ONLY.some((c) => c !== "turns") && !(await isFilled(tenant))) throw new Error(`${tenant} was not filled to the end: run without --only answer first`);
   if (args.only === "extract") return;
   const full = `lme-full-${q.question_id}`;
   await fillOnce(full, () => ingest(full, q));

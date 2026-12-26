@@ -79,9 +79,8 @@ function partsOf(value: string): string[] {
   const one = (c: string) => /[a-hj-z0-9]/.test(c) || (/\p{Lo}/u.test(c) && c.normalize("NFD") === c);
   const all = [...value.normalize("NFC").toLowerCase()].map((c) => (one(c) ? c : " ")).join("").split(" ");
   const part = all.sort((a, b) => b.length - a.length)[0].slice(0, 100);
-  // Any letter may be written by its number.
-  const parts = [part, "\\u00"];
-  return /^[a-z0-9]*$/.test(part) ? parts : [...parts, `\\u${part.charCodeAt(part.search(/[^a-z0-9]/)).toString(16).padStart(4, "0")}`];
+  // Any letter may be written by its number, and the others not.
+  return [part, "\\u"];
 }
 
 /** `whole`: not as a part of a longer word or number. */
