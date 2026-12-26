@@ -8,8 +8,9 @@ A Worker with a Durable Object over SQLite that runs one shard: the runtime as a
 | `src/module.ts` | One instance of the module, and its exports as a host calls them |
 | `src/shard.ts` | The Durable Object: it holds the instance, runs it in slices with room for other events between them (the pump, specification §9.5), arms the alarm for its timers, activates it again in a later life, and drops it when it has failed. It carries the channels to other shards (contract 08 §11): after a commit it gives each channel's batch to the object of its shard through one stub, and gives the answer back to the module; a batch of another shard is answered when it is applied and committed |
 | `src/index.ts` | The door, for the scripts: an input, a request or one call of the boundary for each request |
-| `src/gateway.ts` | The gateway (specification §10.7): a request from outside by a name, to the shard its slot is on |
-| `src/registry.ts` | The registry in D1 (specification §10.3): the namespace, its shards, its slot table, its modules and its deployments; what the gateway reads of it, and how a deployment is written |
+| `src/gateway.ts` | The gateway (specification §10.7): a request from outside by a name, to the shard its slot is on, held against the key it carries, and a start or a request through an entry of the deployment (contract 09 §2.6, §8) |
+| `src/calls.ts` | What the object does with a request of an actor to the host (contract 09 §9.4): fetch, R2 and D1 by the bindings of the Worker, and the resources of a deployment as the shard is given them |
+| `src/registry.ts` | The registry in D1 (specification §10.3): the namespace, its shards, its slot table, its modules, its deployments, and its resources, entries and keys (contract 09 §2, §8); what the gateway reads of it, and how a deployment is written |
 | `migrations/` | The schema of the registry, which a release applies before its deploy. A migration only adds |
 | `src/terms.ts` | The JSON form of terms (contract 02 §10) |
 | `src/http.ts` | The bodies and the answers that the door and the gateway share |
@@ -19,8 +20,8 @@ A Worker with a Durable Object over SQLite that runs one shard: the runtime as a
 | `scripts/sim.mjs` | Replays event logs of the simulation in an object and holds them against the native run |
 | `scripts/plans.mjs` | Replays plans of the simulation of several shards, each shard an object and the script the network between them, against the native run |
 | `scripts/timers.mjs` | Measures timeouts of 1 ms to 1 s in memory and out of it, brings a shard back with an alarm after a minute, and has an alarm find nothing due |
-| `deployment.json` | What a deployment has: its shards with their parameters, its slot table, and the modules the shards are given. The bootstrap writes it to the registry |
-| `scripts/bootstrap.mjs` | Writes `deployment.json` to the registry, gives the shards the registry then has their modules, through R2, and opens them: once for a deployment, before it takes requests |
+| `deployment.json` | What a deployment has: its shards with their parameters, its slot table, the modules the shards are given, and the resources and the entries (contract 09 §2). The bootstrap writes it to the registry |
+| `scripts/bootstrap.mjs` | Writes `deployment.json` to the registry, gives the shards the registry then has their resources and their modules, through R2, and opens them: once for a deployment, before it takes requests |
 | `scripts/place.mjs` | Fills the small shard through the gateway and sees the next root actor without a name start elsewhere; asks and stops actors by their addresses |
 | `scripts/names.mjs` | Starts tallies under names of two shards: a name is found from outside in the shard of its slot, and one registered in another shard is not |
 | `scripts/registry.mjs` | Holds the registry against `deployment.json`, has deployments that are none refused, and moves the slot of a name to another shard and back, with the gateway asked until it follows |
@@ -34,12 +35,14 @@ A Worker with a Durable Object over SQLite that runs one shard: the runtime as a
 | `scripts/losses.mjs` | Has a shard lose its memory by an abort, a move, a reset, being left idle and a deploy, while a client counts a counter up, and holds what was answered against what the next life has |
 | `scripts/clients.mjs` | Has eight clients use durable tallies at once through the gateway, each by a scenario from a seed, also with the shard lost and a deploy in the middle, and holds what they saw against each other and the tallies at the end |
 | `scripts/channels.mjs` | Has three shards send to each other, with the calls between them made to fail, lose their answer, come twice and late and their objects ended, and holds what arrived against the runtime without Wasm; ends an object with an outbox that is not empty; cuts the calls of a shard and mends them; has shards moved, left idle and reset with records for each other; drives a channel to its limit; measures what a message between two shards costs, how many a second a channel carries and how long an exit takes across shards; and, beside a deploy, has two shards send to each other while they are replaced |
-| `modules/` | Modules of the deployment that are no example of a crate: `tally.rasm`, which the clients count on, and `far.rasm`, the actors of the test of the channels |
+| `scripts/hosts.mjs` | Has actors ask the host for objects of a bucket, statements of a database and requests to a service, holds their replies against the services and the runtime without Wasm, has a service fail and be slow, and ends the object at every step of a request |
+| `scripts/keys.mjs` | Has keys that allow some of the gateway refused beyond that, a keeper granted a bucket by its entry, with its capability in its next life, and the resource taken away and declared again |
+| `modules/` | Modules of the deployment that are no example of a crate: `tally.rasm`, which the clients count on, `far.rasm`, the actors of the test of the channels, `calls.rasm`, the actor of the host calls, and `keeper.rasm`, the keeper of the test of the keys |
 | `scripts/measure.mjs` | Measures what a shard holds and costs in an object: turns of actors that hold little and much, messages between actors, the bytes of an actor in memory and in the store, how many actors a shard takes, and a mailbox at its limits |
 | `scripts/remote.mjs` | The remote suite of the pipeline: the conformance run, the replay with the checks of a store, logs of the simulation, the object ended at every step of a request, the clients and the losses, with one result |
 | `scripts/door.mjs` | What the scripts share: the door, the transcript, the replay of a tape, a result kept |
 | `results/` | Results that `docs/ravm/platform.md` relies on |
 
-How to deploy and run it, and what was found, are in [`docs/ravm/platform.md`](../../docs/ravm/platform.md) §12 to §26.
+How to deploy and run it, and what was found, are in [`docs/ravm/platform.md`](../../docs/ravm/platform.md) §12 to §29.
 
 It is not part of the Cargo workspace or of CI, and the deploy workflow releases it (`docs/engineering_setup.md` §7). No account id, token or address of a deployment belongs in this folder: `.runtime.env` and `.dev.vars` are ignored by git.

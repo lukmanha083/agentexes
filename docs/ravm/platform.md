@@ -1367,7 +1367,7 @@ In the preview of this change, a Worker on the platform, 2026-12-24, as parts of
 
 An actor reaches what is outside its shard by a host call through a capability (contract 09). The shard only says what is to be done: a request is a record of `ravm_take` once the turn that asked is committed, and the object makes it and gives the result back as an input (contract 09 §9.4; `cloudflare/runtime/src/calls.ts`, and `#begin` and `#request` of `shard.ts`).
 
-**The resources.** An object is told its resources before it is opened, as the input of `ravm_resources`, and what stands behind their names, which the shard is not told: `POST /shard/NAME/bind` takes `{"NAME": {"binding": …, "headers": {"Header": {"secret": …, "prefix": …}}}}`. A binding is one of the Worker (an R2 bucket, a D1 database, or for `http` a service that is called in the place of the network; one that is left out is the network), and a header the host adds is a secret of the Worker after a prefix. Both are kept in the object's database beside what it activates itself from (the tables `h_resources`, the input, and `h_bound`, the bindings as JSON: the names of secrets, and no secret), in the commit of its opening, and every life is given them. Where a deployment keeps them, and who gives them to its shards, is issue #211: until then a shard of `deployment.json` has none. The Worker has a database for the resources of kind `d1`, apart from that of the registry (the binding `DATA`, `ravm-data`), which a release finds or makes as it does the registry's.
+**The resources.** An object is told its resources before it is opened, as the input of `ravm_resources`, and what stands behind their names, which the shard is not told: `POST /shard/NAME/bind` takes `{"NAME": {"binding": …, "headers": {"Header": {"secret": …, "prefix": …}}}}`. A binding is one of the Worker (an R2 bucket, a D1 database, or for `http` a service that is called in the place of the network; one that is left out is the network), and a header the host adds is a secret of the Worker after a prefix. Both are kept in the object's database beside what it activates itself from (the tables `h_resources`, the input, and `h_bound`, the bindings as JSON: the names of secrets, and no secret), in the commit of its opening, and every life is given them. A shard of `deployment.json` is given those of the registry, by the bootstrap (§29). The Worker has a database for the resources of kind `d1`, apart from that of the registry (the binding `DATA`, `ravm-data`), which a release finds or makes as it does the registry's.
 
 **A request.** The pump takes the records after every commit. A request waits in the object until it is one of the six that are under way at once (what the platform lets an event hold open of connections; the others wait, and their time runs), and then:
 
@@ -1416,10 +1416,45 @@ In the preview of this change, a Worker on the platform, 2026-12-25, as a part o
 
 ### 28.3 What is not there yet
 
-- Where a deployment keeps its resources and who gives them to its shards (issue #211). A shard of `deployment.json` is given none.
 - A bound on what `d1.query` reads: the platform gives the rows of a statement at once, so a result of tens of MiB is in the object's memory before it is answered `too_large`. A statement cannot be run a second time with a limit, since it is made once.
 - A service that knows keys (`keyed`): no request was of the class Keyed, and what the host does with one whose resource is not `keyed` any more (`interrupted`) was not run.
 - `http.fetch` over the network: the service of the test is an entrypoint of the Worker, by a binding. A URL the platform would write otherwise, and a body past the bound, were not sent.
 - A request that is under way when a release replaces the object is one that ends with its object, as at any step above; it was not run beside a deploy.
 - The window between the commit of a turn and the alarm that guards its requests: an object lost in it comes back at the time of the request, or with the next event, and not after two seconds.
 - `sandbox.*` and `container.request` (contract 09 §4.5, §4.6), with their issues.
+
+---
+
+## 29. Keys, entries and the resources of a deployment (issue #211)
+
+What contract 09 §2.6 and §8 need of a deployment of Durable Objects: where its resources and entries are kept, who gives a shard its resources, and who may ask the gateway for what.
+
+**Where they are.** The registry (§24) has three more tables (`migrations/0003_capabilities.sql`): `resources`, `entries` and `keys`. `deployment.json` has the first two, and the bootstrap writes them with the shards: a list in a write takes the place of the one before, and a write without one keeps it. A resource is written with what stands behind its name, the binding of the Worker and, for a header the host adds, the name of a secret of the Worker and a prefix; the registry refuses a header that is given anything but such a name, and a list that `ravm_resources` would not take, which it asks an instance that opens nothing. A key is written by `POST /keys` with the SHA-256 of its secret. Neither a secret of a key nor one of a service is in the registry or in the repository.
+
+**Who gives a shard its resources.** `POST /shard/NAME/resources` has the Worker read the resources of the registry, put them into the input of `ravm_resources`, and give them to the object, which keeps them in `h_resources` and `h_bound` (§28): the tables it activates itself from. The bootstrap does it for every shard, before it brings the shard into memory. So a life that begins after has the list, an opening too; a shard that runs keeps the list of its life until that ends, as contract 09 §2.4 says, and the object holds the requests it makes against the new one at once. Nothing ends an object for a new list: a deployment that must have it sooner ends the object.
+
+**The gateway.** It finds the key of a request by the SHA-256 of its bearer token, in a copy of the keys that an isolate holds for 10 seconds, and the entry a body names in a copy of the entries beside it; one that the copy does not have is looked for in D1 at most once a second. What the key allows is settled before a shard is found. A start through an entry is `ravm_start`, with the names the entry grants, and its answer says how many were left out; a request through an entry is the same call with an actor that is not durable.
+
+### 29.1 How to run it
+
+`npm run keys -- [--save[=AS]]`, against `npx wrangler dev` or a deployment that was bootstrapped with `--test-shards`; it is a part of `npm run remote`. It makes four keys with secrets of its own run and takes them away at the end, and uses the entries of `deployment.json` that are marked `"test"`, of the module `modules/keeper.rasm`: a keeper that is granted the resource `notes`, the bucket of the modules below `keys/`. `npm run registry` holds the resources and the entries of the registry against the file, and has lists that are none refused.
+
+### 29.2 What was found
+
+Run against `npx wrangler dev` and, as a part of the remote suite, against the preview of the pull request (26 December 2026), where it took 43 seconds.
+
+- **Without a key nothing is answered, and beyond a key nothing is asked.** A request with no token, with a secret that is no key's, or with one shorter than a key's is `401`. Fourteen requests beyond their keys are each `403`: the registry, the keys and the door of a shard by a key that is not the deployment's; a start by a module and a function, through an entry the key does not list, and by a key that starts nothing; a message and a request to a name outside the key's prefixes, a request through an entry it does not list, a name by a key of addresses and an address by a key of names. An entry the deployment does not have is `404` `no_entry`, for a key that may ask for it.
+- **An entry grants.** A keeper that was started through the entry with the bucket puts and gets by its capability, and the start says that nothing was left out. One that was started through an entry without the grant answers `absent`: it was given an empty map. A request through an entry that grants the bucket to the request itself reads the object, and the resource that entry names and the deployment does not have is left out of its map without a failure. A message that is written as a capability is `400` `bad_term`.
+- **The capability is good in the next life.** The object of the keeper was ended, and the next request was answered with the object the keeper had put, and a put after it with `{ok, true}`.
+- **A resource that is taken away.** With the list of the registry written without the bucket and given to the object, which ran: the next get was answered `{error, denied}`, by the host, since the shard still had the list of its life. With the object ended, the keeper's call raised `denied` in the next life, and the keeper ended with it; a request through the entry that grants the bucket was given a map without it. With the bucket declared again and a keeper started again, the object that was put at the beginning was read: the name had its capability still.
+- **A key that is taken away** was refused with `401` eleven seconds later.
+- **What a key costs** was not seen beside a request. On the preview, thirty rounds of the same request, a get of the keeper, which reads an object of R2: by a key 255 ms at the median (240 at the least, 305 at the ninth decile), and by the token of the deployment 253 ms (237, 301). The copy of the keys is in memory, and the lookup is a SHA-256 of the token.
+
+### 29.3 What is not there yet
+
+- A key's secret is made and kept by whoever makes the key: nothing here issues one, rotates one, or says when one was last used.
+- A key that is taken away is good for up to 10 seconds more, in an isolate that has its copy, and for up to a minute where the registry is not reached; after that minute a request that needs the keys or the entries is `503` until it is.
+- The names a key may reach are held against the name a request is sent to, which chooses the shard, and not against what the function of its entry then does: it runs with the arguments of its caller, and can find any actor of that shard (contract 09 §8). An entry whose function takes a name as an argument, as those of the test do, is one for callers that may reach every actor of the shard.
+- The rights of a key are entries and prefixes of names. A limit on how much a key may ask, by time or by cost, is not there.
+- A resource of `deployment.json` is the same for every shard of the namespace, and its headers come from secrets of the Worker: a secret for each tenant is a Worker for each tenant (D11).
+- A shard that is added between two bootstraps has no resources until the next one.

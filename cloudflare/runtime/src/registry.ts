@@ -58,7 +58,55 @@ export interface Wanted {
   shards: ShardRow[];
   slots: Range[] | null;
   modules: string[];
+  /** The resources and the entries (contract 09 §2.1, §2.6): each list
+   *  takes the place of the one before, and null keeps that. */
+  resources: Declared[] | null;
+  entries: Entry[] | null;
   if_table_version?: number;
+}
+
+/** The kinds of a resource, by their numbers at the boundary (contract
+ *  09 §9.1). */
+export const KINDS: Record<string, number> = { clock: 1, random: 2, log: 3, http: 4, r2: 5, d1: 6, sandbox: 7, container: 8 };
+
+/** A resource as a deployment declares it (contract 09 §2.1), with
+ *  what stands behind its name: the binding of the Worker, and the
+ *  headers the host adds, each the name of a secret and a prefix. */
+export interface Declared {
+  name: string;
+  kind: string;
+  rights: ("read" | "write")[];
+  scope: string;
+  keyed: boolean;
+  binding: string | null;
+  headers: Record<string, { secret: string; prefix?: string }>;
+}
+
+/** An entry (contract 09 §2.6). */
+export interface Entry {
+  name: string;
+  module: string;
+  function: string;
+  durable: boolean;
+  grants: string[];
+}
+
+/** What a key allows (contract 09 §8): everything, or starts through
+ *  the entries of `start`, messages to the names that begin with a
+ *  prefix of `reach.names` and requests of them through the entries of
+ *  `reach.entries`, and the same of every address through the entries
+ *  of `address.entries`. */
+export interface Rights {
+  admin?: true;
+  start?: string[];
+  reach?: { names: string[]; entries: string[] };
+  address?: { entries: string[] };
+}
+
+/** A key as the registry has it: never its secret. */
+export interface Key {
+  name: string;
+  rights: Rights;
 }
 
 /** What the registry has. */
@@ -66,6 +114,8 @@ export interface Registered {
   shards: ShardRow[];
   slots: Range[];
   modules: string[];
+  resources: Declared[];
+  entries: Entry[];
   namespace: string;
   slot_count: number;
   table_version: number;
@@ -136,6 +186,7 @@ export async function shardOf(db: D1Database, name: string): Promise<string | nu
 export function forget(): void {
   held = null;
   filled = null;
+  access = null;
 }
 
 /** A shard as the gateway places by it: its number, its object, and the
@@ -202,7 +253,7 @@ async function table(db: D1Database, version: number): Promise<Table> {
  *  One transaction: the table and the modules are those of the versions
  *  the namespace has in it. */
 export async function registered(db: D1Database): Promise<Registered | null> {
-  const [namespaces, shards, slots, modules, deployments, fill] = await db.batch<Record<string, unknown>>([
+  const [namespaces, shards, slots, modules, deployments, fill, resources, entries] = await db.batch<Record<string, unknown>>([
     db.prepare("SELECT slots, table_version, release FROM namespaces WHERE name = ?1").bind(NAMESPACE),
     db.prepare("SELECT object, number, config FROM shards WHERE namespace = ?1 ORDER BY number").bind(NAMESPACE),
     db
@@ -213,6 +264,8 @@ export async function registered(db: D1Database): Promise<Registered | null> {
       .bind(NAMESPACE),
     db.prepare("SELECT worker_version, release, table_version, at FROM deployments WHERE namespace = ?1 ORDER BY id DESC LIMIT 5").bind(NAMESPACE),
     db.prepare("SELECT shard, fill, actors, bytes, stored, at FROM fill WHERE namespace = ?1 ORDER BY shard").bind(NAMESPACE),
+    db.prepare("SELECT name, kind, rights, scope, keyed, binding, headers FROM resources WHERE namespace = ?1 ORDER BY name").bind(NAMESPACE),
+    db.prepare(`${ENTRIES} ORDER BY name`).bind(NAMESPACE),
   ]);
   const namespace = namespaces!.results[0] as { slots: number; table_version: number; release: number } | undefined;
   if (namespace === undefined) return null;
@@ -228,9 +281,167 @@ export async function registered(db: D1Database): Promise<Registered | null> {
     })),
     slots: slots!.results as unknown as Range[],
     modules: modules!.results.map((row) => row.identity as string),
+    resources: resources!.results.map((row) => ({
+      name: row.name as string,
+      kind: row.kind as string,
+      rights: (["read", "write"] as const).filter((_, bit) => ((row.rights as number) & (1 << bit)) !== 0),
+      scope: row.scope as string,
+      keyed: row.keyed === 1,
+      binding: row.binding as string | null,
+      headers: JSON.parse(row.headers as string) as Declared["headers"],
+    })),
+    entries: entries!.results.map(entryOf),
     fill: fill!.results as unknown as Registered["fill"],
     deployments: deployments!.results as unknown as Registered["deployments"],
   };
+}
+
+const ENTRIES = "SELECT name, module, function, durable, grants FROM entries WHERE namespace = ?1";
+
+/** An entry of a row of the registry. */
+function entryOf(row: Record<string, unknown>): Entry {
+  return {
+    name: row.name as string,
+    module: row.module as string,
+    function: row.function as string,
+    durable: row.durable === 1,
+    grants: JSON.parse(row.grants as string) as string[],
+  };
+}
+
+/** How long the gateway uses its copy of the keys and the entries: a
+ *  key that is taken away, or given other rights, is so everywhere
+ *  within this time. */
+export const KEYS_AGE_MS = 10_000;
+
+/** For how long a copy that cannot be read again is still gone by: a
+ *  registry that fails for a moment does not take the gateway with it,
+ *  and one that fails for longer does not leave a key that was taken
+ *  away good. */
+const KEYS_STALE_MS = 60_000;
+
+/** After how long a key or an entry that the copy does not have is
+ *  looked for in the registry again: a new one is found within this
+ *  time, and secrets that are no key's cost one query in it. */
+const MISSED_AGE_MS = 1_000;
+
+/** The keys, by the digests of their secrets, and the entries of this
+ *  isolate, and when they were read. */
+let access: { keys: Map<string, Key>; entries: Map<string, Entry>; at: number; read: number } | null = null;
+
+/** The read of the copy that is under way, if one is. */
+let reading: Promise<void> | null = null;
+
+/** The copy of the keys and the entries, read again when it is older
+ *  than `age`. A database that fails leaves the copy there is in use
+ *  until it was read [`KEYS_STALE_MS`] ago, and fails the request then. */
+async function accessOf(db: D1Database, age: number): Promise<NonNullable<typeof access>> {
+  // A copy that could not be read again for too long is not gone by,
+  // whatever was tried since.
+  if (access === null || Date.now() - access.at >= age || Date.now() - access.read >= KEYS_STALE_MS) {
+    // One read for all who find the copy old at once.
+    reading ??= (async () => {
+      const now = Date.now();
+      try {
+        const [keys, entries] = await db.batch<Record<string, unknown>>([
+          db.prepare("SELECT name, digest, rights FROM keys WHERE namespace = ?1").bind(NAMESPACE),
+          db.prepare(ENTRIES).bind(NAMESPACE),
+        ]);
+        access = {
+          keys: new Map(keys!.results.map((row) => [row.digest as string, { name: row.name as string, rights: JSON.parse(row.rights as string) as Rights }])),
+          entries: new Map(entries!.results.map((row) => [row.name as string, entryOf(row)])),
+          at: now,
+          read: now,
+        };
+      } catch (error) {
+        if (access === null || now - access.read >= KEYS_STALE_MS) throw error;
+        access.at = now;
+      } finally {
+        reading = null;
+      }
+    })();
+    await reading;
+  }
+  return access!;
+}
+
+/** The key whose secret has the SHA-256 `digest`, in hex; null if
+ *  there is none. */
+export async function keyOf(db: D1Database, digest: string): Promise<Key | null> {
+  return (await accessOf(db, KEYS_AGE_MS)).keys.get(digest) ?? (await accessOf(db, MISSED_AGE_MS)).keys.get(digest) ?? null;
+}
+
+/** The entry `name` of the deployment; null if it has none. */
+export async function entryNamed(db: D1Database, name: string): Promise<Entry | null> {
+  return (await accessOf(db, KEYS_AGE_MS)).entries.get(name) ?? (await accessOf(db, MISSED_AGE_MS)).entries.get(name) ?? null;
+}
+
+/** The keys of the deployment, by their names, without their digests. */
+export async function keys(db: D1Database): Promise<(Key & { changed_at: number })[]> {
+  const { results } = await db.prepare("SELECT name, rights, changed_at FROM keys WHERE namespace = ?1 ORDER BY name").bind(NAMESPACE).all<{ name: string; rights: string; changed_at: number }>();
+  return results.map(({ name, rights, changed_at }) => ({ name, rights: JSON.parse(rights) as Rights, changed_at }));
+}
+
+const LABEL = /^[a-z0-9_-]{1,64}$/;
+const PREFIX = /^[a-z0-9_-]{0,64}$/;
+
+/** `value` as the rights of a key, or a refusal that says what is wrong
+ *  with it. */
+export function rightsOf(value: unknown): Rights {
+  const bad = (message: string): never => {
+    throw new Refused(400, message);
+  };
+  const list = (given: unknown, of: RegExp, what: string): string[] => {
+    if (given === undefined) return [];
+    if (!Array.isArray(given) || given.length > 64 || !given.every((item) => typeof item === "string" && of.test(item))) bad(`${what} are a list of at most 64`);
+    return [...new Set(given as string[])].sort();
+  };
+  const object = (given: unknown, fields: string[], what: string): Record<string, unknown> => {
+    if (typeof given !== "object" || given === null || Array.isArray(given) || Object.keys(given).some((field) => !fields.includes(field))) bad(`${what} is an object of ${fields.join(", ")}`);
+    return given as Record<string, unknown>;
+  };
+  const { admin, start, reach, address } = object(value, ["admin", "start", "reach", "address"], "the rights of a key");
+  if (admin !== undefined) {
+    if (admin !== true || start !== undefined || reach !== undefined || address !== undefined) bad("admin is true, and alone");
+    return { admin: true };
+  }
+  const rights: Rights = {};
+  if (start !== undefined) rights.start = list(start, LABEL, "the entries of start");
+  if (reach !== undefined) {
+    const { names, entries } = object(reach, ["names", "entries"], "reach");
+    rights.reach = { names: list(names, PREFIX, "the prefixes of names"), entries: list(entries, LABEL, "the entries of reach") };
+  }
+  if (address !== undefined) rights.address = { entries: list(object(address, ["entries"], "address").entries, LABEL, "the entries of address") };
+  return rights;
+}
+
+/** Writes the key `name` with the digest of its secret and its rights,
+ *  in the place of one of that name. */
+export async function keyed(db: D1Database, name: unknown, digest: unknown, rights: Rights): Promise<void> {
+  if (typeof name !== "string" || !LABEL.test(name)) throw new Refused(400, "the name of a key is 1 to 64 of a-z, 0-9, _ and -");
+  if (typeof digest !== "string" || !IDENTITY.test(digest)) throw new Refused(400, "the digest of a key is the SHA-256 of its secret, 64 hex digits");
+  if ((await db.prepare("SELECT 1 FROM namespaces WHERE name = ?1").bind(NAMESPACE).first()) === null) throw new Refused(409, "the deployment has no namespace yet");
+  try {
+    await db
+      .prepare(
+        "INSERT INTO keys (namespace, name, digest, rights, changed_at) VALUES (?1, ?2, ?3, ?4, ?5) " +
+          "ON CONFLICT (namespace, name) DO UPDATE SET digest = excluded.digest, rights = excluded.rights, changed_at = excluded.changed_at",
+      )
+      .bind(NAMESPACE, name, digest, JSON.stringify(rights), Date.now())
+      .run();
+  } catch (error) {
+    // One secret is one key's.
+    if (String(error).includes("UNIQUE")) throw new Refused(409, "another key has this secret");
+    throw error;
+  }
+  access = null;
+}
+
+/** Takes the key `name` away: whether there was one. */
+export async function unkeyed(db: D1Database, name: string): Promise<boolean> {
+  const { meta } = await db.prepare("DELETE FROM keys WHERE namespace = ?1 AND name = ?2").bind(NAMESPACE, name).run();
+  access = null;
+  return meta.changes > 0;
 }
 
 /** Records a module file that was kept in R2 under `key`. */
@@ -249,7 +460,7 @@ export function wanted(value: unknown): Wanted {
     throw new Refused(400, message);
   };
   const whole = (n: unknown, least: number, most: number): n is number => Number.isSafeInteger(n) && (n as number) >= least && (n as number) <= most;
-  const { shards, slots = null, modules, if_table_version: held } = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+  const { shards, slots = null, modules, resources = null, entries = null, if_table_version: held } = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
   if (!Array.isArray(shards) || shards.length === 0 || shards.length > MOST_SHARDS) bad(`shards are a list of 1 to ${MOST_SHARDS}`);
   if (slots !== null && (!Array.isArray(slots) || slots.length === 0 || slots.length > SLOTS)) bad("slots are a list of ranges");
   if (held !== undefined && !whole(held, 0, Number.MAX_SAFE_INTEGER)) bad("if_table_version is the version of a table");
@@ -296,8 +507,78 @@ export function wanted(value: unknown): Wanted {
     shards: rows,
     slots: slots === null ? null : ranges,
     modules: modules as string[],
+    resources: resources === null ? null : declared(resources, bad),
+    entries: entries === null ? null : entered(entries, bad),
     ...(held === undefined ? {} : { if_table_version: held as number }),
   };
+}
+
+const bytes = (text: string): number => new TextEncoder().encode(text).length;
+
+/** `value` as the resources of a deployment, in the order of their
+ *  names as bytes. What a list must hold beyond this is the runtime's
+ *  to say (`ravm_resources`), which is asked before one is written. */
+function declared(value: unknown, bad: (message: string) => never): Declared[] {
+  if (!Array.isArray(value) || value.length > 256) bad("resources are a list of at most 256");
+  const list: Declared[] = [];
+  for (const given of value as unknown[]) {
+    if (typeof given !== "object" || given === null || Array.isArray(given)) bad("a resource is name, kind, rights, scope, keyed, binding and headers");
+    const { name, kind, rights = [], scope = "", keyed = false, binding = null, headers = {}, ...rest } = given as Record<string, unknown>;
+    if (Object.keys(rest).length > 0) bad(`${Object.keys(rest)[0]} is not a field of a resource`);
+    // A name is a key of an object where the host looks up what stands
+    // behind it.
+    if (typeof name !== "string" || bytes(name) < 1 || bytes(name) > 64 || name === "__proto__") bad("the name of a resource is 1 to 64 bytes");
+    if (typeof kind !== "string" || !Object.hasOwn(KINDS, kind)) bad(`the kind of a resource is one of ${Object.keys(KINDS).join(", ")}`);
+    if (!Array.isArray(rights) || !rights.every((right) => right === "read" || right === "write")) bad("the rights of a resource are a list of read and write");
+    if (typeof scope !== "string" || bytes(scope) > 1024) bad("the scope of a resource is at most 1,024 bytes");
+    if (typeof keyed !== "boolean") bad("keyed is true or false");
+    if (binding !== null && (typeof binding !== "string" || !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(binding))) bad("the binding of a resource is the name of one of the Worker");
+    if (typeof headers !== "object" || headers === null || Array.isArray(headers) || Object.keys(headers).length > 16) bad("the headers of a resource are an object of at most 16");
+    for (const [header, from] of Object.entries(headers as object) as [string, unknown][]) {
+      const { secret, prefix = "", ...more } = (typeof from === "object" && from !== null ? from : {}) as Record<string, unknown>;
+      // A secret is named, never given: what is written here is read by
+      // whoever reads the registry.
+      if (!/^[A-Za-z0-9-]{1,64}$/.test(header) || typeof secret !== "string" || !/^[A-Z_][A-Z0-9_]{0,63}$/.test(secret) || typeof prefix !== "string" || prefix.length > 64 || Object.keys(more).length > 0) {
+        bad("a header of a resource is its name, and the name of a secret of the Worker with a prefix");
+      }
+    }
+    if (list.some((other) => other.name === name)) bad(`two resources have the name ${name as string}`);
+    list.push({
+      name: name as string,
+      kind: kind as string,
+      rights: (["read", "write"] as const).filter((right) => (rights as unknown[]).includes(right)),
+      scope: scope as string,
+      keyed: keyed as boolean,
+      binding: binding as string | null,
+      headers: headers as Declared["headers"],
+    });
+  }
+  const encoder = new TextEncoder();
+  const order = (a: Uint8Array, b: Uint8Array): number => {
+    for (let at = 0; at < a.length && at < b.length; at += 1) if (a[at] !== b[at]) return a[at]! - b[at]!;
+    return a.length - b.length;
+  };
+  return list.sort((a, b) => order(encoder.encode(a.name), encoder.encode(b.name)));
+}
+
+/** `value` as the entries of a deployment, in the order of their names. */
+function entered(value: unknown, bad: (message: string) => never): Entry[] {
+  if (!Array.isArray(value) || value.length > 256) bad("entries are a list of at most 256");
+  const list: Entry[] = [];
+  for (const given of value as unknown[]) {
+    if (typeof given !== "object" || given === null || Array.isArray(given)) bad("an entry is name, module, function, durable and grants");
+    const { name, module, function: fn, durable = false, grants = [], ...rest } = given as Record<string, unknown>;
+    if (Object.keys(rest).length > 0) bad(`${Object.keys(rest)[0]} is not a field of an entry`);
+    if (typeof name !== "string" || !LABEL.test(name)) bad("the name of an entry is 1 to 64 of a-z, 0-9, _ and -");
+    for (const text of [module, fn]) if (typeof text !== "string" || bytes(text) < 1 || bytes(text) > 255) bad("the module and the function of an entry are 1 to 255 bytes");
+    if (typeof durable !== "boolean") bad("durable is true or false");
+    if (!Array.isArray(grants) || grants.length > 32 || !grants.every((grant) => typeof grant === "string" && bytes(grant) >= 1 && bytes(grant) <= 64)) {
+      bad("the grants of an entry are the names of at most 32 resources");
+    }
+    if (list.some((other) => other.name === name)) bad(`two entries have the name ${name as string}`);
+    list.push({ name: name as string, module: module as string, function: fn as string, durable: durable as boolean, grants: [...new Set(grants as string[])] });
+  }
+  return list.sort((a, b) => (a.name < b.name ? -1 : 1));
 }
 
 /** Writes a deployment (`want`, as [`wanted`] gave it), by the Worker of
@@ -384,6 +665,26 @@ export async function write(db: D1Database, want: Wanted, worker: string): Promi
       2,
       want.modules.map((identity, position) => [position, identity]),
     );
+  }
+  // The resources and the entries are those of the deployment as it is
+  // now (contract 09 §2.1): a list takes the place of the one before.
+  if (want.resources !== null) {
+    statements.push(db.prepare("DELETE FROM resources WHERE namespace = ?1").bind(NAMESPACE));
+    for (const { name, kind, rights, scope, keyed, binding, headers } of want.resources) {
+      statements.push(
+        db
+          .prepare("INSERT INTO resources (namespace, name, kind, rights, scope, keyed, binding, headers) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")
+          .bind(NAMESPACE, name, kind, (rights.includes("read") ? 1 : 0) | (rights.includes("write") ? 2 : 0), scope, keyed ? 1 : 0, binding, JSON.stringify(headers)),
+      );
+    }
+  }
+  if (want.entries !== null) {
+    statements.push(db.prepare("DELETE FROM entries WHERE namespace = ?1").bind(NAMESPACE));
+    for (const { name, module, function: fn, durable, grants } of want.entries) {
+      statements.push(
+        db.prepare("INSERT INTO entries (namespace, name, module, function, durable, grants) VALUES (?1, ?2, ?3, ?4, ?5, ?6)").bind(NAMESPACE, name, module, fn, durable ? 1 : 0, JSON.stringify(grants)),
+      );
+    }
   }
   statements.push(
     db.prepare("UPDATE namespaces SET table_version = ?2, release = ?3, changed_at = ?4 WHERE name = ?1").bind(NAMESPACE, tableVersion, release, now),

@@ -1,10 +1,10 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
-import type { Bound } from "./calls";
+import { given, type Bound } from "./calls";
 import { COUNTS, GIVES, TAKES } from "./module";
 
 import { answer, body, said } from "./http";
 import { gateway, place } from "./gateway";
-import { keep, Refused, registered, wanted, write } from "./registry";
+import { keep, keyed, keyOf, keys, Refused, registered, rightsOf, unkeyed, wanted, write, type Key } from "./registry";
 import { FAULTS, hex, MISHAPS, MODULE_BYTES, moduleKey, type Fault, type Mishap, type Step } from "./shard";
 
 export { Shard } from "./shard";
@@ -51,7 +51,13 @@ const CALLS: readonly string[] = [...TAKES, ...GIVES, ...COUNTS, "batch"];
  *    POST /gateway/start             a root actor without a name, on a shard that has room: its address (specification §10.6)
  *    POST /gateway/ADDRESS/send      a message to the actor of an address, SHARD.SERIAL, and /request about it
  *    GET  /registry                  what the registry has: the shards, the slot table, the modules (specification §10.3)
- *    POST /registry                  `{"shards": […], "modules": […]}`, and `"slots": […]` for a slot table: a deployment, written to the registry
+ *    POST /registry                  `{"shards": […], "modules": […]}`, and `"slots": […]` for a slot table, `"resources": […]` and `"entries": […]` (contract 09 §2): a deployment, written to the registry
+ *    GET  /keys                      the keys of callers from outside (contract 09 §8): their names and rights
+ *    POST /keys                      `{"name", "digest", "rights"}`: a key, by the SHA-256 of its secret; `{"name", "remove": true}` takes one away
+ *    POST /shard/NAME/resources      gives the shard the resources of the registry, for its lives from the next on
+ *
+ *  All of it is for the key that may do everything, which is the token
+ *  of the deployment; another key reaches the gateway and nothing else.
  *    POST /modules                   a module file, kept in R2 under its identity if the runtime takes it, and in the registry
  *    POST /shard/NAME/module         the identity of a module in R2 (32 bytes), given to the shard
  *    POST /shard/NAME/call/EXPORT    one export; `?now=` for `advance`
@@ -76,8 +82,18 @@ const CALLS: readonly string[] = [...TAKES, ...GIVES, ...COUNTS, "batch"];
  */
 export default {
   async fetch(request, env): Promise<Response> {
-    if (!(await allowed(request, env))) return answer(401, { error: "not allowed" });
+    let key: Key | null;
+    try {
+      key = await allowed(request, env);
+    } catch (error) {
+      return answer(503, { error: "no_registry", message: said(error) }, { "Retry-After": "1" });
+    }
+    if (key === null) return answer(401, { error: "not allowed" });
     const url = new URL(request.url);
+    // A key of the deployment's callers is for the gateway (contract 09 §8).
+    if (key.rights.admin !== true && !(request.method === "POST" && url.pathname.startsWith("/gateway/"))) {
+      return answer(403, { error: "forbidden", message: "the key of this request does not allow it" });
+    }
     const about = { compatibility_date: env.COMPATIBILITY_DATE, version: env.VERSION.id };
     if (request.method === "GET" && url.pathname === "/") return answer(200, { ...about, calls: CALLS });
     if (url.pathname === "/registry" && (request.method === "GET" || request.method === "POST")) {
@@ -92,7 +108,27 @@ export default {
         } catch {
           return answer(400, { error: "the body is JSON" });
         }
-        return answer(200, { registry: await write(env.REGISTRY, wanted(deployment), env.VERSION.id) });
+        const want = wanted(deployment);
+        // What the shards would be given: a list the runtime does not
+        // take is not written.
+        if (want.resources !== null) {
+          const result = await env.SHARD.get(env.SHARD.idFromName("~modules")).takes(given(want.resources).input);
+          if (result < 0) throw new Refused(400, `the resources are not a list the runtime takes (contract 09 §2.1): ${result}`);
+        }
+        return answer(200, { registry: await write(env.REGISTRY, want, env.VERSION.id) });
+      } catch (error) {
+        if (error instanceof Refused) return answer(error.status, { error: error.message });
+        return answer(500, { error: said(error) });
+      }
+    }
+    if (url.pathname === "/keys" && (request.method === "GET" || request.method === "POST")) {
+      try {
+        if (request.method === "GET") return answer(200, { keys: await keys(env.REGISTRY) });
+        const { name, digest, rights, remove, ...rest } = ((await request.json().catch(() => null)) ?? {}) as Record<string, unknown>;
+        if (Object.keys(rest).length > 0) return answer(400, { error: "a key is name, digest and rights, or name and remove" });
+        if (remove === true) return answer(200, { removed: typeof name === "string" && (await unkeyed(env.REGISTRY, name)) });
+        await keyed(env.REGISTRY, name, digest, rightsOf(rights));
+        return answer(200, { key: name });
       } catch (error) {
         if (error instanceof Refused) return answer(error.status, { error: error.message });
         return answer(500, { error: said(error) });
@@ -115,7 +151,7 @@ export default {
 
     if (url.pathname === "/gateway/start") {
       try {
-        return await place(request, env.SHARD, env.REGISTRY);
+        return await place(request, env.SHARD, env.REGISTRY, key);
       } catch (error) {
         return answer(500, { error: said(error) });
       }
@@ -124,7 +160,7 @@ export default {
     const gate = /^\/gateway\/([^/]+)\/(start|send|request)$/.exec(url.pathname);
     if (gate !== null) {
       try {
-        return await gateway(request, gate[1]!, gate[2]!, env.SHARD, env.REGISTRY);
+        return await gateway(request, gate[1]!, gate[2]!, env.SHARD, env.REGISTRY, key);
       } catch (error) {
         return answer(500, { error: said(error) });
       }
@@ -140,7 +176,7 @@ export default {
       }
     }
 
-    const asked = /^\/shard\/([a-z0-9_-]{1,64})\/((?:call|give)\/([a-z_]+)|request|settle|script|measure|fuse|watch|ring|mark|bloat|module|peers|deliver|network|bind|mishaps|rows|end|clear)$/.exec(url.pathname);
+    const asked = /^\/shard\/([a-z0-9_-]{1,64})\/((?:call|give)\/([a-z_]+)|request|settle|script|measure|fuse|watch|ring|mark|bloat|module|peers|deliver|network|bind|resources|mishaps|rows|end|clear)$/.exec(url.pathname);
     if (asked === null) return answer(404, { error: "POST /shard/NAME/call/EXPORT" });
     const [, name, what, call] = asked;
     const shard = env.SHARD.get(env.SHARD.idFromName(name!));
@@ -194,6 +230,12 @@ export default {
         const bound: unknown = await request.json().catch(() => null);
         if (typeof bound !== "object" || bound === null || Array.isArray(bound)) return answer(400, { error: "an object of the names of resources" });
         return answer(200, { bound: await shard.bind(bound as Record<string, Bound>) });
+      }
+      if (what === "resources") {
+        const registry = await registered(env.REGISTRY);
+        if (registry === null) return answer(409, { error: "the deployment has no namespace yet" });
+        const { input, bound } = given(registry.resources);
+        return answer(200, { resources: registry.resources.length, ...(await shard.declare(input, bound)) });
       }
       if (what === "mishaps") {
         const mishaps: unknown = await request.json().catch(() => null);
@@ -297,18 +339,22 @@ async function modules(bytes: Uint8Array, env: Env): Promise<Response> {
   return answer(200, { result, identity, checked: true });
 }
 
-/** Whether the request carries the token of this deployment. The address
+/** The key whose secret the request carries as its bearer token
+ *  (contract 09 §8); null if it carries none. The token of the
+ *  deployment is the key that may do everything, and the others are
+ *  found in the registry by the SHA-256 of their secrets. The address
  *  of a Worker is public and a shard costs what it writes, so nothing is
- *  answered without it; a deployment without the secret answers nobody. */
-async function allowed(request: Request, env: Env): Promise<boolean> {
-  if (!env.RUNTIME_TOKEN) return false;
+ *  answered without a key; a deployment without the secret answers
+ *  nobody. */
+async function allowed(request: Request, env: Env): Promise<Key | null> {
+  if (!env.RUNTIME_TOKEN) return null;
   const given = request.headers.get("Authorization") ?? "";
-  const [mine, theirs] = await Promise.all(
-    [`Bearer ${env.RUNTIME_TOKEN}`, given].map((text) =>
-      crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)),
-    ),
-  );
-  return crypto.subtle.timingSafeEqual(mine!, theirs!);
+  const digest = (text: string): Promise<ArrayBuffer> => crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  const [mine, theirs] = await Promise.all([digest(`Bearer ${env.RUNTIME_TOKEN}`), digest(given)]);
+  if (crypto.subtle.timingSafeEqual(mine, theirs)) return { name: "admin", rights: { admin: true } };
+  // A secret of a key is long and random, or its digest says it.
+  const secret = /^Bearer ([\x21-\x7e]{32,512})$/.exec(given)?.[1];
+  return secret === undefined ? null : keyOf(env.REGISTRY, hex(new Uint8Array(await digest(secret))));
 }
 
 /** Whether `steps` is a tape as `Shard.script` takes it. */

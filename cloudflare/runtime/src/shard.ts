@@ -536,6 +536,17 @@ export class Shard extends DurableObject<Env> {
       // What the shard is opened with is kept in the commit of its
       // activation, for the lives after this one.
       if (name === "open") {
+        // A shard that is opened without resources of its caller has
+        // those the deployment gave its object (`declare`).
+        if (this.#resources === null && this.#binding === null && !this.#opened) {
+          const kept = this.#declared();
+          if (kept.resources !== null) {
+            // As at an activation: a shard is not opened without the
+            // resources its object keeps for it.
+            if (runtime.takes("resources", kept.resources)[0] < 0) throw new Failed("the resources the object keeps were refused");
+            [this.#resources, this.#binding] = [kept.resources, kept.binding];
+          }
+        }
         const [modules, resources, binding] = [this.#given, this.#resources, this.#binding];
         store.beside = () => this.#keep(input, modules, resources, binding);
       }
@@ -617,6 +628,50 @@ export class Shard extends DurableObject<Env> {
     this.#bound = binding === null ? {} : (JSON.parse(binding) as Record<string, Bound>);
   }
 
+  /** The resources the object keeps for the next life of its shard,
+   *  and what stands behind their names. An object of a release before
+   *  them has neither table. */
+  #declared(): { resources: Uint8Array | null; binding: string | null } {
+    const sql = this.ctx.storage.sql;
+    const has = (table: string): boolean => sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", table).toArray().length > 0;
+    const [given] = has(RESOURCES) ? sql.exec<{ bytes: ArrayBuffer }>(`SELECT bytes FROM ${RESOURCES}`).toArray() : [];
+    return {
+      resources: given === undefined ? null : new Uint8Array(given.bytes),
+      binding: has(BOUND) ? (sql.exec<{ json: string }>(`SELECT json FROM ${BOUND}`).toArray()[0]?.json ?? null) : null,
+    };
+  }
+
+  /** The resources of the deployment (the input of `ravm_resources`)
+   *  and what stands behind their names, as they are now: kept for
+   *  every life of the shard from the next on (contract 09 §2.1), which
+   *  an opening is too. A shard that runs has the list it was opened
+   *  with until then, but the host holds a request against this one
+   *  from now (contract 09 §2.4). A list the runtime does not take is
+   *  refused with its result, and the one before stays. */
+  async declare(input: Uint8Array, bound: Record<string, Bound>): Promise<{ result: number; changed: boolean; running: boolean }> {
+    // Asked of an instance that opens nothing, which reads and writes
+    // nothing: a list that is none would fail every activation.
+    const [result] = new Runtime(module, this.ctx.storage).takes("resources", input);
+    const running = this.#runtime !== null && this.#opened;
+    if (result < 0) return { result, changed: false, running };
+    const binding = JSON.stringify(bound);
+    const kept = this.#declared();
+    const changed = kept.binding !== binding || kept.resources === null || hex(kept.resources) !== hex(input);
+    if (changed) {
+      const sql = this.ctx.storage.sql;
+      this.ctx.storage.transactionSync(() => {
+        sql.exec(`CREATE TABLE IF NOT EXISTS ${RESOURCES} (n INTEGER PRIMARY KEY, bytes BLOB NOT NULL)`);
+        sql.exec(`DELETE FROM ${RESOURCES}`);
+        sql.exec(`INSERT INTO ${RESOURCES} (n, bytes) VALUES (0, ?1)`, input);
+        sql.exec(`CREATE TABLE IF NOT EXISTS ${BOUND} (n INTEGER PRIMARY KEY, json TEXT NOT NULL)`);
+        sql.exec(`DELETE FROM ${BOUND}`);
+        sql.exec(`INSERT INTO ${BOUND} (n, json) VALUES (0, ?1)`, binding);
+      });
+      if (running) [this.#table, this.#bound] = [resourcesOf(input), bound];
+    }
+    return { result, changed, running };
+  }
+
   /** For the next opening of a shard that is not open: what stands
    *  behind the names of its resources. False if the shard is open. */
   async bind(bound: Record<string, Bound>): Promise<boolean> {
@@ -652,10 +707,7 @@ export class Shard extends DurableObject<Env> {
       .map(({ bytes }) => new Uint8Array(bytes));
     // An object that was opened by a release before the resources has
     // no table of them.
-    const has = (table: string): boolean => sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", table).toArray().length > 0;
-    const [given] = has(RESOURCES) ? sql.exec<{ bytes: ArrayBuffer }>(`SELECT bytes FROM ${RESOURCES}`).toArray() : [];
-    const resources = given === undefined ? null : new Uint8Array(given.bytes);
-    const binding = has(BOUND) ? (sql.exec<{ json: string }>(`SELECT json FROM ${BOUND}`).toArray()[0]?.json ?? null) : null;
+    const { resources, binding } = this.#declared();
     if (open === undefined) return false;
     let why: string | null = null;
     try {
@@ -695,6 +747,12 @@ export class Shard extends DurableObject<Env> {
   async validate(bytes: Uint8Array): Promise<{ result: number; identity: string | null }> {
     const [result, identity] = new Runtime(module, this.ctx.storage).takes("load", bytes);
     return { result, identity: result >= 0 ? hex(identity) : null };
+  }
+
+  /** Whether `input` is a list of resources the runtime takes, as
+   *  `ravm_resources` says before an opening: its result. */
+  async takes(input: Uint8Array): Promise<number> {
+    return new Runtime(module, this.ctx.storage).takes("resources", input)[0];
   }
 
   /** Gives the shard the module of `identity`, in hex, from R2
@@ -1493,7 +1551,7 @@ export class Shard extends DurableObject<Env> {
    *  the gateway knew of this shard's fill (specification §10.6). An
    *  actor that is spawned by another, or started under a name, is not
    *  asked this. */
-  async place(input: Uint8Array): Promise<Given> {
+  async place(input: Uint8Array, by: "spawn" | "start" = "spawn"): Promise<Given> {
     // An activation that fails has spawned nothing, and says so: a call
     // that fails at the gateway is one that may have.
     let active: boolean;
@@ -1515,18 +1573,18 @@ export class Shard extends DurableObject<Env> {
         return { result: FULL, output: new Uint8Array() };
       }
     }
-    return this.give("spawn", input);
+    return this.give(by, input);
   }
 
   /** A request: an actor is spawned from outside (the input of
    *  `ravm_spawn`), and the answer is how it ended, which is told when
    *  the transaction it ended in is committed. With it, how many slices
    *  the shard ran meanwhile and how long that took by the clock. */
-  async request(input: Uint8Array): Promise<Given | Asked> {
+  async request(input: Uint8Array, by: "spawn" | "start" = "spawn"): Promise<Given | Asked> {
     let answer: Given | undefined;
     const began = Date.now();
     const slices = this.slices;
-    const output = this.#input("spawn", input, (refused) => (answer = refused));
+    const output = this.#input(by, input, (refused) => (answer = refused));
     if (output === null) return answer!;
     // The store of the instance that took the request: the instance may
     // be dropped before the answer is put together.
