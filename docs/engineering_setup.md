@@ -136,6 +136,7 @@ The exception is for those two declarations and nothing else:
 | **lint** | `cargo fmt --check`; `cargo lint`; `cargo doc` | Style, Clippy findings, broken or missing docs |
 | **test** | `cargo test --workspace --locked` | Native behaviour |
 | **wasm** | `cargo wasm-check`, which also builds `ravm-cf`; Clippy over `ravm-cf` for `wasm32-unknown-unknown`; `cargo wasm-test` (under Wasmtime) | Platform dependencies in the core; native/Wasm differences |
+| **Sandbox** (`sandbox.yml`, only when `sandbox/` changes; not required) | In the sandbox's own workspace: fmt, Clippy, the tests in release mode with the BusyBox they embed (fetched and checked against a SHA-256), the build for `wasm32-unknown-unknown`, and the tests of its Worker's code under Node | A sandbox that no longer builds or passes its tests |
 | **Edge firmware** (`edge.yml`, only when `edge/`, `crates/edge-core` or `crates/edge-proto` changes; not required) | fmt, Clippy and build of every container in `edge/guests/` and of `edge/firmware`; the app image against a 1.5 MiB budget; the flashable image as an artifact. The esp toolchain is installed by `espup`, whose download is checked against a SHA-256 | A firmware that no longer builds, or outgrows its slot |
 | **Edge dependencies** (`edge.yml`) | `cargo deny check` over the firmware's lock file, with `edge/firmware/deny.toml` | The same as **deny**, for the firmware |
 | **deny** | `cargo deny check`, for the workspace and for `fuzz/` | Vulnerable, yanked, wrongly licensed or off-registry dependencies |

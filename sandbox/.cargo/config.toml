@@ -1,0 +1,14 @@
+[alias]
+lint = "clippy --workspace --all-targets --locked -- -D warnings"
+wasm-check = "build --locked --target wasm32-unknown-unknown -p sandbox-core -p sandbox-cf"
+wasm-build = "build --locked --release --target wasm32-unknown-unknown -p sandbox-cf"
+
+[target.wasm32-wasip1]
+runner = "wasmtime --dir=."
+
+# Guest programs (crates/guest-*), built for the machine the sandbox emulates
+# by scripts/build-guest.sh: a static program with musl, linked by LLD, which
+# needs no RISC-V C compiler on the host.
+[target.riscv64gc-unknown-linux-musl]
+linker = "ld.lld"
+rustflags = ["-C", "linker-flavor=ld.lld", "-C", "link-self-contained=yes", "-C", "target-feature=+crt-static"]

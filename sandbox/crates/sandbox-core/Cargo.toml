@@ -1,0 +1,14 @@
+[package]
+name = "sandbox-core"
+description = "A user-mode RISC-V emulator with a small Linux system call layer and an in-memory file system. No I/O and no platform types."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+libm.workspace = true

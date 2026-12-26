@@ -1,0 +1,116 @@
+name = "agentexes-sandbox"
+main = "src/index.js"
+# The browser binding's quick actions need 2026-03-24 or later.
+compatibility_date = "2026-03-24"
+
+# A command may run for a long time: the sandbox is an interpreter.
+[limits]
+cpu_ms = 300000
+
+[[durable_objects.bindings]]
+name = "SANDBOX"
+class_name = "Sandbox"
+
+[[durable_objects.bindings]]
+name = "METER"
+class_name = "Meter"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Sandbox"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["Meter"]
+
+# Cloudflare Browser Run, for the tools browser_fetch and browser_screenshot.
+# It is billed by browser time: Workers Paid includes 10 hours a month, and
+# Cloudflare's spending limits do not cover it, so the Worker keeps its own
+# budget (BROWSER_BUDGET_HOURS).
+[browser]
+binding = "BROWSER"
+
+# Cloudflare Web Search, for the tool web_search.
+[ai]
+binding = "AI"
+
+# Backups of checkpoints, which outlive the sandbox and the Worker (R2), and
+# transfers (files handed to and from the outside). Make the bucket once:
+# `wrangler r2 bucket create agentexes-sandbox-backups`, then give it the rule
+# that deletes transfers after 7 days, or forgotten ones fill it:
+# `wrangler r2 bucket lifecycle add agentexes-sandbox-backups expire-transfers transfers/ --expire-days 7`.
+# The base image is in this bucket too (images/<SHA-256>.img, put there by
+# `worker/put-image.sh`): without the binding no sandbox starts.
+# R2 is billed by what is stored and by request; a sandbox holds at most 16
+# backups of at most the size of its file system.
+[[r2_buckets]]
+binding = "BACKUPS"
+bucket_name = "agentexes-sandbox-backups"
+
+[vars]
+# The hosts a guest's `http` command may ask, separated by commas: names,
+# `*.example.org`, or `*` for every public host. Empty: none (contract 02).
+ALLOWED_HOSTS = "pypi.org,files.pythonhosted.org,httpbin.org"
+# Hosts the browser tools may open, separated by commas: a name, *.example.com
+# for the hosts under a name, or * for any. Empty turns the browser tools off.
+BROWSER_HOSTS = "example.com,en.wikipedia.org"
+# Browser time a month, for all sandboxes together, after which the browser
+# tools refuse. Kept under the 10 hours the plan includes.
+BROWSER_BUDGET_HOURS = "9"
+# Searches a month for the tool web_search; 0 turns it off. It uses Cloudflare
+# Web Search through the AI Gateway named here, paid from the account's AI
+# Gateway credits at the provider's price: ceramic $0.25, linkup $5, exa $7
+# per 1,000 searches. Nothing at Cloudflare is known to cap it.
+SEARCH_BUDGET = "900"
+SEARCH_PROVIDER = "ceramic"
+SEARCH_GATEWAY = "default"
+# Before a command the sandbox makes a checkpoint of its own, if the file
+# system has changed and the last such checkpoint is this many minutes old;
+# 0 turns that off. It keeps the newest AUTO_CHECKPOINT_KEEP of them.
+AUTO_CHECKPOINT_MINUTES = "10"
+AUTO_CHECKPOINT_KEEP = "4"
+# The store (contract 03): megabytes of objects one sandbox may keep in the
+# bucket outside its own files, which is billed and which nothing else caps;
+# 0 turns the store off. And megabytes one command may read from it.
+STORE_MAX_MB = "1024"
+STORE_READ_MB = "64"
+
+# The test deployment, `wrangler deploy --env test`: the same sandbox as the
+# Worker `agentexes-sandbox-test`, whose tool requests go to the stand-ins of
+# worker/fake instead of to GitHub and Google. Only this deployment has the
+# binding FAKE_PROVIDERS; with it, no tool request leaves Cloudflare.
+[env.test]
+name = "agentexes-sandbox-test"
+
+[env.test.limits]
+cpu_ms = 300000
+
+[env.test.vars]
+ALLOWED_HOSTS = ""
+BROWSER_HOSTS = "example.com,en.wikipedia.org"
+BROWSER_BUDGET_HOURS = "9"
+SEARCH_BUDGET = "900"
+SEARCH_PROVIDER = "ceramic"
+SEARCH_GATEWAY = "default"
+
+[[env.test.durable_objects.bindings]]
+name = "SANDBOX"
+class_name = "Sandbox"
+
+[[env.test.durable_objects.bindings]]
+name = "METER"
+class_name = "Meter"
+
+[[env.test.migrations]]
+tag = "v1"
+new_sqlite_classes = ["Sandbox", "Meter"]
+
+[env.test.browser]
+binding = "BROWSER"
+
+[env.test.ai]
+binding = "AI"
+
+[[env.test.services]]
+binding = "FAKE_PROVIDERS"
+service = "agentexes-sandbox-fake"

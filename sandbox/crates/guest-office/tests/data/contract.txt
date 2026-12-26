@@ -1,0 +1,31 @@
+# Supply Agreement
+# 1. Definitions
+## 1.1 In this Agreement:
+(a) “Goods” means the goods;
+(b) “Price” means:
+(i) the list price; and
+(ii) any tax.
+A paragraph without a number, with a tab	and
+a line break, a hyphen-ated word.
+# 2. Term
+## 2.1 This Agreement runs for five years.
+## 2.2 The Buyer shall pay within 45 days. Moved here.
+- a bullet
+- another
+## not in the list after all
+A note[^1] and another[^2], the first again[^1] and a remark.
+| Party | Role |
+| Acme & Sons Ltd / London | Seller / | in | ner | /  |
+Before the box. After it.
+In a box
+Article IV Sale
+4.1 Delivery
+A) by sea
+Article V Payment
+Article I Annex
+1.1 Annex item
+7 link control
+
+[^1]:  See clause 1.2.
+Second paragraph.
+[^2]: An endnote.
