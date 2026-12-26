@@ -1574,3 +1574,28 @@ From the previews of the pull request (26 December 2026; an instance of `lite`, 
 - **A rollback** of the Worker (`wrangler rollback`) does not bring back the image before.
 - A request cannot be ended: one that is no longer wanted runs to its end in the Container, and its answer is dropped.
 
+## 32. What the remote suite writes
+
+Rows written are what a deployment on Workers Paid is billed for first: 50 million a month are included, and a million more is a dollar, where a million rows read is a tenth of a cent. On 26 December 2026 the account had written 59 million in ten days and its Durable Objects were stopped at the limit of its spending, twice. Nothing ran but the suite: the deploy workflow had ended 168 times in six days, most of them with a run of it.
+
+What a run writes, counted under `wrangler dev` (every statement of `store.ts`, summed over the objects; without the part `sandbox-real`, whose rows are the sandbox Worker's, and without the deploy of the losses):
+
+| Part | Rows written |
+|---|---|
+| `conformance` | 343,807 |
+| `channels` | 187,974 |
+| `plans` | 9,986 |
+| `hosts` | 4,452 |
+| `losses` | 4,244 |
+| `sim` | 3,695 |
+| `containers` | 2,938 |
+| `sandbox` | 2,474 |
+| `pump`, `clients`, `clients-lose`, `keys`, `place`, `replay`, `names` | 6,345 together |
+| All | 565,915 |
+
+- **The conformance run** is 510 cases, each in an object of its own that stores the library again: opening a shard writes 222 rows, and a case 674 on average.
+- **The channels** are driven to their limits and timed, which is many records, each a row or more.
+- A hundred runs are the 57 million. No object that writes by itself between runs was looked for, since the objects were stopped; the count needs none.
+
+So the pipeline leaves out what a change does not call for (`scripts/light.mjs`, `docs/engineering_setup.md` §7): a preview runs the conformance run and the channels only for a change to what they hold, which leaves some 34,000 rows, and staging runs no suite for a merge that changed nothing of the runtime. Not done: a conformance run whose cases share the library of one object.
+
