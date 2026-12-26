@@ -1,0 +1,317 @@
+import { matching, toIndex } from "./search";
+import { canonical, Rejected, type Sql } from "./sql";
+
+// The trace of an agent at work: a run has a goal, and a step for each tool
+// it used. It is a log beside the facts, never searched with them. What the
+// agent says came of a run and whether it was so are kept apart: that is for
+// another to judge.
+
+/** How a run ended, as its agent says. */
+export const RESULTS = ["reached", "failed", "stopped"] as const;
+export type RunResult = (typeof RESULTS)[number];
+
+export interface StartRun {
+  actor: string;
+  /** What is to be achieved, in words. */
+  goal: string;
+  /** The run this one is a part of, as when an agent hands work to another. */
+  parent?: string;
+}
+
+export interface StepInput {
+  actor: string;
+  run: string;
+  /** The tool that was used. */
+  tool: string;
+  input?: unknown;
+  output?: unknown;
+  /** What went wrong. A step that has it failed. */
+  error?: string;
+  /** How long it took. */
+  ms?: number;
+  tokens?: { input: number; output: number };
+  /** What it cost, in a currency of your choice. */
+  cost?: number;
+  /** The id of the action by which the gate allowed it. */
+  action?: string;
+  /** Where the whole output is, if it is kept elsewhere. */
+  ref?: string;
+}
+
+export interface EndRun {
+  actor: string;
+  run: string;
+  result: RunResult;
+  reason?: string;
+}
+
+export interface JudgeRun {
+  /** Who judges: a person, or a program that checked. Never the agent of the run. */
+  actor: string;
+  run: string;
+  reached: boolean;
+  reason?: string;
+}
+
+export interface Run {
+  id: string;
+  actor: string;
+  goal: string;
+  parent: string | null;
+  startedAt: number;
+  /** When it last did anything. A run that is long quiet and has no result was lost. */
+  lastAt: number;
+  endedAt: number | null;
+  /** What the agent says came of it. Null: it runs. */
+  result: RunResult | null;
+  reason: string | null;
+  /** What another found. */
+  verdict: { reached: boolean; by: string; reason: string | null; at: number } | null;
+  steps: number;
+  errors: number;
+  ms: number;
+  tokens: { input: number; output: number };
+  cost: number;
+}
+
+export interface Step {
+  n: number;
+  at: number;
+  tool: string;
+  /** As JSON, or the text itself; cut in the middle if it was long. */
+  input: string | null;
+  output: string | null;
+  error: string | null;
+  ms: number | null;
+  tokens: { input: number; output: number } | null;
+  cost: number | null;
+  action: string | null;
+  ref: string | null;
+}
+
+export interface Added {
+  n: number;
+  /** The steps of this run that did the very same before, if any: how many, and what came of the last. */
+  before: { times: number; last: number; error: string | null } | null;
+}
+
+export interface RunsQuery {
+  actor?: string;
+  /** The runs that are part of this one. */
+  parent?: string;
+  /** `running`: those that have not ended. */
+  result?: RunResult | "running";
+  /** Whether another found the goal reached; null for those nobody judged. */
+  reached?: boolean | null;
+  /** Words of a goal: runs with a goal like it, the likest first. Without it, the latest first. */
+  like?: string;
+  limit?: number;
+}
+
+export interface RunQuery {
+  id: string;
+  /** The steps after this one only. */
+  after?: number;
+  limit?: number;
+}
+
+/** A run that goes on for ever is not to fill the store. */
+const MAX_STEPS = 10_000;
+/** How much of an input or output is kept: its start, and its end, where errors stand. */
+const HEAD = 2500;
+const TAIL = 1500;
+
+const REMOVED = "[removed]";
+const NAMES = "pass(?:word|wd|phrase)?|secret|token|api[-_]?key|access[-_]?key|private[-_]?key|authorization|cookie|credentials?";
+const SECRET_NAME = new RegExp(`(?:^|[-_])(?:${NAMES})$|(?:Password|Secret|Token|ApiKey|AccessKey|PrivateKey)$`, "i");
+const SECRETS: [RegExp, string][] = [
+  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, REMOVED],
+  [/\b(?:sk|pk|rk)[-_][\w-]{16,}|\bgh[a-z]_\w{20,}|\bgithub_pat_\w{20,}|\bxox[a-z]-[\w-]{10,}|\bA(?:KIA|SIA)[A-Z0-9]{16}\b|\bAIza[\w-]{30,}|\btdb_[0-9a-f]+_[0-9a-f]+/g, REMOVED],
+  [/\beyJ[\w-]{8,}\.[\w-]+\.[\w-]*/g, REMOVED],
+  [/\b(Bearer|Basic)\s+[\w.~+/=-]{8,}/gi, `$1 ${REMOVED}`],
+  [/(\/\/[^\s:/@]+:)[^\s/@]+@/g, `$1${REMOVED}@`],
+  [new RegExp(`((?:\\b|_)(?:${NAMES})\\\\?["']?\\s*[:=]\\s*\\\\?["']?)(?!\\[removed\\]|Bearer |Basic )[^\\s"'\\\\,;&}]+`, "gi"), `$1${REMOVED}`],
+];
+
+/** Takes out what looks like a password or a key, as nothing written here is ever deleted. It knows the common forms, not all. */
+export function withoutSecrets(text: string): string {
+  return SECRETS.reduce((t, [pattern, put]) => t.replace(pattern, put), text);
+}
+
+function clean(v: unknown): unknown {
+  if (typeof v === "string") return withoutSecrets(v);
+  if (Array.isArray(v)) return v.map(clean);
+  if (v === null || typeof v !== "object") return v;
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === "string" && SECRET_NAME.test(k) ? REMOVED : clean(x)]));
+}
+
+function cut(text: string | null): string | null {
+  if (text === null || text.length <= HEAD + TAIL) return text;
+  return `${text.slice(0, HEAD)}\n[${text.length - HEAD - TAIL} characters left out]\n${text.slice(-TAIL)}`;
+}
+
+const asText = (v: unknown): string | null => {
+  if (v === undefined || v === null) return null;
+  const c = clean(v);
+  return typeof c === "string" ? c : canonical(c)!;
+};
+
+const said = (text: string | undefined) => (text === undefined ? null : withoutSecrets(text));
+
+interface RunRow {
+  row: number;
+  actor: string;
+  goal: string;
+  parent: number | null;
+  started_at: number;
+  last_at: number;
+  ended_at: number | null;
+  result: RunResult | null;
+  reason: string | null;
+  reached: number | null;
+  judged_by: string | null;
+  judged_reason: string | null;
+  judged_at: number | null;
+  steps: number;
+  errors: number;
+  ms: number;
+  tokens_in: number;
+  tokens_out: number;
+  cost: number;
+}
+
+const idOf = (row: number) => `r${row}`;
+export const rowOf = (id: string) => (/^r[1-9]\d{0,14}$/.test(id) ? Number(id.slice(1)) : 0);
+
+const toRun = (r: RunRow): Run => ({
+  id: idOf(r.row),
+  actor: r.actor,
+  goal: r.goal,
+  parent: r.parent === null ? null : idOf(r.parent),
+  startedAt: r.started_at,
+  lastAt: r.last_at,
+  endedAt: r.ended_at,
+  result: r.result,
+  reason: r.reason,
+  verdict: r.reached === null ? null : { reached: r.reached === 1, by: r.judged_by!, reason: r.judged_reason, at: r.judged_at! },
+  steps: r.steps,
+  errors: r.errors,
+  ms: r.ms,
+  tokens: { input: r.tokens_in, output: r.tokens_out },
+  cost: r.cost,
+});
+
+/** The runs an actor may see: its own, and those that are part of them. */
+const OWN = `row IN (WITH RECURSIVE own (row) AS (
+  SELECT row FROM runs WHERE actor = ? UNION SELECT c.row FROM runs c JOIN own ON c.parent = own.row) SELECT row FROM own)`;
+
+export function getRun(sql: Sql, id: string, reader?: string): Run | null {
+  const row = sql.all<RunRow>(`SELECT * FROM runs WHERE row = ?${reader === undefined ? "" : ` AND ${OWN}`}`, rowOf(id), ...(reader === undefined ? [] : [reader]))[0];
+  return row === undefined ? null : toRun(row);
+}
+
+/** A run its actor may write to. Of another's it is not said that it is there. */
+export function openRun(sql: Sql, id: string, actor: string): Run {
+  const run = getRun(sql, id);
+  if (run === null || run.actor !== actor) throw new Rejected("request", `"${actor}" has no run "${id}"`);
+  if (run.result !== null) throw new Rejected("request", `the run "${id}" has ended`);
+  return run;
+}
+
+export function startRun(sql: Sql, r: StartRun, now: number): { id: string } {
+  if (r.parent !== undefined && getRun(sql, r.parent) === null) throw new Rejected("request", `no run "${r.parent}"`);
+  const goal = withoutSecrets(r.goal);
+  const row = sql.all<{ row: number }>(
+    "INSERT INTO runs (actor, goal, parent, started_at, last_at) VALUES (?, ?, ?, ?, ?) RETURNING row",
+    r.actor, goal, r.parent === undefined ? null : rowOf(r.parent), now, now,
+  )[0].row;
+  sql.run("INSERT INTO run_text (rowid, text) VALUES (?, ?)", row, goal);
+  toIndex(sql, idOf(row), goal);
+  return { id: idOf(row) };
+}
+
+export function addStep(sql: Sql, s: StepInput, now: number): Added {
+  const run = openRun(sql, s.run, s.actor);
+  if (run.steps >= MAX_STEPS) throw new Rejected("request", `a run has ${MAX_STEPS} steps at most`);
+  if (s.action !== undefined && sql.all("SELECT 1 FROM actions WHERE id = ? AND actor = ?", s.action, s.actor).length === 0) {
+    throw new Rejected("request", `"${s.actor}" has no action "${s.action}"`);
+  }
+  const row = rowOf(run.id);
+  const n = run.steps + 1;
+  const input = asText(s.input);
+  // Two long inputs may differ in what is left out, so only one kept whole is compared.
+  const before = input === cut(input)
+    ? sql.all<{ n: number; error: string | null }>("SELECT n, error FROM steps WHERE run = ? AND tool = ? AND input IS ? ORDER BY n DESC", row, s.tool, input)
+    : [];
+  sql.run(
+    `INSERT INTO steps (run, n, at, tool, input, output, error, ms, tokens_in, tokens_out, cost, action_id, ref)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    row, n, now, s.tool, cut(input), cut(asText(s.output)), cut(said(s.error)),
+    s.ms ?? null, s.tokens?.input ?? null, s.tokens?.output ?? null, s.cost ?? null, s.action ?? null, said(s.ref),
+  );
+  sql.run(
+    `UPDATE runs SET last_at = ?, steps = ?, errors = errors + ?, ms = ms + ?, tokens_in = tokens_in + ?, tokens_out = tokens_out + ?, cost = cost + ?
+     WHERE row = ?`,
+    now, n, s.error === undefined ? 0 : 1, s.ms ?? 0, s.tokens?.input ?? 0, s.tokens?.output ?? 0, s.cost ?? 0, row,
+  );
+  return { n, before: before.length === 0 ? null : { times: before.length, last: before[0].n, error: before[0].error } };
+}
+
+export function endRun(sql: Sql, e: EndRun, now: number): Run {
+  const run = openRun(sql, e.run, e.actor);
+  sql.run("UPDATE runs SET result = ?, reason = ?, ended_at = ?, last_at = ? WHERE row = ?", e.result, said(e.reason), now, now, rowOf(run.id));
+  return getRun(sql, run.id)!;
+}
+
+/** Refuses if this one may not judge the run, or not yet. */
+export function judgeable(sql: Sql, j: JudgeRun): void {
+  const run = getRun(sql, j.run);
+  if (run === null) throw new Rejected("request", `no run "${j.run}"`);
+  if (run.actor === j.actor) throw new Rejected("request", "nobody judges their own run");
+  if (run.result === null) throw new Rejected("request", `the run "${j.run}" has not ended`);
+}
+
+export function judged(sql: Sql, j: JudgeRun, now: number): void {
+  sql.run("UPDATE runs SET reached = ?, judged_by = ?, judged_reason = ?, judged_at = ? WHERE row = ?", j.reached ? 1 : 0, j.actor, said(j.reason), now, rowOf(j.run));
+}
+
+/** `reader`: only what this actor may see. */
+export function listRuns(sql: Sql, q: RunsQuery, reader?: string): Run[] {
+  const tests: string[] = [];
+  const args: (string | number)[] = [];
+  const test = (t: string, ...a: (string | number)[]) => {
+    tests.push(t);
+    args.push(...a);
+  };
+  let order = "row DESC";
+  let from = "runs";
+  if (q.like !== undefined) {
+    const match = matching(q.like);
+    if (match === null) return [];
+    from = "run_text JOIN runs ON runs.row = run_text.rowid";
+    test("run_text MATCH ?", match);
+    order = "bm25(run_text), row DESC";
+  }
+  if (q.actor !== undefined) test("actor = ?", q.actor);
+  if (q.parent !== undefined) test("parent = ?", rowOf(q.parent));
+  if (q.result === "running") test("result IS NULL");
+  else if (q.result !== undefined) test("result = ?", q.result);
+  if (q.reached === null) test("result IS NOT NULL AND reached IS NULL");
+  else if (q.reached !== undefined) test("reached = ?", q.reached ? 1 : 0);
+  if (reader !== undefined) test(OWN, reader);
+  const where = tests.length === 0 ? "" : ` WHERE ${tests.join(" AND ")}`;
+  return sql.all<RunRow>(`SELECT runs.* FROM ${from}${where} ORDER BY ${order} LIMIT ?`, ...args, q.limit ?? 100).map(toRun);
+}
+
+export function stepsOf(sql: Sql, id: string, after: number, limit: number): Step[] {
+  return sql
+    .all<Omit<Step, "tokens" | "action"> & { tokens_in: number | null; tokens_out: number | null; action_id: string | null }>(
+      "SELECT n, at, tool, input, output, error, ms, tokens_in, tokens_out, cost, action_id, ref FROM steps WHERE run = ? AND n > ? ORDER BY n LIMIT ?",
+      rowOf(id), after, limit,
+    )
+    .map(({ tokens_in, tokens_out, action_id, ...s }) => ({
+      ...s,
+      tokens: tokens_in === null ? null : { input: tokens_in, output: tokens_out! },
+      action: action_id,
+    }));
+}

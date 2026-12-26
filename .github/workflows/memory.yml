@@ -1,0 +1,41 @@
+# TeslaDB, the memory of the agents (memory/README.md): a Worker and a
+# Durable Object in TypeScript, outside the Cargo workspace. Runs only when
+# something under memory/ changes. Its Worker is deployed by hand.
+name: Memory
+
+on:
+  push:
+    branches: [main]
+    paths: ["memory/**", ".github/workflows/memory.yml"]
+  pull_request:
+    paths: ["memory/**", ".github/workflows/memory.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: memory-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: memory
+
+jobs:
+  memory:
+    name: Memory
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: memory/package-lock.json
+      - run: npm ci
+      # The types of the bindings are made from wrangler.jsonc, not kept.
+      - run: npm run types
+      - run: npm run check
+      # In the runtime of Workers. No model, no account and no secret.
+      - run: npm test
