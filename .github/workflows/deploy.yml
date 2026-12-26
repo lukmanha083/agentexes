@@ -73,8 +73,8 @@ jobs:
           mask() { sed -E 's/[0-9a-f]{32}/<id>/g'; }
           echo "== docker"; docker version --format '{{.Server.Version}}' && docker buildx version | cut -d' ' -f1-2
           echo "== build"; printf 'FROM alpine:3.22\nCMD ["true"]\n' | docker build -q -t probe - >/dev/null && echo "image built"
-          echo "== containers list"; npx wrangler containers list 2>&1 | mask | tail -5; echo "exit ${PIPESTATUS[0]}"
-          echo "== images list"; npx wrangler containers images list 2>&1 | mask | tail -5; echo "exit ${PIPESTATUS[0]}"
+          echo "== containers list"; npx wrangler containers list 2>&1 | mask | grep -v "^$" | head -12; echo "exit ${PIPESTATUS[0]}"
+          echo "== images list"; npx wrangler containers images list 2>&1 | mask | grep -v "^$" | head -12; echo "exit ${PIPESTATUS[0]}"
       - name: Build the module of ravm-cf
         if: false
         run: npm run module
