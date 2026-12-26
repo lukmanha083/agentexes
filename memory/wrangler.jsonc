@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "tesladb-prototype",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "durable_objects": {
+    "bindings": [{ "name": "SHARD", "class_name": "Shard" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Shard"] }],
+
+  // With Workers AI and Vectorize: `wrangler dev --env cloud`, `wrangler deploy --env cloud`.
+  // They are not in the default environment, which runs with nothing outside.
+  // The index is made once, with the dimensions of the embedding model (768 for bge-base):
+  //   wrangler vectorize create tesladb-facts --dimensions=768 --metric=cosine
+  "env": {
+    "cloud": {
+      "durable_objects": {
+        "bindings": [{ "name": "SHARD", "class_name": "Shard" }]
+      },
+      "ai": { "binding": "AI" },
+      "vectorize": [{ "binding": "VECTORIZE", "index_name": "tesladb-facts" }]
+    }
+  }
+}

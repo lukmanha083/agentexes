@@ -1,0 +1,7 @@
+# Copy to .dev.vars for `npm run dev`. In production: `wrangler secret put`,
+# and never these values.
+ADMIN_TOKEN=dev-admin
+# Signs the tokens of the tenants. In production a long random one: openssl rand -hex 32
+TOKEN_SECRET=dev-secret-of-32-characters-or-more
+# To read events out of messages with a model (`extract`); each call costs money.
+# ANTHROPIC_API_KEY=

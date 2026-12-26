@@ -24,6 +24,14 @@ updates:
     groups:
       sandbox:
         patterns: ["*"]
+  - package-ecosystem: npm
+    directory: /memory
+    schedule:
+      interval: weekly
+    labels: [deps, memory]
+    groups:
+      memory:
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

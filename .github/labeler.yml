@@ -23,6 +23,12 @@ sandbox:
           - "sandbox/**"
           - ".github/workflows/sandbox.yml"
 
+memory:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "memory/**"
+          - ".github/workflows/memory.yml"
+
 repo:
   - changed-files:
       - any-glob-to-any-file:
@@ -54,6 +60,7 @@ deps:
           - "Cargo.lock"
           - "fuzz/Cargo.lock"
           - "cloudflare/**/package-lock.json"
+          - "memory/package-lock.json"
   # Dependabot pull requests, including action updates that do not touch
   # Cargo.lock. Needed because sync-labels removes labels no rule matches.
   - head-branch: ["^dependabot/"]
