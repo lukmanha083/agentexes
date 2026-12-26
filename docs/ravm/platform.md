@@ -1441,14 +1441,14 @@ What contract 09 §2.6 and §8 need of a deployment of Durable Objects: where it
 
 ### 29.2 What was found
 
-Run against `npx wrangler dev` (27 December 2026); the times of a deployment are to be added from the run of a preview.
+Run against `npx wrangler dev` and, as a part of the remote suite, against the preview of the pull request (26 December 2026), where it took 43 seconds.
 
 - **Without a key nothing is answered, and beyond a key nothing is asked.** A request with no token, with a secret that is no key's, or with one shorter than a key's is `401`. Fourteen requests beyond their keys are each `403`: the registry, the keys and the door of a shard by a key that is not the deployment's; a start by a module and a function, through an entry the key does not list, and by a key that starts nothing; a message and a request to a name outside the key's prefixes, a request through an entry it does not list, a name by a key of addresses and an address by a key of names. An entry the deployment does not have is `404` `no_entry`, for a key that may ask for it.
 - **An entry grants.** A keeper that was started through the entry with the bucket puts and gets by its capability, and the start says that nothing was left out. One that was started through an entry without the grant answers `absent`: it was given an empty map. A request through an entry that grants the bucket to the request itself reads the object, and the resource that entry names and the deployment does not have is left out of its map without a failure. A message that is written as a capability is `400` `bad_term`.
 - **The capability is good in the next life.** The object of the keeper was ended, and the next request was answered with the object the keeper had put, and a put after it with `{ok, true}`.
 - **A resource that is taken away.** With the list of the registry written without the bucket and given to the object, which ran: the next get was answered `{error, denied}`, by the host, since the shard still had the list of its life. With the object ended, the keeper's call raised `denied` in the next life, and the keeper ended with it; a request through the entry that grants the bucket was given a map without it. With the bucket declared again and a keeper started again, the object that was put at the beginning was read: the name had its capability still.
 - **A key that is taken away** was refused with `401` eleven seconds later.
-- **What a key costs** was not seen beside a request: the same request by a key and by the token of the deployment took the same time, the copy of the keys being in memory.
+- **What a key costs** was not seen beside a request. On the preview, thirty rounds of the same request, a get of the keeper, which reads an object of R2: by a key 255 ms at the median (240 at the least, 305 at the ninth decile), and by the token of the deployment 253 ms (237, 301). The copy of the keys is in memory, and the lookup is a SHA-256 of the token.
 
 ### 29.3 What is not there yet
 

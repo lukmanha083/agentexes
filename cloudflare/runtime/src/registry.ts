@@ -336,7 +336,9 @@ let reading: Promise<void> | null = null;
  *  than `age`. A database that fails leaves the copy there is in use
  *  until it was read [`KEYS_STALE_MS`] ago, and fails the request then. */
 async function accessOf(db: D1Database, age: number): Promise<NonNullable<typeof access>> {
-  if (access === null || Date.now() - access.at >= age) {
+  // A copy that could not be read again for too long is not gone by,
+  // whatever was tried since.
+  if (access === null || Date.now() - access.at >= age || Date.now() - access.read >= KEYS_STALE_MS) {
     // One read for all who find the copy old at once.
     reading ??= (async () => {
       const now = Date.now();

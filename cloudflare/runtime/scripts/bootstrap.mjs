@@ -42,7 +42,8 @@
 //   entries  the ways to start a root actor and to make a request
 //            (contract 09 §2.6): a module, a function, and the names of
 //            the resources it is granted. The list of the file takes
-//            the place of the one before, as that of the resources does
+//            the place of the one before, as that of the resources
+//            does; a file without one keeps what the registry has
 import { readFileSync } from "node:fs";
 
 import { ask, bytes, spread, transcript } from "./door.mjs";
@@ -64,7 +65,10 @@ const deployment = JSON.parse(readFileSync(new URL("../deployment.json", import.
 const taken = (list) => (list ?? []).filter(({ test }) => !test || process.argv.slice(2).includes("--test-shards")).map(({ test, ...rest }) => rest);
 deployment.shards = taken(deployment.shards);
 /** What every write of the registry has beside its slot table. */
-const written = { shards: deployment.shards, resources: taken(deployment.resources), entries: taken(deployment.entries) };
+// A file without resources or without entries keeps those the registry
+// has; an empty list takes them away.
+const listed = (what) => (deployment[what] === undefined ? {} : { [what]: taken(deployment[what]) });
+const written = { shards: deployment.shards, ...listed("resources"), ...listed("entries") };
 const modules = transcript("assemble", ...deployment.modules).modules.map(bytes);
 
 /** A `uleb` of `n` (contract 02 §2). */
