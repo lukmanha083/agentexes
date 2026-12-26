@@ -1,0 +1,106 @@
+#!/bin/sh
+# pyinstall NAME[==VERSION]...   fetches packages written in Python only from PyPI and unpacks them
+# pyinstall --compile [NAME...]  compiles what was installed (run it as a command of its own)
+# pyinstall --list               what is installed, with its size
+# pyinstall --remove NAME...     removes packages
+#
+# A guest script, not part of the image: whoever runs a task that needs a
+# package writes this file into the sandbox (specification §5.12), for
+# instance as /usr/local/bin/pyinstall. It uses the guest's `http` command,
+# so pypi.org and files.pythonhosted.org must be among ALLOWED_HOSTS.
+D=/root/.local/lib/python3.12/site-packages
+R=$D/.pyinstall
+T=/tmp/pyinstall.$$
+mkdir -p "$R" || exit 1
+norm() { echo "$1" | tr 'A-Z_.' 'a-z--'; }
+tops() { sed 's,/.*,,' "$R/$1" | sort -u; }
+
+case "$1" in
+--list)
+  for f in "$R"/*; do
+    [ -e "$f" ] || exit 0
+    n=${f##*/}
+    k=$(cd "$D" && du -ck $(tops "$n") 2>/dev/null | tail -1 | cut -f1)
+    echo "$n	${k} KiB"
+  done
+  exit 0 ;;
+--remove)
+  shift
+  for a; do
+    n=$(norm "$a")
+    [ -e "$R/$n" ] || { echo "pyinstall: $a is not installed" >&2; continue; }
+    for t in $(tops "$n"); do
+      rm -rf "$D/$t" "$D/__pycache__/${t%.py}".*.pyc
+    done
+    rm -f "$R/$n"
+    echo "removed $n"
+  done
+  exit 0 ;;
+--compile)
+  shift
+  [ $# -eq 0 ] && set -- $(ls "$R")
+  for a; do
+    n=$(norm "$a")
+    [ -e "$R/$n" ] || { echo "pyinstall: $a is not installed" >&2; exit 1; }
+    (cd "$D" && python3 -m compileall -q $(tops "$n" | grep -v 'dist-info$')) || exit 1
+    echo "compiled $n"
+  done
+  exit 0 ;;
+-*|"")
+  sed -n '2,5s/^# //p' "$0" >&2
+  exit 2 ;;
+esac
+
+mkdir -p "$T"
+trap 'rm -rf "$T"' EXIT
+fail() { echo "pyinstall: $*" >&2; exit 1; }
+
+# The packages to do, each once: the ones asked for, then what they need.
+todo="$*"
+while [ -n "$todo" ]; do
+  set -- $todo
+  spec=$1
+  shift
+  todo="$*"
+  name=${spec%%==*}
+  n=$(norm "$name")
+  [ -e "$R/$n" ] && continue
+  # The Worker's `pypi` finds the file; a Worker without it (exit 127) leaves
+  # that to jq here, which is slow: the metadata is megabytes for a project
+  # with many releases.
+  pypi "$spec" > "$T/pick" 2> "$T/err"
+  found=$?
+  if [ $found = 127 ]; then
+    url="https://pypi.org/pypi/$name/json"
+    [ "$name" != "$spec" ] && url="https://pypi.org/pypi/$name/${spec#*==}/json"
+    http get "$url" > "$T/meta" 2> "$T/err" || fail "$name: $(tail -1 "$T/err")"
+    jq -r '([.urls[] | select(.packagetype == "bdist_wheel")]) as $w
+           | ([$w[] | select(.filename | endswith("-none-any.whl"))][0]) as $p
+           | (.info.requires_dist // []) as $r
+           | (if $p then ["ok", $p.url, $p.digests.sha256, $p.filename]
+              elif ($w | length) > 0 then ["compiled"] else ["none"] end | @tsv),
+             ([$r[] | select(contains(";") | not) | sub("[ <>=!~\\[(].*"; "")] | join(" ")),
+             ([$r[] | select(contains(";")) | select(contains("extra") | not) | sub("[ <>=!~\\[(;].*"; "")] | join(" "))' \
+      "$T/meta" > "$T/pick" || fail "$name: PyPI's answer was not understood"
+    rm -f "$T/meta"
+  elif [ $found != 0 ]; then
+    fail "$(tail -1 "$T/err")"
+  fi
+  { IFS='	' read -r kind wurl sum file; read -r needs; read -r skipped; } < "$T/pick"
+  [ "$kind" = compiled ] && fail "$name has compiled parts, which this sandbox cannot run: nothing was installed for it"
+  [ "$kind" = ok ] || fail "$name has no wheel on PyPI"
+  http get "$wurl" > "$T/whl" 2> "$T/err" || fail "$file: $(tail -1 "$T/err")"
+  [ "$(sha256sum < "$T/whl" | cut -d' ' -f1)" = "$sum" ] || fail "$file: the checksum does not match PyPI's"
+  unzip -Z1 "$T/whl" 2>/dev/null > "$T/names" || unzip -l "$T/whl" | awk 'NR>3 && NF>=4 {print $4}' > "$T/names"
+  if grep -q '\.so$' "$T/names"; then fail "$file holds compiled parts"; fi
+  if ! unzip -q -o "$T/whl" -d "$D" 2> "$T/err"; then
+    for t in $(sed 's,/.*,,' "$T/names" | sort -u); do rm -rf "$D/$t"; done
+    fail "$file: no room, or not an archive: $(tail -1 "$T/err")"
+  fi
+  cp "$T/names" "$R/$n"
+  echo "installed $n ($file)"
+  [ -n "$skipped" ] && echo "  not installed, required under a condition that was not decided: $skipped"
+  todo="$todo $needs"
+  rm -f "$T/whl"
+done
+echo "now run: pyinstall --compile"

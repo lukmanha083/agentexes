@@ -1,0 +1,11 @@
+[package]
+name = "guest-office"
+description = "Guest programs for office files: xlsx2csv, docx2txt and docxfill. Built for RISC-V and put into a sandbox, where Python is too slow or lacks the libraries for this."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

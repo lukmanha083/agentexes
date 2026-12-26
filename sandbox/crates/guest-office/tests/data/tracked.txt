@@ -1,0 +1,11 @@
+# Service Agreement
+Between {{client}} and Beta GmbH, dated {{date}}.
+## Obligations
+1. The Supplier must deliver.
+1. Promptly
+2. The Client shall pay {{fee}}.
+3. The Client may terminate.
+- bullet one
+| Item | Price |
+| Cable | € 5 |
+Café “quoted” text.

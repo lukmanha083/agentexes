@@ -1,0 +1,26 @@
+[package]
+name = "sandbox-cf"
+description = "The sandbox as a WebAssembly module for a Cloudflare Durable Object: a plain C interface over sandbox-core."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+# As the workspace, except that the exported functions need
+# `#[unsafe(no_mangle)]`. That attribute is the only unsafe code here.
+[lints.rust]
+unsafe_code = "allow"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+
+[dependencies]
+sandbox-core.workspace = true

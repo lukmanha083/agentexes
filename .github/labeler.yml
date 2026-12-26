@@ -17,6 +17,12 @@ edge:
           - "docs/edge/**"
           - ".github/workflows/edge.yml"
 
+sandbox:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "sandbox/**"
+          - ".github/workflows/sandbox.yml"
+
 repo:
   - changed-files:
       - any-glob-to-any-file:

@@ -1,0 +1,5 @@
+Report for 2026,,,
+Item,Due,Price,Share
+Rent,2026-01-31,1200,0.25
+Power,2026-02-28,80.5,0.0175
+Total,,=SUM(C3:C4),

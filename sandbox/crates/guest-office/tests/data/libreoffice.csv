@@ -1,0 +1,4 @@
+date,name,amount,flag
+2026-12-17,"Smith, J",1234.5,TRUE
+2025-02-28,O'Neil,-7,FALSE
+,,3.25

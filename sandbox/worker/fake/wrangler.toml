@@ -1,0 +1,15 @@
+# Stand-ins for GitHub and Google, for testing the sandbox's tools without real
+# accounts. Reached only through the service binding of the sandbox's test
+# deployment: it has no public address.
+name = "agentexes-sandbox-fake"
+main = "index.js"
+compatibility_date = "2025-09-01"
+workers_dev = false
+
+[[durable_objects.bindings]]
+name = "DUMP"
+class_name = "Dump"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Dump"]

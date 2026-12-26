@@ -1,0 +1,9 @@
+party=Acme & Sons <Ltd>
+other.party=Béta GmbH
+role-2= (the “Buyer”)
+address=1 High Street\nLondon\\EC1
+date=17 December 2026
+
+fee=1,000
+unit=month
+unknown-key=x

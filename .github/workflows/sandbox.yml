@@ -1,0 +1,59 @@
+# The sandbox (sandbox/README.md): a Cargo workspace of its own, with the
+# Worker that runs it in a Durable Object. Separate from ci.yml because it
+# is outside the root workspace, and runs only when something under
+# sandbox/ changes. Its Worker is deployed by hand.
+name: Sandbox
+
+on:
+  push:
+    branches: [main]
+    paths: ["sandbox/**", ".github/workflows/sandbox.yml"]
+  pull_request:
+    paths: ["sandbox/**", ".github/workflows/sandbox.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sandbox-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+defaults:
+  run:
+    working-directory: sandbox
+
+jobs:
+  sandbox:
+    name: Sandbox
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: sandbox
+      # The BusyBox the tests embed, checked against a pinned SHA-256. Kept
+      # between runs: Alpine drops the package at its next rebuild.
+      - uses: actions/cache@v6
+        id: busybox
+        with:
+          path: sandbox/assets/busybox-riscv64
+          key: busybox-${{ hashFiles('sandbox/scripts/fetch-busybox.sh') }}
+      - if: steps.busybox.outputs.cache-hit != 'true'
+        run: scripts/fetch-busybox.sh
+      - run: cargo fmt --all --check
+      - run: cargo lint
+      # Release mode: the interpreter is slow without optimisation.
+      - run: cargo test --release --locked
+      - run: cargo wasm-check
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Tests of the Worker's own code
+        run: node --test worker/test/*.test.mjs

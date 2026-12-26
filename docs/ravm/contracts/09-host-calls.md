@@ -241,7 +241,7 @@ A database has no scope, and a statement cannot be held to reading by anything a
 
 ### 4.5 `sandbox`
 
-A sandbox is a Linux user space in an object of its own, with files that last and no process between two commands (the project `agentexes_sandbox`, whose documents are to become `docs/sandbox/` here). It is addressed by a name; a name that was never used is a new sandbox.
+A sandbox is a Linux user space in an object of its own, with files that last and no process between two commands (the component `sandbox/` of this repository, with its documents in `sandbox/docs/sandbox/`). It is addressed by a name; a name that was never used is a new sandbox.
 
 | Function | Arguments | `Value` | Right |
 |---|---|---|---|

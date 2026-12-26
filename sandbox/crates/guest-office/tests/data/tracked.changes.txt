@@ -1,0 +1,15 @@
+# Service Agreement
+Between {{client}} and [-{{-][-supp-][-lier}}-]{+Beta GmbH+}, dated {{date}}.
+## Obligations
+1. The Supplier [-shall deliver-]{+must deliver+}.[c1]
+1. [-On time-]{+Promptly+}
+2. [-In full-]
+2. The Client shall pay {{fee}}.
+3. {+The Client may terminate.+}
+- bullet one
+| Item | Price |
+| Cable | € 5 |
+| [-Licence & support-] | [-{{fee}}-] |
+Café “quoted” text.
+
+[c1] A. Lawyer: Is "must" agreed?

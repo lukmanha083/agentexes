@@ -1,0 +1,6 @@
+Date,When,Item,Price,Qty,Total,Paid,Code
+2026-12-17,2026-12-17 08:30:00,"Widget ""A"", large & <new>",19.99,3,=D2*E2,TRUE,007
+2025-02-28,2025-02-28T23:59,"two
+lines",-0.5,10,=D3*E3,FALSE,12345678901234567890
+
+1900-02-28, padded ,1e3,,,=SUM(F2:F3),,=cmd

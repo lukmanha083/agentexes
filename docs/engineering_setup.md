@@ -23,6 +23,8 @@
 | GitHub settings and templates | `SECURITY.md`, `.github/` | See §6.4 |
 | Licence | `LICENSE` | MIT |
 | Edge runtime (second component) | `edge/`, `docs/edge/`, `crates/edge-*` | ESP32 firmware and its test containers, each a workspace of its own (Xtensa toolchain, `build-std`, `unsafe` FFI), with their own `[lints]`, lock files and `deny.toml`; WAMR as a submodule (`.gitmodules`). Setup and status in `edge/README.md`. What runs on a laptop is in the workspace, under its rules: `edge-core` (the image store, over a flash the firmware supplies, tested with power cuts at every byte; a running container's handles, timers, pins, events, compute time and exit codes; the manifest of contract C1 with its rules, in the data model of C3 §2; and the grants a manifest makes, as each host call asks them), `edge-proto` (the development channel's request signing and announcement), both of which the firmware also builds on, and `edge-cli` (the `edge` command, with the JSON form of a manifest; its JSON reader is written by hand, as the CBOR of `edge-core` is) |
+| Sandbox (third component) | `sandbox/` | A Linux user space for an agent's shell commands, in a Durable Object: a Cargo workspace of its own with its guide, documents and Worker, which is deployed by hand. Its one dependency is `libm` (floating point without `std`, for the emulator), declared in its own `[workspace.dependencies]` |
+| Sandbox CI | `.github/workflows/sandbox.yml` | Runs when `sandbox/` changes; see §6.1 |
 | Edge CI | `.github/workflows/edge.yml` | Runs when `edge/`, `crates/edge-core` or `crates/edge-proto` changes; see §6.1 |
 
 Not created yet, on purpose: the Cloudflare project and deploy workflow (M6).
@@ -136,6 +138,7 @@ The exception is for those two declarations and nothing else:
 | **lint** | `cargo fmt --check`; `cargo lint`; `cargo doc` | Style, Clippy findings, broken or missing docs |
 | **test** | `cargo test --workspace --locked` | Native behaviour |
 | **wasm** | `cargo wasm-check`, which also builds `ravm-cf`; Clippy over `ravm-cf` for `wasm32-unknown-unknown`; `cargo wasm-test` (under Wasmtime) | Platform dependencies in the core; native/Wasm differences |
+| **Sandbox** (`sandbox.yml`, only when `sandbox/` changes; not required) | In the sandbox's own workspace: fmt, Clippy, the tests in release mode with the BusyBox they embed (fetched and checked against a SHA-256), the build for `wasm32-unknown-unknown`, and the tests of its Worker's code under Node | A sandbox that no longer builds or passes its tests |
 | **Edge firmware** (`edge.yml`, only when `edge/`, `crates/edge-core` or `crates/edge-proto` changes; not required) | fmt, Clippy and build of every container in `edge/guests/` and of `edge/firmware`; the app image against a 1.5 MiB budget; the flashable image as an artifact. The esp toolchain is installed by `espup`, whose download is checked against a SHA-256 | A firmware that no longer builds, or outgrows its slot |
 | **Edge dependencies** (`edge.yml`) | `cargo deny check` over the firmware's lock file, with `edge/firmware/deny.toml` | The same as **deny**, for the firmware |
 | **deny** | `cargo deny check`, for the workspace and for `fuzz/` | Vulnerable, yanked, wrongly licensed or off-registry dependencies |
@@ -338,6 +341,7 @@ Every pull request carries a component label and a type label. They are applied 
 |---|---|---|
 | Component | `ravm` | Changes under `crates/ravm-*`, `fuzz/`, `cloudflare/` or `docs/ravm/` |
 | Component | `edge` | Changes under `edge/`, `crates/edge-*` or `docs/edge/`, or to `.github/workflows/edge.yml` |
+| Component | `sandbox` | Changes under `sandbox/`, or to `.github/workflows/sandbox.yml` |
 | Component | `repo` | Changes to `.github/`, CodeRabbit config, root files (including `Cargo.lock`), top-level docs |
 | Type | `design` | Changes under `docs/` |
 | Type | `ci` | Changes to workflows, labeler, release or Dependabot config |

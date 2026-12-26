@@ -1,0 +1,32 @@
+# Slide 1
+## Quarterly review
+Finance team & friends 17 December 2026
+
+# Slide 2
+## Results
+Revenue up 12%
+  Europe leads
+    Germany first
+  Asia follows
+Costs flat, see the report
+Note: Mention the Café deal.
+Note: Then pause.
+
+# Slide 3
+## Numbers
+A sentence before the table, with code and 2*3*4.
+| Region | Sales |
+| EU | 1,200 |
+| Asia | Pacific | 900 |
+
+# Slide 4
+## Next steps
+Hire two people
+Open the Paris Lyon office which goes on here
+
+# Slide 5
+A slide without a title.
+let x = <1 & 2>;
+
+# Slide 6
+## Thank you
