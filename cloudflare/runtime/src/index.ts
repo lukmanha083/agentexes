@@ -189,7 +189,7 @@ export default {
     if (held !== null) {
       if (request.method !== "POST") return answer(405, { error: "POST" });
       try {
-        return answer(200, { stopped: await env.VESSEL.get(env.VESSEL.idFromName(held[1]!)).stop() });
+        return answer(200, await env.VESSEL.get(env.VESSEL.idFromName(held[1]!)).stop());
       } catch (error) {
         return answer(500, { error: said(error) });
       }

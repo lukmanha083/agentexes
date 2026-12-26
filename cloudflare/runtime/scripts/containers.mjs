@@ -298,7 +298,8 @@ try {
     await stop(of);
     const [reply] = await replies(killing, name);
     const said = answered(reply);
-    const entry = { resource, method, reply: shown(reply) };
+    // What the object of the Container knew of it afterwards.
+    const entry = { resource, method, reply: shown(reply), knew: (await stop(of)).last };
     if (resource === "tank" && method === "POST") {
       expect(reply.tuple[0].atom === "error" && reply.tuple[1].tuple?.[0]?.atom === "failed", `a request made once whose instance ended is a failure: ${entry.reply}`);
     } else if (method === "GET") {

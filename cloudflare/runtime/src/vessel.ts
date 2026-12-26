@@ -44,6 +44,8 @@ export class Vessel extends DurableObject {
    *  told the instance when to sleep: a restart of the object forgets
    *  both, and the platform the second. */
   #readied = false;
+  /** What the last failure of a start or of a request said, for a test. */
+  #last = "";
 
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env as never);
@@ -67,30 +69,44 @@ export class Vessel extends DurableObject {
       const began = Date.now();
       try {
         const fresh = !container.running;
-        if (fresh) {
-          this.#readied = false;
+        this.#readied = false;
+        // A start that came to nothing is made again while there is
+        // time: the platform refuses one for a while after an instance
+        // of the same object ended.
+        let up = !fresh;
+        const begin = (): void => {
           // Counted before it runs: a request is never taken for one of
           // an instance that it was not sent to.
           this.ctx.storage.kv.put("instance", this.#instance() + 1);
-          container.start({ enableInternet: false });
+          try {
+            container.start({ enableInternet: false });
+          } catch (thrown) {
+            this.#last = `start: ${String(thrown)}`;
+            return;
+          }
+          up = true;
           // An instance that ends by itself is seen: the next request
           // starts one, and asks nothing of a server that is gone.
-          const ended = (): void => {
+          const ended = (thrown?: unknown): void => {
+            up = false;
             this.#readied = false;
+            if (thrown !== undefined) this.#last = `ended: ${String(thrown)}`;
           };
-          void container.monitor().then(ended, ended);
-        }
+          void container.monitor().then(() => ended(), ended);
+        };
         const port = container.getTcpPort(PORT);
         for (;;) {
+          if (!up && !container.running) begin();
           try {
             const health = await port.fetch("http://container/health", { signal: AbortSignal.timeout(1000) });
             await health.body?.cancel();
             // Any answer is a server that listens.
             break;
-          } catch {
+          } catch (thrown) {
             // Not listening yet.
+            this.#last = `health: ${String(thrown)}`;
           }
-          if (Date.now() + PROBE_MS > began + START_MS) throw new Error("the Container did not start in time");
+          if (Date.now() + PROBE_MS > began + START_MS) throw new Error(`the Container did not start in time (${this.#last})`);
           await scheduler.wait(PROBE_MS);
         }
         await container.setInactivityTimeout(IDLE_MS);
@@ -108,20 +124,31 @@ export class Vessel extends DurableObject {
    *  with it: one that was sent to an instance before this one is not
    *  made, since the server that knew its key is gone. */
   async request(asked: Asked, until: number, most: number, key?: string): Promise<Answered> {
+    // Nothing is started for a request whose time has passed.
+    if (Date.now() >= until) return { ok: false, code: "too_late" };
+    const sql = this.ctx.storage.sql;
+    const before = key === undefined ? undefined : [...sql.exec<{ instance: number }>("SELECT instance FROM sent WHERE key = ?", key)][0];
+    // Sent before, and the instance it was sent to does not run: no
+    // other is started for it.
+    if (before !== undefined && this.ctx.container?.running !== true) return { ok: false, code: "gone" };
     let started_ms: number;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
-      const late = new Promise<null>((leave) => setTimeout(() => leave(null), Math.max(until - Date.now(), 0)));
+      const late = new Promise<null>((leave) => {
+        timer = setTimeout(() => leave(null), until - Date.now());
+      });
       const ready = await Promise.race([this.#ready(), late]);
       // The time of this request passed while the instance started.
       if (ready === null || Date.now() >= until) return { ok: false, code: "too_late" };
       started_ms = ready;
     } catch (thrown) {
       return { ok: false, code: "not_started", said: String(thrown) };
+    } finally {
+      // A timer that waits keeps the object in memory.
+      clearTimeout(timer);
     }
     if (key !== undefined) {
-      const sql = this.ctx.storage.sql;
       const instance = this.#instance();
-      const [before] = [...sql.exec<{ instance: number }>("SELECT instance FROM sent WHERE key = ?", key)];
       if (before !== undefined && before.instance !== instance) return { ok: false, code: "gone" };
       if (before === undefined) {
         sql.exec("DELETE FROM sent WHERE until < ?", Date.now() - KEPT_MS);
@@ -141,6 +168,7 @@ export class Vessel extends DurableObject {
       // Sent, or on its way: whether the server acted is not known. The
       // server is asked whether it listens before the next request.
       this.#readied = false;
+      this.#last = `request: ${String(thrown)}`;
       return { ok: false, code: "lost", said: String(thrown) };
     }
     const parts: Uint8Array[] = [];
@@ -168,12 +196,15 @@ export class Vessel extends DurableObject {
     return { ok: true, status: response.status, headers: [...response.headers], body, started_ms };
   }
 
-  /** Ends the instance at once, for a test of a start. */
-  async stop(): Promise<boolean> {
+  /** Ends the instance at once, for a test of a start, and says what
+   *  the object knows of it. */
+  async stop(): Promise<{ stopped: boolean; instance: number; last: string }> {
     const container = this.ctx.container;
-    if (container === undefined || !container.running) return false;
-    await container.destroy();
-    this.#readied = false;
-    return true;
+    const stopped = container !== undefined && container.running;
+    if (stopped) {
+      await container.destroy();
+      this.#readied = false;
+    }
+    return { stopped, instance: this.#instance(), last: this.#last };
   }
 }
