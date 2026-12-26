@@ -27,6 +27,7 @@ const <<98,97,115,101>>                 ; base
 const <<107>>                           ; the key k
 const #{}
 const <<98,111,120>>                    ; box
+const <<116,97,110,107>>                ; tank
 
 func fetch/3 export locals 0 stack 4
     LOAD_LOCAL 0
@@ -143,6 +144,23 @@ none:
     RAISE exit
 end
 
+func contain/4 export locals 0 stack 5
+    LOAD_LOCAL 0
+    CONST 6
+    MAP_GET @none
+    LOAD_LOCAL 1
+    LOAD_LOCAL 2
+    LOAD_LOCAL 3
+    HOST_CALL container.request 4
+    ATOM infinity
+    RECEIVE_REF @none
+    GET_ELEMENT 2
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
 func read/4 export locals 0 stack 5
     LOAD_LOCAL 0
     CONST 5
@@ -242,11 +260,11 @@ none:
 end
 ";
 
-const NAMES: [&str; 4] = ["web", "bucket", "base", "box"];
+const NAMES: [&str; 5] = ["web", "bucket", "base", "box", "tank"];
 
 /// A service that takes reads and writes below one prefix, a bucket
-/// whose keys begin with `k`, a database, and the sandboxes whose names
-/// begin with `t-`.
+/// whose keys begin with `k`, a database, and the sandboxes and the
+/// Containers whose names begin with `t-`.
 fn resources() -> Vec<Resource> {
     let service = Resource {
         rights: 3,
@@ -268,7 +286,13 @@ fn resources() -> Vec<Resource> {
         scope: b"t-".to_vec(),
         ..Resource::plain("box", Kind::Sandbox)
     };
-    vec![service, bucket, base, sandboxes]
+    let containers = Resource {
+        rights: 3,
+        scope: b"t-".to_vec(),
+        headers: vec![String::from("authorization")],
+        ..Resource::plain("tank", Kind::Container)
+    };
+    vec![service, bucket, base, sandboxes, containers]
 }
 
 fn code() -> (AtomTable, Release) {
@@ -878,6 +902,129 @@ fn the_objects_of_a_bucket_are_asked_for_by_keys_below_its_prefix() {
             "{function} {arguments:?}"
         );
     }
+}
+
+#[test]
+fn a_container_is_asked_by_a_name_and_a_path() {
+    let mut world = World::new(Config::default());
+    let get = map(&[("path", text("/items?n=1"))]);
+    let read = world
+        .ask("contain", &[text("t-1"), get.clone(), none()])
+        .expect("asked");
+    assert_eq!((read.class, read.name.as_str()), (Class::Again, "tank"));
+    assert_eq!(arguments(&read), [text("t-1"), get.clone(), none()]);
+    let post = map(&[
+        ("method", text("POST")),
+        ("path", text("/run")),
+        ("body", text("work")),
+    ]);
+    let made = world
+        .ask("contain", &[text("t-1"), post.clone(), none()])
+        .expect("asked");
+    // Made once at most while the Container knows no key, and with a
+    // minute where a service of `http` has half of one.
+    assert_eq!(made.class, Class::Once);
+    let file = world
+        .ask("read", &[text("t-1"), text("/work/a"), none()])
+        .expect("asked");
+    assert_eq!(made.until - file.until, 30_000);
+    let long = map(&[("timeout", Term::Integer(900_000))]);
+    assert!(
+        world
+            .ask("contain", &[text("t-1"), get.clone(), long])
+            .is_ok()
+    );
+
+    for name in ["other", "t", "T-1"] {
+        assert_eq!(
+            world.ask("contain", &[text(name), get.clone(), none()]),
+            refused("denied"),
+            "{name}"
+        );
+    }
+    let long = format!("/{}", "a".repeat(8192));
+    let header = |name: &str| {
+        map(&[
+            ("path", text("/run")),
+            (
+                "headers",
+                Term::list(vec![
+                    Term::tuple(vec![text(name), text("v")]).expect("a tuple"),
+                ]),
+            ),
+        ])
+    };
+    for (request, options) in [
+        (none(), none()),
+        (map(&[("path", atom("run"))]), none()),
+        (map(&[("path", text("run"))]), none()),
+        (map(&[("path", text("/a/../b"))]), none()),
+        (map(&[("path", text("/a/%2e%2e/b"))]), none()),
+        (map(&[("path", text("/a b"))]), none()),
+        (map(&[("path", text("/a#b"))]), none()),
+        (map(&[("path", text(&long))]), none()),
+        (map(&[("path", text("/run")), ("url", text("a"))]), none()),
+        (
+            map(&[("path", text("/run")), ("method", text("get"))]),
+            none(),
+        ),
+        (map(&[("path", text("/run")), ("body", atom("a"))]), none()),
+        // A header the host adds is not the program's to send.
+        (header("Authorization"), none()),
+        (get.clone(), map(&[("timeout", Term::Integer(900_001))])),
+    ] {
+        assert_eq!(
+            world.ask("contain", &[text("t-1"), request.clone(), options]),
+            refused("badarg"),
+            "{request:?}"
+        );
+    }
+    for name in ["", "t-1/x", "t 1"] {
+        assert_eq!(
+            world.ask("contain", &[text(name), get.clone(), none()]),
+            refused("badarg"),
+            "{name}"
+        );
+    }
+    assert!(
+        world
+            .ask("contain", &[text("t-1"), header("x-a"), none()])
+            .is_ok()
+    );
+
+    // Without the right to write a Container is asked by `GET` and
+    // `HEAD` alone, and one that knows a key may be asked again with it.
+    let mut resources = resources();
+    resources[4].rights = 1;
+    let (host, _) = Seeded::new(2);
+    world
+        .shard
+        .resources(resources.clone(), Box::new(host))
+        .expect("resources");
+    assert_eq!(
+        world.ask("contain", &[text("t-1"), post.clone(), none()]),
+        refused("denied")
+    );
+    assert!(
+        world
+            .ask("contain", &[text("t-1"), get.clone(), none()])
+            .is_ok()
+    );
+    resources[4].rights = 2;
+    resources[4].keyed = true;
+    let (host, _) = Seeded::new(3);
+    world
+        .shard
+        .resources(resources, Box::new(host))
+        .expect("resources");
+    let keyed = world
+        .ask("contain", &[text("t-1"), post, none()])
+        .expect("asked");
+    assert_eq!(keyed.class, Class::Keyed);
+    assert_eq!(
+        world.ask("contain", &[text("t-1"), get, none()]),
+        refused("denied")
+    );
 }
 
 #[test]

@@ -258,7 +258,7 @@ async function losses() {
   if (worker) {
     const root = join(dirname(fileURLToPath(import.meta.url)), "..");
     const code = await new Promise((closed) => {
-      spawn("npx", ["wrangler", "deploy", "--name", worker, ...CONFIG], { cwd: root, stdio: ["ignore", "ignore", "inherit"], timeout: 180_000 })
+      spawn("npx", ["wrangler", "deploy", "--name", worker, ...CONFIG, "--containers-rollout=none"], { cwd: root, stdio: ["ignore", "ignore", "inherit"], timeout: 180_000 })
         .on("error", () => closed(1))
         .on("close", closed);
     });

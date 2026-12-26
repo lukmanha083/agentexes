@@ -45,7 +45,7 @@ more:
     GET_ELEMENT 3
     LOAD_LOCAL 3
     GET_ELEMENT 0
-    SWITCH_INT 4 @fetch, 5 @get, 6 @put, 7 @delete, 8 @list, 9 @query, 10 @exec, 11 @look, 12 @write, _ @other
+    SWITCH_INT 4 @fetch, 5 @get, 6 @put, 7 @delete, 8 @list, 9 @query, 10 @exec, 11 @look, 12 @write, 13 @contain, _ @other
 fetch:
     HOST_CALL http.fetch 3
     JUMP @wait
@@ -72,6 +72,11 @@ exec:
     LOAD_LOCAL 3
     GET_ELEMENT 4
     HOST_CALL sandbox.exec 4
+    JUMP @wait
+contain:
+    LOAD_LOCAL 3
+    GET_ELEMENT 4
+    HOST_CALL container.request 4
     JUMP @wait
 look:
     LOAD_LOCAL 3

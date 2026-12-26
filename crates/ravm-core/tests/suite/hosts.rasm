@@ -18,13 +18,17 @@ const <<116,45,49>>    ; "t-1"
 const #{cmd => <<116,114,117,101>>}    ; the command "true"
 const <<47,119,111,114,107,47,97>>    ; "/work/a"
 const <<111,116,104,101,114>>    ; "other"
+const <<116,97,110,107>>    ; "tank"
+const #{path => <<47,114,117,110>>}    ; the path "/run"
+const #{path => <<114,117,110>>}    ; "run", which is no path
 
 ; Host calls (contract 09). A case of arity 1 is started with a map from
 ; the names of the resources `clock`, `random` and `log` to their
 ; capabilities, and one of arity 0 with nothing. The map has `bucket` (a
 ; bucket of the keys that begin with `k`), `base` (a database), `web`
-; (the service below `https://api.example/v1/`) and `box` (the sandboxes
-; whose names begin with `t-`) too. No host answers a
+; (the service below `https://api.example/v1/`), `box` (the sandboxes
+; whose names begin with `t-`) and `tank` (the Containers of such names)
+; too. No host answers a
 ; request here: one that is waited for times out.
 
 ; The capability of the resource named by constant K of the map.
@@ -400,6 +404,41 @@ func sandbox_read_of_a_path_that_is_no_text/1 export locals 0 stack 5   ; ! erro
     CONST 6
     CONST 4
     HOST_CALL sandbox.read 4
+    RAISE exit
+end
+func container_request_gives_a_reference/1 export locals 0 stack 5   ; ! exit true
+    LOAD_LOCAL 0
+    CONST 19
+    CALL cap/2
+    CONST 15
+    CONST 20
+    CONST 4
+    HOST_CALL container.request 4
+    IS_REF @no
+    ATOM true
+    RAISE exit
+no:
+    ATOM false
+    RAISE exit
+end
+func container_request_of_a_name_outside_the_scope/1 export locals 0 stack 5   ; ! error denied
+    LOAD_LOCAL 0
+    CONST 19
+    CALL cap/2
+    CONST 18
+    CONST 20
+    CONST 4
+    HOST_CALL container.request 4
+    RAISE exit
+end
+func container_request_of_a_path_without_its_slash/1 export locals 0 stack 5   ; ! error badarg
+    LOAD_LOCAL 0
+    CONST 19
+    CALL cap/2
+    CONST 15
+    CONST 21
+    CONST 4
+    HOST_CALL container.request 4
     RAISE exit
 end
 func http_fetch_gives_a_reference/1 export locals 0 stack 5   ; ! exit true
