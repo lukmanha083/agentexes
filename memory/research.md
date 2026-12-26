@@ -1132,7 +1132,7 @@ The question: a database for analysis, as DuckDB is, on agentexes (RAVM, Durable
 |---|---|---|---|
 | **SQLite in a Durable Object** | What TeslaDB runs on | Nothing new. An object for each customer keeps customers apart. Can be changed at once. [10 GB for each object](https://developers.cloudflare.com/durable-objects/platform/limits/) | Reads whole rows on one thread, and the object answers nobody meanwhile |
 | **[Basin](https://blog.cloudflare.com/cloudflare-basin/)** | Pipelines, Iceberg tables on R2, SQL. GA since 1 October 2026 | Terabytes, nothing to run. Joins, CTEs, window functions. DuckDB, Spark and Snowflake can read the same tables | Below |
-| **DuckDB in a [Container](https://developers.cloudflare.com/containers/platform/limits/)** | The real one, up to 4 vCPU and 12 GiB | Everything DuckDB can; [reads and writes Basin's tables](https://developers.cloudflare.com/r2/data-catalog/config-examples/duckdb/) | Starts in 1 to 3 s; its disk is empty after sleep; billed while it runs |
+| **DuckDB in a [Container](https://developers.cloudflare.com/containers/platform/limits/)** | The real one. The largest ready-made size is 4 vCPU and 12 GiB; one of your own may have 8 and 24 GiB | Everything DuckDB can; [reads and writes Basin's tables](https://developers.cloudflare.com/r2/data-catalog/config-examples/duckdb/) | Starts in 1 to 3 s; its disk is empty after sleep; billed while it runs |
 | **DuckDB in a Worker or Durable Object** | Wasm | | [128 MB, and no threads](https://developers.cloudflare.com/workers/platform/limits/). The one package made for it, `@dotdo/duckdb`, is a `0.1.0-rc.1` last changed in January. Not tried |
 | **DuckDB within RAVM** | | | RAVM runs bytecode of its own for actors. It calls an engine, and is none |
 
