@@ -1608,10 +1608,18 @@ A sandbox says when work does not fit it (contract 09 §4.5: `no_room`, `out_of_
 
 **Who is given them.** A resource of kind `container` names the bucket beside its binding (`"files"` in `deployment.json` and in `POST /shard/NAME/bind`; the column `files` of the registry). A Container and a sandbox of one name belong together, so the scope of such a resource is a scope of sandboxes too (contract 09 §4.6). An instance keeps the route until it ends: one that was started through a resource with files and is then asked through one without still has it.
 
-**The way** is three calls of an actor, with what it holds between them in its own state: `sandbox.exec` with a command that ends in `transfer put NAME` (or `store-put`), `container.request` of the Container of the same name, whose server reads the file, works and puts its result, and `sandbox.exec` with `transfer get NAME`. Nothing moves by itself: the host does not start a Container when a sandbox refuses.
+**The way** is three calls of an actor, with what it holds between them in its own state: `sandbox.exec` with a command that ends in `transfer put NAME` (or `store-put`), `container.request` of the Container of the same name, whose server reads the file, works and puts its result, and `sandbox.exec` with `transfer get NAME`. A result past what a transfer holds is put in the store by the Container, and read by the sandbox in parts (`store get NAME OFFSET LENGTH`, 8 MiB at most in one). Nothing moves by itself: the host does not start a Container when a sandbox refuses.
 
 ### 33.1 How to run it
 
 `npm run handover -- [--real] [--sizes=1,10,100] [--no-sleep] [--save[=AS]]`, against a deployment; it is a part of `npm run remote`, with `--real`. Its shard is its own (`handover-…`), with two resources of the binding `VESSEL` under a prefix of the run (`sb-RUN-`), `tank` with the files and `bare` without, and with `--real` the sandboxes of the binding `SANDBOX` under the same prefix. The server of the tests puts, reads and deletes files of a size (`/make`, `/take`, `/drop`), reads a transfer and puts its bytes as another (`/work`), and makes the same bytes without a file (`/local`). The files of a test are deleted by the door `POST /files/NAME/clear`, which takes a name of a test alone.
 
 Under `npx wrangler dev` an instance asks the files of the Worker on the address of the Docker bridge. A firewall of the machine that drops what comes from the bridge (as `ufw` does by default) leaves such a request without an answer, and the part needs a rule for it (`ufw allow in on docker0`); the parts without files run as they are.
+
+### 33.3 What is not there yet
+
+- **The files are an instance's until it ends.** An instance is found by its name alone, so one that was given the files through one resource keeps them when it is asked through another of the same names without them, and after the deployment took the files from the resource. Resources that name different buckets for the same names would take the route from each other; a deployment has one bucket of sandboxes.
+- **The bounds are written twice.** `files.ts` has those of the sandbox's Worker as numbers. A sandbox deployment that sets another size of its store (`STORE_MAX_MB`, or 0 for none) is not heard here.
+- **A bound can be passed by what is written at once**, as in the sandbox's Worker: the objects are counted, then the body is written, and two writes that count together both pass.
+- **Nothing is moved by the host.** An actor that is answered `no_room` moves its work itself. A host call that names a sandbox and has a Container take over would need two capabilities in one request (contract 09 §12).
+- A Container has the files of one sandbox, the one of its name. Work over the files of several is several instances, or files the actor carries.

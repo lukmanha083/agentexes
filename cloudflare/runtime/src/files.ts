@@ -82,16 +82,22 @@ export class Files extends WorkerEntrypoint<Env, Carried> {
       return Response.json({ ok: true });
     }
     if (request.method !== "PUT") return said(405, "invalid_arguments");
+    // A body that is refused is read to its end first: the instance is
+    // still sending it, and is to read the answer.
+    const refused = async (status: number, code: string): Promise<Response> => {
+      await request.body?.pipeTo(new WritableStream()).catch(() => undefined);
+      return said(status, code);
+    };
     const header = request.headers.get("content-length");
     const length = Number(header);
-    if (request.body === null || header === null || !Number.isSafeInteger(length) || length < 0) return said(411, "length_required");
-    if (moved && length > TRANSFER_BYTES) return said(413, "too_large");
+    if (request.body === null || header === null || !Number.isSafeInteger(length) || length < 0) return refused(411, "length_required");
+    if (moved && length > TRANSFER_BYTES) return refused(413, "too_large");
     // Refused before anything is written, as the sandbox refuses it.
     const objects = await listed(bucket, prefix);
     const old = objects.find((object) => object.key === key);
-    if (old === undefined && objects.length >= (moved ? TRANSFERS : STORED)) return said(409, moved ? "too_many_transfers" : "too_many_stored");
+    if (old === undefined && objects.length >= (moved ? TRANSFERS : STORED)) return refused(409, moved ? "too_many_transfers" : "too_many_stored");
     const held = objects.reduce((sum, object) => sum + object.size, 0) - (old?.size ?? 0);
-    if (!moved && held + length > STORE_BYTES) return said(507, "store_full");
+    if (!moved && held + length > STORE_BYTES) return refused(507, "store_full");
     // Passed on as it arrives: it is never whole in memory.
     await bucket.put(key, request.body.pipeThrough(new FixedLengthStream(length)));
     return Response.json({ ok: true, name, bytes: length });

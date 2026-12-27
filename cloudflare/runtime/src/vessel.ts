@@ -162,8 +162,11 @@ export class Vessel extends DurableObject {
       // of its lives.
       const carried = files === undefined ? null : `${files.bucket}/${files.sandbox}`;
       if (files !== undefined && carried !== this.#carried) {
+        const instance = this.#instance();
         await this.ctx.container!.interceptOutboundHttp(FILES_HOST, (this.ctx.exports as unknown as Routed).Files({ props: files }));
-        this.#carried = carried;
+        // Of the instance it was said to: another that was started
+        // meanwhile has no route yet.
+        if (instance === this.#instance()) this.#carried = carried;
       }
     } catch (thrown) {
       return { ok: false, code: "not_started", said: String(thrown) };

@@ -59,7 +59,9 @@ function* pieces(n) {
  *  CRC-32, and its text when it is no success. */
 function files(method, path, { length, source, each } = {}) {
   return new Promise((done, failed) => {
+    let answered = false;
     const asking = outbound({ host: "sandbox.files", port: 80, method, path, headers: length === undefined ? {} : { "content-length": length } }, (answer) => {
+      answered = true;
       let [bytes, crc] = [0, 0];
       const said = [];
       answer.on("data", (piece) => {
@@ -71,15 +73,17 @@ function files(method, path, { length, source, each } = {}) {
       answer.on("end", () => done({ status: answer.statusCode, bytes, crc, ...(said.length > 0 ? { said: Buffer.concat(said).toString().slice(0, 300) } : {}) }));
       answer.on("error", failed);
     });
-    asking.on("error", failed);
+    // An answer that came before the body was sent whole is the answer.
+    asking.on("error", (error) => answered || failed(error));
     // A host that does not answer is not waited for until the request ends.
     asking.setTimeout(30_000, () => asking.destroy(new Error("the files of the sandbox did not answer")));
     (async () => {
       for (const piece of source ?? []) {
+        if (answered) break;
         if (!asking.write(piece)) await new Promise((drained) => asking.once("drain", drained));
       }
       asking.end();
-    })().catch(failed);
+    })().catch((error) => answered || failed(error));
   });
 }
 

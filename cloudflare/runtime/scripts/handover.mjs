@@ -3,8 +3,8 @@
 // its name reads and writes its transfers and its store, through the
 // Worker, and what that takes.
 //
-// - An instance of a resource without files reaches none, and one of
-//   another name not those of this one.
+// - An instance that was not given the files of a sandbox reaches none,
+//   and one of another name not those of this one.
 // - A file of 1, 10 and 100 MiB is put by the Container and read again,
 //   the same bytes: the store for every size, a transfer where one
 //   holds it. A transfer past its bound is refused.
@@ -31,6 +31,11 @@ if (SIZES.length === 0 || !SIZES.every((size) => Number.isInteger(size) && size 
 }
 const MIB = 1 << 20;
 const TRANSFER_MIB = 16;
+// The whole way is by a transfer.
+if (real && !SIZES.some((size) => size <= TRANSFER_MIB)) {
+  console.error(`--real needs a size a transfer holds (${TRANSFER_MIB} MiB at most)`);
+  process.exit(2);
+}
 const [module] = transcript("assemble", "cloudflare/runtime/modules/calls.rasm").modules;
 const run = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 
@@ -132,75 +137,85 @@ function answered(reply) {
   }
   return { status: field("status"), body, json };
 }
+// The module knows eight names of actors (h0 to h7): a shard has that
+// many, and the next actor is of a new shard.
+const NAMES = 8;
+const shards = [];
 let actors = 0;
-/** One actor with `steps`: what it was answered, and how long that took. */
-async function made(shard, steps) {
-  const name = `h${actors}`;
+/** One actor with `steps`: what it was answered, and how long that took,
+ *  without the opening of a shard. */
+async function made(steps) {
+  if (actors % NAMES === 0) {
+    const shard = named(`handover-${shards.length}`);
+    shards.push(shard);
+    await ask(`${shard}/call/load`, bytes(module));
+    await ask(`${shard}/bind`, JSON.stringify(bound));
+    const given = await ask(`${shard}/call/resources`, resources);
+    const answer = await ask(`${shard}/call/open`, open);
+    if (given.result !== 0 || answer.result < 0) throw new Error(`the shard does not open with its resources: ${JSON.stringify([given, answer])}`);
+  }
+  const shard = shards.at(-1);
+  const name = `h${actors % NAMES}`;
   actors += 1;
   const from = Date.now();
-  await ask(`${shard}/give/start`, starting(name, steps));
+  const started = await ask(`${shard}/give/start`, starting(name, steps));
+  if (!(started.result >= 0)) throw new Error(`${name} is not started: ${JSON.stringify(started)}`);
   const given = (await replies(shard, name)).map(answered);
   return [given, Date.now() - from];
 }
 /** One request, and how long it took. */
-const one = async (shard, step) => {
-  const [[reply], ms] = await made(shard, [step]);
+const one = async (step) => {
+  const [[reply], ms] = await made([step]);
   return [reply, ms];
 };
 
-const shard = named("handover");
 try {
-  await ask(`${shard}/call/load`, bytes(module));
-  await ask(`${shard}/bind`, JSON.stringify(bound));
-  const given = await ask(`${shard}/call/resources`, resources);
-  const answer = await ask(`${shard}/call/open`, open);
-  expect(given.result === 0 && answer.result >= 0, "the shard opens with its resources");
 
   // An instance that was not given the files of a sandbox reaches none.
-  const [none] = await one(shard, req("bare", "n", "POST", "/take?kind=store&name=f1"));
+  const [none] = await one(req("bare", "n", "POST", "/take?kind=store&name=f1"));
   expect(none.status === 500, `a Container without the files of a sandbox reaches none: ${JSON.stringify(none)}`);
 
   // One that was: a file that is not there, then files by size.
-  const [absent, first_ms] = await one(shard, req("tank", "a", "POST", "/take?kind=store&name=f1"));
+  const [absent, first_ms] = await one(req("tank", "a", "POST", "/take?kind=store&name=f1"));
   expect(absent.status === 404, `a file that is not there: ${JSON.stringify(absent)}`);
   result.first_ms = first_ms;
   result.files = [];
   for (const kind of ["store", "transfer"]) {
     for (const size of SIZES.filter((size) => kind === "store" || size <= TRANSFER_MIB)) {
-      const [put, put_ms] = await one(shard, req("tank", "a", "POST", `/make?kind=${kind}&name=f${size}&n=${size * MIB}`));
-      const [got, get_ms] = await one(shard, req("tank", "a", "POST", `/take?kind=${kind}&name=f${size}`));
+      const [put, put_ms] = await one(req("tank", "a", "POST", `/make?kind=${kind}&name=f${size}&n=${size * MIB}`));
+      const [got, get_ms] = await one(req("tank", "a", "POST", `/take?kind=${kind}&name=f${size}`));
       expect(put.status === 200 && got.status === 200 && got.json?.bytes === size * MIB && got.json.crc === put.json?.crc, `${kind}, ${size} MiB: put and read again, the same bytes: ${JSON.stringify(put)} ${JSON.stringify(got)}`);
       result.files.push({ kind, mib: size, put_ms, put_inside_ms: put.json?.ms, get_ms, get_inside_ms: got.json?.ms });
     }
   }
-  const [large] = await one(shard, req("tank", "a", "POST", `/make?kind=transfer&name=large&n=${(TRANSFER_MIB + 1) * MIB}`));
+  const [large] = await one(req("tank", "a", "POST", `/make?kind=transfer&name=large&n=${(TRANSFER_MIB + 1) * MIB}`));
   expect(large.status === 413, `a transfer past its bound is refused: ${JSON.stringify(large)}`);
   // The files are those of the sandbox of the instance's name alone.
-  const [other] = await one(shard, req("tank", "b", "POST", `/take?kind=store&name=f${SIZES[0]}`));
+  const [other] = await one(req("tank", "b", "POST", `/take?kind=store&name=f${SIZES[0]}`));
   expect(other.status === 404, `an instance of another name has not these files: ${JSON.stringify(other)}`);
 
   // An instance that does not run is started for the request, and is
   // given the files again.
   const least = SIZES[0];
-  const [, warm_ms] = await one(shard, req("tank", "a", "POST", `/take?kind=store&name=f${least}`));
+  const [, warm_ms] = await one(req("tank", "a", "POST", `/take?kind=store&name=f${least}`));
   expect((await stop("a")).stopped === true, "the instance is ended");
   await sleep(1000);
-  const [cold, cold_ms] = await one(shard, req("tank", "a", "POST", `/take?kind=store&name=f${least}`));
+  const [cold, cold_ms] = await one(req("tank", "a", "POST", `/take?kind=store&name=f${least}`));
   expect(cold.status === 200 && cold.json?.bytes === least * MIB, `an instance that is started for it reads the file: ${JSON.stringify(cold)}`);
   result.start = { mib: least, warm_ms, cold_ms };
 
   if (slept) {
     // Left alone for more than the minute an instance is kept.
-    const [before] = await one(shard, req("tank", "a", "GET", "/born"));
+    const [before] = await one(req("tank", "a", "GET", "/born"));
     await sleep(75_000);
-    const [after, woken_ms] = await one(shard, req("tank", "a", "POST", `/take?kind=store&name=f${least}`));
-    const [born] = await one(shard, req("tank", "a", "GET", "/born"));
+    const [after, woken_ms] = await one(req("tank", "a", "POST", `/take?kind=store&name=f${least}`));
+    const [born] = await one(req("tank", "a", "GET", "/born"));
     expect(after.status === 200 && after.json?.bytes === least * MIB && born.json?.born !== before.json?.born, `an instance that slept is started anew and reads the file: ${JSON.stringify(after)} ${JSON.stringify(born)}`);
     result.slept = { mib: least, ms: woken_ms };
   }
 
-  const [dropped] = await one(shard, req("tank", "a", "POST", `/drop?kind=store&name=f${least}`));
-  const [gone] = await one(shard, req("tank", "a", "POST", `/take?kind=store&name=f${least}`));
+  const [dropped] = await one(req("tank", "a", "POST", `/drop?kind=store&name=f${least}`));
+  const [gone] = await one(req("tank", "a", "POST", `/take?kind=store&name=f${least}`));
   expect(dropped.status === 200 && gone.status === 404, `a file that was deleted is not there: ${JSON.stringify(dropped)} ${JSON.stringify(gone)}`);
 
   if (real) {
@@ -211,20 +226,20 @@ try {
     for (const size of SIZES.filter((size) => size <= TRANSFER_MIB)) {
       const running = result.way.length > 0;
       const entry = { mib: size, running };
-      const [out, out_ms] = await one(shard, exec("w", `head -c ${size * MIB} /dev/zero | transfer put in.bin`));
-      const [work, work_ms] = await one(shard, req("tank", "w", "POST", "/work?from=in.bin&to=out.bin"));
-      const [back, back_ms] = await one(shard, exec("w", "transfer get out.bin | wc -c"));
+      const [out, out_ms] = await one(exec("w", `head -c ${size * MIB} /dev/zero | transfer put in.bin`));
+      const [work, work_ms] = await one(req("tank", "w", "POST", "/work?from=in.bin&to=out.bin"));
+      const [back, back_ms] = await one(exec("w", "transfer get out.bin | wc -c"));
       expect(out.code === 0, `${size} MiB: the sandbox puts a transfer: ${JSON.stringify(out)}`);
       expect(work.status === 200 && work.json?.bytes === size * MIB, `${size} MiB: the Container reads it and puts its result: ${JSON.stringify(work)}`);
       expect(back.code === 0 && Number(back.stdout) === size * MIB, `${size} MiB: the sandbox takes the result in: ${JSON.stringify(back)}`);
       // The same bytes, made where they are worked on.
-      const [alone, alone_ms] = await one(shard, req("tank", "w", "POST", `/local?n=${size * MIB}`));
+      const [alone, alone_ms] = await one(req("tank", "w", "POST", `/local?n=${size * MIB}`));
       expect(alone.status === 200 && alone.json?.bytes === size * MIB, `${size} MiB: the same in the Container alone: ${JSON.stringify(alone)}`);
       result.way.push({ ...entry, out_ms, work_ms, work_inside_ms: work.json?.ms, back_ms, whole_ms: out_ms + work_ms + back_ms, alone_ms });
     }
   }
 } finally {
-  await ask(`${shard}/clear`).catch(() => undefined);
+  for (const shard of shards) await ask(`${shard}/clear`).catch(() => undefined);
   for (const name of names) {
     await ask(`/vessel/${name}/stop`).catch(() => undefined);
     await ask(`/files/${name}/clear`).catch(() => undefined);
