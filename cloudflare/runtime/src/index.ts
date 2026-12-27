@@ -130,6 +130,13 @@ export default {
           const result = await env.SHARD.get(env.SHARD.idFromName("~modules")).takes(given(want.resources).input);
           if (result < 0) throw new Refused(400, `the resources are not a list the runtime takes (contract 09 §2.1): ${result}`);
         }
+        // And modules that are no release (two of one name) are not
+        // written as the release of the deployment, which every shard
+        // would be told and none could come to.
+        if (want.modules.length > 0) {
+          const checked = await env.SHARD.get(env.SHARD.idFromName("~modules")).releasable(want.modules);
+          if (checked.result < 0) throw new Refused(422, `the modules are no release: ${checked.error ?? checked.result} ${checked.identity ?? ""}`);
+        }
         return answer(200, { registry: await write(env.REGISTRY, want, env.VERSION.id) });
       } catch (error) {
         if (error instanceof Refused) return answer(error.status, { error: error.message });

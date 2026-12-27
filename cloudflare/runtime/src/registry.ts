@@ -620,6 +620,13 @@ async function allKept(db: D1Database, modules: string[]): Promise<void> {
   if (absent !== undefined) throw new Refused(422, `the module ${absent} was not kept: POST /modules first`);
 }
 
+/** The release of the deployment as the registry has it now; 0 for a
+ *  namespace that was never written. */
+export async function deployed(db: D1Database): Promise<number> {
+  const row = await db.prepare("SELECT release FROM namespaces WHERE name = ?1").bind(NAMESPACE).first<{ release: number }>();
+  return row?.release ?? 0;
+}
+
 /** The modules of the release `number`, by their identities in their
  *  order; null for a release that was not registered. */
 export async function releaseOf(db: D1Database, number: number): Promise<string[] | null> {

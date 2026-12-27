@@ -8,13 +8,14 @@
 //   on the release it had or on the new one in its next life, and comes
 //   to the new one when it is asked again. A release that is none
 //   leaves it where it is, and one that is not open follows nothing.
-// - A shard comes to the release of the shard that sends it a batch,
-//   before it looks at the batch.
 // - The deployment is written with two modules more, which is its next
 //   release: every shard that holds names comes to it with the first
 //   request the gateway sends it, without being told, also one whose
-//   object was ended, and a new root actor is of it. So again for the
-//   release after, with a shard ended in the middle of it.
+//   object was ended and one that was ended in the middle of coming to
+//   it, and a new root actor is of it.
+// - A shard comes to the release of the shard that sends it a batch,
+//   before it looks at the batch, if that is a release of the
+//   deployment.
 //
 // The deployment is written as it was at the end, which is a release
 // again: releases go forward only.
@@ -130,14 +131,6 @@ try {
   const bad = await attempt(`${b}/follow`, JSON.stringify({ release: 0 }));
   expect(bad.status === 400, "the release 0 is none to follow");
 
-  // A batch of a shard of a release: the receiver comes to it first.
-  // The batch itself is none (two versions, the sender, and nothing).
-  await ask(`${peer}/peers`, JSON.stringify({ 1: "follow-self", 7: "follow-other" }));
-  const batch = await attempt(`${peer}/deliver?release=${first.release}`, Uint8Array.from([1, 1, 7]));
-  const told = await releaseOf(peer);
-  expect(told === first.release, `a shard comes to the release of a shard that sends to it: ${told} ${JSON.stringify(batch)}`);
-  const stranger = await attempt(`${peer}/deliver?release=${second.release}`, Uint8Array.from([1, 1, 9]));
-  expect((await releaseOf(peer)) === first.release, `and not to that of a sender that is no shard of the namespace: ${JSON.stringify(stranger)}`);
   result.asked = { came_ms, between, after, none: none.error ?? null };
 
   // The deployment: its next release is its modules and two more.
@@ -147,12 +140,14 @@ try {
   const objects = new Map(registry.shards.map(({ number, name }) => [number, name]));
   // A name of each shard that holds slots.
   const names = new Map();
-  for (let n = 0; names.size < new Set(registry.slots.map(({ shard }) => shard)).size && n < 10_000; n += 1) {
+  const holders = new Set(registry.slots.map(({ shard }) => shard));
+  for (let n = 0; names.size < holders.size && n < 10_000; n += 1) {
     const name = `follow-${n}`;
     const slot = slotOf(name);
     const { shard } = registry.slots.find((range) => range.first <= slot && slot <= range.last);
     if (!names.has(shard)) names.set(shard, name);
   }
+  expect(names.size === holders.size, `a name was found for ${names.size} of the ${holders.size} shards that hold slots`);
   /** What a root actor that the gateway starts in the shard of each
    *  name says its `lib` is, and the release of each of those shards. */
   const through = async () => {
@@ -163,30 +158,39 @@ try {
     }
     return said;
   };
-  const rounds = [];
-  for (const [lib, end] of [
-    [one, null],
-    [two, "held"],
-  ]) {
-    const written = await ask("/registry", JSON.stringify({ ...deployed, modules: [...deployed.modules, versions, lib] }));
-    const release = written.registry.release;
-    expect(release > registry.release, "other modules are the next release of the deployment");
-    const [lost] = names.keys();
-    // One shard loses its memory first; in the second round it is
-    // ended in the middle of coming to the release.
-    if (end === null) await attempt(`/shard/${objects.get(lost)}/end`);
-    else await follow(`/shard/${objects.get(lost)}`, release, end);
-    // Until every place the gateway answers from has read the registry.
-    await sleep(TABLE_AGE_MS);
-    const said = await through();
-    for (const [shard, { release: of }] of Object.entries(said)) {
-      expect(of === release, `the shard ${shard} came to the release ${release} of the deployment with a request: ${of}`);
-    }
-    rounds.push({ release: release - registry.release, said: Object.values(said).map(({ lib }) => lib) });
+  // Its next release. One shard loses its memory first, and another is
+  // ended in the middle of coming to the release; the rest are not told.
+  const written = await ask("/registry", JSON.stringify({ ...deployed, modules: [...deployed.modules, versions, one] }));
+  const release = written.registry.release;
+  expect(release > registry.release, "other modules are the next release of the deployment");
+  const [lost, broken] = names.keys();
+  await attempt(`/shard/${objects.get(lost)}/end`);
+  if (broken !== undefined) await follow(`/shard/${objects.get(broken)}`, release, "held");
+  // Until every place the gateway answers from has read the registry.
+  await sleep(TABLE_AGE_MS);
+  const said = await through();
+  for (const [shard, { release: of, lib }] of Object.entries(said)) {
+    expect(of === release, `the shard ${shard} came to the release ${release} of the deployment with a request: ${of}`);
+    expect(lib === "1", `and a root actor of the shard ${shard} is of it: ${lib}`);
   }
-  const [older, newer] = rounds.map(({ said }) => [...new Set(said)]);
-  expect(older.length === 1 && newer.length === 1 && older[0] !== newer[0], `a root actor is of the release of the deployment, in every shard: ${JSON.stringify(rounds)}`);
-  result.deployment = { shards: names.size, rounds };
+  // A batch of a shard of that release: the receiver comes to it
+  // before it looks at the batch, which is none here (two versions,
+  // the sender, and nothing).
+  await ask(`${peer}/peers`, JSON.stringify({ 1: "follow-self", 7: "follow-other" }));
+  const batch = await attempt(`${peer}/deliver?release=${release}`, Uint8Array.from([1, 1, 7]));
+  const told = await releaseOf(peer);
+  expect(told === release && (await root(peer)) === ONE, `a shard comes to the release of a shard that sends to it: ${told} ${JSON.stringify(batch)}`);
+  // Not to a release that is not the deployment's, which a caller of
+  // the door may have given the sender alone; nor to that of a sender
+  // that is no shard of the namespace.
+  const later = await ask("/releases", JSON.stringify({ modules: [versions, two] }));
+  expect(later.release > release, "a release is registered after the deployment's");
+  const trial = await attempt(`${peer}/deliver?release=${later.release}`, Uint8Array.from([1, 1, 7]));
+  expect((await releaseOf(peer)) === release, `a shard comes to no release beyond the deployment's for a sender: ${JSON.stringify(trial)}`);
+  await sleep(5_500);
+  const stranger = await attempt(`${peer}/deliver?release=${later.release}`, Uint8Array.from([1, 1, 9]));
+  expect((await releaseOf(peer)) === release, `nor to that of a sender that is no shard of the namespace: ${JSON.stringify(stranger)}`);
+  result.deployment = { shards: names.size, release: release - registry.release, said: Object.values(said).map(({ lib }) => lib) };
 } finally {
   // The deployment as it was, which is its next release.
   if (deployed !== null) {

@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import module from "./built/ravm_cf.wasm";
 import { BAD_BATCH, BAD_INPUT, BAD_MODULE, BAD_RELEASE, BAD_STATE, BUSY, Failed, GIVES, Runtime, STOPPED, TAKES } from "./module";
 import { type Bound, type Call, ONCE, type Resource, failed, keyOf, make, refused, requested, resources as resourcesOf } from "./calls";
-import { NAMESPACE, releaseOf } from "./registry";
+import { deployed, NAMESPACE, releaseOf } from "./registry";
 import { encode } from "./terms";
 import { probe } from "./store";
 
@@ -351,6 +351,10 @@ function releasing(number: number, identities: string[]): Uint8Array {
 /** After how long a shard that could not come to a release tries
  *  again: the requests meanwhile are answered on the release it has. */
 const FOLLOW_AGAIN_MS = 5_000;
+/** How long a request waits for its shard to come to a release: a
+ *  registry or a bucket that does not answer holds it up no longer, and
+ *  the request is done on the release the shard has. */
+const FOLLOW_MS = 10_000;
 /** What a shard says of a release it was asked to come to. */
 export interface Followed {
   /** The release of the greatest number it was declared. */
@@ -907,12 +911,15 @@ export class Shard extends DurableObject<Env> {
    *  (specification §11), if it is open and of a lesser one: its
    *  modules are read from the registry, one query, and those the
    *  object does not hold from R2, and the release is declared and
-   *  kept. Whoever asks meanwhile waits for the same. A shard that
+   *  kept. Whoever asks meanwhile waits for the same. With `told`, by a
+ *  request or a batch, only up to the release of the deployment. A shard that
    *  cannot come to it (a registry or a bucket that fails, a release
    *  that is none) stays on the one it has, says why, and is not asked
    *  again for a time: it is no reason to refuse what it can do. */
-  async follow(number: number, end?: "held" | "declared"): Promise<Followed> {
-    for (let tries = 0; tries < 3; tries += 1) {
+  async follow(number: number, end?: "held" | "declared", told = false): Promise<Followed> {
+    // Its own tries: a coming that another began, to a lesser release
+    // perhaps, is waited for and is none of them.
+    for (let tries = 0; tries < 2; ) {
       let open = false;
       try {
         open = this.#activate() && this.#opened;
@@ -923,7 +930,8 @@ export class Shard extends DurableObject<Env> {
       if (this.#release >= number) return { release: this.#release, followed: true };
       if (this.#following === null) {
         if (end === undefined && Date.now() < this.#again) break;
-        this.#following = this.#come(number, end).finally(() => (this.#following = null));
+        this.#following = this.#come(number, end, told).finally(() => (this.#following = null));
+        tries += 1;
       }
       try {
         await this.#following;
@@ -936,8 +944,12 @@ export class Shard extends DurableObject<Env> {
     return { release: this.#release, followed: false, error: this.follows.why ?? "not followed" };
   }
 
-  async #come(number: number, end?: "held" | "declared"): Promise<void> {
+  /** `told`: the number is one a request or a batch named, and no
+   *  release of the deployment yet is none to come to, so that a
+   *  release a caller of the door gave one shard stays with it. */
+  async #come(number: number, end: "held" | "declared" | undefined, told: boolean): Promise<void> {
     try {
+      if (told && number > (await deployed(this.env.REGISTRY))) throw new Failed(`the release ${number} is not the deployment's`);
       const identities = await releaseOf(this.env.REGISTRY, number);
       if (identities === null) throw new Failed(`no release ${number} is registered`);
       const given = await this.release(number, identities, end);
@@ -957,8 +969,9 @@ export class Shard extends DurableObject<Env> {
   /** Before a request that names the release of the deployment: the
    *  shard comes to it first, and the request is done whether it did. */
   async #toward(release: number): Promise<void> {
-    // `follow` says why it could not, and does not throw.
-    if (release > 0 && !(this.#opened && this.#release >= release)) await this.follow(release);
+    // `follow` says why it could not, and does not throw; one that
+    // takes too long goes on without the request.
+    if (release > 0 && !(this.#opened && this.#release >= release)) await within(this.follow(release, undefined, true), FOLLOW_MS).catch(() => undefined);
   }
 
   /** The module file R2 has under `identity`, in hex, or why it is
@@ -1182,6 +1195,8 @@ export class Shard extends DurableObject<Env> {
         if (runtime === null) return;
         const name = this.#peer(peer);
         const [length, batch] = name === undefined ? [1, new Uint8Array()] : runtime.batch(peer);
+        // The release of the instance the batch is of: said with it.
+        const release = this.#release;
         if (length <= 0) {
           this.#guards.delete(peer);
           // The alarm that was armed for the call is armed for what is
@@ -1218,14 +1233,14 @@ export class Shard extends DurableObject<Env> {
           this.carried.calls += 1;
           if (fault === "lose") throw new Failed("the call was lost by a test");
           channel.stub ??= this.env.SHARD.get(this.env.SHARD.idFromName(name));
-          answer = await within(channel.stub.deliver(batch, this.#release), CALL_MS);
-          if (fault === "twice") answer = await within(channel.stub.deliver(batch, this.#release), CALL_MS);
+          answer = await within(channel.stub.deliver(batch, release), CALL_MS);
+          if (fault === "twice") answer = await within(channel.stub.deliver(batch, release), CALL_MS);
           if (fault === "forget") throw new Failed("the answer was lost by a test");
           if (fault === "late") channel.late = batch;
           else if (channel.late !== undefined && answer.result === 0) {
             const late = channel.late;
             channel.late = undefined;
-            await within(channel.stub.deliver(late, this.#release), CALL_MS);
+            await within(channel.stub.deliver(late, release), CALL_MS);
           }
           if (answer.result === 0 && !(DIGITS.test(answer.incarnation ?? "") && DIGITS.test(answer.number ?? ""))) {
             throw new Failed("an answer without its mark");
@@ -1345,6 +1360,7 @@ export class Shard extends DurableObject<Env> {
       this.#idle.length === 0 &&
       this.#asked.size === 0 &&
       this.#requests.size === 0 &&
+      this.#following === null &&
       this.#applied.length === 0 &&
       this.#answers.size === 0
     );
@@ -2215,6 +2231,8 @@ export class Shard extends DurableObject<Env> {
     this.#unknown.clear();
     this.#faults = [];
     this.#reported = undefined;
+    this.#again = 0;
+    Object.assign(this.follows, { came: 0, failed: 0, why: null });
     this.#armed = null;
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();

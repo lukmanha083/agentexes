@@ -194,6 +194,11 @@ for (const { name, number, config } of registry.shards) {
   // The release of the deployment, to the shard that runs: its modules
   // from R2, those it does not hold, and the release declared. A shard
   // that has it is as it was.
+  // A deployment without modules has no release to give.
+  if (registry.modules.length === 0) {
+    result.shards[name] = open ? "open already" : "opened";
+    continue;
+  }
   try {
     const given = await ask(`/shard/${name}/release`, JSON.stringify({ release: registry.release }));
     if (given.result < 0) throw new Error(`refused with ${given.result} ${given.error ?? ""} ${given.identity ?? ""}`);
