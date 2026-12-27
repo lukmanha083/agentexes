@@ -7,7 +7,7 @@ mod common;
 
 use common::vm::*;
 use ravm_core::atoms::AtomTable;
-use ravm_core::code::{LoadedModule, Release, ReleaseError};
+use ravm_core::code::{LoadedModule, MAX_RELEASES, Release, ReleaseError};
 use ravm_core::shard::{Config, Exit, Priority, Progress, Record, Shard, SpawnError};
 use ravm_core::store::{MemoryStore, Store, rows};
 use ravm_format::module::{DEFAULT_MAX_MODULE_BYTES, Module};
@@ -222,6 +222,18 @@ fn a_release_is_modules_the_shard_holds_one_for_a_name() {
         None,
         "a release the shard has not"
     );
+    // A shard has so many releases and no more; one of them again is
+    // not one more.
+    for number in 8..=u32::try_from(MAX_RELEASES).expect("small") + 5 {
+        assert_eq!(release.declare(number, &[*app.hash()]), Ok(()));
+    }
+    let last = u32::try_from(MAX_RELEASES).expect("small") + 5;
+    assert_eq!(
+        release.declare(last + 1, &[*app.hash()]),
+        Err(ReleaseError::Limit)
+    );
+    assert_eq!(release.declare(last, &[*app.hash()]), Ok(()));
+    assert_eq!(release.current(), last);
     // A module that is held again is the one the shard has.
     let again = LoadedModule::load(&two, SHARD, &mut AtomTable::default()).expect("loads");
     let index = release.by_hash(two.hash()).expect("held");

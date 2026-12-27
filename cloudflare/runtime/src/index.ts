@@ -141,7 +141,7 @@ export default {
           const registry = await registered(env.REGISTRY);
           return answer(200, { release: registry?.release ?? 0, releases: await releases(env.REGISTRY) });
         }
-        const { modules: named, ...rest } = ((await request.json().catch(() => null)) ?? {}) as Record<string, unknown>;
+        const { modules: named, ...rest } = (await json(request, 1 << 16)) ?? {};
         if (
           Object.keys(rest).length > 0 ||
           !Array.isArray(named) ||
@@ -298,7 +298,7 @@ export default {
         return answer(200, { ...fetched, identity });
       }
       if (what === "release") {
-        const { release, ...rest } = ((await request.json().catch(() => null)) ?? {}) as Record<string, unknown>;
+        const { release, ...rest } = (await json(request, 1 << 10)) ?? {};
         if (Object.keys(rest).length > 0 || typeof release !== "number" || !Number.isSafeInteger(release) || release < 1 || release >= 2 ** 32) {
           return answer(400, { error: 'a release is {"release": NUMBER}, from 1' });
         }
@@ -431,6 +431,19 @@ export default {
     }
   },
 } satisfies ExportedHandler<Env>;
+
+/** The body of a request as an object of JSON, of `most` bytes at
+ *  most; null for a body that is none. */
+async function json(request: Request, most: number): Promise<Record<string, unknown> | null> {
+  const bytes = await body(request, most);
+  if (bytes === null) return null;
+  try {
+    const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
 
 /** `POST /modules`: keeps a module file in R2 under its identity, once
  *  the runtime has taken it as `ravm_load` takes one, in an object of its

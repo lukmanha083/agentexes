@@ -19,7 +19,7 @@ use std::process::Command;
 /// 676,031 bytes with the immediate ones, 743,809 with the requests of
 /// the asynchronous ones, their checks and their rows, and is 769,444
 /// with the calls of the boundary for them (contract 09 §9). With the
-/// releases of M8 (specification §11) it is 787,420.
+/// releases of M8 (specification §11) it is 787,754.
 const MAX_BYTES: usize = 800_000;
 
 /// The functions the module exports (contract 07 §2.1, §3, §5; contract

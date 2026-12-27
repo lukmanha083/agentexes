@@ -544,6 +544,9 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
     /// whose atoms the shard's table cannot take; after `ravm_open`,
     /// also what a shard that has stopped or failed refuses.
     pub fn hold(&mut self, input: &[u8]) -> Result<Vec<u8>, Refusal> {
+        if let State::Over(refusal) = self.state {
+            return Err(refusal);
+        }
         let module =
             Module::decode(input, DEFAULT_MAX_MODULE_BYTES).map_err(|_| Refusal::BadModule)?;
         let identity = module.hash().to_vec();
@@ -576,6 +579,9 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
     /// with other modules: each changes nothing. After `ravm_open`,
     /// also what a shard that has stopped or failed refuses.
     pub fn release(&mut self, input: &[u8]) -> Result<Vec<u8>, Refusal> {
+        if let State::Over(refusal) = self.state {
+            return Err(refusal);
+        }
         let mut input = Reader::new(input);
         let number = read(input.uleb32())?;
         let count = usize::try_from(read(input.uleb32())?).map_err(|_| Refusal::BadInput)?;
@@ -590,10 +596,13 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
         ended(&input)?;
         // The standard library is of the runtime, and of every release:
         // a release names the modules beside it.
-        for module in ravm_std::MODULES {
-            let identity = hash(module.bytes);
-            if !hashes.contains(&identity) {
-                hashes.push(identity);
+        let library: Vec<(Hash, &str)> = ravm_std::MODULES
+            .iter()
+            .map(|module| (hash(module.bytes), module.name))
+            .collect();
+        for (identity, _) in &library {
+            if !hashes.contains(identity) {
+                hashes.push(*identity);
             }
         }
         let State::Before(modules, _, staged) = &mut self.state else {
@@ -609,10 +618,10 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
         }
         let mut names: Vec<&str> = Vec::with_capacity(hashes.len());
         for identity in &hashes {
-            let name = ravm_std::MODULES
+            let name = library
                 .iter()
-                .find(|module| hash(module.bytes) == *identity)
-                .map(|module| module.name)
+                .find(|(of, _)| of == identity)
+                .map(|(_, name)| *name)
                 .or_else(|| {
                     modules
                         .iter()

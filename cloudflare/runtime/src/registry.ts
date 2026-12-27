@@ -641,7 +641,14 @@ export async function register(db: D1Database, modules: string[]): Promise<{ rel
     return { release: before.last_release, modules: sorted, registered: false };
   }
   const release = before.last_release + 1;
-  const statements: D1PreparedStatement[] = [];
+  // Held against the release of the deployment as it was read, as a
+  // deployment is written (`write`): one that was written since may
+  // have this number, with no module under it.
+  const statements: D1PreparedStatement[] = [
+    db
+      .prepare("INSERT INTO namespaces (name, slots, table_version, release, changed_at) SELECT '', NULL, 0, 0, 0 WHERE NOT EXISTS (SELECT 1 FROM namespaces WHERE name = ?1 AND release = ?2)")
+      .bind(NAMESPACE, before.release),
+  ];
   const each = Math.floor((MOST_BOUND - 2) / 2);
   for (let at = 0; at < sorted.length; at += each) {
     const some = sorted.slice(at, at + each);
@@ -653,8 +660,11 @@ export async function register(db: D1Database, modules: string[]): Promise<{ rel
   try {
     await db.batch(statements);
   } catch (error) {
-    // The number is another's if one was registered meanwhile.
-    if ((await releaseOf(db, release)) !== null) throw new Refused(409, "a release was registered by another meanwhile: nothing of this one is written");
+    // The number is another's if one was registered meanwhile, or a
+    // deployment was written.
+    if ((await releaseOf(db, release)) !== null || (await registered(db))?.release !== before.release) {
+      throw new Refused(409, "a release was registered by another meanwhile: nothing of this one is written");
+    }
     throw error;
   }
   return { release, modules: sorted, registered: true };
@@ -771,7 +781,9 @@ export async function write(db: D1Database, want: Wanted, worker: string): Promi
     // Nothing of it was written. If the namespace is no longer what was
     // read, its shards among it, that is why.
     const now = await registered(db);
-    if ((now?.table_version ?? 0) !== tableBefore || (now?.release ?? 0) !== releaseBefore || !same(now?.shards ?? [], before?.shards ?? [])) {
+    // A release that a caller registered since has the number this one
+    // would have had.
+    if ((now?.table_version ?? 0) !== tableBefore || (now?.release ?? 0) !== releaseBefore || (now?.last_release ?? 0) !== (before?.last_release ?? 0) || !same(now?.shards ?? [], before?.shards ?? [])) {
       throw new Refused(409, "the registry was written by another meanwhile: nothing of this deployment is written");
     }
     throw error;

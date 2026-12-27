@@ -7055,6 +7055,11 @@ impl Shard {
                     actor.process.binding(),
                 ),
             );
+            if actor.process.binding() != BASE && self.storage.format.0 < rows::FORMAT_RELEASES {
+                return Err(format!(
+                    "{pid:?} is of a release and the format is not that of releases"
+                ));
+            }
             // Where the phase says until when the actor waits, the rows
             // must say the same. (A search that a message began has no
             // time, whatever the receive had.)
@@ -8071,6 +8076,36 @@ end
         assert!(shard.persist());
         assert_eq!((shard.check(), shard.check_stored()), (Ok(()), Ok(())));
         shard
+    }
+
+    #[test]
+    fn check_stored_finds_an_actor_of_a_release_in_a_store_of_another_format() {
+        let mut atoms = AtomTable::default();
+        let module = assemble(
+            "module w abi 1\nfunc wait/0 export locals 0 stack 1\n    ATOM infinity\n    RECEIVE @none\n    RETURN\nnone:\n    NIL\n    RETURN\nend\n",
+            DEFAULT_MAX_MODULE_BYTES,
+        )
+        .expect("assembles");
+        let loaded = LoadedModule::load(&module, SHARD, &mut atoms).expect("loads");
+        let mut release = Release::new();
+        release.add(loaded).expect("a new name");
+        release.declare(1, &[*module.hash()]).expect("declared");
+        let (name, function) = (
+            atoms.lookup("w").expect("atom"),
+            atoms.lookup("wait").expect("atom"),
+        );
+        let store = Box::new(MemoryStore::new());
+        let mut shard =
+            Shard::open(SHARD, Config::default(), atoms, release, store).expect("activates");
+        shard
+            .spawn_durable(name, function, &[], Priority::Normal, true)
+            .expect("spawns");
+        while shard.run() == Progress::More {}
+        assert_eq!(shard.storage.format.0, rows::FORMAT_RELEASES);
+        assert_eq!(shard.check_stored(), Ok(()));
+        shard.storage.format.0 = rows::FORMAT_REQUESTS;
+        let found = shard.check_stored().expect_err("the format");
+        assert!(found.contains("is of a release"), "{found}");
     }
 
     #[test]
