@@ -118,3 +118,28 @@ Told, and no criterion:
 1. **A second test with the same mark**: one whole number as key, blocks of 128, and the last readings answered from the memory of the object when it is awake. Fixed beforehand again, with another seed. A range of 10 readings may still be slower, since *rows* finds it in one search and 2 µs.
 2. **Another mark for short ranges.** What was lost is some 30 µs, and a commit of an object takes 2 to 3 ms (`platform.md` §5.4). Whether 30 µs matter is no question a test can answer.
 3. **Leave it**, and keep one row for each reading: 2.06 USD a month for *Device* and 8.60 for *Site* beyond what is included, against 0.01 and 0.47.
+
+## 7. The second test: the plan
+
+*Written and committed on 27 December 2026 before its code was run. The person chose the first way of §6.*
+
+What is changed in *packed*, and why:
+
+| | First test | Now |
+|---|---|---|
+| Key of a block | `(series, first)`, `WITHOUT ROWID` | **One whole number**, the `INTEGER PRIMARY KEY`: the series above, and below it in 42 bits the time of the block's **last** reading |
+| Finding the start of a range | Two searches: the last block that begins before it, then from there | **One**: the first block that ends at or after it |
+| Readings in a block | 512 | **128** |
+| What is not in a block yet | Read from the open row | **From memory**, where an object that is awake has it anyway to pack it. If the range begins there, SQLite is not asked |
+
+An `INTEGER PRIMARY KEY` is the table itself and no index beside it, so a block is still one row billed. 42 bits of milliseconds last until 2109.
+
+What stays: the loads, the 30 days, the layout *rows*, what counts as a row written, the lengths and places of the ranges, asking in turns, every answer compared, **and the whole pass mark of §5**, now asked of blocks of 128: at least 10 times fewer rows, and no median above that of *rows*, for all 20 ranges of *Device* and *Site*.
+
+New besides: other seeds for the readings and the ranges. The layouts are first held against the readings on three days of data by a test that tells no times. **Then one run decides.** It is repeated only if it ends in an error, and that is told.
+
+Told, and no criterion: *Awake*; blocks of 256 and 512; and the ranges at the end when the object has lost its memory and reads the open row for each, which is to the harm of *packed*, as it does so once in a life.
+
+It is an advantage of *packed* that it answers from memory and *rows* does not. *Rows* could keep the newest readings too, but has no need of it to store them.
+
+**If it fails**: nothing more is built, and no third form is tried without being asked. **If it passes**: the first version of §2 is built on this layout.
