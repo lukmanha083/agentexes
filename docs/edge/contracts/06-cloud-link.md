@@ -20,6 +20,7 @@ Sections 1–7 are **normative**: the protocol between a device and the control 
 | K6 | **Every document maps onto RAVM terms**, so the gateway converts CBOR to RTF without loss or guessing | §7 |
 | K7 | **A device is one durable RAVM actor**, its *twin*, found through a directory actor, because RAVM names are atoms and device ids must not become atoms | §8 |
 | K8 | **MQTT is a second front door to the same topics.** MQTT 3.1.1 and 5 over secure WebSocket reach the topic space of §6, so edge devices, third-party MQTT devices, dashboards and the link all see one stream. Raw MQTT over TCP is not offered, because Workers do not accept TCP | §6.4 |
+| K9 | **Telemetry is sent in batches of columns**, on `telemetry/…`, and stored by the time-series database before it is acknowledged (draft) | §6.5 |
 
 ## 1. Transport
 
@@ -254,6 +255,122 @@ The control plane is also an MQTT broker, over WebSocket only (§1), on the same
 | Telemetry and commands with a battery device that sleeps | The link: one round trip per wake |
 | Messages to and from other MQTT clients, or a device that stays awake and wants sub-second delivery | MQTT to the control plane |
 | Two devices on one site, also when the internet is down | A local broker (C3 §7.1) or ESP-NOW (C2 §6.14) |
+
+### 6.5 Telemetry
+
+*Draft of 27 December 2026, for review: nothing implements it yet. What a person has to decide is in §6.5.7.*
+
+A message whose topic is `telemetry` or begins with `telemetry/` is a **batch**: many readings of a device's sensors, a time and a number each. It goes to the time-series database ([`/timeseries`](../../../timeseries/README.md)). A message on any other topic is opaque, as before.
+
+Many readings are sent at once because an arrival costs the database at least one row written, however much it brings. A device that sends 240 readings in a sync writes some 81 times fewer rows than one row a reading; one that sends 4 at a time saves less than 4 times (`timeseries/research.md` §3, §8).
+
+#### 6.5.1 The batch
+
+One map under the Edge Data Model (C3 §2). A decoder takes any valid form; an encoder should write the deterministic one.
+
+```
+batch  = { "v": 1,                     // version of this layout
+           "t": int,                   // time of the first row, Unix ms (§6.5.3)
+           "n": int,                   // rows, 1 to 4,096
+           "dt": int | [int] | absent, // ms from each row to the next: one for all, or n − 1 of them.
+                                       //   Each at least 1. Absent only if n is 1
+           "s": [ series ] }           // 1 to 64, no channel twice
+
+series = { "c": int,                   // channel, 0 to 63 (§6.5.2)
+           "e": int | absent,          // decimals, 0 to 6; 0 if absent
+           "d": [int],                 // whole numbers: the first, then each as the difference from the one before
+           "f": [float],               // or the values as floats
+           "skip": [int] | absent }    // rows this series has no value for, from 0, rising
+```
+
+- **A row is one time** at which the device read its sensors. Every series has a value for each row, in their order, but for those in `skip`. So `d` or `f`, exactly one of them, has `n` less the length of `skip` entries, and at least one.
+- **`d` with `e`**: the value is the running sum of `d` divided by 10^`e`. A sensor that gives 21.37 sends 2137 with `e` 2. The running sum stays within ±2⁵³. This is the form to use: a slow sensor takes one byte or two for each reading, and a float nine.
+- **`f`** is for numbers that are no decimals of up to 6 places.
+- An unknown key is ignored, so a later version may add one. An unknown `v` is refused.
+
+An example, 62 bytes. Channel 0 at four times, 10 s apart: 21.37, 21.38, 21.38, 21.35. Channel 1, without the third: 412, 420, 415:
+
+```
+{ "v": 1, "t": 1793491200000, "n": 4, "dt": 10000,
+  "s": [ { "c": 0, "e": 2, "d": [2137, 1, 0, -3] },
+         { "c": 1, "d": [412, 8, -5], "skip": [2] } ] }
+
+a5616e04617382a3616300616484190859010022616502a361630161648319019c
+082464736b6970810261741b000001a19467e800617601626474192710
+```
+
+What batches of made-up readings take:
+
+| Rows × series | Readings | Bytes | With a `dt` for each row | The same as JSON objects |
+|---|---|---|---|---|
+| 1 × 4 | 4 | 70 | 70 | 145 |
+| 5 × 4 | 20 | 92 | 102 | 721 |
+| 30 × 8 (5 minutes, every 10 s) | 240 | 408 | 494 | 8,697 |
+| 360 × 8 (an hour, every 10 s) | 2,880 | 3,656 | 4,733 | 104,331 |
+
+An hour of 8 sensors is within the default `message_bytes` of 4,096 (C1 §8) if the rows are even. A batch is at most `message_bytes` of its container, and a request 64 KiB (§1).
+
+#### 6.5.2 Channels
+
+- A **channel** is a number for one quantity of the device, such as its air temperature. **It belongs to the device and not to the topic or the container**: two containers of a device must not use the same. A channel is never given another meaning, as its old readings stay.
+- What a channel is, is said once and not in each batch: the container sets the key `channels` of its reported state (`state_set`, C2 §6.11), which is sent when it changes:
+
+```
+{ int: { "name": text, "unit": text } }     // { 0: { "name": "air", "unit": "Cel" } }
+```
+
+  Units are those of SenML (RFC 8428 §12.1): `Cel`, `%RH`, `V`, `kg`. The database keeps numbers only; whoever shows them takes names and units from the twin.
+
+#### 6.5.3 Time
+
+**Every time is Unix milliseconds, set by the device, once.** A batch that is sent again has the same bytes, so the database sees the same readings and changes nothing. A time worked out at arrival would differ at each attempt and store a reading twice.
+
+- A container takes the time of a reading from `edge:time@1.wall_ms`. While that is `NOT_SUPPORTED`, it keeps its readings by `monotonic_us` and gives them their times when it is there.
+- **That does not work for a device that sleeps.** After deep sleep wall time is unsynced until the next sync (§3.4), and what was read on waking should go with that very sync. **So C2 §6.2 needs one function more**: `wall_estimate_ms(out_ptr)`, the time by the RTC since the last sync, `NOT_SUPPORTED` only if there was none since power came on. It drifts, by how much is to be measured; telemetry bears a second, and what needs true time uses `wall_ms`.
+- Rows rise in time within a batch. Batches may come late and in any order.
+- The database leaves out a reading more than 10 minutes ahead of its clock, and one of a day whose readings were deleted.
+
+#### 6.5.4 Who it is from
+
+A batch does not name its device: the link knows it by the signature (§2.2) and MQTT by the session (§6.4), so no device can write for another. The device's registration says where its readings go:
+
+| | |
+|---|---|
+| `site` | The name of the database object: the place the device stands in, or the device itself if it has none |
+| `source` | Its number there, 0 to 32,767. Never given to another device, as its readings stay |
+
+Devices whose readings are asked for together belong in one site. An object is made near whoever asks for it first and does not move afterwards, so the site is made with a location hint near the devices and the people who look at them, when its first device is registered.
+
+#### 6.5.5 The way in
+
+1. The gateway verifies the request (§2.2).
+2. It writes each batch to the object of the site. The write is durable when it is answered.
+3. Only then does the twin get the request, with the telemetry messages as `[seq, topic]` and without their payloads, so that it moves its mark and acknowledges them.
+
+- **An acknowledged reading is stored.** If step 2 fails, the request fails and the device sends it again.
+- **Twice is once**: if step 3 fails after step 2, the same readings are written again, which changes nothing and costs no row. The same holds for a request that is replayed, whose `ctr` only the twin checks.
+- The readings cost the twin nothing beyond the turn a sync has anyway, and need nothing of RAVM's M8.
+- Over MQTT the payload is the same batch. The connection object does step 2 before it answers with PUBACK or PUBCOMP.
+
+#### 6.5.6 What is wrong
+
+A batch that is not of this layout is refused whole: nothing of it is stored. **It is acknowledged all the same**, or the device would send it for ever, and is counted in the twin with the reason, as are the readings the database left out (`old`, `wrong_time`). A container finds a fault in development by these counts.
+
+Checked are: the types and limits of §6.5.1; that `d` or `f` is as long as it must be; that every row, sum and time stays in range. Nothing is allocated by a count before the entries were seen.
+
+A telemetry message may be `must arrive` or best effort (C2 §6.11). Best effort is right for most: flash is worn by each batch that is kept.
+
+#### 6.5.7 To be decided
+
+| | Question | Proposed |
+|---|---|---|
+| 1 | Plain CBOR arrays, or the packed bytes of the database itself? | **CBOR.** Any language has it and a person can read it. Packed bytes would save little and tie each device to how the database stores |
+| 2 | `wall_estimate_ms`, a new function of C2? | **Yes.** Without it a sleeping device cannot date what it sends |
+| 3 | The gateway writes readings before the twin sees the request? | **Yes.** It is cheaper and works before M8. The price: what else wants a telemetry message, such as an MQTT subscriber, is given it by the gateway and not by the twin's topics |
+| 4 | An object for a site or for a device? | **A site**, if the devices belong together: one place to ask, and one object awake. A lone device is its own |
+| 5 | Channels as numbers with names in the reported state? | **Yes.** A name in each batch costs more than its readings |
+
+SenML (RFC 8428) is the standard for such data and was not taken: it has a map for each reading, some ten times the bytes. Its units are used.
 
 ## 7. Documents as RAVM terms
 

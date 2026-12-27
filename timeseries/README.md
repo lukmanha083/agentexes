@@ -50,7 +50,7 @@ An object `Site` is one device or one site, by its name. Another Worker calls it
 - **The alarm** comes once a day, one to two hours after midnight UTC: it closes the day and deletes what is not kept. Each time is one more row.
 - A key has 63 bits, which a number of JavaScript does not hold: it crosses as two halves and is put together in the statement.
 
-The JSON of the door is for people and tests. What a device sends is not decided (below).
+The JSON of the door is for people and tests. What a device sends is a draft (below).
 
 ## The rows
 
@@ -77,7 +77,7 @@ In `worker/`: `npm ci`, then `npm run module && npm run types && npm run check &
 
 - **A deployment**: how fast it is on Cloudflare's machines is not measured, and one token opens every site.
 - **A bound on the first `close`**: it reads all that a series has since the last closed day at once, which years of old readings sent in one day would make much.
-- **The form of the readings** a device sends. Contract C6 §6 has the topic `telemetry/…` and leaves the payload open.
+- **The form of the readings** a device sends. A draft is contract C6 §6.5 (`docs/edge/contracts/06-cloud-link.md`); nothing decodes it yet.
 - **Names** for sources and channels, and days in the time zone of a site.
 - **Old blocks in R2** as Parquet/Iceberg, for Basin or DuckDB.
 - **The host calls** by which RAVM actors reach it, after M8.
