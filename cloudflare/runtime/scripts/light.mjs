@@ -1,14 +1,23 @@
 // Which parts of the remote suite a change does not call for
 // (docs/engineering_setup.md §7): `git diff --name-only … | node
-// scripts/light.mjs preview|staging` prints the word for a release
-// (`--without=PART,…`), or nothing when the whole suite is to run.
+// scripts/light.mjs preview|staging [--since-passed] [--previewed]`
+// prints the words for a release (`--without=PART,…`, `--sample=N`), or
+// nothing when the whole suite is to run.
 //
 // A run of the suite writes some 570,000 rows in Durable Objects, of
 // which the conformance run writes six of ten and the channels three
 // (`platform.md` §32), and rows written are what a deployment is billed
-// for first. So a preview runs those two only for a change to what they
-// hold, and staging runs no suite for a merge that changed nothing of
-// the runtime.
+// for first. So:
+//   - a preview runs those two only for a change to what they hold, and
+//     of the conformance run a sample of its cases: every case runs
+//     through the same module in Wasmtime in CI, and staging runs all;
+//   - a preview whose paths are those since the last commit of the pull
+//     request that passed one (`--since-passed`) runs what that change
+//     calls for, and no suite when it is nothing of the runtime;
+//   - staging runs no suite for a merge that changed nothing of the
+//     runtime, and for a merge whose tree a preview passed
+//     (`--previewed`) the conformance run alone, which the preview had
+//     a sample of.
 import { readFileSync } from "node:fs";
 
 /** How the module is built: the manifest of the workspace has its
@@ -49,21 +58,36 @@ export function named(word) {
   return parts.every((part) => part === "all" || PARTS.includes(part)) ? parts : null;
 }
 
-/** The parts left out for the paths that changed. */
-export function without(kind, changed) {
+/** How many cases of the conformance run a preview runs. */
+export const SAMPLE = 50;
+
+/** The parts left out for the paths that changed; with `previewed`,
+ *  for a merge whose tree a preview passed. */
+export function without(kind, changed, previewed = false) {
   const touches = (patterns) => changed.some((path) => patterns.some((pattern) => pattern.test(path)));
-  if (kind === "staging") return touches(RUNTIME) ? [] : ["all"];
-  return [...(touches(CONFORMANCE) ? [] : ["conformance"]), ...(touches(CHANNELS) ? [] : ["channels"])];
+  if (!touches(RUNTIME)) return ["all"];
+  const conformance = touches(CONFORMANCE) ? [] : ["conformance"];
+  if (kind === "preview") return [...conformance, ...(touches(CHANNELS) ? [] : ["channels"])];
+  if (!previewed) return [];
+  return conformance.length > 0 ? ["all"] : PARTS.filter((part) => part !== "conformance");
+}
+
+/** The words of a release for the paths that changed. `since`: the
+ *  paths are those since a commit that passed, so none is no change. */
+export function words(kind, changed, { since = false, previewed = false } = {}) {
+  // No list is no knowledge of the change: the whole suite.
+  if (changed.length === 0 && !since) return [];
+  const left = without(kind, changed, previewed);
+  const sampled = kind === "preview" && !left.includes("all") && !left.includes("conformance");
+  return [...(left.length > 0 ? [`--without=${left.join(",")}`] : []), ...(sampled ? [`--sample=${SAMPLE}`] : [])];
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const kind = process.argv[2];
-  if (kind !== "preview" && kind !== "staging") {
-    console.error("usage: git diff --name-only … | node scripts/light.mjs preview|staging");
+  const [kind, ...flags] = process.argv.slice(2);
+  if ((kind !== "preview" && kind !== "staging") || flags.some((flag) => flag !== "--since-passed" && flag !== "--previewed")) {
+    console.error("usage: git diff --name-only … | node scripts/light.mjs preview|staging [--since-passed] [--previewed]");
     process.exit(2);
   }
   const changed = readFileSync(0, "utf8").split("\n").filter((line) => line !== "");
-  // No list is no knowledge of the change: the whole suite.
-  const left = changed.length === 0 ? [] : without(kind, changed);
-  if (left.length > 0) console.log(`--without=${left.join(",")}`);
+  console.log(words(kind, changed, { since: flags.includes("--since-passed"), previewed: flags.includes("--previewed") }).join(" "));
 }

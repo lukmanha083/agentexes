@@ -11,9 +11,16 @@
 // is the exit criterion of M6 (specification §15), with the same cases
 // through the module in Wasmtime (`ravm-wasmtime`'s `tests/wasm.rs`).
 //
-//   RUNTIME_URL=… RUNTIME_TOKEN=… npm run conformance -- [FILTER] [--save[=AS]]
+//   RUNTIME_URL=… RUNTIME_TOKEN=… npm run conformance -- [FILTER] [--sample=N[:SEED]] [--save[=AS]]
 //
 // With FILTER, the cases whose `SUITE FILE:FUNCTION` holds that text.
+// With --sample, N of the cases of the suites, chosen by SEED (the
+// commit of a pipeline, or the day), and every example: every case runs
+// through the same module in Wasmtime in CI, and an object adds its
+// store to that, so a preview runs some of them and staging all
+// (`scripts/light.mjs`; `platform.md` §32).
+import { createHash } from "node:crypto";
+
 // The calls of one instance are one request: a case of a suite has one,
 // an example one for each life. The object of a case is cleared after,
 // and a case whose request failed is run again in another (`held`).
@@ -25,6 +32,12 @@ const AT_ONCE = 8;
 const given = process.argv.slice(2);
 const as = saving(given, "conformance");
 const filter = given.find((word) => !word.startsWith("--")) ?? "";
+const [count, seed = process.env.GITHUB_SHA ?? new Date().toISOString().slice(0, 10)] = (given.find((word) => word.startsWith("--sample=")) ?? "").slice("--sample=".length).split(":");
+const sample = count === "" ? null : Number(count);
+if (sample !== null && !(Number.isSafeInteger(sample) && sample > 0)) {
+  console.error("--sample=N[:SEED], with N from 1");
+  process.exit(2);
+}
 
 const { modules, suites, across, examples } = transcript("conformance");
 // The cases across shards are a suite too, each a tape of two shards
@@ -42,10 +55,26 @@ if (!suites.some((suite) => suite.cases.some((one) => `${suite.name} ${one.name}
   process.exit(2);
 }
 
-const result = { ...(await about()), suites: {}, differ: [] };
+// The cases of a sample: those whose names, hashed with the seed, come
+// first. The examples are the lives of durable actors, and all run.
+const chosen =
+  sample === null
+    ? null
+    : new Set(
+        suites
+          .filter((suite) => suite.name !== "examples")
+          .flatMap((suite) => suite.cases.map((one) => `${suite.name} ${one.name}`))
+          .map((name) => [createHash("sha256").update(`${seed} ${name}`).digest("hex"), name])
+          .sort()
+          .slice(0, sample)
+          .map(([, name]) => name),
+      );
+const wanted = (suite, one) => `${suite.name} ${one.name}`.includes(filter) && (chosen === null || suite.name === "examples" || chosen.has(`${suite.name} ${one.name}`));
+
+const result = { ...(await about()), ...(sample === null ? {} : { sample, seed }), suites: {}, differ: [] };
 const began = Date.now();
 for (const suite of suites) {
-  const cases = suite.cases.filter((one) => `${suite.name} ${one.name}`.includes(filter));
+  const cases = suite.cases.filter((one) => wanted(suite, one));
   let next = 0;
   let calls = 0;
   const differ = [];

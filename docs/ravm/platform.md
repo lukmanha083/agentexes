@@ -1599,6 +1599,14 @@ What a run writes, counted under `wrangler dev` (every statement of `store.ts`, 
 
 So the pipeline leaves out what a change does not call for (`scripts/light.mjs`, `docs/engineering_setup.md` §7): a preview runs the conformance run and the channels only for a change to what they hold, which leaves some 34,000 rows, and staging runs no suite for a merge that changed nothing of the runtime. Not done: a conformance run whose cases share the library of one object.
 
+That left a change to the core crates with the whole suite at every push and once more at its merge: the pull request of the releases (#246) ran it twice as a preview, a third preview was stopped by hand, and staging ran it again, some 1.7 million rows for one change. Three more rules of the same script, since:
+
+- **A preview runs what came since the last preview that passed.** The paths are those between the last commit of the branch whose job "Preview" passed and this one, when there is such a commit: a push that mends one file of the Worker runs the parts that file calls for, and one that only brings `main` in, with nothing of the runtime, runs no suite. The first preview of a pull request, and every one until one passes, is held against `main` as before.
+- **A preview runs 50 of the cases of the conformance run** (`--sample=N` of `conformance.mjs`, chosen by the commit; the examples of durable actors always). Every case runs through the same module in Wasmtime on every pull request (`tests/wasm.rs`), so what an object adds is its store under the cases, which 50 of them use as 510 do. At 674 rows a case that is some 34,000 rows in the place of 344,000. Staging runs them all.
+- **Staging does not run again what the preview ran.** When the tree of a merge is the tree of the last commit of its pull request (a branch that was up to date, squashed) and the preview of that commit passed, staging runs the conformance run alone, in full, and that only for a change to what it holds. A merge whose last preview failed or was stopped has the suite as before.
+
+A change to the core crates is then some 256,000 rows as a preview and 344,000 at staging, about 600,000 for the pull request where it was 1.1 million and more with every push. What it gives up: a case of the conformance run that fails in an object alone, and is not of the sample, is found at staging, after the merge; and the losses and the channels are run on the Worker of the preview and not on staging's for such a merge. The label `full-suite` on a pull request has its previews run everything.
+
 
 ## 33. From a sandbox to a Container (issue #213)
 
