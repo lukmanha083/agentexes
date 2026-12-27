@@ -1,6 +1,6 @@
 # The cloud link on the device: the plan
 
-**Status:** a plan of 27 December 2026, whose §7 was decided the same day as proposed. The trial of §2 comes first.
+**Status:** a plan of 27 December 2026, whose §7 was decided the same day as proposed. The trial of §2 passed (§9); the rest is not built.
 **Implements:** the device's side of what the gateway takes ([gateway.md](gateway.md)): contract C6 §2, §3 and §6.5 ([06-cloud-link.md](contracts/06-cloud-link.md)), and `publish` and `wall_ms` of C2 (§6.2, §6.11). The first part of Edge M5 on the board.
 
 ## 1. What it is
@@ -99,3 +99,29 @@ Marks 2 and 3 are first held by tests on the computer, at every step of a sync, 
 3. The firmware: the key, the task, `publish`, `wall_ms`.
 4. The library and the example container.
 5. The marks on the board, told in this document whatever comes of them.
+
+## 9. What came of the trial: it fits
+
+27 December 2026, on the ESP32 rev 3.1 without PSRAM, at 160 MHz, with `tick` running and the development agent. The code is on the local branch `trial/edge-link-tls`. The board made its HTTPS requests to a public page of Cloudflare and not to this computer, so no firewall was opened, and Cloudflare's own certificates and records were met.
+
+| | At most, or least | Found | |
+|---|---|---|---|
+| The image | 1,490,000 bytes | 1,444,528 (1,352,416 without the trial) | ok |
+| A signature and a verification | 500 ms | 71 ms for 328 bytes, 105 for 8 KiB | ok |
+| Heap at the worst moment of a request | 30 KB free | 93 KB; 68 KB with 24 KB held for the queue and a request | ok |
+
+**The first build missed the first mark**, with 1,536,896 bytes. What brought it down, and has to stay:
+
+| | Bytes less |
+|---|---|
+| SHA-512 in its small form (`force-soft-compact` of `sha2` 0.10), and TLS without its server half | 42,000 |
+| Wi-Fi without the part that makes the board an access point, which the firmware does not use | about 51,000 |
+
+What it says for the rest:
+
+- **`ed25519-dalek` is taken.** Monocypher and libsodium were not tried, as there was no need.
+- **A sync takes some 2.7 s**, nearly all of it for the new connection. 70 of 70 requests were answered.
+- **TLS takes about 21 KB at its worst**, with buffers that grow as needed, for a small response. A response of 16 KB would take more; the gateway's is about 200 bytes.
+- **A container may start while 48 KB stay free, and that is too little now**: TLS, the task's stack of 12 KB and the messages want more than that together. With more than one container the limit has to be raised, which may cost the board its third small container. To be measured with the real link.
+- **The free heap fell by 5 KB in the first 30 requests and then stayed.** Probably connections that were closed and are remembered for two minutes, as a request was made every 3.7 s; that was not checked. Mark 5 is to be measured at the pace of a real link.
+- **Not tried**: a signed request to the gateway, a large response, a request while several containers run.
