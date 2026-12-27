@@ -46,7 +46,8 @@ func init/1 locals 0 stack 4
     MAKE_TUPLE 2
     RETURN
 end
-; {add, N} adds; `tell` stops the shop with {told, State}.
+; {add, N} adds; `tell` stops the shop with {told, State, Side}: the
+; side of the shop its release has, by name.
 func handle/2 locals 0 stack 5
     LOAD_LOCAL 0
     ATOM tell
@@ -55,7 +56,8 @@ func handle/2 locals 0 stack 5
     ATOM stop
     ATOM told
     LOAD_LOCAL 1
-    MAKE_TUPLE 2
+    CALL_EXT shop:side/0
+    MAKE_TUPLE 3
     LOAD_LOCAL 1
     MAKE_TUPLE 3
     RETURN
@@ -84,6 +86,11 @@ func change/2 locals 0 stack 2
 end
 func code_change/2 export locals 0 stack 5
 ;CHANGE
+end
+; The release this shop is of.
+func side/0 export locals 0 stack 1
+;SIDE
+    RETURN
 end
 
 ; A supervisor with the shop for its child, and the actor that started
@@ -145,7 +152,8 @@ fn shop(release: u32) -> Module {
     let source = SHOP
         .replace(";INIT", init)
         .replace(";ADD", add)
-        .replace(";CHANGE", change);
+        .replace(";CHANGE", change)
+        .replace(";SIDE", &format!("    INT {release}"));
     assemble(&source, DEFAULT_MAX_MODULE_BYTES).unwrap_or_else(|error| {
         panic!(
             "shop {release}: line {}: {error} ({:?})",
@@ -229,6 +237,11 @@ fn upgrade(shard: &mut Shard, name: &str, release: i64) {
 /// Stops the shop and gives the state it said; its supervisor starts
 /// another.
 fn told(shard: &mut Shard) -> Term {
+    told_in(shard).0
+}
+
+/// The same, with the release the shop was of.
+fn told_in(shard: &mut Shard) -> (Term, i64) {
     let shop = named(shard, "shop");
     shard.send(shop, &atom("tell")).expect("sent");
     let records = settle(shard);
@@ -252,7 +265,10 @@ fn told(shard: &mut Shard) -> Term {
         panic!("{reason:?}");
     };
     assert_eq!(pair.elements()[0], atom("told"));
-    pair.elements()[1].clone()
+    let Term::Integer(side) = pair.elements()[2] else {
+        panic!("{reason:?}");
+    };
+    (pair.elements()[1].clone(), side)
 }
 
 fn started() -> Shard {
@@ -295,10 +311,8 @@ fn a_code_change_that_raises_leaves_the_server_in_its_release() {
     // the release 1, and goes on.
     upgrade(&mut shard, "shop", 2);
     add(&mut shard, 5);
-    assert_eq!(
-        told(&mut shard),
-        tuple(vec![Term::Integer(10), Term::Integer(2)])
-    );
+    let state = tuple(vec![Term::Integer(10), Term::Integer(2)]);
+    assert_eq!(told_in(&mut shard), (state, 1));
 }
 
 #[test]
@@ -317,10 +331,8 @@ fn a_code_change_that_fails_after_a_commit_leaves_the_server_alive_with_its_stat
     settle(&mut shard);
     assert_eq!(named(&shard, "shop"), shop);
     add(&mut shard, 5);
-    assert_eq!(
-        told(&mut shard),
-        tuple(vec![Term::Integer(10), Term::Integer(2)])
-    );
+    let state = tuple(vec![Term::Integer(10), Term::Integer(2)]);
+    assert_eq!(told_in(&mut shard), (state, 3));
 }
 
 #[test]
