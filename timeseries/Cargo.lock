@@ -116,6 +116,14 @@ name = "timeseries-core"
 version = "0.1.0"
 
 [[package]]
+name = "timeseries-sqlite"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "timeseries-core",
+]
+
+[[package]]
 name = "vcpkg"
 version = "0.2.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"

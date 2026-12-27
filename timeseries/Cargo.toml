@@ -22,6 +22,7 @@ unwrap_used = "warn"
 # Why each is here: `docs/engineering_setup.md` §4.2.
 [workspace.dependencies]
 timeseries-core = { path = "crates/timeseries-core" }
+timeseries-sqlite = { path = "crates/timeseries-sqlite" }
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }
 
 [profile.release]

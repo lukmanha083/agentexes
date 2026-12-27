@@ -24,6 +24,14 @@ updates:
     groups:
       sandbox:
         patterns: ["*"]
+  - package-ecosystem: cargo
+    directory: /timeseries
+    schedule:
+      interval: weekly
+    labels: [deps, timeseries]
+    groups:
+      timeseries:
+        patterns: ["*"]
   - package-ecosystem: npm
     directory: /memory
     schedule:

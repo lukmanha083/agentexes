@@ -143,3 +143,27 @@ Told, and no criterion: *Awake*; blocks of 256 and 512; and the ranges at the en
 It is an advantage of *packed* that it answers from memory and *rows* does not. *Rows* could keep the newest readings too, but has no need of it to store them.
 
 **If it fails**: nothing more is built, and no third form is tried without being asked. **If it passes**: the first version of §2 is built on this layout.
+
+## 8. What came of the second test: the mark is reached
+
+One run, without an error; the whole output is `results/pack2-2026-12-27.txt`. Blocks of 128, medians in µs:
+
+| | Device: rows | packed | Site: rows | packed |
+|---|---|---|---|---|
+| Rows written | 2,063,240 | 25,474, **81 times fewer** | 8,596,753 | 517,007, **16.6 times fewer** |
+| Bytes for a reading | 20.3 | 5.2 | 21.3 | 8.8 |
+| 10 minutes, at random | 8.1 | 1.7 | 2.3 | 1.2 |
+| 10 minutes, the end | 6.5 | 0.1 | 1.9 | 0.1 |
+| 1 hour, at random | 39.8 | 4.3 | 6.9 | 1.7 |
+| 1 hour, the end | 35.4 | 2.9 | 6.5 | 0.1 |
+| 1 day, at random | 871 | 66 | 151 | 12 |
+| 7 days, at random | 6,007 | 428 | 1,022 | 77 |
+| 30 days | 26,451 | 1,860 | 4,434 | 316 |
+
+- **All 20 ranges are faster**, the nearest at 0.54 of the time of *rows* (10 minutes at random, *Site*). So it was the form of the table and not the packing that failed the first test.
+- **It does not rest on the memory**: with the open row read for each range, the last 10 minutes take 2.3 µs against 8.0, and 1.7 against 2.0 in *Site*.
+- *Awake* writes 3.9 times fewer rows, as §3 says it must. Its reading is as fast as that of *Device*.
+- Blocks of 256 and 512 reach the mark too, with somewhat fewer rows. 128 was fixed beforehand and is kept.
+- Beyond what is included, a month of *Device* is 0.03 USD of rows written against 2.06, and one of *Site* 0.52 against 8.60.
+
+Not known still: how fast it is in Wasm and in a Durable Object. The first version is built on this layout; what it does is in `README.md`.

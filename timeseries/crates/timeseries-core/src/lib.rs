@@ -1,15 +1,22 @@
-//! Readings of a time series packed into blocks of columns, and their
-//! summaries by step of time. No clock and no I/O: whoever stores the
-//! bytes gives the readings (`timeseries/research.md` §2).
+//! A time-series database: readings packed into blocks of columns, read
+//! by ranges of time, summarized by minute, hour and day, and deleted by
+//! age. No clock and no I/O: the caller gives the time and the
+//! [`Store`] of the rows (`timeseries/README.md`).
 #![no_std]
 
 extern crate alloc;
 
 mod block;
 mod bytes;
+mod database;
+mod store;
 mod summary;
 
 pub use block::{decode_range, encode};
+pub use database::{
+    AHEAD, BLOCK, CHANNELS, Database, Error, GRACE, SOURCES, Series, Step, TIMES, Written,
+};
+pub use store::{Store, Table};
 pub use summary::{Summary, decode_summaries, encode_summaries, summarize};
 
 /// A number and when it was read, in milliseconds since 1970.

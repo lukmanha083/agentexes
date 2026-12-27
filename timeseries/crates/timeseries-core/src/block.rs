@@ -110,7 +110,10 @@ impl<'a> Times<'a> {
             return Ok(first);
         }
         let more = if self.even { 0 } else { self.rest.varint()? };
-        self.last = self.last.wrapping_add(self.step.wrapping_add(more) as i64);
+        let delta = self.step.checked_add(more).filter(|&delta| delta > 0);
+        self.last = delta
+            .and_then(|delta| self.last.checked_add_unsigned(delta))
+            .ok_or(Corrupt)?;
         Ok(self.last)
     }
 }

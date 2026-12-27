@@ -29,6 +29,12 @@ memory:
           - "memory/**"
           - ".github/workflows/memory.yml"
 
+timeseries:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "timeseries/**"
+          - ".github/workflows/timeseries.yml"
+
 repo:
   - changed-files:
       - any-glob-to-any-file:
