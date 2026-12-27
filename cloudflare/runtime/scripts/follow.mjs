@@ -136,7 +136,10 @@ try {
   // The deployment: its next release is its modules and two more.
   const { registry } = await ask("/registry");
   if (registry === null || registry.slots.length === 0) throw new Error("the registry has no slot table: npm run bootstrap first");
-  deployed = { shards: registry.shards.map(({ name, number, config }) => ({ name, number, config })), modules: registry.modules.filter((identity) => ![versions, one, two].includes(identity)) };
+  // Written back as it was; the release between is its modules without
+  // those of this test, which a run before may have left, and two more.
+  deployed = { shards: registry.shards.map(({ name, number, config }) => ({ name, number, config })), modules: registry.modules };
+  const others = registry.modules.filter((identity) => ![versions, one, two].includes(identity));
   const objects = new Map(registry.shards.map(({ number, name }) => [number, name]));
   // A name of each shard that holds slots.
   const names = new Map();
@@ -160,7 +163,7 @@ try {
   };
   // Its next release. One shard loses its memory first, and another is
   // ended in the middle of coming to the release; the rest are not told.
-  const written = await ask("/registry", JSON.stringify({ ...deployed, modules: [...deployed.modules, versions, one] }));
+  const written = await ask("/registry", JSON.stringify({ ...deployed, modules: [...others, versions, one] }));
   const release = written.registry.release;
   expect(release > registry.release, "other modules are the next release of the deployment");
   const [lost, broken] = names.keys();
