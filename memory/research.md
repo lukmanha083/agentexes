@@ -1515,3 +1515,29 @@ Told besides: checks of the wrong fact, tokens, and dollars for 1,000 tasks. If 
 - It is one small model, at low effort, in made-up tasks. To look and find the truth was always possible with one call.
 
 **Still so, whatever the test says**: to assert again what holds writes nothing, so a check that finds no change leaves no trace (26.1). It matters only once ages are told.
+
+## 27. How many busy spaces can one common memory serve?
+
+*27 December 2026. Measured at home, nothing built.*
+
+Spaces scale by their number: each is an object of its own. But all spaces of a tenant ask one common memory, and that is one object with one thread. At each `context` a space asks it for what it can offer, and at most every 5 seconds for new rules. So a user who sends a message now and then costs it two calls a message.
+
+`eval/common-load.ts`, in the local Workers runtime, 200 spaces, 20 calls at a time, no model. Vectorize is stood in for by one that answers at once, as it searches outside of the object. Milliseconds a call, the best of three:
+
+| In the common memory | Rules | Offer | Offer without facts | **Turns a second** |
+|---|---|---|---|---|
+| 20 facts, 5 skills | 0.25 | 1.6 | 0.9 | **some 550** |
+| 1,000 facts, 20 skills | 0.23 | 7.7 | 1.1 | **some 125** |
+| 10,000 facts, 50 skills | 0.23 | 19.6 | 1.1 | **some 50** |
+
+With a message from each user every 30 seconds, 50 turns a second are 1,500 users who talk at one time, 125 are 3,750 and 550 are 16,500. **On Cloudflare it was not measured. Take half, until it is**: the machines of the CI took twice as long for the tests as this one.
+
+- **The searchable facts are what costs**, and not the rules, the skills or the number of spaces. Without them an offer takes 1.1 ms whatever is there, which is some 750 turns a second. An offer puts together facts for the whole budget of the turn, 77 kB of them, though they get only a fifth of it once the other layers are full. With a budget of 1,000 tokens it takes 6.1 and 12.1 ms in place of 7.7 and 19.6.
+- **So a catalogue does not belong in the common memory** once many talk at one time. Put it in a space of its own, as `shop:catalogue`, and name it in `also` for the turns that need it. That can be done today. `docs/tesladb.md` says so now.
+- **A copy kept by each space, as is done with the rules, would not help**: the question is another at each turn, so an answer cannot be kept, and to copy the facts into every space multiplies their storage by the spaces.
+
+**If one tenant needs more**, in this order: an offer that asks for no more facts than can be shown; then several common memories that hold the same, of which each space asks one, as rules and shared facts are read far more than written. The second scales as spaces do. Neither is needed before a tenant has some thousand users who talk at one time.
+
+**Groups between the two** need nothing new: facts that a region or a department shares go into a space for it, named in `also`. Each group is an object of its own, and has fewer facts to search. `docs/tesladb.md` shows it. The common memory is still asked at each turn, at some 1.3 ms with no searchable facts in it. Two things are missing if this is used for real: that a space knows its group, so that nobody has to name it at each call, and skills for a group.
+
+The limits: all objects share one thread at home, so a whole platform was not tried, only what a call costs. The facts are made-up words, 15 each, and a question has 10; real ones may match fewer. What the network and Vectorize take is not in it: that makes a turn slower, but does not hold the object.

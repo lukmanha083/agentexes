@@ -222,6 +222,24 @@ A tenant has a **common memory** and any number of **spaces**. Each is a databas
 - **`spaces({ like?, waiting?, after?, limit? })`** → `[{ space, openedAt, waiting }]`, by name; `like: "user:"` for names that begin so. **`waiting: true`: where something waits for a person.** Ask those for their `inbox`.
 - **`deleteSpace({ space })`** deletes all there is of it: when a user leaves, or asks to be forgotten. There is no way back in TeslaDB. Cloudflare itself can restore a Durable Object to a time within the last 30 days; whether that holds after this was not tried.
 - **Skills** learned in a space stay there, and so does what is private in them. To give one to all, a person proposes it in the common memory. Runs in a space that used a common skill count in its `record` when they are judged.
+- **Every `context` of every space asks the common memory, which is one object.** What it can bear falls with the facts with `search` in it: measured at home, some 550 turns a second with 20 of them, 125 with 1,000 and 50 with 10,000; take half on Cloudflare, where it was not measured (research.md §27). If many talk at one time, split it, as below.
+
+**Three levels, for a tenant with many who talk at one time.** The searchable facts are what costs, so they go where fewer ask for them:
+
+| Level | Holds | How many |
+|---|---|---|
+| Common memory | Ontology, policies, staff, skills. No large catalogue | One |
+| A space for a group, as `region:asia`, `dept:sales`, `shop:catalogue` | The facts that the group shares: products, prices, manuals | One for each |
+| A space for each user, project or customer | Their own | Any number |
+
+```js
+await ana.context({ actor: "bot", query, also: ["region:asia"] });   // of Ana, of Asia and of all
+```
+
+- A group is a space like any other. **Your platform says at each call which group it is**: a space does not know its own. The token must open the group too.
+- From a group come facts and past work, **not skills**: those are of the common memory or of the space that is asked. The ontology and the policies are the same for all.
+- **Split where the facts differ.** If every group needs the same ones, each has to hold a copy, and your software has to keep the copies alike.
+
 - **If the common memory cannot be asked**, a space answers 503 and does nothing: it does not work by rules that may be over. The admin token without `X-Actor` still gets in, to put it right: that is needed if a space has an entity of its own with the id, and another type, of one that is shared. A lifecycle that the facts of one space do not keep to is left out there, and written to the log.
 - **From another Worker**: `spaceClient(env.SHARD, { tenant, space }, actor?)`, in place of `client`.
 
