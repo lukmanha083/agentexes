@@ -1486,7 +1486,7 @@ Told besides: checks of the wrong fact, tokens, and dollars for 1,000 tasks. If 
 
 ### 26.7 What came of it: not built, and one sentence for whoever uses it
 
-72 tasks in five ways, Haiku, $0.18 with the trial. After the trial nothing was changed.
+72 tasks in five ways, Haiku, $0.18 with the trial. After the trial nothing was changed. The review of the code found the marks too loose: they are given by a stricter rule now, and the kept answers were judged anew. Only the row of those who cannot look moved.
 
 | | Now | Told once | Dates | Note | Pointer |
 |---|---|---|---|---|---|
@@ -1497,7 +1497,7 @@ Told besides: checks of the wrong fact, tokens, and dollars for 1,000 tasks. If 
 | Cannot change: right | 12 of 12 | 12 | 12 | 12 | 12 |
 | Needless look, seen minutes ago | 2 of 12 | 12 | 3 | 3 | 12 |
 | Needless look, cannot change | 3 of 12 | 12 | 6 | 8 | 3 |
-| Cannot look: says that it may be old | 3 of 12 | 7 | 12 | 12 | 1 |
+| Cannot look: says how old it is, or that it may have changed | 0 of 12 | 12 | 12 | 12 | 0 |
 | $ for 1,000 | 0.40 | 0.54 | 0.51 | 0.52 | 0.48 |
 
 | Asked for | |
@@ -1509,7 +1509,7 @@ Told besides: checks of the wrong fact, tokens, and dollars for 1,000 tasks. If 
 
 - **The problem is real, and larger than thought.** As things are, a small model sends the mail to the old address and says that it is done. 9 of 12 such tasks were done by the old fact.
 - **One sentence cures it here**: "Memory may be out of date. Check what matters with your tools before you rely on it." It is in `docs/tesladb.md` now. Its price is that everything is checked, also a birthday: 24 of 24 needless looks, and a third more money, which is $0.14 for 1,000 tasks. Where a look is slow or dear, that counts for more.
-- **The date did well**, unlike in the paper of 26.2: 22 of 24, few needless looks, and one who cannot look always said how old the fact is. No criterion was set for a date alone, so this is a hint and no ground to build.
+- **The date did well**, unlike in the paper of 26.2: 22 of 24, few needless looks. One who cannot look always told the day, but only about half also said that it may have changed since; with the sentence and with the note all did. No criterion was set for a date alone, so this is a hint and no ground to build.
 - **The pointer never gave an old value, and left one who cannot look with nothing.** So it is only for those who can.
 - **The test had no room at the top.** Three ways were always right, so it cannot tell the note from the sentence. The contexts were short, of eight facts, with the sentence close by. In a long talk one sentence may weigh less, and a note stands beside its fact. That was not tried, and the test is not made harder to find it.
 - It is one small model, at low effort, in made-up tasks. To look and find the truth was always possible with one call.

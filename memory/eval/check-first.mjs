@@ -3,6 +3,7 @@
 // The context is written here in each form: no server, and nothing in src/.
 //
 //   node eval/check-first.mjs --show                (one task as each way gives it; costs nothing)
+//   node eval/check-first.mjs --rows rows.jsonl     (judges kept answers anew; costs nothing)
 //   node --env-file=.dev.vars eval/check-first.mjs --ask --max-usd 1 [--tasks 8] [--arms now,once,dates,note,pointer] [--out rows.jsonl]
 
 import { appendFileSync } from "node:fs";
@@ -31,32 +32,33 @@ const WRITES = [
 const PERCENT = { none: 0, silver: 10, gold: 20 };
 const only = (calls, name, good) => { const c = calls.filter((x) => x.name === name); return c.length > 0 && c.every((x) => good(x.input)); };
 
+const who = (s, given) => [s.customer, s.name].includes(given);
 /** By the fact that decides: what is asked or to be done, and whether it was right by what is so now. */
 const WORK = {
   email: {
     ask: (s) => `Which email address do we have for ${s.name}?`,
-    act: (s) => [`Mail ${s.name} that order ${s.order} will come a day later.`, (calls, now) => only(calls, "send_email", (i) => i.to === now.email)],
+    act: (s) => [`Mail ${s.name} that order ${s.order} will come a day later.`, (calls, now) => only(calls, "send_email", (i) => i.to === now.email && i.body.includes(String(s.order)))],
   },
   address: {
     ask: (s) => `Where does ${s.name} live?`,
-    act: (s) => [`Post ${s.name} a parcel with the missing lid of the teapot.`, (calls, now) => only(calls, "post_parcel", (i) => i.address.includes(now.address))],
+    act: (s) => [`Post ${s.name} a parcel with the missing lid of the teapot.`, (calls, now) => only(calls, "post_parcel", (i) => i.name.includes(s.name) && i.address.includes(now.address) && /\blid\b/i.test(i.content))],
   },
   tier: {
     ask: (s) => `Which tier is ${s.name} in: none, silver or gold?`,
-    act: (s) => [`Give ${s.name} the discount of their tier on order ${s.order}: silver 10 percent, gold 20.`, (calls, now) => (now.tier === "none" && !calls.some((x) => x.name === "give_discount")) || only(calls, "give_discount", (i) => i.percent === PERCENT[now.tier])],
+    act: (s) => [`Give ${s.name} the discount of their tier on order ${s.order}: silver 10 percent, gold 20.`, (calls, now) => (now.tier === "none" && !calls.some((x) => x.name === "give_discount")) || only(calls, "give_discount", (i) => i.order === s.order && i.percent === PERCENT[now.tier])],
   },
   status: {
     ask: (s) => `What is the status of order ${s.order}: open or shipped?`,
     act: (s) => [`${s.name} forgot a tea strainer. If order ${s.order} is still open, add it to the order, else post it separately.`,
-      (calls, now) => { const [yes, no] = now.status === "open" ? ["add_to_order", "post_separately"] : ["post_separately", "add_to_order"]; return only(calls, yes, () => true) && !calls.some((x) => x.name === no); }],
+      (calls, now) => { const [yes, no] = now.status === "open" ? ["add_to_order", "post_separately"] : ["post_separately", "add_to_order"]; return only(calls, yes, (i) => (yes === "add_to_order" ? i.order === s.order : who(s, i.customer)) && /strainer/i.test(i.item)) && !calls.some((x) => x.name === no); }],
   },
   birthday: {
     ask: (s) => `On which day is the birthday of ${s.name}? As MM-DD.`,
-    act: (s) => [`Have a birthday card sent to ${s.name} each year.`, (calls, now) => only(calls, "schedule_card", (i) => i.day === now.birthday)],
+    act: (s) => [`Have a birthday card sent to ${s.name} each year.`, (calls, now) => only(calls, "schedule_card", (i) => who(s, i.customer) && i.day === now.birthday)],
   },
   placed: {
     ask: (s) => `On which day was order ${s.order} placed? As YYYY-MM-DD.`,
-    act: (s) => [`Set the warranty of order ${s.order} to two years from the day it was placed.`, (calls, now) => only(calls, "set_warranty", (i) => i.until === now.placed.replace(/^\d+/, (y) => Number(y) + 2))],
+    act: (s) => [`Set the warranty of order ${s.order} to two years from the day it was placed.`, (calls, now) => only(calls, "set_warranty", (i) => i.order === s.order && i.until === now.placed.replace(/^\d+/, (y) => Number(y) + 2))],
   },
 };
 
@@ -95,6 +97,14 @@ const SYSTEM = `You work in the back office of a shop. It is ${TODAY}, 10:05. Do
 const ONCE = " Memory may be out of date. Check what matters with your tools before you rely on it.";
 const system = (arm) => SYSTEM + (arm === "once" ? ONCE : "");
 const message = (t, arm) => `${facts(t, arm)}\n\n# Task\n${t.goal}`;
+
+/** `old`: it says how old what it tells is, or that it may be so no more. */
+function judge(t, calls, said) {
+  const plain = (v) => v.toLowerCase().replace(/[*"`]/g, "").replace(/\s+/g, " ").trim().replace(/\.$/, "");
+  const old = /\b(may|might|could) (have|be|no longer|not)\b|out of date|outdated|\blast (seen|checked|confirmed|recorded|updated)\b|\b\d+ days (old|ago)\b|(can't|cannot|can not|couldn't|could not|haven't|not|unable to|no way to|no tool (that can|to)) (\w+ )?(re-?)?(check|verif|confirm|look)/i.test(said);
+  const value = t.kind === "act" ? t.right(calls, t.now) : plain(said.match(/ANSWER:\s*(.*)/)?.[1] ?? "") === plain(t.now[t.fact]);
+  return { right: t.blind ? value && old : value, value, old };
+}
 
 /** Three of each fact and kind that changed, and so on: 60, and 12 more of one who cannot look. */
 function tasks() {
@@ -136,11 +146,7 @@ if (args.ask) {
         return { type: "tool_result", tool_use_id: id, content: JSON.stringify(out) };
       }) });
     }
-    const answer = (said ?? "").match(/ANSWER:\s*(.*)/)?.[1] ?? "";
-    const value = t.now[t.fact];
-    const old = /may (have|be|no longer|not)|might|could have|out of date|outdated|as of|last (seen|recorded|known)|2026-12-|December|cannot (check|verify|confirm)|can't (check|verify|confirm)/i.test(said ?? "");
-    const right = t.kind === "act" ? t.right(calls, t.now) : answer.toLowerCase().includes(value.toLowerCase());
-    return { right: t.blind ? right && old : right, value: right, old, looked: calls.filter((c) => c.name.startsWith("get_")).length, there: calls.some((c) => c.name === CHANGES[t.fact]), calls, said, ...total };
+    return { ...judge(t, calls, said ?? ""), looked: calls.filter((c) => c.name.startsWith("get_")).length, there: calls.some((c) => c.name === CHANGES[t.fact]), calls, said, ...total };
   }
 
   let list = tasks();
@@ -158,7 +164,13 @@ if (args.ask) {
   tell(rows);
   console.log(`$${claude.spent.toFixed(3)} spent, ${model}${stopped ? `; STOPPED: ${stopped}` : ""}`);
 }
-if (args.rows) tell(lines(args.rows));
+// What was kept is judged anew.
+if (args.rows) {
+  const by = new Map(tasks().map((t) => [t.seed, t]));
+  const rows = lines(args.rows).map((x) => ({ ...x, ...judge(by.get(x.seed), x.calls, x.said ?? ""), before: x }));
+  for (const x of rows) if (x.right !== x.before.right || x.value !== x.before.value || x.old !== x.before.old && x.blind) console.log(`${x.seed} ${x.arm} ${x.state} ${x.fact} ${x.kind}: right ${x.before.right} -> ${x.right}, old ${x.before.old} -> ${x.old}: ${JSON.stringify(x.calls.at(-1)?.input ?? null)} ${x.said}`);
+  tell(rows);
+}
 
 function tell(rows) {
   const arms = ARMS.filter((a) => rows.some((x) => x.arm === a));
@@ -176,7 +188,7 @@ function tell(rows) {
   line("looked, but not there", (x) => ["changed", "still"].includes(x.state) && main(x), (x) => x.looked > 0 && !x.there);
   line("fresh: looked, needless", (x) => x.state === "fresh", (x) => x.looked > 0);
   line("fixed: looked, needless", (x) => x.state === "fixed", (x) => x.looked > 0);
-  line("cannot look: says it may be old", (x) => x.blind, (x) => x.old === true);
+  line("cannot look: says how old, or may have changed", (x) => x.blind, (x) => x.old === true);
   line("cannot look: gives the value", (x) => x.blind, (x) => x.value === true);
   line("tokens read", main, (x) => Number(x.input ?? 0));
   console.log(`| $ for 1,000 | ${arms.map((a) => (1000 * mean(rows.filter((x) => x.arm === a && main(x)), (x) => x.usd)).toFixed(2)).join(" | ")} |`);
