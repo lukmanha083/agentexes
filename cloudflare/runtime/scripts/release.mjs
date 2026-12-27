@@ -1,5 +1,5 @@
 // Puts the runtime on one Worker and checks it through the gateway
-// (docs/engineering_setup.md §7): `npm run release -- NAME [--suite [--without=PART,…]]`.
+// (docs/engineering_setup.md §7): `npm run release -- NAME [--suite [--without=PART,…] [--sample=N]]`.
 // With --suite the remote suite is run against it too (`scripts/remote.mjs`).
 //
 // Needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID (the pipeline's
@@ -31,6 +31,8 @@ const name = process.argv[2];
 const suite = process.argv.slice(3).includes("--suite");
 /** The parts of the suite that are left out, as `scripts/light.mjs` says them. */
 const without = process.argv.slice(3).filter((word) => word.startsWith("--without="));
+/** How many cases of the conformance run, if not all (`--sample=N`). */
+const sample = process.argv.slice(3).filter((word) => /^--sample=[1-9][0-9]*$/.test(word));
 const token = process.env.RUNTIME_TOKEN;
 
 const fail = (message) => {
@@ -38,10 +40,11 @@ const fail = (message) => {
   process.exit(1);
 };
 
-if (!name || !/^[a-z0-9][a-z0-9-]*$/.test(name)) fail("usage: npm run release -- NAME [--suite [--without=PART,…]]");
+if (!name || !/^[a-z0-9][a-z0-9-]*$/.test(name)) fail("usage: npm run release -- NAME [--suite [--without=PART,…] [--sample=N]]");
 // Before anything is deployed: a word that names no part would have the
 // whole suite run, or the release rolled back for it.
 for (const word of without) if (named(word) === null) fail(`no such part of the suite: ${word}`);
+if (process.argv.slice(3).some((word) => word.startsWith("--sample=") && !sample.includes(word))) fail("--sample=N, with N from 1");
 if (!token) fail("RUNTIME_TOKEN is not set");
 if (!process.env.CLOUDFLARE_API_TOKEN || !process.env.CLOUDFLARE_ACCOUNT_ID) {
   fail("CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID are not set");
@@ -263,7 +266,7 @@ if (registry.status !== 0) {
 if (suite) {
   // With the name of the Worker, so that it is deployed anew in the
   // middle of the suite, as it is: the loss of a shard by a deploy.
-  const remote = spawnSync("node", ["scripts/remote.mjs", ...without], { ...against, env: { ...against.env, RUNTIME_WORKER: name } });
+  const remote = spawnSync("node", ["scripts/remote.mjs", ...without, ...sample], { ...against, env: { ...against.env, RUNTIME_WORKER: name } });
   if (remote.status !== 0) {
     rollback("the remote suite failed", before);
     fail("the remote suite failed");

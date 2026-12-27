@@ -62,7 +62,7 @@
 //                 RUNTIME_WORKER, a deploy, and counts on from its last
 //                 commit (some eight minutes with the deploy)
 //
-//   RUNTIME_URL=… RUNTIME_TOKEN=… npm run remote -- [--save]
+//   RUNTIME_URL=… RUNTIME_TOKEN=… npm run remote -- [--without=PART,…] [--sample=N] [--save]
 //
 // Every part is run, also after one that failed. With --save the result
 // is kept as results/remote.json, and those of the conformance run, of
@@ -78,6 +78,8 @@ import { named, PARTS as NAMES } from "./light.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const save = process.argv.includes("--save");
+/** `--sample=N`: the conformance run with N of its cases (`conformance.mjs`). */
+const sample = process.argv.filter((word) => word.startsWith("--sample="));
 
 /** The seeds of the simulation that are replayed: the first, and how
  *  many. Seed 0 has the longest log of the first twenty. */
@@ -89,7 +91,7 @@ const SEEDS = ["0", "5"];
 const LOSSES = ["abort", "move", "reset", "idle", ...(process.env.RUNTIME_WORKER ? ["deploy"] : [])];
 
 const PARTS = [
-  ["conformance", ["conformance.mjs", ...(save ? ["--save"] : [])]],
+  ["conformance", ["conformance.mjs", ...sample, ...(save ? ["--save"] : [])]],
   ["replay", ["replay.mjs", "--check"]],
   ["sim", ["sim.mjs", ...SEEDS]],
   ["plans", ["plans.mjs", "0", "3", ...(save ? ["--save"] : [])]],

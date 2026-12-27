@@ -50,6 +50,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: preview
+    permissions:
+      contents: read
+      # The runs before this one, to see which commit passed a preview.
+      actions: read
     concurrency:
       group: preview-${{ github.event.pull_request.number }}
       cancel-in-progress: false
@@ -79,9 +83,45 @@ jobs:
         # The parts a change does not call for are left out
         # (scripts/light.mjs): a run of the suite writes rows in Durable
         # Objects, which are billed. Without the list, the whole suite.
+        #
+        # The change is what came since the last commit of the pull
+        # request whose preview passed, when there is one: a push that
+        # mends one file, or brings main in, is not the whole pull
+        # request again. The label `full-suite` has the whole suite run.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          FULL: ${{ contains(github.event.pull_request.labels.*.name, 'full-suite') }}
         run: |
-          changed=$(git diff --name-only HEAD^1 HEAD || true)
-          echo "without=$(printf '%s\n' "$changed" | node cloudflare/runtime/scripts/light.mjs preview)" >> "$GITHUB_OUTPUT"
+          if [ "$FULL" = true ]; then
+            echo "without=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git diff --no-renames --name-only HEAD^1 HEAD || true)
+          since=
+          # The runs of this workflow for the branch that ended well,
+          # the newest first; one of them whose job "Preview" passed for
+          # another commit. (A branch whose name another pull request had
+          # is held against that one's commit, which was run too.)
+          runs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs" \
+            -f event=pull_request -f status=success -f branch="$HEAD_REF" -F per_page=20 \
+            --jq ".workflow_runs[] | select(.head_sha != \"$HEAD_SHA\") | \"\(.id) \(.head_sha)\"" || true)
+          while read -r run passed; do
+            [ -n "$run" ] || continue
+            job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs" \
+              --jq '.jobs[] | select(.name == "Preview") | .conclusion' || true)
+            [ "$job" = success ] || continue
+            if git fetch --quiet --depth=1 origin "$passed" && between=$(git diff --no-renames --name-only "$passed" HEAD^2); then
+              changed=$between
+              since=--since-passed
+              echo "since the preview of $passed"
+            fi
+            break
+          done <<< "$runs"
+          words=$(printf '%s\n' "$changed" | node cloudflare/runtime/scripts/light.mjs preview $since)
+          echo "the suite: ${words:-all of it}"
+          echo "without=$words" >> "$GITHUB_OUTPUT"
       - name: Release the preview
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -178,12 +218,24 @@ jobs:
   # A merge to main: the staging Worker, checked by the gateway and by the
   # remote suite. Its check
   # run is named "Staging", which production looks for.
+  #
+  # Run by hand on main (workflow_dispatch) it is the whole suite on the
+  # staging Worker, whatever the commit changed, and its check run is
+  # named "Full suite": a version is released from a commit that has it,
+  # since the "Staging" of a merge may have run a part of the suite.
   staging:
-    name: Staging
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    name: ${{ github.event_name == 'workflow_dispatch' && 'Full suite' || 'Staging' }}
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: staging
+    permissions:
+      contents: read
+      # The pull request of the merge and the preview of its last commit.
+      pull-requests: read
+      checks: read
     concurrency:
       group: deploy-staging
       cancel-in-progress: false
@@ -213,9 +265,44 @@ jobs:
         # The parts a change does not call for are left out
         # (scripts/light.mjs): a run of the suite writes rows in Durable
         # Objects, which are billed. Without the list, the whole suite.
+        #
+        # A merge whose tree is that of the last commit of its pull
+        # request, for which the preview passed, was run there: staging
+        # runs the conformance run alone, of which a preview has a
+        # sample. (The close of the pull request leaves a check
+        # "Preview" that was skipped on the same commit: one that passed
+        # is looked for among them.)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FULL: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
-          changed=$(git diff --name-only HEAD^1 HEAD || true)
-          echo "without=$(printf '%s\n' "$changed" | node cloudflare/runtime/scripts/light.mjs staging)" >> "$GITHUB_OUTPUT"
+          if [ "$FULL" = true ]; then
+            echo "the suite: all of it"
+            echo "without=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git diff --no-renames --name-only HEAD^1 HEAD || true)
+          previewed=
+          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+            --jq '[.[] | select(.merged_at != null)][0].head.sha // empty' || true)
+          if [ -n "$head" ]; then
+            tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$head" --jq .tree.sha || true)
+            passed=$(gh api --method GET "repos/$GITHUB_REPOSITORY/commits/$head/check-runs" -f check_name=Preview \
+              --jq 'if any(.check_runs[]; .conclusion == "success") then "success" else empty end' || true)
+            # The commit held all of main as it was before the merge:
+            # then what its preview ran, that commit merged with main
+            # as it was then, was this tree too. (The same tree alone
+            # does not say it, of a main that was changed and changed
+            # back meanwhile.)
+            behind=$(gh api "repos/$GITHUB_REPOSITORY/compare/$(git rev-parse HEAD^1)...$head" --jq .behind_by || true)
+            if [ "$tree" = "$(git rev-parse 'HEAD^{tree}')" ] && [ "$behind" = 0 ] && [ "$passed" = success ]; then
+              previewed=--previewed
+              echo "the preview of $head passed for this tree"
+            fi
+          fi
+          words=$(printf '%s\n' "$changed" | node cloudflare/runtime/scripts/light.mjs staging $previewed)
+          echo "the suite: ${words:-all of it}"
+          echo "without=$words" >> "$GITHUB_OUTPUT"
       - name: Release the staging Worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -242,15 +329,22 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: The commit is on main and staging passed for it
+      - name: The commit is on main, and staging and the whole suite passed for it
         env:
           GH_TOKEN: ${{ github.token }}
+        # "Staging" is the check of the merge, which may have run a part
+        # of the suite (scripts/light.mjs); "Full suite" is the whole of
+        # it on the staging Worker, run by hand for the commit of a
+        # version (the workflow, on main).
         run: |
           git fetch --no-tags origin main
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main
-          conclusion=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs" \
-            --jq '.check_runs[] | select(.name == "Staging") | .conclusion' | head -n 1)
-          test "$conclusion" = success
+          for check in "Staging" "Full suite"; do
+            conclusion=$(gh api --method GET "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs" -f check_name="$check" \
+              --jq 'if any(.check_runs[]; .conclusion == "success") then "success" else "none" end')
+            echo "$check: $conclusion"
+            test "$conclusion" = success
+          done
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
