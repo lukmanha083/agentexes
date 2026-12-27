@@ -48,7 +48,7 @@ Give each rule one status:
 Check each against the diff; each one broken is a finding.
 
 - **Secrets.** No account id, token, key or address of a deployment (`CLAUDE.md`). Search the added lines for things such as `workers.dev` hosts, 32-hex-digit ids, `Bearer`, `token=`, private keys, `.env`/`.runtime.env`/`.dev.vars` content, Wi-Fi names and passwords, and LAN addresses. Files git ignores for this reason (`.runtime.env`, `.dev.vars`, `.env`, `edge/firmware/wifi.local.toml`) must not appear in the diff.
-- **`unsafe`.** None in the workspace, except the declarations in `crates/ravm-cf/src/abi.rs` that `docs/engineering_setup.md` §5.1 allows. Code outside the workspace (`edge/firmware`, `edge/guests/*`) may use it, but every `unsafe` block, `unsafe fn` and `unsafe impl` there has a `// SAFETY:` line comment directly above it that is true of the code; a `///` doc comment does not count.
+- **`unsafe`.** None in the workspace, except the declarations in `crates/ravm-cf/src/abi.rs` and `crates/edge-link-cf/src/abi.rs` that `docs/engineering_setup.md` §5.1 allows. Code outside the workspace (`edge/firmware`, `edge/guests/*`) may use it, but every `unsafe` block, `unsafe fn` and `unsafe impl` there has a `// SAFETY:` line comment directly above it that is true of the code; a `///` doc comment does not count.
 - **Lints outside the workspace.** A crate outside the workspace does not inherit its lints: it declares its own `[lints]` table, or the description says why not.
 - **Core crates.** A change to `ravm-format` or `ravm-core` keeps them `no_std` + `alloc` with no clocks, threads, I/O, randomness or hash-map iteration.
 - **Source of truth.** A change to behaviour that a document specifies (`docs/ravm/specification.md`, `docs/ravm/contracts/`, `docs/edge/contracts/`, `docs/engineering_setup.md`) changes the document in the same PR; a change to a contract changes the code that implements it, and code that implements a contract only in part says so (in the code, its README or the description).
@@ -65,7 +65,7 @@ Run, in the checkout of the PR's head, only what the changed paths call for:
 |---|---|
 | Any Rust under `crates/` or `Cargo.*` | `cargo fmt --all --check`, `cargo lint`, `cargo test --workspace --locked` |
 | `ravm-format`, `ravm-core`, `ravm-cf` | also `cargo wasm-check`, and `cargo wasm-test` when `wasmtime` is installed |
-| `crates/ravm-cf/src/abi.rs` | also `cargo clippy --locked --target wasm32-unknown-unknown -p ravm-cf -- -D warnings` |
+| `crates/ravm-cf/src/abi.rs`, `crates/edge-link-cf/src/abi.rs` | also `cargo clippy --locked --target wasm32-unknown-unknown -p ravm-cf -- -D warnings`, or `-p edge-link-cf` |
 | `edge/guests/*` | in each: `cargo fmt --check`, `cargo clippy --locked --release -- -D warnings`, `cargo build --locked --release` |
 | `edge/firmware/` | first build `edge/guests/hello` (the firmware's `build.rs` embeds it and fails without it); then, after `. ~/export-esp.sh`, `cargo fmt --check` and `cargo clippy --locked --release -- -D warnings`; skip with a note if the esp toolchain is not installed |
 | Rules of step 2 | the commands they name, when they need nothing below |
