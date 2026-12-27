@@ -23,18 +23,18 @@ async function embed(texts) {
 }
 const dot = (a, b) => a.reduce((s, x, i) => s + x * b[i], 0);
 
-/** For each goal the runs of a log that each way finds, the likest first; with a verdict only those that have it. */
-async function search(log, goals) {
+/** For each goal the runs of a log that each way finds, the likest first; with a verdict only those that have it. `also`: goals that are in the index too, and are not given. */
+async function search(log, goals, also = []) {
   const db = new DatabaseSync(":memory:");
   db.exec("CREATE VIRTUAL TABLE run_text USING fts5(text, tokenize = 'porter unicode61')");
   const add = db.prepare("INSERT INTO run_text (rowid, text) VALUES (?, ?)");
-  log.forEach((x, i) => add.run(i + 1, x.goal));
+  [...log.map((x) => x.goal), ...also].forEach((goal, i) => add.run(i + 1, goal));
   const get = db.prepare("SELECT rowid AS row FROM run_text WHERE run_text MATCH ? ORDER BY bm25(run_text), rowid DESC");
   const [of, asked] = [await embed(log.map((x) => x.goal)), await embed(goals)];
   return goals.map((goal, g) => (reached) => {
     const fits = (x) => reached === undefined || x.verdict.reached === reached;
     const match = matching(goal);
-    const words = (match === null ? [] : get.all(match).map((r) => log[r.row - 1])).filter(fits);
+    const words = (match === null ? [] : get.all(match).flatMap((r) => log[r.row - 1] ?? [])).filter(fits);
     const meaning = log.map((x, i) => [dot(of[i], asked[g]), x]).sort((a, b) => b[0] - a[0]).map(([, x]) => x).filter(fits);
     return { words, meaning, both: fuse([words, meaning.slice(0, NEAREST)], (x) => x.id) };
   });
@@ -81,14 +81,19 @@ if (args.list) for (const [text, l] of Map.groupBy(other.filter((x) => missed(x.
 }
 
 if (args.paid) {
-  const paid = lines(args.paid).filter((x) => x.goal && x.arm === "runs" && RULED.includes(x.kind));
-  const seen = [];
-  for (const [round, l] of Map.groupBy(paid, (x) => x.round)) {
-    const found = await search(makeLog(round), l.map((x) => x.goal));
-    l.forEach((x, i) => { const all = found[i](); seen.push({ ...x, ...Object.fromEntries(WAYS.map((w) => [w, all[w].slice(0, SHOWN).filter((y) => y.kind === x.kind).length])) }); });
+  // Those rows do not say which runs were given. The goals of the tasks before were in the index too, which
+  // changes the weight of words; so this is worked out with none of them there, and with all.
+  const all = lines(args.paid).filter((x) => x.goal && x.arm === "runs");
+  const paid = all.filter((x) => RULED.includes(x.kind));
+  for (const others of [false, true]) {
+    const seen = [];
+    for (const [round, l] of Map.groupBy(paid, (x) => x.round)) {
+      const found = await search(makeLog(round), l.map((x) => x.goal), others ? all.filter((x) => x.round === round).map((x) => x.goal) : []);
+      l.forEach((x, i) => { const all = found[i](); seen.push({ ...x, ...Object.fromEntries(WAYS.map((w) => [w, all[w].slice(0, SHOWN).filter((y) => y.kind === x.kind).length])) }); });
+    }
+    console.log(`\nThe paid tasks that were given the three likest runs, by how many of these were of the kind. Worked out, not kept; with ${others ? "all" : "none"} of the tasks in the index:`);
+    for (let hits = 0; hits <= SHOWN; hits++) { const l = seen.filter((x) => x.words === hits); if (l.length > 0) console.log(`  ${hits}: right in ${show(l, (x) => x.right)}`); }
+    for (const o of [false, true]) for (const [name, test] of [["all three", (x) => x.words === SHOWN], ["fewer", (x) => x.words < SHOWN]]) console.log(`  ${o ? "in other words" : "in words of the log"}, ${name}: right in ${show(seen.filter((x) => x.other === o && test(x)), (x) => x.right)}`);
+    for (const w of WAYS) console.log(`  ${w}: missed ${show(seen, (x) => x[w] === 0)}`);
   }
-  console.log("\nThe paid tasks that were given the three likest runs, by how many of these were of the kind:");
-  for (let hits = 0; hits <= SHOWN; hits++) { const l = seen.filter((x) => x.words === hits); if (l.length > 0) console.log(`  ${hits}: right in ${show(l, (x) => x.right)}`); }
-  for (const o of [false, true]) for (const [name, test] of [["all three", (x) => x.words === SHOWN], ["fewer", (x) => x.words < SHOWN]]) console.log(`  ${o ? "in other words" : "in words of the log"}, ${name}: right in ${show(seen.filter((x) => x.other === o && test(x)), (x) => x.right)}`);
-  for (const w of WAYS) console.log(`  ${w}: missed ${show(seen, (x) => x[w] === 0)}`);
 }
