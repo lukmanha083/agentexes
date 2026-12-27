@@ -28,25 +28,26 @@ const BUILD = /^(Cargo\.(toml|lock)|rust-toolchain(\.toml)?|\.cargo\/.*)$/;
  *  workflow, and how the module is built. */
 const RUNTIME = [/^crates\/ravm-(cf|core|format|std|wasmtime)\//, /^crates\/ravm-host\/examples\//, BUILD, /^cloudflare\/runtime\//, /^\.github\/workflows\/deploy\.yml$/];
 
-/** What the conformance run holds: the runtime behind the boundary, the
- *  suites and the library, and how an object gives it its store. */
-const CONFORMANCE = [
+/** What both the conformance run and the channels go through: the
+ *  crates, how the module is built, the object of a shard and its door,
+ *  and how the Worker is made. Since staging does not run again what a
+ *  preview passed, these lists alone say whether a part is run: a path
+ *  a part goes through that is not here is run by neither. */
+const SHARD = [
   /^crates\//,
   BUILD,
-  /^cloudflare\/runtime\/src\/(module|store|terms)\.ts$/,
-  /^cloudflare\/runtime\/scripts\/conformance\.mjs$/,
+  /^cloudflare\/runtime\/src\/(shard|module|store|index)\.ts$/,
+  /^cloudflare\/runtime\/scripts\/door\.mjs$/,
+  /^cloudflare\/runtime\/(wrangler\.jsonc|package(-lock)?\.json|deployment\.json)$/,
 ];
+
+/** What the conformance run holds: the runtime behind the boundary, the
+ *  suites and the library, and how an object gives it its store. */
+const CONFORMANCE = [...SHARD, /^cloudflare\/runtime\/src\/terms\.ts$/, /^cloudflare\/runtime\/scripts\/conformance\.mjs$/];
 
 /** What the channels hold: the records and the shard, the calls of the
  *  boundary, and how the object carries a channel. */
-const CHANNELS = [
-  /^crates\/ravm-core\/src\/(channel|shard|store|pending)\.rs$/,
-  /^crates\/ravm-cf\//,
-  BUILD,
-  /^cloudflare\/runtime\/src\/(shard|module|store)\.ts$/,
-  /^cloudflare\/runtime\/modules\/far\.rasm$/,
-  /^cloudflare\/runtime\/scripts\/channels\.mjs$/,
-];
+const CHANNELS = [...SHARD, /^cloudflare\/runtime\/modules\/far\.rasm$/, /^cloudflare\/runtime\/scripts\/channels\.mjs$/];
 
 /** The parts of the suite, in the order `remote.mjs` runs them. */
 export const PARTS = ["conformance", "replay", "sim", "plans", "pump", "clients", "clients-lose", "names", "place", "channels", "hosts", "releases", "keys", "sandbox", "containers", "sandbox-real", "handover", "losses"];

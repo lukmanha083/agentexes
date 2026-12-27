@@ -44,6 +44,7 @@ if (!name || !/^[a-z0-9][a-z0-9-]*$/.test(name)) fail("usage: npm run release --
 // Before anything is deployed: a word that names no part would have the
 // whole suite run, or the release rolled back for it.
 for (const word of without) if (named(word) === null) fail(`no such part of the suite: ${word}`);
+if (process.argv.slice(3).some((word) => word.startsWith("--sample=") && !sample.includes(word))) fail("--sample=N, with N from 1");
 if (!token) fail("RUNTIME_TOKEN is not set");
 if (!process.env.CLOUDFLARE_API_TOKEN || !process.env.CLOUDFLARE_ACCOUNT_ID) {
   fail("CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID are not set");

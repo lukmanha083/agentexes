@@ -98,7 +98,7 @@ jobs:
             echo "without=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          changed=$(git diff --name-only HEAD^1 HEAD || true)
+          changed=$(git diff --no-renames --name-only HEAD^1 HEAD || true)
           since=
           # The runs of this workflow for the branch that ended well,
           # the newest first; one of them whose job "Preview" passed for
@@ -112,7 +112,7 @@ jobs:
             job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs" \
               --jq '.jobs[] | select(.name == "Preview") | .conclusion' || true)
             [ "$job" = success ] || continue
-            if git fetch --quiet --depth=1 origin "$passed" && between=$(git diff --name-only "$passed" HEAD^2); then
+            if git fetch --quiet --depth=1 origin "$passed" && between=$(git diff --no-renames --name-only "$passed" HEAD^2); then
               changed=$between
               since=--since-passed
               echo "since the preview of $passed"
@@ -268,7 +268,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          changed=$(git diff --name-only HEAD^1 HEAD || true)
+          changed=$(git diff --no-renames --name-only HEAD^1 HEAD || true)
           previewed=
           head=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
             --jq '[.[] | select(.merged_at != null)][0].head.sha // empty' || true)

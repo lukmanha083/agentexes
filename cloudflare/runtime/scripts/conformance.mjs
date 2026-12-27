@@ -15,7 +15,9 @@
 //
 // With FILTER, the cases whose `SUITE FILE:FUNCTION` holds that text.
 // With --sample, N of the cases of the suites, chosen by SEED (the
-// commit of a pipeline, or the day), and every example: every case runs
+// Worker of a release, so that a pull request has the same cases at
+// every push and one that failed is run again; else the day), and
+// every example: every case runs
 // through the same module in Wasmtime in CI, and an object adds its
 // store to that, so a preview runs some of them and staging all
 // (`scripts/light.mjs`; `platform.md` §32).
@@ -32,12 +34,13 @@ const AT_ONCE = 8;
 const given = process.argv.slice(2);
 const as = saving(given, "conformance");
 const filter = given.find((word) => !word.startsWith("--")) ?? "";
-const [count, seed = process.env.GITHUB_SHA ?? new Date().toISOString().slice(0, 10)] = (given.find((word) => word.startsWith("--sample=")) ?? "").slice("--sample=".length).split(":");
-const sample = count === "" ? null : Number(count);
-if (sample !== null && !(Number.isSafeInteger(sample) && sample > 0)) {
+const sampled = given.find((word) => word.startsWith("--sample="));
+const [, count, seed = process.env.RUNTIME_WORKER ?? new Date().toISOString().slice(0, 10)] = /^--sample=([1-9][0-9]*)(?::([^:]+))?$/.exec(sampled ?? "") ?? [];
+if (sampled !== undefined && count === undefined) {
   console.error("--sample=N[:SEED], with N from 1");
   process.exit(2);
 }
+const sample = count === undefined ? null : Number(count);
 
 const { modules, suites, across, examples } = transcript("conformance");
 // The cases across shards are a suite too, each a tape of two shards
@@ -64,6 +67,7 @@ const chosen =
         suites
           .filter((suite) => suite.name !== "examples")
           .flatMap((suite) => suite.cases.map((one) => `${suite.name} ${one.name}`))
+          .filter((name) => name.includes(filter))
           .map((name) => [createHash("sha256").update(`${seed} ${name}`).digest("hex"), name])
           .sort()
           .slice(0, sample)
