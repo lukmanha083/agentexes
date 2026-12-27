@@ -79,6 +79,8 @@ export interface Declared {
   scope: string;
   keyed: boolean;
   binding: string | null;
+  /** Of a Container: the binding of the bucket of the sandboxes' files. */
+  files: string | null;
   headers: Record<string, { secret: string; prefix?: string }>;
 }
 
@@ -264,7 +266,7 @@ export async function registered(db: D1Database): Promise<Registered | null> {
       .bind(NAMESPACE),
     db.prepare("SELECT worker_version, release, table_version, at FROM deployments WHERE namespace = ?1 ORDER BY id DESC LIMIT 5").bind(NAMESPACE),
     db.prepare("SELECT shard, fill, actors, bytes, stored, at FROM fill WHERE namespace = ?1 ORDER BY shard").bind(NAMESPACE),
-    db.prepare("SELECT name, kind, rights, scope, keyed, binding, headers FROM resources WHERE namespace = ?1 ORDER BY name").bind(NAMESPACE),
+    db.prepare("SELECT name, kind, rights, scope, keyed, binding, files, headers FROM resources WHERE namespace = ?1 ORDER BY name").bind(NAMESPACE),
     db.prepare(`${ENTRIES} ORDER BY name`).bind(NAMESPACE),
   ]);
   const namespace = namespaces!.results[0] as { slots: number; table_version: number; release: number } | undefined;
@@ -288,6 +290,7 @@ export async function registered(db: D1Database): Promise<Registered | null> {
       scope: row.scope as string,
       keyed: row.keyed === 1,
       binding: row.binding as string | null,
+      files: row.files as string | null,
       headers: JSON.parse(row.headers as string) as Declared["headers"],
     })),
     entries: entries!.results.map(entryOf),
@@ -522,8 +525,8 @@ function declared(value: unknown, bad: (message: string) => never): Declared[] {
   if (!Array.isArray(value) || value.length > 256) bad("resources are a list of at most 256");
   const list: Declared[] = [];
   for (const given of value as unknown[]) {
-    if (typeof given !== "object" || given === null || Array.isArray(given)) bad("a resource is name, kind, rights, scope, keyed, binding and headers");
-    const { name, kind, rights = [], scope = "", keyed = false, binding = null, headers = {}, ...rest } = given as Record<string, unknown>;
+    if (typeof given !== "object" || given === null || Array.isArray(given)) bad("a resource is name, kind, rights, scope, keyed, binding, files and headers");
+    const { name, kind, rights = [], scope = "", keyed = false, binding = null, files = null, headers = {}, ...rest } = given as Record<string, unknown>;
     if (Object.keys(rest).length > 0) bad(`${Object.keys(rest)[0]} is not a field of a resource`);
     // A name is a key of an object where the host looks up what stands
     // behind it.
@@ -533,6 +536,7 @@ function declared(value: unknown, bad: (message: string) => never): Declared[] {
     if (typeof scope !== "string" || bytes(scope) > 1024) bad("the scope of a resource is at most 1,024 bytes");
     if (typeof keyed !== "boolean") bad("keyed is true or false");
     if (binding !== null && (typeof binding !== "string" || !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(binding))) bad("the binding of a resource is the name of one of the Worker");
+    if (files !== null && (kind !== "container" || typeof files !== "string" || !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(files))) bad("the files of a resource are the name of a bucket of the Worker, for a container");
     if (typeof headers !== "object" || headers === null || Array.isArray(headers) || Object.keys(headers).length > 16) bad("the headers of a resource are an object of at most 16");
     for (const [header, from] of Object.entries(headers as object) as [string, unknown][]) {
       const { secret, prefix = "", ...more } = (typeof from === "object" && from !== null ? from : {}) as Record<string, unknown>;
@@ -550,6 +554,7 @@ function declared(value: unknown, bad: (message: string) => never): Declared[] {
       scope: scope as string,
       keyed: keyed as boolean,
       binding: binding as string | null,
+      files: files as string | null,
       headers: headers as Declared["headers"],
     });
   }
@@ -670,11 +675,11 @@ export async function write(db: D1Database, want: Wanted, worker: string): Promi
   // now (contract 09 §2.1): a list takes the place of the one before.
   if (want.resources !== null) {
     statements.push(db.prepare("DELETE FROM resources WHERE namespace = ?1").bind(NAMESPACE));
-    for (const { name, kind, rights, scope, keyed, binding, headers } of want.resources) {
+    for (const { name, kind, rights, scope, keyed, binding, files, headers } of want.resources) {
       statements.push(
         db
-          .prepare("INSERT INTO resources (namespace, name, kind, rights, scope, keyed, binding, headers) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")
-          .bind(NAMESPACE, name, kind, (rights.includes("read") ? 1 : 0) | (rights.includes("write") ? 2 : 0), scope, keyed ? 1 : 0, binding, JSON.stringify(headers)),
+          .prepare("INSERT INTO resources (namespace, name, kind, rights, scope, keyed, binding, files, headers) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)")
+          .bind(NAMESPACE, name, kind, (rights.includes("read") ? 1 : 0) | (rights.includes("write") ? 2 : 0), scope, keyed ? 1 : 0, binding, files, JSON.stringify(headers)),
       );
     }
   }
