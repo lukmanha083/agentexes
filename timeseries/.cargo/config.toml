@@ -1,0 +1,4 @@
+[alias]
+lint = "clippy --workspace --all-targets --locked -- -D warnings"
+wasm-check = "build --locked --target wasm32-unknown-unknown -p timeseries-core -p timeseries-cf"
+wasm-lint = "clippy --locked --target wasm32-unknown-unknown -p timeseries-cf -- -D warnings"

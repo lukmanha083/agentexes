@@ -1,0 +1,23 @@
+{
+  "name": "timeseries-worker",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "The time-series database in a Durable Object.",
+  "scripts": {
+    "module": "node scripts/module.mjs",
+    "types": "wrangler types",
+    "check": "tsc --noEmit",
+    "test": "vitest run",
+    "dev": "npm run module && wrangler dev",
+    "bench": "npm run module && node scripts/bench.mjs",
+    "bench:cloud": "npm run module && node scripts/cloud.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.13.2",
+    "typescript": "^7.1.2",
+    "vitest": "^4.1.12",
+    "wrangler": "^4.177.0"
+  }
+}

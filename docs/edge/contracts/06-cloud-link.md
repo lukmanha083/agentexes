@@ -20,6 +20,7 @@ Sections 1–7 are **normative**: the protocol between a device and the control 
 | K6 | **Every document maps onto RAVM terms**, so the gateway converts CBOR to RTF without loss or guessing | §7 |
 | K7 | **A device is one durable RAVM actor**, its *twin*, found through a directory actor, because RAVM names are atoms and device ids must not become atoms | §8 |
 | K8 | **MQTT is a second front door to the same topics.** MQTT 3.1.1 and 5 over secure WebSocket reach the topic space of §6, so edge devices, third-party MQTT devices, dashboards and the link all see one stream. Raw MQTT over TCP is not offered, because Workers do not accept TCP | §6.4 |
+| K9 | **Telemetry is sent in batches of columns**, on `telemetry/…`, and stored by the time-series database before it is acknowledged | §6.5 |
 
 ## 1. Transport
 
@@ -39,18 +40,48 @@ Sections 1–7 are **normative**: the protocol between a device and the control 
 
 ### 2.1 Envelope
 
-A request and a response are each a COSE_Sign1 (C5 §3.3) with content type `edge-link-req` or `edge-link-res`, payload the deterministic CBOR of §3.1 or §3.2.
+A request and a response are each a COSE_Sign1 (C5 §3.3) with content type `edge-link-req` or `edge-link-res`, payload the deterministic CBOR of §3.1 or §3.2. It is the array of RFC 9052 §4.2 without a tag, which the Edge Data Model does not have, its unprotected header is empty, and it is deterministic CBOR itself.
 
 ### 2.2 Requests
 
-- Signed by the device key. `kid` is the device id's first 8 bytes; the gateway finds the device's public key from its id (§8.2) and checks the signature before anything else.
+- Signed by the device key. `kid` is the device id's first 8 bytes. The gateway takes the whole id from the payload, as two ids may begin alike (the first bytes of a UUID v7 are the time it was made), refuses a `kid` that does not agree with it, finds the device's public key (§8.2) and checks the signature before it believes anything else of the payload.
 - The payload has `ctr`, a counter the device raises for every request and keeps in flash (reserving blocks of 64 and skipping to the next block after a restart, so flash is written once per 64 requests). The twin refuses a `ctr` ≤ the last it accepted: replay protection without clocks.
-- A revoked device (C5 §2.3) is refused with HTTP 403 and no body.
+- A device that is revoked (C5 §2.3) or not known, and a signature that is wrong, are refused with HTTP 403 and no body, all three alike. Bytes that are no envelope of a request are refused with 400.
 
 ### 2.3 Responses
 
 - Signed by a `server` key (C5 §3.1), and carry `req_hash`, the SHA-256 of the request's COSE bytes. The device refuses a response that does not answer its request.
 - The response carries the server's time (`now_ms`), which the device uses to set its clock (§3.4).
+
+### 2.4 An example
+
+A request with the batch of §6.5.1 as message 7, and its response. The keys are those of tests 1 (the device) and 2 (the server) of RFC 8032 §7.1; the device is `01936f8e-2c00-7abc-8def-0123456789ab`. Made without the code that is tested against it.
+
+The request, 328 bytes:
+
+```
+84581ca30127036d656467652d6c696e6b2d726571044801936f8e2c007abca058
+e4a9617601626677a363736571016770656e64696e67f46776657273696f6e6530
+2e312e306275708184076d74656c656d657472792f656e76583ea5616e04617382
+a3616300616484190859010022616502a361630161648319019c082464736b6970
+810261741b000001a19467e800617601626474192710006363747218406477616b
+6568696e74657276616c666465766963655001936f8e2c007abc8def0123456789
+ab666576656e74738068646f776e5f61636b006a73746174655f68617368582000
+000000000000000000000000000000000000000000000000000000000000005840
+d47ef4c7610d89e927efed769a4f94e91b79201326ee560f6cbf5a87742344500f
+93910c0993d97ec7eae2a6a0d685c9128d3ad080813dcc698e5a8ed842bf0c
+```
+
+The response, 189 bytes, at 1793491260000:
+
+```
+84581ca30127036d656467652d6c696e6b2d726573044839f713d0a644253fa058
+59a661760164646f776e80666e6f775f6d731b000001a19468d2606675705f6163
+6b07687265715f6861736858207c30ebbd8df41dd83f017df5dfa918af85eccf1f
+29fbadbd986edb84b2460f276a6576656e74735f61636b0058407e58647dfb58e3
+b4e472a0a5a8e244ff9d6f9b5c02fa5161b6a192ec8303d5dc5ceef99bd1472c37
+1526081b49d4fb00df18175bd268f0668eba4607a192870f
+```
 
 ## 3. Sync
 
@@ -65,7 +96,7 @@ A request and a response are each a COSE_Sign1 (C5 §3.3) with content type `edg
   "state_hash": bytes(32),               // hash of its current state document
   "state": { … } | absent,               // §5.2, only if state_hash changed since last acknowledged
   "events": [ … ],                        // §5.3, oldest first, at most 64
-  "up": [ [seq, topic, payload, flags] ],// §6, messages to the cloud
+  "up": [ [seq, topic, payload, flags] ],// §6, messages to the cloud; payload: bytes
   "down_ack": int,                        // highest downlink seq applied
   "wake": text }                          // reason for this sync: boot, interval, trigger, request, safe_mode
 ```
@@ -79,7 +110,7 @@ A request and a response are each a COSE_Sign1 (C5 §3.3) with content type `edg
   "goal": <COSE_Sign1 goal> | absent,     // only if different from goal_hash
   "state_ack": bytes(32) | absent,        // the state hash the twin stored
   "events_ack": int,                       // events taken, from the head of the list sent
-  "up_ack": int,                           // highest uplink seq applied
+  "up_ack": int | absent,                  // highest uplink seq applied; absent if there is nothing to acknowledge
   "down": [ [seq, topic, payload] ],       // §6
   "next_sync_ms": int | absent,            // a hint; the goal's interval otherwise
   "error": [code, text] | absent }
@@ -93,7 +124,7 @@ A request and a response are each a COSE_Sign1 (C5 §3.3) with content type `edg
 
 ### 3.4 Time
 
-The device sets its wall clock from `now_ms` of a verified response, corrected by half the round trip. Wall time is "synced" from then until the next restart; RTC keeps an estimate across deep sleep but it counts as unsynced until the next sync.
+The device sets its wall clock from `now_ms` of a verified response, corrected by half the round trip. Wall time is "synced" from then until the next restart; RTC keeps an estimate across deep sleep, which `wall_estimate_ms` gives (C2 §6.2), but it counts as unsynced until the next sync.
 
 ## 4. Goal
 
@@ -243,7 +274,7 @@ The control plane is also an MQTT broker, over WebSocket only (§1), on the same
 - Last will: published by the session actor when the connection ends without DISCONNECT or its keepalive passes.
 - Persistent sessions (`clean session` 0 / `clean start` false): subscriptions and QoS 1/2 messages queued while away are kept for `session_expiry` (at most 7 days, default 1 day), within the downlink limits of §6.3.
 - Wildcards `+` and `#` as in §6.1. Topics starting with `$` are reserved: `$SYS/` is read-only status; `$share/<group>/<filter>` is a shared subscription, served as a consumer group of §9 so the group's members divide the messages.
-- **One topic space.** A message a container publishes with `edge:cloud@1` reaches MQTT subscribers of that topic; a message an MQTT client publishes to `cmd/<device-id-hex>/…` reaches that device's containers through its twin, by the link or by MQTT, whichever the device uses. Per-device ordering of §6.2 holds for each path; between the two paths there is no order.
+- **One topic space.** A message a container publishes with `edge:cloud@1` reaches MQTT subscribers of that topic (telemetry by the gateway, §6.5.7); a message an MQTT client publishes to `cmd/<device-id-hex>/…` reaches that device's containers through its twin, by the link or by MQTT, whichever the device uses. Per-device ordering of §6.2 holds for each path; between the two paths there is no order.
 - Keepalive: at least 60 s; edge devices default to 120 s. Whether a hibernating connection object can answer PINGREQ without waking (and being billed) must be measured before this is fixed (§11).
 
 **Which to use from an edge device**
@@ -254,6 +285,128 @@ The control plane is also an MQTT broker, over WebSocket only (§1), on the same
 | Telemetry and commands with a battery device that sleeps | The link: one round trip per wake |
 | Messages to and from other MQTT clients, or a device that stays awake and wants sub-second delivery | MQTT to the control plane |
 | Two devices on one site, also when the internet is down | A local broker (C3 §7.1) or ESP-NOW (C2 §6.14) |
+
+### 6.5 Telemetry
+
+*State: the database takes a batch and refuses what is none (`timeseries/README.md`, checked against the example below). So does the gateway ([gateway.md](../gateway.md)). Neither is deployed; the device and `wall_estimate_ms` are not built.*
+
+A message whose topic is `telemetry` or begins with `telemetry/` is a **batch**: many readings of a device's sensors, a time and a number each. It goes to the time-series database ([`/timeseries`](../../../timeseries/README.md)). A message on any other topic is opaque, as before.
+
+Many readings are sent at once because an arrival costs the database at least one row written, however much it brings. A device that sends 240 readings in a sync writes some 81 times fewer rows than one row a reading; one that sends 4 at a time saves less than 4 times (`timeseries/research.md` §3, §8).
+
+#### 6.5.1 The batch
+
+One map under the Edge Data Model (C3 §2). A decoder takes any valid form; an encoder should write the deterministic one.
+
+```
+batch  = { "v": 1,                     // version of this layout
+           "t": int,                   // time of the first row, Unix ms (§6.5.3)
+           "n": int,                   // rows, 1 to 4,096
+           "dt": int | [int] | absent, // ms from each row to the next: one for all, or n − 1 of them.
+                                       //   Each at least 1. Absent only if n is 1.
+                                       //   At most 7 days from the first row to the last
+           "s": [ series ] }           // 1 to 64, no channel twice
+
+series = { "c": int,                   // channel, 0 to 63 (§6.5.2)
+           "e": int | absent,          // decimals, 0 to 6; 0 if absent
+           "d": [int],                 // whole numbers: the first, then each as the difference from the one before
+           "f": [float],               // or the values as floats
+           "skip": [int] | absent }    // rows this series has no value for, from 0, rising
+```
+
+- **A row is one time** at which the device read its sensors. Every series has a value for each row, in their order, but for those in `skip`. So `d` or `f`, exactly one of them, has `n` less the length of `skip` entries, and at least one.
+- **At most 7 days in a batch**, because a write into a day that is over has the database summarize it again, three rows for each channel. A device that was away longer sends several.
+- `e` goes with `d` only.
+- **`d` with `e`**: the value is the running sum of `d` divided by 10^`e`. A sensor that gives 21.37 sends 2137 with `e` 2. The running sum stays within ±2⁵³. This is the form to use: a slow sensor takes one byte or two for each reading, and a float nine.
+- **`f`** is for numbers that are no decimals of up to 6 places.
+- An unknown key is ignored, so more may be added. An unknown `v` is refused.
+
+An example, 62 bytes. Channel 0 at four times, 10 s apart: 21.37, 21.38, 21.38, 21.35. Channel 1, without the third: 412, 420, 415:
+
+```
+{ "v": 1, "t": 1793491200000, "n": 4, "dt": 10000,
+  "s": [ { "c": 0, "e": 2, "d": [2137, 1, 0, -3] },
+         { "c": 1, "d": [412, 8, -5], "skip": [2] } ] }
+
+a5616e04617382a3616300616484190859010022616502a361630161648319019c
+082464736b6970810261741b000001a19467e800617601626474192710
+```
+
+What batches of made-up readings take:
+
+| Rows × series | Readings | Bytes | With a `dt` for each row | The same as JSON objects |
+|---|---|---|---|---|
+| 1 × 4 | 4 | 70 | 70 | 145 |
+| 5 × 4 | 20 | 92 | 102 | 721 |
+| 30 × 8 (5 minutes, every 10 s) | 240 | 408 | 494 | 8,697 |
+| 360 × 8 (an hour, every 10 s) | 2,880 | 3,656 | 4,733 | 104,331 |
+
+An hour of 8 sensors is within the default `message_bytes` of 4,096 (C1 §8) if the rows are even. A batch is at most `message_bytes` of its container, and a request 64 KiB (§1).
+
+#### 6.5.2 Channels
+
+- A **channel** is a number for one quantity of the device, such as its air temperature. **It belongs to the device and not to the topic or the container**: two containers of a device must not use the same. A channel is never given another meaning, as its old readings stay.
+- What a channel is, is said once and not in each batch: the container sets the key `channels` of its reported state (`state_set`, C2 §6.11), which is sent when it changes:
+
+```
+{ int: { "name": text, "unit": text } }     // { 0: { "name": "air", "unit": "Cel" } }
+```
+
+  Units are those of SenML (RFC 8428 §12.1): `Cel`, `%RH`, `V`, `kg`. The database keeps numbers only; whoever shows them takes names and units from the twin.
+
+#### 6.5.3 Time
+
+**Every time is Unix milliseconds, set by the device, once.** A batch that is sent again has the same bytes, so the database sees the same readings and changes nothing. A time worked out at arrival would differ at each attempt and store a reading twice.
+
+- A container takes the time of a reading from `edge:time@1.wall_ms`. While that is `NOT_SUPPORTED`, it keeps its readings by `monotonic_us` and gives them their times when it is there.
+- **That does not work for a device that sleeps.** After deep sleep wall time is unsynced until the next sync (§3.4), and what was read on waking should go with that very sync. So it takes `wall_estimate_ms` (C2 §6.2), the time by the RTC since the last sync. It drifts, by how much is to be measured; telemetry bears a second, and what needs true time uses `wall_ms`.
+- Rows rise in time within a batch. Batches may come late and in any order.
+- **A device never gives one time two values.** The one that arrives last would stay, and a request that was held up may arrive after a later one.
+- The database leaves out a reading more than 10 minutes ahead of its clock, and one of a day whose readings were deleted.
+
+#### 6.5.4 Who it is from
+
+A batch does not name its device: the link knows it by the signature (§2.2) and MQTT by the session (§6.4), so no device can write for another. The device's registration says where its readings go:
+
+| | |
+|---|---|
+| `site` | The name of the database object: the place the device stands in, or the device itself if it has none |
+| `source` | Its number there, 0 to 32,767. Never given to another device, as its readings stay |
+
+Devices whose readings are asked for together belong in one site. An object is made near whoever asks for it first and does not move afterwards, so the site is made with a location hint near the devices and the people who look at them, when its first device is registered.
+
+#### 6.5.5 The way in
+
+1. The gateway verifies the request (§2.2).
+2. It writes each batch to the object of the site. The write is durable when it is answered.
+3. Only then does the twin get the request, with the telemetry messages as `[seq, topic]` and without their payloads, so that it moves its mark and acknowledges them.
+
+- **An acknowledged reading is stored.** If step 2 fails, the request fails and the device sends it again.
+- **Twice is once**: if step 3 fails after step 2, the same readings are written again, which changes nothing and costs no row. The same holds for a request that is replayed, whose `ctr` only the twin checks.
+- The readings cost the twin nothing beyond the turn a sync has anyway, and need nothing of RAVM's M8.
+- Over MQTT the payload is the same batch. The connection object does step 2 before it answers with PUBACK or PUBCOMP.
+
+#### 6.5.6 What is wrong
+
+A batch that is not of this layout is refused whole: nothing of it is stored. **It is acknowledged all the same**, or the device would send it for ever, and is counted in the twin with the reason (`cbor`: not one value of the Edge Data Model; `version`; `layout`), as are the readings the database left out (`old`, `wrong_time`). A container finds a fault in development by these counts.
+
+Checked are: the types and limits of §6.5.1; that `d` or `f` is as long as it must be; that every row and sum stays in range. A time the database cannot hold is not a fault of the layout: that reading is left out and counted.
+
+A telemetry message may be `must arrive` or best effort (C2 §6.11). Best effort is right for most: flash is worn by each batch that is kept.
+
+#### 6.5.7 What was decided
+
+On 27 December 2026:
+
+| | Question | Decided |
+|---|---|---|
+| 1 | Plain CBOR arrays, or the packed bytes of the database itself? | **CBOR.** Any language has it and a person can read it. Packed bytes would save little and tie each device to how the database stores |
+| 2 | How does a device that sleeps date its readings? | **`wall_estimate_ms`**, a function of C2 §6.2 |
+| 3 | What stores the readings, the gateway or the twin? | **The gateway, before the twin sees the request.** It is cheaper and works before M8. The price: what else wants a telemetry message, such as an MQTT subscriber, is given it by the gateway and not by the twin's topics |
+| 4 | An object for a site or for a device? | **A site**, if the devices belong together: one place to ask, and one object awake. A lone device is its own |
+| 5 | Channels as names or as numbers? | **Numbers**, with names in the reported state. A name in each batch costs more than its readings |
+
+SenML (RFC 8428) is the standard for such data and was not taken: it has a map for each reading, some ten times the bytes. Its units are used.
 
 ## 7. Documents as RAVM terms
 
@@ -297,7 +450,7 @@ The gateway decodes a request's CBOR and gives it to RAVM in RTF, in the Externa
 
 | Actor | Tier | Holds | Count |
 |---|---|---|---|
-| `fleet_dir` | durable, named | Map from device id to twin Pid, and each device's public key and status | One per shard |
+| `fleet_dir` | durable, named | Map from device id to twin Pid | One per shard |
 | twin | durable | Last request `ctr`; goal and its hash; state and its hash; uplink mark; downlink queue; last events | One per device |
 | group | durable, named per group via its own directory entry | Members, current release, rollout plan (cohorts, percent, pause on failure rate) | One per device group |
 | release registry | durable, named | Signed releases known to the fleet (blobs themselves in R2) | One per namespace |
@@ -308,6 +461,8 @@ The gateway decodes a request's CBOR and gives it to RAVM in RTF, in the Externa
 **The MQTT connection object** is not a RAVM actor. A WebSocket must end in a Durable Object, and holding thousands of sockets is not what a RAVM shard is for. So each MQTT client's socket ends in a small Durable Object written in TypeScript beside the gateway, using WebSocket hibernation. It parses MQTT packets, turns them into requests to the client's session actor (CONNECT, PUBLISH, SUBSCRIBE, PUBACK, …; payloads as Binaries, §7), and writes the session actor's answers and deliveries back as packets. The session state lives in RAVM, so a connection object that is evicted loses nothing but the socket, and the client reconnects to its session.
 
 ### 8.2 Why a directory, not names
+
+*Decided on 27 December 2026: the register of devices (id, public key, site, source, revoked) is in D1 and is asked by the gateway ([gateway.md](../gateway.md)). `fleet_dir` keeps only the map from a device to its twin. Until there are twins the gateway keeps no `ctr` and no mark, stores telemetry only, and acknowledges nothing from the first message on that is something else, with the error `NOT_SUPPORTED`.*
 
 RAVM names are atoms, registered per shard (RAVM contract 05 §6), atoms cannot be made from data, and an outside request may only use atoms a shard already knows (contract 02 §5). Device ids must therefore not become names. Instead:
 
@@ -322,7 +477,7 @@ The directory's map grows with the devices of its shard. Until RAVM issue #75 le
 ### 8.3 A sync, step by step
 
 1. Device → gateway: signed request.
-2. Gateway: verifies the signature with the public key it caches from `fleet_dir` (first contact: asks it), converts CBOR to RTF (§7), routes to shard S.
+2. Gateway: verifies the signature with the public key of the register (§8.2), stores the telemetry (§6.5.5), converts CBOR to RTF (§7), routes to shard S.
 3. `fleet_dir` → twin: the request.
 4. Twin, in one turn: checks `ctr`; applies uplink messages above its mark (sends each to its topic partition); stores the state if its hash changed; takes events; computes whether the device's goal changed (it holds the goal its group gave it); builds the response; commits. RAVM commits the turn's state and its sends together (RAVM specification §8.3), so an acknowledgement is never sent for something not stored.
 5. Gateway: signs the response with the server key (a Cloudflare secret, never in RAVM state), returns it.
@@ -331,7 +486,7 @@ The goal is built by the group actor when a rollout reaches the device and sent 
 
 ### 8.4 Cost
 
-A sync is one or two durable turns of the twin (RAVM measured a durable turn at two to four rows written, platform.md §5). A device that syncs every 5 minutes is about 288 syncs a day. Twins of sleeping devices are passivated and cost storage only. Telemetry at high rates should be batched on the device (many uplink messages per sync) rather than sent as one sync each.
+A sync is one or two durable turns of the twin (RAVM measured a durable turn at two to four rows written, platform.md §5). A device that syncs every 5 minutes is about 288 syncs a day. Twins of sleeping devices are passivated and cost storage only. Telemetry is batched on the device (§6.5) rather than sent as one sync for each reading.
 
 ## 9. Topics: the broker (design)
 

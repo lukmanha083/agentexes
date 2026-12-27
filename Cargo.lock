@@ -501,6 +501,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "edge-link"
+version = "0.7.0"
+dependencies = [
+ "edge-core",
+]
+
+[[package]]
+name = "edge-link-cf"
+version = "0.7.0"
+dependencies = [
+ "edge-link",
+]
+
+[[package]]
 name = "edge-proto"
 version = "0.7.0"
 dependencies = [

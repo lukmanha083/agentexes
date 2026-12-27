@@ -1,0 +1,21 @@
+{
+  "name": "edge-gateway",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "The gateway of the devices: the cloud link of contract C6, as far as telemetry needs it.",
+  "scripts": {
+    "module": "node scripts/module.mjs && node ../../timeseries/worker/scripts/module.mjs",
+    "types": "wrangler types",
+    "check": "tsc --noEmit",
+    "test": "vitest run",
+    "bench": "npm run module && node scripts/bench.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.13.2",
+    "typescript": "^7.1.2",
+    "vitest": "^4.1.12",
+    "wrangler": "^4.177.0"
+  }
+}

@@ -193,6 +193,7 @@ Signatures in WIT form are in Appendix A. Every function returns `status` unless
 |---|---|
 | `monotonic_us() -> i64` | Microseconds since boot; never goes back; continues across light sleep, restarts at deep sleep wake (the supervisor keeps the offset, C4 §8) |
 | `wall_ms(out_ptr)` | Unix ms as i64 at `out_ptr`; `NOT_SUPPORTED` until time is synced (C6 §3.4) |
+| `wall_estimate_ms(out_ptr)` | The same by the RTC since the last sync, also after deep sleep and before the next sync; `NOT_SUPPORTED` only if there was no sync since power came on. It drifts: for dating telemetry (C6 §6.5.3), not for what needs true time. Not in the firmware yet |
 | `timer(delay_ms: i32, period_ms: i32)` | Handle of a timer that fires `TIMER` after `delay_ms`, then every `period_ms` if > 0 |
 | `delay_us(us: u32)` | Waits `us` microseconds, at most 100,000, and returns `OK`; above that `INVALID_ARGUMENT`. Events that arrive meanwhile stay pending for the next `poll`. Counts as waiting, not computing (`run_slice`), and runs in a blocking region (§8), so a stop is not delayed by more than the wait. For synchronous drivers (`embedded-hal` `DelayNs`, App. B); asynchronous code uses `timer` |
 

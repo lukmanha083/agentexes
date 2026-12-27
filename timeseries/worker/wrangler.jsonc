@@ -1,0 +1,14 @@
+// The Worker of the time-series database (timeseries/README.md). Not
+// deployed. It answers only requests that carry the secret TOKEN.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "agentexes-timeseries",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "durable_objects": {
+    "bindings": [{ "name": "SITE", "class_name": "Site" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Site"] }]
+}
