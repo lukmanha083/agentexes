@@ -33,6 +33,14 @@ updates:
       timeseries:
         patterns: ["*"]
   - package-ecosystem: npm
+    directory: /timeseries/worker
+    schedule:
+      interval: weekly
+    labels: [deps, timeseries]
+    groups:
+      timeseries-worker:
+        patterns: ["*"]
+  - package-ecosystem: npm
     directory: /memory
     schedule:
       interval: weekly

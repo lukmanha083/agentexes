@@ -41,3 +41,13 @@ jobs:
       - run: cargo lint
       - run: cargo test --release --locked
       - run: cargo wasm-check
+      - run: cargo wasm-lint
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: timeseries/worker/package-lock.json
+      # In the runtime of Workers. No account and no secret.
+      - name: The Worker
+        working-directory: timeseries/worker
+        run: npm ci && npm run module && npm run types && npm run check && npm test

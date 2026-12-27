@@ -32,7 +32,8 @@ fn readings(from: i64, step: i64, count: i64) -> Vec<Reading> {
 
 fn read<S: Store<Error: std::fmt::Debug>>(db: &Database<S>, from: i64, to: i64) -> Vec<Reading> {
     let mut out = Vec::new();
-    db.read(ONE, from, to, &mut out).expect("a range");
+    let more = db.read(ONE, from, to, usize::MAX, &mut out);
+    assert!(!more.expect("a range"));
     out
 }
 
@@ -146,9 +147,18 @@ fn it_holds_what_was_written() {
                 let from = now - random.below(9 * DAY);
                 let to = from + [MINUTE, HOUR, 9 * DAY][random.below(3) as usize];
                 let mut out = Vec::new();
-                db.read(series, from, to, &mut out).expect("a range");
+                let limit = [3, 200, usize::MAX][random.below(3) as usize];
+                let more = db.read(series, from, to, limit, &mut out).expect("a range");
                 let right = held.range(from..=to).map(|(&t, &v)| Reading { t, v });
-                assert!(out.into_iter().eq(right), "{series:?} {from}..={to}");
+                assert_eq!(
+                    more,
+                    right.clone().count() > limit,
+                    "{series:?} {from}..={to}"
+                );
+                assert!(
+                    out.into_iter().eq(right.take(limit)),
+                    "{series:?} {from}..={to}"
+                );
 
                 // From a day that still has all of its readings, to the
                 // beginning of a step or any other time.
@@ -327,7 +337,7 @@ fn what_cannot_be_stored_is_left_out_and_told() {
         .expect("written");
     db.close(i64::MAX).expect("closed");
     let mut out = Vec::new();
-    db.read(last, i64::MIN, i64::MAX, &mut out)
+    db.read(last, i64::MIN, i64::MAX, usize::MAX, &mut out)
         .expect("a range");
     assert_eq!(out, all);
     assert_eq!(summaries(&db, last, Step::Day), summarize(&all, DAY));
@@ -396,7 +406,7 @@ fn a_write_that_is_lost_leaves_nothing_and_can_be_sent_again() {
         }
         assert_eq!(written, Err(Error::Store("lost")));
         let mut out = Vec::new();
-        assert_eq!(db.read(ONE, 0, 1, &mut out), Err(Error::Broken));
+        assert_eq!(db.read(ONE, 0, 1, 1, &mut out), Err(Error::Broken));
         assert_eq!(db.write(START, 0, &[]), Err(Error::Broken));
         drop(db);
 
@@ -451,7 +461,7 @@ fn a_wrong_row_is_an_error() {
     store.commit().expect("commit");
     let db = Database::open(store).expect("a database");
     let mut out = Vec::new();
-    assert_eq!(db.read(ONE, 0, TIMES, &mut out), Err(Error::Corrupt));
+    assert_eq!(db.read(ONE, 0, TIMES, 1, &mut out), Err(Error::Corrupt));
     drop(db);
 
     // An open reading at 5, behind a last block that ends at 9.

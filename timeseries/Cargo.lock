@@ -112,6 +112,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "timeseries-cf"
+version = "0.1.0"
+dependencies = [
+ "timeseries-core",
+]
+
+[[package]]
 name = "timeseries-core"
 version = "0.1.0"
 

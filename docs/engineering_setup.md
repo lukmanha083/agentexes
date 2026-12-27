@@ -27,7 +27,7 @@
 | Sandbox CI | `.github/workflows/sandbox.yml` | Runs when `sandbox/` changes; see §6.1 |
 | Memory (fourth component) | `memory/` | TeslaDB, the memory of the agents: a Worker and a Durable Object in TypeScript, with its documents, tests and `package-lock.json`, deployed by hand. At run time it needs only `@anthropic-ai/sdk`, to read events out of messages |
 | Memory CI | `.github/workflows/memory.yml` | Runs when `memory/` changes; see §6.1 |
-| Time series (fifth component) | `timeseries/` | A time-series database: a Cargo workspace of its own, with a core that is `no_std` and has no dependency, a store in a SQLite file (`rusqlite`, §4.2) and the bench that chose the layout |
+| Time series (fifth component) | `timeseries/` | A time-series database: a Cargo workspace of its own, with a core that is `no_std` and has no dependency, a store in a SQLite file (`rusqlite`, §4.2), the core as a Wasm module, the bench that chose the layout, and a Worker in TypeScript with its own `package-lock.json`, whose dependencies are tools only. Not deployed |
 | Time series CI | `.github/workflows/timeseries.yml` | Runs when `timeseries/` changes; see §6.1 |
 | Edge CI | `.github/workflows/edge.yml` | Runs when `edge/`, `crates/edge-core` or `crates/edge-proto` changes; see §6.1 |
 
@@ -129,6 +129,7 @@ The exception is for those two declarations and nothing else:
 
 - **No pointer is read or written through.** Bytes cross the boundary without it (contract 07 §2): the host is given the address of a buffer the module owns (a `Vec<u8>`) and writes there, and the module reads its own buffer. For an import the module gives the address and length of a slice of its own, and the host reads or fills it. The imports are declared `safe fn`, so calling them needs no `unsafe` block, and there is none in the crate.
 - **No `static mut`.** The one instance is in a `thread_local!` with a `RefCell`; an export that is called while another is under way is refused, and does not find the instance borrowed twice.
+- **The same in `timeseries-cf`** of the workspace `timeseries/`: its `src/abi.rs`, and no other file, for the same two declarations and under the same rules; `cargo wasm-lint` there sees it.
 - **What is behind the exports is not in that file.** `runtime.rs` and `host.rs` are under `deny`, as the rest of the workspace is under `forbid`.
 
 `cargo lint` runs natively and does not see `abi.rs`, which is built for Wasm only: CI runs Clippy over `ravm-cf` for `wasm32-unknown-unknown` as well (§6.1).
@@ -144,7 +145,7 @@ The exception is for those two declarations and nothing else:
 | **wasm** | `cargo wasm-check`, which also builds `ravm-cf`; Clippy over `ravm-cf` for `wasm32-unknown-unknown`; `cargo wasm-test` (under Wasmtime) | Platform dependencies in the core; native/Wasm differences |
 | **Sandbox** (`sandbox.yml`, only when `sandbox/` changes; not required) | In the sandbox's own workspace: fmt, Clippy, the tests in release mode with the BusyBox they embed (fetched and checked against a SHA-256), the build for `wasm32-unknown-unknown`, and the tests of its Worker's code under Node | A sandbox that no longer builds or passes its tests |
 | **Memory** (`memory.yml`, only when `memory/` changes; not required) | `npm ci`, the types of the bindings, the type check, and the tests in the runtime of Workers | A memory that no longer builds or passes its tests |
-| **Time series** (`timeseries.yml`, only when `timeseries/` changes; not required) | In its own workspace: fmt, Clippy, the tests in release mode, and the build of its core for `wasm32-unknown-unknown` | A database that no longer builds or passes its tests |
+| **Time series** (`timeseries.yml`, only when `timeseries/` changes; not required) | In its own workspace: fmt, Clippy, the tests in release mode, the build of its core and its module for `wasm32-unknown-unknown` with Clippy over the module, and the type check and tests of its Worker in the runtime of Workers | A database that no longer builds or passes its tests |
 | **Edge firmware** (`edge.yml`, only when `edge/`, `crates/edge-core` or `crates/edge-proto` changes; not required) | fmt, Clippy and build of every container in `edge/guests/` and of `edge/firmware`; the app image against a 1.5 MiB budget; the flashable image as an artifact. The esp toolchain is installed by `espup`, whose download is checked against a SHA-256 | A firmware that no longer builds, or outgrows its slot |
 | **Edge dependencies** (`edge.yml`) | `cargo deny check` over the firmware's lock file, with `edge/firmware/deny.toml` | The same as **deny**, for the firmware |
 | **deny** | `cargo deny check`, for the workspace and for `fuzz/` | Vulnerable, yanked, wrongly licensed or off-registry dependencies |

@@ -1,0 +1,32 @@
+
+## Device: 481400 readings, 2016 arrivals
+
+rows written, as the object counts them: 481400 and 5949 packed, 80.9 times fewer
+
+| Range | Where | Rows, µs | Packed | Packed / rows | |
+|---|---|---|---|---|---|
+| 10 minutes | random | 28.9 | 32.8 | 1.14 | SLOWER |
+| 10 minutes | the end | 25.6 | 5.9 | 0.23 | ok |
+| 1 hour | random | 110.2 | 32.5 | 0.29 | ok |
+| 1 hour | the end | 106.7 | 13.4 | 0.13 | ok |
+| 1 day | random | 2392.5 | 228.7 | 0.10 | ok |
+| 1 day | the end | 2347.3 | 212.6 | 0.09 | ok |
+| 7 days | random | 16861.2 | 1495.6 | 0.09 | ok |
+| 7 days | the end | 16934.2 | 1477.8 | 0.09 | ok |
+
+## Site: 2005911 readings, 100796 arrivals
+
+rows written, as the object counts them: 2005911 and 120603 packed, 16.6 times fewer
+
+| Range | Where | Rows, µs | Packed | Packed / rows | |
+|---|---|---|---|---|---|
+| 10 minutes | random | 44.7 | 55.8 | 1.25 | SLOWER |
+| 10 minutes | the end | 11.1 | 1.6 | 0.14 | ok |
+| 1 hour | random | 49.3 | 40.8 | 0.83 | ok |
+| 1 hour | the end | 25.9 | 7.8 | 0.30 | ok |
+| 1 day | random | 427.6 | 54.9 | 0.13 | ok |
+| 1 day | the end | 420.4 | 41.2 | 0.10 | ok |
+| 7 days | random | 2873.5 | 247.8 | 0.09 | ok |
+| 7 days | the end | 2859.6 | 247.2 | 0.09 | ok |
+
+FAILED

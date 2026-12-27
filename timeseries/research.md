@@ -190,3 +190,32 @@ What it has to show:
 2 and 3 are measured in one object that has both layouts (`worker/bench/`), with loads like *Device* and *Site* of §4 but 7 days long, and ranges of 10 minutes, 1 hour, 1 day and 7 days, at random places and at the end: 16 in all. Both give the same `Float64Array`, and the answers are compared. The clock of an object may stand still while it computes, so a script outside times requests of many ranges each, in turns, and takes off the time of an empty one. One run decides. If one of the 16 is slower, it is told, and nothing is tuned until it was.
 
 **What it cannot say**: the times on Cloudflare's machines, and what a commit waits there.
+
+## 10. What came of it: 1, 2 and 4 hold, 3 does not
+
+One run, without an error: `results/object-2026-12-27.txt`. The rest is held by the tests of `worker/test/`.
+
+| | |
+|---|---|
+| 1. The rows are those counted here | **Yes**, to the row: 824 for the day of 8 series, and 25 to close it |
+| 2. 10 times fewer rows written | **Yes**: 80.9 times (*Device*, 5,949 for 481,400) and 16.6 times (*Site*, 120,603 for 2,005,911) |
+| 3. No range slower | **No**: 14 of 16 are faster, 2 are slower |
+| 4. Keys, failures, lost memory | **Yes** |
+
+Mean time of a range in µs, in `wrangler dev` on this computer:
+
+| | Device: rows | packed | Site: rows | packed |
+|---|---|---|---|---|
+| 10 minutes, at random | 28.9 | 32.8, **slower** | 44.7 | 55.8, **slower** |
+| 10 minutes, the end | 25.6 | 5.9 | 11.1 | 1.6 |
+| 1 hour, at random | 110 | 33 | 49 | 41 |
+| 1 hour, the end | 107 | 13 | 26 | 7.8 |
+| 1 day, at random | 2,393 | 229 | 428 | 55 |
+| 7 days | 16,861 | 1,496 | 2,874 | 248 |
+
+- **What is slower is a short look into the past**, by 4 and by 11 µs. The newest readings and all longer ranges are faster, the long ones some 10 times.
+- Everything takes longer than natively, *rows* too: a statement and each of its rows pass into JavaScript.
+- **Why the two are slower is not known.** Natively the same ranges took half the time of *rows* or less (§8). What packed does besides is to call the module, to pass a block of 128 through two memories for the 10 or 60 readings that are wanted, and to put its keys together in the statement. Which of these it is was not measured, and nothing was tuned.
+- It was one run, on a computer that did other things too, with ranges drawn anew at each run.
+
+**For a person to decide**: take the 4 to 11 µs, or look for them. A request to an object takes milliseconds beside them. Not known still: the times on Cloudflare's machines.

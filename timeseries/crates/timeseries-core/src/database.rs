@@ -49,7 +49,8 @@ pub enum Step {
 }
 
 impl Step {
-    const ALL: [Self; 3] = [Self::Minute, Self::Hour, Self::Day];
+    /// Every step, the shortest first.
+    pub const ALL: [Self; 3] = [Self::Minute, Self::Hour, Self::Day];
 
     /// Its length in milliseconds.
     #[must_use]
@@ -279,7 +280,8 @@ impl<S: Store> Database<S> {
     }
 
     /// Adds the readings from `from` to `to`, both taken in, to `out`, by
-    /// time.
+    /// time and `limit` at most. Says whether there are more: they begin
+    /// after the last one given.
     ///
     /// # Errors
     ///
@@ -289,33 +291,46 @@ impl<S: Store> Database<S> {
         series: Series,
         from: i64,
         to: i64,
+        limit: usize,
         out: &mut Vec<Reading>,
-    ) -> Outcome<(), S> {
+    ) -> Outcome<bool, S> {
         self.whole()?;
-        self.range(series, from, to, out)
+        self.range(series, from, to, limit, out)
     }
 
     /// [`Database::read`], also within a change.
-    fn range(&self, series: Series, from: i64, to: i64, out: &mut Vec<Reading>) -> Outcome<(), S> {
+    fn range(
+        &self,
+        series: Series,
+        from: i64,
+        to: i64,
+        limit: usize,
+        out: &mut Vec<Reading>,
+    ) -> Outcome<bool, S> {
         let Some(channel) = self.channel(series) else {
-            return Ok(());
+            return Ok(false);
         };
         // A block may have older readings that a deletion left.
         let from = from.max(self.meta.readings * DAY);
         if from > to {
-            return Ok(());
+            return Ok(false);
         }
+        let end = out.len().saturating_add(limit);
         if from <= channel.sealed {
             let (first, last) = (block_key(series, from), block_key(series, channel.sealed));
             scan(&self.store, Table::Block, first, last, |_, block| {
-                Ok(!decode_range(block, from, to, out)?)
+                Ok(!decode_range(block, from, to, out)? && out.len() <= end)
             })?;
         }
-        let open = &channel.open;
-        let first = open.partition_point(|r| r.t < from);
-        let last = open.partition_point(|r| r.t <= to);
-        out.extend_from_slice(&open[first..last]);
-        Ok(())
+        if out.len() <= end {
+            let open = &channel.open;
+            let first = open.partition_point(|r| r.t < from);
+            let last = open.partition_point(|r| r.t <= to);
+            out.extend_from_slice(&open[first..last]);
+        }
+        let more = out.len() > end;
+        out.truncate(end);
+        Ok(more)
     }
 
     /// Adds the summaries of the steps that begin from `from` to `to`,
@@ -348,7 +363,13 @@ impl<S: Store> Database<S> {
         let start = from.max(self.meta.closed * DAY);
         let length = step.millis();
         let mut readings = Vec::new();
-        self.range(series, start, to - to % length + length - 1, &mut readings)?;
+        self.range(
+            series,
+            start,
+            to - to % length + length - 1,
+            usize::MAX,
+            &mut readings,
+        )?;
         let steps = summarize(&readings, length);
         out.extend(steps.into_iter().filter(|s| from <= s.t && s.t <= to));
         Ok(())
@@ -587,7 +608,7 @@ impl<S: Store> Database<S> {
     /// before `to`, from its readings.
     fn put_summaries(&mut self, series: Series, from: i64, to: i64) -> Outcome<(), S> {
         let mut readings = Vec::new();
-        self.range(series, from * DAY, to * DAY - 1, &mut readings)?;
+        self.range(series, from * DAY, to * DAY - 1, usize::MAX, &mut readings)?;
         for readings in readings.chunk_by(|a, b| a.t / DAY == b.t / DAY) {
             let day = readings[0].t / DAY;
             for step in Step::ALL {

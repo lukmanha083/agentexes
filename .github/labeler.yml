@@ -67,6 +67,8 @@ deps:
           - "fuzz/Cargo.lock"
           - "cloudflare/**/package-lock.json"
           - "memory/package-lock.json"
+          - "timeseries/Cargo.lock"
+          - "timeseries/worker/package-lock.json"
   # Dependabot pull requests, including action updates that do not touch
   # Cargo.lock. Needed because sync-labels removes labels no rule matches.
   - head-branch: ["^dependabot/"]
