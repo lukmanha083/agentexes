@@ -8,7 +8,7 @@ Keeps the readings of devices, a time and a number, and gives back a range of th
 |---|---|
 | `timeseries-core` | The database, over any store of rows. `no_std`, no clock, no I/O, no dependency |
 | `timeseries-sqlite` | The store in a SQLite file, native only |
-| `timeseries-cf` | The core as a Wasm module, over a store that its host gives it |
+| `timeseries-cf` | The core as a Wasm module, over a store that its host gives it, and the batch of a device (`batch.rs`) |
 | `timeseries-bench` | The test of `research.md` §7: one row for a reading against packed blocks |
 
 `worker/` is the Worker, in TypeScript: `store.ts` the rows in the SQLite of an object, `module.ts` the calls of the Wasm module, `site.ts` the Durable Object `Site`, `index.ts` the door. `bench/` there is the measurement of `research.md` §9.
@@ -41,6 +41,7 @@ An object `Site` is one device or one site, by its name. Another Worker calls it
 | | |
 |---|---|
 | `POST /sites/NAME/readings` | `{"source": 7, "channels": [{"channel": 0, "readings": [[1793491200000, 21.4]]}]}`, 1 MiB at most. Answers what was kept and left out |
+| `POST /sites/NAME/batch?source=7` | A batch as a device sends it (below), 64 KiB at most. Answers the same, or `400` with `{"wrong": "cbor"}`, `"version"` or `"layout"` |
 | `GET /sites/NAME/readings?source=7&channel=0&from=…&to=…` | `{"readings": [[t, v], …], "more": false}`, `limit` or 100,000 at most. With `more`, ask again from the last `t` + 1 |
 | `GET /sites/NAME/summaries?source=7&channel=0&step=hour&from=…&to=…` | `minute`, `hour` or `day`; a range of 100,000 steps at most |
 | `GET /sites/NAME/series` | Every source and channel there is |
@@ -50,7 +51,11 @@ An object `Site` is one device or one site, by its name. Another Worker calls it
 - **The alarm** comes once a day, one to two hours after midnight UTC: it closes the day and deletes what is not kept. Each time is one more row.
 - A key has 63 bits, which a number of JavaScript does not hold: it crosses as two halves and is put together in the statement.
 
-The JSON of the door is for people and tests. What a device sends is a draft (below).
+The JSON of the door is for people and tests.
+
+**What a device sends** is a batch: many readings of its channels in CBOR, 1.3 to 1.7 bytes a reading for slow sensors. Its layout is contract C6 §6.5 (`docs/edge/contracts/06-cloud-link.md`), and the test reads the example there. A Worker gives it to `Site.batch(source, bytes)`, which stores all of it or, if it is not of the layout, says what is wrong and stores nothing: that is an answer and not an error, because the device has to be told that it arrived. The CBOR is read by `edge-core`, the one crate used from outside this folder.
+
+The largest batch, 61,440 readings, took 4 ms to read and store on this computer (native, in memory). The most a wrong one of 64 KiB was found to cost is 61 ms: maps of thousands of keys, in which each key is looked for among the others.
 
 ## The rows
 
@@ -77,7 +82,7 @@ In `worker/`: `npm ci`, then `npm run module && npm run types && npm run check &
 
 - **A deployment**: how fast it is on Cloudflare's machines is not measured, and one token opens every site.
 - **A bound on the first `close`**: it reads all that a series has since the last closed day at once, which years of old readings sent in one day would make much.
-- **The form of the readings** a device sends. A draft is contract C6 §6.5 (`docs/edge/contracts/06-cloud-link.md`); nothing decodes it yet.
+- **The way from a device**: the gateway that gives its batch to the object of its site, and what makes a batch on the device.
 - **Names** for sources and channels, and days in the time zone of a site.
 - **Old blocks in R2** as Parquet/Iceberg, for Basin or DuckDB.
 - **The host calls** by which RAVM actors reach it, after M8.

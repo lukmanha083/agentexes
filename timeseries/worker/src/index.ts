@@ -5,6 +5,9 @@ export { Site } from "./site";
 /** The largest body: some 40,000 readings. */
 const BODY = 1 << 20;
 
+/** The largest batch: the largest request of a device (contract C6 §1). */
+const BATCH = 1 << 16;
+
 const json = (body: unknown, status = 200) => Response.json(body, { status });
 const wrong = (error: string, status = 400) => json({ error }, status);
 
@@ -23,7 +26,7 @@ const isChannel = (c: Partial<Channel> | null): c is Channel =>
 /** The number of a parameter, or NaN, which the object refuses. */
 const number = (query: URLSearchParams, name: string) => Number(query.get(name) || NaN);
 
-/** `/sites/NAME/readings`, `summaries`, `series` and `keep`. */
+/** `/sites/NAME/readings`, `batch`, `summaries`, `series` and `keep`. */
 async function answer(request: Request, env: Env): Promise<Response> {
   const { pathname, searchParams: query } = new URL(request.url);
   const [, name, what] = /^\/sites\/([\w.-]{1,64})\/(\w+)$/.exec(pathname) ?? [];
@@ -40,13 +43,19 @@ async function answer(request: Request, env: Env): Promise<Response> {
     case "GET series":
       return json({ series: await site.series() });
     case "POST readings":
+    case "POST batch":
     case "PUT keep":
       break;
     default:
       return wrong("not found", 404);
   }
 
-  if (!(Number(request.headers.get("Content-Length") ?? NaN) <= BODY)) return wrong(`a body has a length, of ${BODY} bytes at most`, 413);
+  const most = what === "batch" ? BATCH : BODY;
+  if (!(Number(request.headers.get("Content-Length") ?? NaN) <= most)) return wrong(`a body has a length, of ${most} bytes at most`, 413);
+  if (what === "batch") {
+    const done = await site.batch(series[0], await request.bytes());
+    return json(done, "wrong" in done ? 400 : 200);
+  }
   let body: { source?: unknown; channels?: unknown } | null;
   try {
     body = await request.json();

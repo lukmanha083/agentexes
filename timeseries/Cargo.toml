@@ -22,6 +22,8 @@ unwrap_used = "warn"
 # Why each is here: `docs/engineering_setup.md` §4.2.
 [workspace.dependencies]
 timeseries-core = { path = "crates/timeseries-core" }
+# The Edge Data Model, in which a device sends its readings.
+edge-core = { path = "../crates/edge-core" }
 timeseries-sqlite = { path = "crates/timeseries-sqlite" }
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }
 

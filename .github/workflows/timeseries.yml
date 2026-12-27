@@ -1,14 +1,15 @@
 # The time-series database (timeseries/README.md): a Cargo workspace of its
 # own. Separate from ci.yml because it is outside the root workspace, and
-# runs only when something under timeseries/ changes.
+# runs only when something under timeseries/ changes, or what it is tested
+# against: the decoder of edge-core and the example of contract C6 §6.5.
 name: Time series
 
 on:
   push:
     branches: [main]
-    paths: ["timeseries/**", ".github/workflows/timeseries.yml"]
+    paths: ["timeseries/**", "crates/edge-core/**", "docs/edge/contracts/06-cloud-link.md", ".github/workflows/timeseries.yml"]
   pull_request:
-    paths: ["timeseries/**", ".github/workflows/timeseries.yml"]
+    paths: ["timeseries/**", "crates/edge-core/**", "docs/edge/contracts/06-cloud-link.md", ".github/workflows/timeseries.yml"]
 
 permissions:
   contents: read

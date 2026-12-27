@@ -1,15 +1,16 @@
 //! The time-series database as a Wasm module for a Durable Object. The
 //! exports and imports are in `abi.rs`; what they do is here.
 //!
-//! Everything but the rows crosses as 64-bit floats, which hold a time in
-//! milliseconds exactly. A call gives how many floats it left in the
-//! output, or the number of a [`Refusal`]. The layout of each call is at
-//! its method.
+//! Everything but the rows and the batch of a device crosses as 64-bit
+//! floats, which hold a time in milliseconds exactly. A call gives how
+//! many floats it left in the output, or the number of a [`Refusal`]. The
+//! layout of each call is at its method.
 
 #[cfg(target_arch = "wasm32")]
 mod abi;
+mod batch;
 
-use timeseries_core::{Database, Error, Reading, Series, Step, Store, Summary};
+use timeseries_core::{Database, Error, Reading, Series, Step, Store, Summary, Written};
 
 /// Why a call gave nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +26,12 @@ pub enum Refusal {
     Input = -3,
     /// A call while another is under way, or before `open`.
     State = -4,
+    /// A batch is not one value of the Edge Data Model (contract C3 §2).
+    Cbor = -5,
+    /// A batch is of another version than 1.
+    Version = -6,
+    /// A batch is not of the layout of contract C6 §6.5.1.
+    Layout = -7,
 }
 
 impl<E> From<Error<E>> for Refusal {
@@ -64,6 +71,11 @@ fn series(source: f64, channel: f64) -> Result<Series, Refusal> {
 fn step(n: f64) -> Result<Step, Refusal> {
     let n: usize = small(n)?;
     Step::ALL.get(n).copied().ok_or(Refusal::Input)
+}
+
+fn told(done: Written) -> Vec<f64> {
+    let told = [done.kept, done.old, done.wrong_time, done.not_finite];
+    told.map(|n| n as f64).to_vec()
 }
 
 /// The calls of the module, over the database that is open.
@@ -121,8 +133,24 @@ impl<S: Store> Calls<S> {
         }
         let channels: Vec<_> = channels.iter().map(|(c, r)| (*c, r.as_slice())).collect();
         let done = self.db()?.write(whole(now)?, small(source)?, &channels)?;
-        let told = [done.kept, done.old, done.wrong_time, done.not_finite];
-        Ok(told.map(|n| n as f64).to_vec())
+        Ok(told(done))
+    }
+
+    /// `[now, source]` and the bytes of a batch (contract C6 §6.5.1) to
+    /// what [`Calls::write`] gives.
+    ///
+    /// # Errors
+    ///
+    /// If the input or the batch is wrong, before anything is written, or
+    /// the store fails.
+    pub fn batch(&mut self, input: &[f64], bytes: &[u8]) -> Answer {
+        let &[now, source] = input else {
+            return Err(Refusal::Input);
+        };
+        let (now, source) = (whole(now)?, small(source)?);
+        let channels = batch::readings(bytes)?;
+        let channels: Vec<_> = channels.iter().map(|(c, r)| (*c, r.as_slice())).collect();
+        Ok(told(self.db()?.write(now, source, &channels)?))
     }
 
     /// `[source, channel, from, to, limit]` to `[more, (t, v)*]`, where

@@ -25,3 +25,7 @@ unwrap_used = "warn"
 
 [dependencies]
 timeseries-core.workspace = true
+edge-core.workspace = true
+
+[dev-dependencies]
+timeseries-sqlite.workspace = true

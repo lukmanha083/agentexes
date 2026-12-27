@@ -11,6 +11,15 @@ const START = 1_793_491_200_000;
 /** The last time a key holds, in 2109. */
 const LAST = 2 ** 42 - 1;
 
+/** The example of contract C6 §6.5.1, of the times from `t` on. */
+const batch = (t: number): Uint8Array => {
+  const hex =
+    "a5616e04617382a3616300616484190859010022616502a361630161648319019c082464736b6970810261741b000001a19467e800617601626474192710";
+  const bytes = Uint8Array.from(hex.match(/../g)!, (byte) => parseInt(byte, 16));
+  new DataView(bytes.buffer).setBigUint64(45, BigInt(t));
+  return bytes;
+};
+
 const site = (name: string): DurableObjectStub<Site> => env.SITE.getByName(name);
 
 const readings = (from: number, step: number, count: number): Reading[] =>
@@ -111,6 +120,39 @@ describe("the database over the SQLite of an object", () => {
 });
 
 describe("the object", () => {
+  it("stores the batch of a device, and once if it comes again", async () => {
+    const stub = site("batch");
+    const t = Date.now() - 60_000;
+    for (let i = 0; i < 2; i += 1) {
+      expect(await stub.batch(5, batch(t))).toEqual({ kept: 7, old: 0, wrong_time: 0, not_finite: 0 });
+      await evictDurableObject(stub);
+    }
+    const values = async (channel: number) => (await stub.read(5, channel, 0, LAST)).readings;
+    expect(await values(0)).toEqual([[t, 21.37], [t + 10_000, 21.38], [t + 20_000, 21.38], [t + 30_000, 21.35]]);
+    expect(await values(1)).toEqual([[t, 412], [t + 10_000, 420], [t + 30_000, 415]]);
+    await runInDurableObject(stub, async (_, state) => {
+      expect(await state.storage.getAlarm()).not.toBeNull();
+      const module = new Module(state.storage.sql);
+      expect([...(module.batch(Date.now(), 5, batch(t)) as Float64Array)]).toEqual([7, 0, 0, 0]);
+      expect(module.store.rows_written).toBe(0);
+      module.batch(Date.now(), 5, batch(t + 1));
+      expect(module.store.rows_written).toBe(1);
+    });
+  });
+
+  it("says what is wrong with a batch, stores nothing of it and goes on", async () => {
+    const stub = site("batch-wrong");
+    const good = batch(Date.now() - 60_000);
+    const but = (at: number, byte: number) => good.with(at, byte);
+    expect(await stub.batch(0, good.subarray(0, 61))).toEqual({ wrong: "cbor" });
+    expect(await stub.batch(0, new Uint8Array())).toEqual({ wrong: "cbor" });
+    expect(await stub.batch(0, but(55, 2))).toEqual({ wrong: "version" });
+    expect(await stub.batch(0, but(3, 5))).toEqual({ wrong: "layout" });
+    await runInDurableObject(stub, (object) => expect(object.batch(32_768, good)).rejects.toThrow("not whole"));
+    expect(await stub.series()).toEqual([]);
+    expect(await stub.batch(0, good)).toMatchObject({ kept: 7 });
+  });
+
   it("answers as before when it has lost its memory", async () => {
     const stub = site("lost");
     const from = Date.now() - 1000 * 1000;
@@ -167,8 +209,8 @@ describe("the object", () => {
     const from = Math.floor(Date.now() / DAY) * DAY - 4 * DAY;
     const days = () => stub.summaries(0, 0, "day", from, from + DAY);
     await stub.write(0, [{ channel: 0, readings: readings(from, MINUTE, 1440) }]);
-    await expect(stub.keep({ readings: 200_000_000 })).rejects.toThrow("days");
     await runInDurableObject(stub, async (object, { storage }) => {
+      await expect(object.keep({ readings: 200_000_000 })).rejects.toThrow("days");
       // Refused by the module after the day was closed.
       storage.kv.put("keep", { readings: 200_000_000 });
       await expect(object.alarm()).rejects.toThrow("not whole");
@@ -203,6 +245,19 @@ describe("the door", () => {
     expect(await (await ask("a/series")).json()).toEqual({ series: [{ source: 1, channel: 2 }] });
     expect(await (await ask("b/series")).json()).toEqual({ series: [] });
     expect((await send("a/keep", { readings: 30 }, "PUT")).status).toBe(200);
+  });
+
+  it("takes the batch of a device", async () => {
+    const t = Date.now() - 60_000;
+    const post = (path: string, body: Uint8Array) => ask(path, { method: "POST", body });
+    const sent = await post("c/batch?source=4", batch(t));
+    expect([sent.status, await sent.json()]).toEqual([200, { kept: 7, old: 0, wrong_time: 0, not_finite: 0 }]);
+    const got = await ask(`c/readings?source=4&channel=1&from=${t}&to=${t}`);
+    expect(await got.json()).toEqual({ readings: [[t, 412]], more: false });
+    const wrong = await post("c/batch?source=4", new Uint8Array(1 << 16));
+    expect([wrong.status, await wrong.json()]).toEqual([400, { wrong: "cbor" }]);
+    expect((await post("c/batch?source=4", new Uint8Array((1 << 16) + 1))).status).toBe(413);
+    expect((await post("c/batch", batch(t))).status).toBe(400);
   });
 
   it("is shut without the token", async () => {

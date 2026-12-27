@@ -1,4 +1,4 @@
-//! The exports and imports of the module, its two buffers and its one
+//! The exports and imports of the module, its three buffers and its one
 //! instance.
 //!
 //! `unsafe` is written here for two things only, as in `ravm-cf`
@@ -96,6 +96,7 @@ impl Store for Imports {
 struct Instance {
     calls: Calls<Imports>,
     input: Vec<f64>,
+    bytes: Vec<u8>,
     output: Vec<f64>,
 }
 
@@ -104,6 +105,7 @@ thread_local! {
         RefCell::new(Instance {
             calls: Calls::new(),
             input: Vec::new(),
+            bytes: Vec::new(),
             output: Vec::new(),
         })
     };
@@ -118,9 +120,15 @@ fn with<T>(busy: T, call: impl FnOnce(&mut Instance) -> T) -> T {
 
 /// Gives the input to a call and keeps what it gave.
 fn call(call: impl FnOnce(&mut Calls<Imports>, &[f64]) -> Answer) -> i32 {
+    call_with_bytes(|calls, input, _| call(calls, input))
+}
+
+/// The same for a call that takes the bytes too.
+fn call_with_bytes(call: impl FnOnce(&mut Calls<Imports>, &[f64], &[u8]) -> Answer) -> i32 {
     with(Refusal::State as i32, |instance| {
         let input = std::mem::take(&mut instance.input);
-        match call(&mut instance.calls, &input) {
+        let bytes = std::mem::take(&mut instance.bytes);
+        match call(&mut instance.calls, &input, &bytes) {
             Ok(output) => {
                 instance.output = output;
                 i32::try_from(instance.output.len()).unwrap_or(Refusal::Input as i32)
@@ -130,18 +138,32 @@ fn call(call: impl FnOnce(&mut Calls<Imports>, &[f64]) -> Answer) -> i32 {
     })
 }
 
+/// Makes `buffer` hold `count` zeros, and gives its address; 0 if there is
+/// no memory for it.
+fn room<T: Clone + Default>(buffer: &mut Vec<T>, count: u32) -> *const T {
+    *buffer = Vec::new();
+    let count = count as usize;
+    if buffer.try_reserve_exact(count).is_err() {
+        return std::ptr::null();
+    }
+    buffer.resize(count, T::default());
+    buffer.as_ptr()
+}
+
 /// The address of the input buffer, which holds `count` floats from now
 /// on; 0 if the module cannot give it.
 #[unsafe(no_mangle)]
 pub extern "C" fn ts_input(count: u32) -> *const f64 {
     with(std::ptr::null(), |instance| {
-        instance.input = Vec::new();
-        let count = count as usize;
-        if instance.input.try_reserve_exact(count).is_err() {
-            return std::ptr::null();
-        }
-        instance.input.resize(count, 0.0);
-        instance.input.as_ptr()
+        room(&mut instance.input, count)
+    })
+}
+
+/// The same of the buffer for the bytes of a batch.
+#[unsafe(no_mangle)]
+pub extern "C" fn ts_bytes(count: u32) -> *const u8 {
+    with(std::ptr::null(), |instance| {
+        room(&mut instance.bytes, count)
     })
 }
 
@@ -161,6 +183,12 @@ pub extern "C" fn ts_open() -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn ts_write() -> i32 {
     call(Calls::write)
+}
+
+/// [`Calls::batch`].
+#[unsafe(no_mangle)]
+pub extern "C" fn ts_batch() -> i32 {
+    call_with_bytes(Calls::batch)
 }
 
 /// [`Calls::read`].

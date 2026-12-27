@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { Module, Refused } from "./module";
+import { Module, Refused, type Wrong } from "./module";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -43,6 +43,13 @@ export interface Summary {
 /** For how many days what is kept; what is not named is kept for good. */
 export type Keep = Partial<Record<"readings" | Step, number>>;
 
+const told = ([kept, old, wrong_time, not_finite]: Float64Array): Written => ({
+  kept: kept!,
+  old: old!,
+  wrong_time: wrong_time!,
+  not_finite: not_finite!,
+});
+
 /** The readings of one device or one site, in a Durable Object. */
 export class Site extends DurableObject<Env> {
   #module: Module | null = null;
@@ -78,9 +85,19 @@ export class Site extends DurableObject<Env> {
       input.push(channel, readings.length);
       for (const [t, v] of readings) input.push(t, v);
     }
-    const [kept, old, wrong_time, not_finite] = this.#change((module) => module.call("write", input));
+    const done = this.#change((module) => module.call("write", input));
     await this.#arm();
-    return { kept: kept!, old: old!, wrong_time: wrong_time!, not_finite: not_finite! };
+    return told(done);
+  }
+
+  /** The same with a batch as a device sends it (contract C6 §6.5). One
+   *  that is wrong is not an error of the caller, who has to acknowledge it
+   *  to the device: the answer says what is wrong, and nothing is stored. */
+  async batch(source: number, batch: Uint8Array): Promise<Written | { wrong: Wrong }> {
+    const done = this.#change((module) => module.batch(Date.now(), source, batch));
+    if (typeof done === "string") return { wrong: done };
+    await this.#arm();
+    return told(done);
   }
 
   /** The readings from `from` to `to`, both taken in. With `more`, there
