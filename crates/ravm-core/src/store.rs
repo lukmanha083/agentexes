@@ -475,6 +475,9 @@ pub mod rows {
     pub const FORMAT_CHANNELS: u64 = 2;
     /// The format of a store that holds a row of contract 09 (its §7.4).
     pub const FORMAT_REQUESTS: u64 = 3;
+    /// The format of a store that holds an actor of a release that was
+    /// declared (§5.3).
+    pub const FORMAT_RELEASES: u64 = 4;
     /// The index of the shard.
     pub const SHARD: &str = "shard";
     /// How often the shard has been activated.
@@ -698,13 +701,66 @@ pub mod rows {
         value
     }
 
+    /// [`actor_value_with`] of an actor of the release `release`: the
+    /// same value for the base release, and with the flag of a release
+    /// and its number at the end for another (§5.3).
+    #[must_use]
+    pub fn actor_value_bound(
+        priority: u8,
+        trap_exit: bool,
+        until: Option<u64>,
+        wait: (u64, u64, u64),
+        release: u32,
+    ) -> Vec<u8> {
+        let mut value = actor_value_with(priority, trap_exit, until, wait);
+        if release != 0 {
+            if let Some(flags) = value.get_mut(1) {
+                *flags |= BOUND;
+            }
+            write_uleb(&mut value, u64::from(release));
+        }
+        value
+    }
+
+    /// The bit of the flags of an `actor` row that says the row ends
+    /// with the number of a release.
+    const BOUND: u8 = 2;
+
+    /// What follows the wait record of an `actor` row whose flags are
+    /// `flags`: the release, 0 where the row names none. `None` for a
+    /// row that does not end there, or names the base release.
+    fn read_bound(reader: &mut Reader<'_>, flags: u8) -> Option<u32> {
+        let release = if flags & BOUND == 0 {
+            0
+        } else {
+            reader.uleb32().ok().filter(|release| *release != 0)?
+        };
+        (reader.remaining() == 0).then_some(release)
+    }
+
+    /// The release the value of an `actor` row binds its actor to (§5.3),
+    /// if it is one.
+    #[must_use]
+    pub fn read_release(value: &[u8]) -> Option<u32> {
+        let mut reader = Reader::new(value);
+        reader.u8().ok()?;
+        let flags = reader.u8().ok()?;
+        if reader.u8().ok()? == 1 {
+            reader.uleb64().ok()?;
+        }
+        for _ in 0..3 {
+            reader.uleb64().ok()?;
+        }
+        read_bound(&mut reader, flags)
+    }
+
     /// The wait record of the value of an `actor` row (§5.3), if it is
     /// one: an incarnation, what was carried, and what is unpaid.
     #[must_use]
     pub fn read_wait(value: &[u8]) -> Option<(u64, u64, u64)> {
         let mut reader = Reader::new(value);
         reader.u8().ok()?;
-        reader.u8().ok()?;
+        let flags = reader.u8().ok()?;
         if reader.u8().ok()? == 1 {
             reader.uleb64().ok()?;
         }
@@ -713,7 +769,7 @@ pub mod rows {
             reader.uleb64().ok()?,
             reader.uleb64().ok()?,
         );
-        (reader.remaining() == 0).then_some(wait)
+        read_bound(&mut reader, flags).map(|_| wait)
     }
 
     /// What the value of an `actor` row says (§5.3), if it is one: the
@@ -723,7 +779,7 @@ pub mod rows {
     pub fn read_actor(value: &[u8]) -> Option<(u8, bool, Option<u64>)> {
         let mut reader = Reader::new(value);
         let priority = reader.u8().ok().filter(|priority| *priority <= 2)?;
-        let flags = reader.u8().ok().filter(|flags| *flags <= 1)?;
+        let flags = reader.u8().ok().filter(|flags| *flags <= 3)?;
         let until = match reader.u8().ok()? {
             0 => None,
             1 => Some(reader.uleb64().ok()?),
@@ -732,7 +788,7 @@ pub mod rows {
         for _ in 0..3 {
             reader.uleb64().ok()?;
         }
-        (reader.remaining() == 0).then_some((priority, flags == 1, until))
+        read_bound(&mut reader, flags).map(|_| (priority, flags & 1 == 1, until))
     }
 
     /// A Pid or a Reference in a value.

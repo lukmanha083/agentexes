@@ -8,7 +8,7 @@
 use std::num::NonZeroU64;
 
 use ravm_core::atoms::AtomTable;
-use ravm_core::code::{LoadedModule, Release};
+use ravm_core::code::{BASE, LoadedModule, MAX_RELEASES, Release};
 use ravm_core::host::{self, Kind, Level, Resource};
 use ravm_core::interp::Class;
 use ravm_core::pending::Pending;
@@ -17,9 +17,9 @@ use ravm_core::shard::{
     SendError, Shard, SpawnError,
 };
 use ravm_core::store::{Store, StoreError};
-use ravm_format::module::{DEFAULT_MAX_MODULE_BYTES, Module};
+use ravm_format::module::{DEFAULT_MAX_MODULE_BYTES, Module, hash};
 use ravm_format::rtf::{Context, DecodeOptions, decode_document, encode_document};
-use ravm_format::term::{Id, Term};
+use ravm_format::term::{HASH_BYTES, Id, Term};
 use ravm_format::wire::{Reader, write_uleb};
 
 use crate::host::{Host, HostStore};
@@ -87,6 +87,10 @@ pub enum Refusal {
     Atoms,
     /// A row of the capabilities cannot be read.
     Capability,
+    /// The release is the base release, names a module that is not
+    /// held or two of one name, or is another than the one of its
+    /// number.
+    BadRelease,
 }
 
 impl Refusal {
@@ -106,6 +110,7 @@ impl Refusal {
             Self::Busy => -10,
             Self::BadBatch => -11,
             Self::BadVersion => -12,
+            Self::BadRelease => -13,
             Self::Format => -16,
             Self::Shard => -17,
             Self::Meta => -18,
@@ -130,12 +135,25 @@ impl From<OpenError> for Refusal {
     }
 }
 
+/// What `ravm_hold` and `ravm_release` gave before `ravm_open`: the
+/// modules that are in no release by themselves, and the releases, each
+/// its number and the identities of its modules.
+#[derive(Debug, Default)]
+struct Staged {
+    held: Vec<Module>,
+    releases: Vec<(u32, Vec<Hash>)>,
+}
+
+/// The identity of a module (contract 03 §3).
+type Hash = [u8; HASH_BYTES];
+
 /// What an instance is at a moment.
 #[derive(Debug)]
 enum State {
-    /// Before `ravm_open`: the modules that were loaded, and the
-    /// resources the shard will be given.
-    Before(Vec<Module>, Vec<Resource>),
+    /// Before `ravm_open`: the modules that were loaded, the resources
+    /// the shard will be given, and the modules that are held and the
+    /// releases that were declared.
+    Before(Vec<Module>, Vec<Resource>, Staged),
     /// The shard, and the most a term of an input may encode to.
     Running(Box<Shard>, usize),
     /// Its life is over, and every call is answered with this.
@@ -427,7 +445,7 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
     pub fn new(host: H) -> Self {
         Self {
             host,
-            state: State::Before(Vec::new(), Vec::new()),
+            state: State::Before(Vec::new(), Vec::new(), Staged::default()),
             held: Vec::new(),
             ready: Vec::new(),
         }
@@ -499,7 +517,7 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
             shard.add_module(&module).map_err(|_| Refusal::BadModule)?;
             return Ok(module.hash().to_vec());
         }
-        let State::Before(modules, _) = &mut self.state else {
+        let State::Before(modules, _, _) = &mut self.state else {
             return Err(Refusal::BadState);
         };
         let module =
@@ -515,6 +533,113 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
         Ok(identity)
     }
 
+    /// `ravm_hold`: holds the module file `input` under its identity, in
+    /// no release, for a release that names it (`ravm_release`), and
+    /// gives its identity. A module that is held or loaded already is
+    /// that one.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::BadModule`] for bytes that are not a valid module, or
+    /// whose atoms the shard's table cannot take; after `ravm_open`,
+    /// also what a shard that has stopped or failed refuses.
+    pub fn hold(&mut self, input: &[u8]) -> Result<Vec<u8>, Refusal> {
+        let module =
+            Module::decode(input, DEFAULT_MAX_MODULE_BYTES).map_err(|_| Refusal::BadModule)?;
+        let identity = module.hash().to_vec();
+        match &mut self.state {
+            State::Before(modules, _, staged) => {
+                let has = |held: &[Module]| held.iter().any(|other| other.hash() == module.hash());
+                if !has(modules) && !has(&staged.held) {
+                    staged.held.push(module);
+                }
+            }
+            _ => {
+                let (shard, _) = self.shard()?;
+                shard.hold_module(&module).map_err(|_| Refusal::BadModule)?;
+            }
+        }
+        Ok(identity)
+    }
+
+    /// `ravm_release`: declares a release (specification §11): its
+    /// number, and the identities of its modules, each loaded or held.
+    /// The modules of the standard library are of every release.
+    /// The root actors that are started from then on are of the release
+    /// of the greatest number.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::BadInput`] for an input that is not the layout, and
+    /// [`Refusal::BadRelease`] for the number 0, a module the instance
+    /// has not, two modules of one name, and a number that was declared
+    /// with other modules: each changes nothing. After `ravm_open`,
+    /// also what a shard that has stopped or failed refuses.
+    pub fn release(&mut self, input: &[u8]) -> Result<Vec<u8>, Refusal> {
+        let mut input = Reader::new(input);
+        let number = read(input.uleb32())?;
+        let count = usize::try_from(read(input.uleb32())?).map_err(|_| Refusal::BadInput)?;
+        // No more than the input can hold.
+        if count > input.remaining() / HASH_BYTES {
+            return Err(Refusal::BadInput);
+        }
+        let mut hashes: Vec<Hash> = Vec::with_capacity(count);
+        for _ in 0..count {
+            hashes.push(read(input.array())?);
+        }
+        ended(&input)?;
+        // The standard library is of the runtime, and of every release:
+        // a release names the modules beside it.
+        for module in ravm_std::MODULES {
+            let identity = hash(module.bytes);
+            if !hashes.contains(&identity) {
+                hashes.push(identity);
+            }
+        }
+        let State::Before(modules, _, staged) = &mut self.state else {
+            let (shard, _) = self.shard()?;
+            return shard
+                .declare(number, &hashes)
+                .map(|()| Vec::new())
+                .map_err(|_| Refusal::BadRelease);
+        };
+        // Held against what the shard will have, as the shard does it.
+        if number == BASE {
+            return Err(Refusal::BadRelease);
+        }
+        let mut names: Vec<&str> = Vec::with_capacity(hashes.len());
+        for identity in &hashes {
+            let name = ravm_std::MODULES
+                .iter()
+                .find(|module| hash(module.bytes) == *identity)
+                .map(|module| module.name)
+                .or_else(|| {
+                    modules
+                        .iter()
+                        .chain(staged.held.iter())
+                        .find(|module| module.hash() == identity)
+                        .map(Module::name)
+                })
+                .ok_or(Refusal::BadRelease)?;
+            if names.contains(&name) {
+                return Err(Refusal::BadRelease);
+            }
+            names.push(name);
+        }
+        // No identity is there twice, so the same ones in any order
+        // are as many, each among the others.
+        let same = |before: &[Hash]| {
+            before.len() == hashes.len() && before.iter().all(|one| hashes.contains(one))
+        };
+        match staged.releases.iter().find(|(other, _)| *other == number) {
+            Some((_, before)) if same(before) => {}
+            Some(_) => return Err(Refusal::BadRelease),
+            None if staged.releases.len() >= MAX_RELEASES => return Err(Refusal::BadRelease),
+            None => staged.releases.push((number, hashes)),
+        }
+        Ok(Vec::new())
+    }
+
     /// `ravm_resources`: the resources of the deployment as they are
     /// now (contract 09 §9.1), which the shard is given when it is
     /// opened. A second list replaces the first.
@@ -525,7 +650,7 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
     /// changes nothing; after `ravm_open`, [`Refusal::BadState`], or
     /// what ended the instance.
     pub fn resources(&mut self, input: &[u8]) -> Result<Vec<u8>, Refusal> {
-        let State::Before(_, kept) = &mut self.state else {
+        let State::Before(_, kept, _) = &mut self.state else {
             return Err(self.shard().err().unwrap_or(Refusal::BadState));
         };
         let mut input = Reader::new(input);
@@ -607,16 +732,30 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
         let library = ravm_std::MODULES.iter().map(|module| {
             Module::decode(module.bytes, DEFAULT_MAX_MODULE_BYTES).map_err(|_| Refusal::BadModule)
         });
-        let (loaded, resources) = match &mut self.state {
-            State::Before(modules, resources) => {
-                (core::mem::take(modules), core::mem::take(resources))
-            }
-            _ => (Vec::new(), Vec::new()),
+        let (loaded, resources, staged) = match &mut self.state {
+            State::Before(modules, resources, staged) => (
+                core::mem::take(modules),
+                core::mem::take(resources),
+                core::mem::take(staged),
+            ),
+            _ => (Vec::new(), Vec::new(), Staged::default()),
         };
         for module in library.chain(loaded.into_iter().map(Ok)) {
             let module =
                 LoadedModule::load(&module?, id, &mut atoms).map_err(|_| Refusal::BadModule)?;
             release.add(module).map_err(|_| Refusal::BadModule)?;
+        }
+        // The modules of the releases, and the releases, as they were
+        // given: each was held against the others when it was.
+        for module in &staged.held {
+            let module =
+                LoadedModule::load(module, id, &mut atoms).map_err(|_| Refusal::BadModule)?;
+            release.hold(module);
+        }
+        for (number, hashes) in &staged.releases {
+            release
+                .declare(*number, hashes)
+                .map_err(|_| Refusal::BadRelease)?;
         }
         let mut shard = Shard::open(id, config, atoms, release, self.store())?;
         // The resources as they are in this life, and the imports an

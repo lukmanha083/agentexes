@@ -40,7 +40,7 @@ const CHANNELS = [
 ];
 
 /** The parts of the suite, in the order `remote.mjs` runs them. */
-export const PARTS = ["conformance", "replay", "sim", "plans", "pump", "clients", "clients-lose", "names", "place", "channels", "hosts", "keys", "sandbox", "containers", "sandbox-real", "handover", "losses"];
+export const PARTS = ["conformance", "replay", "sim", "plans", "pump", "clients", "clients-lose", "names", "place", "channels", "hosts", "releases", "keys", "sandbox", "containers", "sandbox-real", "handover", "losses"];
 
 /** The parts a word `--without=PART,…` names, or null for one that
  *  names none or one that is none. */

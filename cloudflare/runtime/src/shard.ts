@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import module from "./built/ravm_cf.wasm";
-import { BAD_BATCH, BAD_INPUT, BAD_MODULE, BAD_STATE, BUSY, Failed, GIVES, Runtime, STOPPED, TAKES } from "./module";
+import { BAD_BATCH, BAD_INPUT, BAD_MODULE, BAD_RELEASE, BAD_STATE, BUSY, Failed, GIVES, Runtime, STOPPED, TAKES } from "./module";
 import { type Bound, type Call, ONCE, type Resource, failed, keyOf, make, refused, requested, resources as resourcesOf } from "./calls";
 import { NAMESPACE } from "./registry";
 import { encode } from "./terms";
@@ -317,6 +317,37 @@ const ACTIVATION = "h_activation";
  *  that a release before it, which a rollback brings back, still reads
  *  the activation: it opens the shard without resources, as it did. */
 const RESOURCES = "h_resources";
+/** The table beside them that holds the releases the shard was given
+ *  (specification §11), in the order they came: a row of the kind 0 is
+ *  a module file that is held (`ravm_hold`), and one of the kind 1 the
+ *  input of `ravm_release`. Every life is given them before its
+ *  opening, since the shard keeps no release in its store. A table of
+ *  its own, as the resources are: a release before it opens the shard
+ *  without them. */
+const RELEASES = "h_releases";
+const HELD = 0;
+const DECLARED = 1;
+/** A row of `RELEASES`. */
+type Staged = { kind: number; bytes: Uint8Array };
+/** The most modules a release names beside the standard library: all
+ *  of them are in the memory of the instance that checks one. */
+export const RELEASE_MODULES = 64;
+
+/** The input of `ravm_release` (contract 07 §3.1): the number of a
+ *  release, and the identities of its modules, in hex. */
+function releasing(number: number, identities: string[]): Uint8Array {
+  const input = new Uint8Array(10 + 32 * identities.length);
+  let at = 0;
+  for (let rest of [number, identities.length]) {
+    for (; rest >= 128; rest = Math.floor(rest / 128)) input[at++] = (rest % 128) | 128;
+    input[at++] = rest;
+  }
+  for (const identity of identities) {
+    input.set(unhex(identity), at);
+    at += 32;
+  }
+  return input.subarray(0, at);
+}
 /** The table of what stands behind the names (`Bound`), as JSON in one
  *  row: apart from the resources, of which a release that reads them
  *  takes every row for the input. */
@@ -444,6 +475,9 @@ export class Shard extends DurableObject<Env> {
   /** The module files this instance was given by `call`, for the
    *  activation that is kept when it is opened, and the resources. */
   #given: Uint8Array[] = [];
+  /** The modules it holds and the releases it was told, in their
+   *  order, before it is opened. */
+  #staged: Staged[] = [];
   #resources: Uint8Array | null = null;
   /** What stands behind the names of the resources, as it was given
    *  for the next opening. */
@@ -476,6 +510,10 @@ export class Shard extends DurableObject<Env> {
   readonly #ballast: Uint8Array[] = [];
   /** The identities of the modules the instance has, in hex. */
   #loaded = new Set<string>();
+  /** Those of the modules it holds for a release, and the releases it
+   *  was told, each the input of its call in hex. */
+  #held = new Set<string>();
+  #told = new Set<string>();
   /** The channels to other shards, by the index of the shard. */
   readonly #channels = new Map<number, Channel>();
   /** By when each channel that has something to send needs the object
@@ -547,8 +585,8 @@ export class Shard extends DurableObject<Env> {
             [this.#resources, this.#binding] = [kept.resources, kept.binding];
           }
         }
-        const [modules, resources, binding] = [this.#given, this.#resources, this.#binding];
-        store.beside = () => this.#keep(input, modules, resources, binding);
+        const [modules, resources, binding, staged] = [this.#given, this.#resources, this.#binding, this.#staged];
+        store.beside = () => this.#keep(input, modules, resources, binding, staged);
       }
       const called = exported(runtime, name, () => input, now);
       if (called === null) throw new TypeError(`no export ${name}`);
@@ -562,6 +600,19 @@ export class Shard extends DurableObject<Env> {
           this.ctx.storage.sql.exec(`INSERT INTO ${ACTIVATION} (n, bytes) VALUES ((SELECT MAX(n) + 1 FROM ${ACTIVATION}), ?1)`, input);
         } else this.#given.push(input);
         this.#loaded.add(hex(output));
+      }
+      // A module that is held and a release that is declared are kept
+      // in the same way, once each (specification §11).
+      if ((name === "hold" || name === "release") && result >= 0) {
+        const [seen, mark, kind] = name === "hold" ? [this.#held, hex(output), HELD] : [this.#told, hex(input), DECLARED];
+        if (!seen.has(mark) && !(name === "hold" && this.#loaded.has(mark))) {
+          if (this.#opened) {
+            const sql = this.ctx.storage.sql;
+            sql.exec(`CREATE TABLE IF NOT EXISTS ${RELEASES} (n INTEGER PRIMARY KEY, kind INTEGER NOT NULL, bytes BLOB NOT NULL)`);
+            sql.exec(`INSERT INTO ${RELEASES} (n, kind, bytes) VALUES ((SELECT COALESCE(MAX(n), -1) + 1 FROM ${RELEASES}), ?1, ?2)`, kind, input);
+          } else this.#staged.push({ kind, bytes: input });
+          seen.add(mark);
+        }
       }
       // The resources a host gives before the opening are kept with
       // what the shard is activated with: every life is given them
@@ -605,7 +656,7 @@ export class Shard extends DurableObject<Env> {
 
   /** Writes down what the shard is activated with, in the transaction
    *  it is called in. */
-  #keep(open: Uint8Array, modules: Uint8Array[], resources: Uint8Array | null, binding: string | null): void {
+  #keep(open: Uint8Array, modules: Uint8Array[], resources: Uint8Array | null, binding: string | null, staged: Staged[]): void {
     const sql = this.ctx.storage.sql;
     sql.exec(`CREATE TABLE IF NOT EXISTS ${ACTIVATION} (n INTEGER PRIMARY KEY, bytes BLOB NOT NULL)`);
     sql.exec(`DELETE FROM ${ACTIVATION}`);
@@ -617,6 +668,11 @@ export class Shard extends DurableObject<Env> {
     if (binding !== null) sql.exec(`INSERT INTO ${BOUND} (n, json) VALUES (0, ?1)`, binding);
     for (const [n, bytes] of [open, ...modules].entries()) {
       sql.exec(`INSERT INTO ${ACTIVATION} (n, bytes) VALUES (?1, ?2)`, n, bytes);
+    }
+    sql.exec(`CREATE TABLE IF NOT EXISTS ${RELEASES} (n INTEGER PRIMARY KEY, kind INTEGER NOT NULL, bytes BLOB NOT NULL)`);
+    sql.exec(`DELETE FROM ${RELEASES}`);
+    for (const [n, { kind, bytes }] of staged.entries()) {
+      sql.exec(`INSERT INTO ${RELEASES} (n, kind, bytes) VALUES (?1, ?2, ?3)`, n, kind, bytes);
     }
   }
 
@@ -698,7 +754,7 @@ export class Shard extends DurableObject<Env> {
     // unless a host is giving it modules or resources to open it itself: then
     // the event fails, and is not run over another activation.
     if (this.#runtime !== null) {
-      if (this.#given.length > 0 || this.#resources !== null || this.#binding !== null) throw new Failed("a host is activating the shard");
+      if (this.#given.length > 0 || this.#staged.length > 0 || this.#resources !== null || this.#binding !== null) throw new Failed("a host is activating the shard");
       this.#drop("an instance that was not opened gives way to the shard");
     }
     const [open, ...modules] = sql
@@ -717,6 +773,20 @@ export class Shard extends DurableObject<Env> {
         const [result, identity] = runtime.takes("load", file);
         if (result < 0) why ??= `a module was refused: ${result}`;
         else this.#loaded.add(hex(identity));
+      }
+      // The releases, which an object of a release before them has no
+      // table of.
+      if (why === null && sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", RELEASES).toArray().length > 0) {
+        for (const { kind, bytes } of sql.exec<{ kind: number; bytes: ArrayBuffer }>(`SELECT kind, bytes FROM ${RELEASES} ORDER BY n`).toArray()) {
+          const input = new Uint8Array(bytes);
+          const [result, identity] = runtime.takes(kind === HELD ? "hold" : "release", input);
+          if (result < 0) {
+            why = `a ${kind === HELD ? "module of a release" : "release"} was refused: ${result}`;
+            break;
+          }
+          if (kind === HELD) this.#held.add(hex(identity));
+          else this.#told.add(hex(input));
+        }
       }
       if (why === null && resources !== null) {
         const [result] = runtime.takes("resources", resources);
@@ -762,25 +832,69 @@ export class Shard extends DurableObject<Env> {
    *  asks for a module before it gives what needs it. One the instance
    *  has is not read again; one that is loaded into a shard that runs
    *  is kept with what the shard is activated with, in the same event,
-   *  so that every later life loads it before its opening. */
-  async module(identity: string): Promise<Fetched> {
+   *  so that every later life loads it before its opening.
+   *
+   *  With `hold`, the module is for a release that will name it
+   *  (`ravm_hold`): it is in no release by that, and one of its name
+   *  may be there. */
+  async module(identity: string, hold = false): Promise<Fetched> {
+    const has = (): boolean => this.#loaded.has(identity) || (hold && this.#held.has(identity));
     if (!this.#activate() && this.#runtime === null) this.#instance();
-    if (this.#loaded.has(identity)) return { result: 32, cached: true };
-    const object = await this.env.MODULES.get(moduleKey(identity));
-    if (object === null) return { result: BAD_MODULE, error: "absent" };
-    // No module is larger (contract 03 §4): what is cannot be the module
-    // of its identity, and is not read.
-    if (object.size > MODULE_BYTES) return { result: BAD_MODULE, error: "hash_mismatch" };
-    const bytes = new Uint8Array(await object.arrayBuffer());
-    // The bytes are the module of that identity, or none (contract 03 §3).
-    if (hex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))) !== identity) {
-      return { result: BAD_MODULE, error: "hash_mismatch" };
-    }
+    if (has()) return { result: 32, cached: true };
+    const bytes = await this.#stored(identity);
+    if (typeof bytes === "string") return { result: BAD_MODULE, error: bytes };
     // The instance may have changed while R2 was read.
     if (!this.#activate() && this.#runtime === null) this.#instance();
-    if (this.#loaded.has(identity)) return { result: 32, cached: true };
-    const { result } = await this.call("load", bytes, 0);
+    if (has()) return { result: 32, cached: true };
+    const { result } = await this.call(hold ? "hold" : "load", bytes, 0);
     return { result, cached: false };
+  }
+
+  /** Gives the shard the release `number` (specification §11): its
+   *  modules, by their identities in hex, are taken from R2 and held,
+   *  and the release is declared, to the shard that runs or to the
+   *  instance a host opens. The root actors that are started from then
+   *  on are of the release of the greatest number, and the actors there
+   *  are stay on theirs. The object keeps the release with what the
+   *  shard is activated with. A module that is not there, or what is no
+   *  release, is said with its result, and the shard is as it was but
+   *  for the modules it holds. */
+  async release(number: number, identities: string[]): Promise<{ result: number; error?: string; identity?: string }> {
+    for (const identity of identities) {
+      const fetched = await this.module(identity, true);
+      if (fetched.result < 0) return { result: fetched.result, error: fetched.error ?? "refused", identity };
+    }
+    const { result } = await this.call("release", releasing(number, identities), 0);
+    return result === BAD_RELEASE ? { result, error: "bad_release" } : { result };
+  }
+
+  /** The module file R2 has under `identity`, in hex, or why it is
+   *  none. */
+  async #stored(identity: string): Promise<Uint8Array | "absent" | "hash_mismatch"> {
+    const object = await this.env.MODULES.get(moduleKey(identity));
+    if (object === null) return "absent";
+    // No module is larger (contract 03 §4): what is cannot be the module
+    // of its identity, and is not read.
+    if (object.size > MODULE_BYTES) return "hash_mismatch";
+    const bytes = new Uint8Array(await object.arrayBuffer());
+    // The bytes are the module of that identity, or none (contract 03 §3).
+    return hex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))) === identity ? bytes : "hash_mismatch";
+  }
+
+  /** Whether the modules of these identities, in hex, are a release
+   *  the runtime takes, as `ravm_release` says of them once each is
+   *  held: asked of an instance that opens nothing, which reads and
+   *  writes nothing. */
+  async releasable(identities: string[]): Promise<{ result: number; error?: string; identity?: string }> {
+    const runtime = new Runtime(module, this.ctx.storage);
+    for (const identity of identities) {
+      const bytes = await this.#stored(identity);
+      if (typeof bytes === "string") return { result: BAD_MODULE, error: bytes, identity };
+      const [result] = runtime.takes("hold", bytes);
+      if (result < 0) return { result, error: "bad_module", identity };
+    }
+    const [result] = runtime.takes("release", releasing(1, identities));
+    return result < 0 ? { result, error: "bad_release" } : { result };
   }
 
   /** Arms the one alarm of the object for `at`, or disarms it with
@@ -1471,6 +1585,9 @@ export class Shard extends DurableObject<Env> {
     this.#runtime = null;
     this.#opened = false;
     this.#given = [];
+    this.#staged = [];
+    this.#held.clear();
+    this.#told.clear();
     this.#resources = null;
     this.#binding = null;
     // The requests go with the instance: the next life is given those

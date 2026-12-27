@@ -122,6 +122,9 @@ export interface Registered {
   slot_count: number;
   table_version: number;
   release: number;
+  /** The number of the release that was registered last: that of the
+   *  deployment, or one a caller registered after it. */
+  last_release: number;
   /** What the shards last said of their fill; a shard that said nothing
    *  is not among them. */
   fill: { shard: number; fill: number; actors: number; bytes: number; stored: number; at: number }[];
@@ -255,7 +258,7 @@ async function table(db: D1Database, version: number): Promise<Table> {
  *  One transaction: the table and the modules are those of the versions
  *  the namespace has in it. */
 export async function registered(db: D1Database): Promise<Registered | null> {
-  const [namespaces, shards, slots, modules, deployments, fill, resources, entries] = await db.batch<Record<string, unknown>>([
+  const [namespaces, shards, slots, modules, deployments, fill, resources, entries, last] = await db.batch<Record<string, unknown>>([
     db.prepare("SELECT slots, table_version, release FROM namespaces WHERE name = ?1").bind(NAMESPACE),
     db.prepare("SELECT object, number, config FROM shards WHERE namespace = ?1 ORDER BY number").bind(NAMESPACE),
     db
@@ -268,6 +271,7 @@ export async function registered(db: D1Database): Promise<Registered | null> {
     db.prepare("SELECT shard, fill, actors, bytes, stored, at FROM fill WHERE namespace = ?1 ORDER BY shard").bind(NAMESPACE),
     db.prepare("SELECT name, kind, rights, scope, keyed, binding, files, headers FROM resources WHERE namespace = ?1 ORDER BY name").bind(NAMESPACE),
     db.prepare(`${ENTRIES} ORDER BY name`).bind(NAMESPACE),
+    db.prepare("SELECT COALESCE(MAX(release), 0) AS last FROM release_modules WHERE namespace = ?1").bind(NAMESPACE),
   ]);
   const namespace = namespaces!.results[0] as { slots: number; table_version: number; release: number } | undefined;
   if (namespace === undefined) return null;
@@ -276,6 +280,7 @@ export async function registered(db: D1Database): Promise<Registered | null> {
     slot_count: namespace.slots,
     table_version: namespace.table_version,
     release: namespace.release,
+    last_release: Math.max(namespace.release, last!.results[0]!.last as number),
     shards: shards!.results.map((row) => ({
       name: row.object as string,
       number: row.number as number,
@@ -586,6 +591,75 @@ function entered(value: unknown, bad: (message: string) => never): Entry[] {
   return list.sort((a, b) => (a.name < b.name ? -1 : 1));
 }
 
+/** Refuses unless every one of these modules was kept (`keep`). */
+async function allKept(db: D1Database, modules: string[]): Promise<void> {
+  const have = new Set<string>();
+  for (let at = 0; at < modules.length; at += MOST_BOUND) {
+    const some = modules.slice(at, at + MOST_BOUND);
+    const marks = some.map((_, nth) => `?${nth + 1}`).join(", ");
+    const found = await db.prepare(`SELECT identity FROM modules WHERE identity IN (${marks})`).bind(...some).all<{ identity: string }>();
+    for (const { identity } of found.results) have.add(identity);
+  }
+  const absent = modules.find((identity) => !have.has(identity));
+  if (absent !== undefined) throw new Refused(422, `the module ${absent} was not kept: POST /modules first`);
+}
+
+/** The modules of the release `number`, by their identities in their
+ *  order; null for a release that was not registered. */
+export async function releaseOf(db: D1Database, number: number): Promise<string[] | null> {
+  const found = await db
+    .prepare("SELECT identity FROM release_modules WHERE namespace = ?1 AND release = ?2 ORDER BY position")
+    .bind(NAMESPACE, number)
+    .all<{ identity: string }>();
+  return found.results.length === 0 ? null : found.results.map(({ identity }) => identity);
+}
+
+/** The releases that were registered last, at most `most`, the newest
+ *  first: the number of each and how many modules it has. */
+export async function releases(db: D1Database, most = 20): Promise<{ release: number; modules: number }[]> {
+  const found = await db
+    .prepare("SELECT release, COUNT(*) AS modules FROM release_modules WHERE namespace = ?1 GROUP BY release ORDER BY release DESC LIMIT ?2")
+    .bind(NAMESPACE, most)
+    .all<{ release: number; modules: number }>();
+  return found.results;
+}
+
+/** Registers a release (specification §11): the modules of these
+ *  identities, each kept before (`keep`), under the number after the
+ *  last. A release is its modules, in the order of their identities:
+ *  those of the release that was registered last are that release, and
+ *  no new one. The shards of the namespace are given nothing by it, and
+ *  the release of the deployment stays what it is. Whether the modules
+ *  are a release the runtime takes is the caller's to ask first. */
+export async function register(db: D1Database, modules: string[]): Promise<{ release: number; modules: string[]; registered: boolean }> {
+  const sorted = [...modules].sort();
+  await allKept(db, sorted);
+  const before = await registered(db);
+  if (before === null) throw new Refused(409, "the registry has no namespace: a deployment is written first");
+  const last = before.last_release === 0 ? null : await releaseOf(db, before.last_release);
+  if (last !== null && JSON.stringify([...last].sort()) === JSON.stringify(sorted)) {
+    return { release: before.last_release, modules: sorted, registered: false };
+  }
+  const release = before.last_release + 1;
+  const statements: D1PreparedStatement[] = [];
+  const each = Math.floor((MOST_BOUND - 2) / 2);
+  for (let at = 0; at < sorted.length; at += each) {
+    const some = sorted.slice(at, at + each);
+    const marks = some.map((_, nth) => `(?1, ?2, ?${3 + nth * 2}, ?${4 + nth * 2})`).join(", ");
+    statements.push(
+      db.prepare(`INSERT INTO release_modules (namespace, release, position, identity) VALUES ${marks}`).bind(NAMESPACE, release, ...some.flatMap((identity, nth) => [at + nth, identity])),
+    );
+  }
+  try {
+    await db.batch(statements);
+  } catch (error) {
+    // The number is another's if one was registered meanwhile.
+    if ((await releaseOf(db, release)) !== null) throw new Refused(409, "a release was registered by another meanwhile: nothing of this one is written");
+    throw error;
+  }
+  return { release, modules: sorted, registered: true };
+}
+
 /** Writes a deployment (`want`, as [`wanted`] gave it), by the Worker of
  *  the version `worker`: shards that are new, a new version of the slot
  *  table if ranges are given that are not those that hold, and a new
@@ -616,18 +690,12 @@ export async function write(db: D1Database, want: Wanted, worker: string): Promi
   for (const { shard } of want.slots ?? []) {
     if (!numbers.has(shard)) throw new Refused(400, `a range is on the shard ${shard}, which the namespace does not have`);
   }
-  const have = new Set<string>();
-  for (let at = 0; at < want.modules.length; at += MOST_BOUND) {
-    const some = want.modules.slice(at, at + MOST_BOUND);
-    const marks = some.map((_, nth) => `?${nth + 1}`).join(", ");
-    const found = await db.prepare(`SELECT identity FROM modules WHERE identity IN (${marks})`).bind(...some).all<{ identity: string }>();
-    for (const { identity } of found.results) have.add(identity);
-  }
-  const absent = want.modules.find((identity) => !have.has(identity));
-  if (absent !== undefined) throw new Refused(422, `the module ${absent} was not kept: POST /modules first`);
+  await allKept(db, want.modules);
   const same = <T>(a: T, b: T): boolean => JSON.stringify(a) === JSON.stringify(b);
   const tableVersion = tableBefore + (want.slots === null || (before !== null && same(before.slots, want.slots)) ? 0 : 1);
-  const release = releaseBefore + (before !== null && before.release > 0 && same(before.modules, want.modules) ? 0 : 1);
+  // A new release has the number after the last that was registered,
+  // which a caller may have done since the deployment (`register`).
+  const release = before !== null && before.release > 0 && same(before.modules, want.modules) ? releaseBefore : (before?.last_release ?? 0) + 1;
   const statements = [
     db.prepare("INSERT OR IGNORE INTO namespaces (name, slots, table_version, release, changed_at) VALUES (?1, ?2, 0, 0, ?3)").bind(NAMESPACE, SLOTS, now),
     // Held against what was read: when another wrote the namespace

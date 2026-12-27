@@ -176,7 +176,7 @@ This is the "module hash" stored in closures (contract 01 §1.4), bound to actor
 
 SHA-256 was chosen over BLAKE3 (the open question in specification §17) because it is available natively on the platform (Web Crypto, R2 checksums) and in every toolchain, so anyone can verify a module's identity with standard tools. Speed is irrelevant: a module is at most 1 MiB and is hashed once per load.
 
-The module's **name** (Meta) is not its identity. A release maps names to hashes (specification §11); when a module is registered in a release under a name, that name must equal the name in its Meta section.
+The module's **name** (Meta) is not its identity. A release maps names to hashes (specification §11); when a module is registered in a release under a name, that name must equal the name in its Meta section. As built, a release is given as the identities of its modules, each under the name of its Meta section, so two modules of one name are no release (contract 07 §3.1).
 
 ---
 

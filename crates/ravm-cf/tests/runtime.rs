@@ -791,6 +791,7 @@ fn the_numbers_of_the_boundary_are_those_of_the_contract() {
         (Refusal::Busy, -10),
         (Refusal::BadBatch, -11),
         (Refusal::BadVersion, -12),
+        (Refusal::BadRelease, -13),
         (Refusal::Format, -16),
         (Refusal::Shard, -17),
         (Refusal::Meta, -18),
@@ -1091,6 +1092,102 @@ fn a_module_loaded_into_the_shard_that_runs_is_there_in_the_next_instance() {
             reason: Some(count),
         }]
     );
+}
+
+/// The input of `ravm_release`.
+fn releasing(number: u32, modules: &[&Module]) -> Vec<u8> {
+    let mut input = Vec::new();
+    write_uleb(&mut input, u64::from(number));
+    write_uleb(&mut input, modules.len() as u64);
+    for module in modules {
+        input.extend_from_slice(module.hash());
+    }
+    input
+}
+
+/// A module `lib` whose `which/0` gives `number`.
+fn lib(number: i64) -> Module {
+    module(&format!(
+        "module lib abi 1\nfunc which/0 export locals 0 stack 1\n    INT {number}\n    RETURN\nend\n"
+    ))
+}
+
+/// A module whose `ask/0` ends with what the `lib` of its release
+/// says, after a call of the standard library.
+const ASKS: &str = "module asks abi 1
+func ask/0 export locals 0 stack 1
+    NIL
+    CALL_EXT lists:reverse/1
+    POP
+    CALL_EXT lib:which/0
+    RAISE exit
+end
+";
+
+#[test]
+fn a_release_is_declared_before_the_opening_and_into_the_shard_that_runs() {
+    let host = Fake::default();
+    let mut runtime = Runtime::new(host.clone());
+    let (asks, one, two) = (module(ASKS), lib(1), lib(2));
+    assert_eq!(runtime.load(asks.as_bytes()), Ok(asks.hash().to_vec()));
+    // A module that is held is in no release, so two of one name are.
+    assert_eq!(runtime.hold(one.as_bytes()), Ok(one.hash().to_vec()));
+    assert_eq!(runtime.hold(two.as_bytes()), Ok(two.hash().to_vec()));
+    assert_eq!(runtime.hold(two.as_bytes()), Ok(two.hash().to_vec()));
+    assert_eq!(runtime.hold(b"RAVM"), Err(Refusal::BadModule));
+    // What is no release changes nothing: the number 0, a module the
+    // instance has not, two of a name, and bytes that are not the call.
+    for (input, refusal) in [
+        (releasing(0, &[&asks, &one]), Refusal::BadRelease),
+        (releasing(1, &[&asks, &lib(3)]), Refusal::BadRelease),
+        (releasing(1, &[&asks, &one, &two]), Refusal::BadRelease),
+        (releasing(1, &[&asks, &asks]), Refusal::BadRelease),
+        (vec![1, 1], Refusal::BadInput),
+        (vec![1, 0, 0], Refusal::BadInput),
+        (vec![], Refusal::BadInput),
+    ] {
+        assert_eq!(runtime.release(&input), Err(refusal), "{input:?}");
+    }
+    assert_eq!(runtime.release(&releasing(1, &[&asks, &one])), Ok(vec![]));
+    assert_eq!(runtime.release(&releasing(1, &[&one, &asks])), Ok(vec![]));
+    assert_eq!(
+        runtime.release(&releasing(1, &[&asks, &two])),
+        Err(Refusal::BadRelease),
+        "a release is not changed"
+    );
+    runtime.open(&opening(1, 0, &[])).expect("opens");
+    let ends = |runtime: &mut Runtime<Fake>, with: i64| {
+        let serial = spawn(runtime, "asks", "ask", &[]);
+        rest(runtime);
+        assert_eq!(
+            news(runtime).last(),
+            Some(&News::Ended {
+                serial,
+                how: 2,
+                reason: Some(Term::Integer(with)),
+            })
+        );
+    };
+    // An actor from outside is of the release declared last, whose
+    // `lib` it calls; the standard library is of every release.
+    ends(&mut runtime, 1);
+    for (input, refusal) in [
+        (releasing(0, &[&asks, &one]), Refusal::BadRelease),
+        (releasing(2, &[&asks, &lib(3)]), Refusal::BadRelease),
+        (releasing(2, &[&asks, &one, &two]), Refusal::BadRelease),
+        (releasing(1, &[&asks, &two]), Refusal::BadRelease),
+        (vec![2, 1], Refusal::BadInput),
+    ] {
+        assert_eq!(runtime.release(&input), Err(refusal), "{input:?}");
+    }
+    ends(&mut runtime, 1);
+    assert_eq!(runtime.release(&releasing(2, &[&asks, &two])), Ok(vec![]));
+    ends(&mut runtime, 2);
+    // A module is held by the shard that runs, too.
+    let three = lib(3);
+    assert_eq!(runtime.hold(three.as_bytes()), Ok(three.hash().to_vec()));
+    assert_eq!(runtime.release(&releasing(3, &[&asks, &three])), Ok(vec![]));
+    ends(&mut runtime, 3);
 }
 
 #[test]

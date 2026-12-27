@@ -5,8 +5,8 @@ import { COUNTS, GIVES, TAKES } from "./module";
 import { answer, body, said } from "./http";
 import { cleared } from "./files";
 import { gateway, place } from "./gateway";
-import { keep, keyed, keyOf, keys, Refused, registered, rightsOf, unkeyed, wanted, write, type Key } from "./registry";
-import { FAULTS, hex, MISHAPS, MODULE_BYTES, moduleKey, type Fault, type Mishap, type Step } from "./shard";
+import { keep, keyed, keyOf, keys, Refused, register, registered, releaseOf, releases, rightsOf, unkeyed, wanted, write, type Key } from "./registry";
+import { FAULTS, hex, MISHAPS, MODULE_BYTES, moduleKey, RELEASE_MODULES, type Fault, type Mishap, type Step } from "./shard";
 
 import { TROUBLES, type Trouble } from "./stand";
 
@@ -66,6 +66,9 @@ const CALLS: readonly string[] = [...TAKES, ...GIVES, ...COUNTS, "batch"];
  *  of the deployment; another key reaches the gateway and nothing else.
  *    POST /modules                   a module file, kept in R2 under its identity if the runtime takes it, and in the registry
  *    POST /shard/NAME/module         the identity of a module in R2 (32 bytes), given to the shard
+ *    GET  /releases                  the releases that were registered last, and the one of the deployment
+ *    POST /releases                  `{"modules": […]}`: the identities of modules that were kept, registered as the next release if they are one (specification §11)
+ *    POST /shard/NAME/release        `{"release": NUMBER}`: the modules of a release, held by the shard, and the release declared to it
  *    POST /shard/NAME/call/EXPORT    one export; `?now=` for `advance`
  *    POST /shard/NAME/give/INPUT     spawn, start, send or whereis of a shard the pump runs; `?end` ends the object after it, for a test
  *    POST /shard/NAME/request        a spawn, answered with how the actor ended
@@ -127,6 +130,33 @@ export default {
           if (result < 0) throw new Refused(400, `the resources are not a list the runtime takes (contract 09 §2.1): ${result}`);
         }
         return answer(200, { registry: await write(env.REGISTRY, want, env.VERSION.id) });
+      } catch (error) {
+        if (error instanceof Refused) return answer(error.status, { error: error.message });
+        return answer(500, { error: said(error) });
+      }
+    }
+    if (url.pathname === "/releases" && (request.method === "GET" || request.method === "POST")) {
+      try {
+        if (request.method === "GET") {
+          const registry = await registered(env.REGISTRY);
+          return answer(200, { release: registry?.release ?? 0, releases: await releases(env.REGISTRY) });
+        }
+        const { modules: named, ...rest } = ((await request.json().catch(() => null)) ?? {}) as Record<string, unknown>;
+        if (
+          Object.keys(rest).length > 0 ||
+          !Array.isArray(named) ||
+          named.length === 0 ||
+          named.length > RELEASE_MODULES ||
+          !named.every((identity): identity is string => typeof identity === "string" && /^[0-9a-f]{64}$/.test(identity)) ||
+          new Set(named).size !== named.length
+        ) {
+          return answer(400, { error: `a release is {"modules": […]}: the identities of 1 to ${RELEASE_MODULES} modules in hex, each once` });
+        }
+        // What a shard would be told: modules that are no release, two
+        // of one name among them, are not registered.
+        const checked = await env.SHARD.get(env.SHARD.idFromName("~modules")).releasable(named);
+        if (checked.result < 0) return answer(checked.error === "absent" ? 404 : 422, checked);
+        return answer(200, await register(env.REGISTRY, named));
       } catch (error) {
         if (error instanceof Refused) return answer(error.status, { error: error.message });
         return answer(500, { error: said(error) });
@@ -241,7 +271,7 @@ export default {
       }
     }
 
-    const asked = /^\/shard\/([a-z0-9_-]{1,64})\/((?:call|give)\/([a-z_]+)|request|settle|script|measure|fuse|watch|ring|mark|bloat|module|peers|deliver|network|bind|resources|mishaps|rows|end|clear)$/.exec(url.pathname);
+    const asked = /^\/shard\/([a-z0-9_-]{1,64})\/((?:call|give)\/([a-z_]+)|request|settle|script|measure|fuse|watch|ring|mark|bloat|module|release|peers|deliver|network|bind|resources|mishaps|rows|end|clear)$/.exec(url.pathname);
     if (asked === null) return answer(404, { error: "POST /shard/NAME/call/EXPORT" });
     const [, name, what, call] = asked;
     const shard = env.SHARD.get(env.SHARD.idFromName(name!));
@@ -266,6 +296,16 @@ export default {
         if (fetched.error === "absent") return answer(404, { ...fetched, identity });
         if (fetched.error === "hash_mismatch") return answer(422, { ...fetched, identity });
         return answer(200, { ...fetched, identity });
+      }
+      if (what === "release") {
+        const { release, ...rest } = ((await request.json().catch(() => null)) ?? {}) as Record<string, unknown>;
+        if (Object.keys(rest).length > 0 || typeof release !== "number" || !Number.isSafeInteger(release) || release < 1 || release >= 2 ** 32) {
+          return answer(400, { error: 'a release is {"release": NUMBER}, from 1' });
+        }
+        const named = await releaseOf(env.REGISTRY, release);
+        if (named === null) return answer(404, { error: `no release ${release} is registered` });
+        const given = await shard.release(release, named);
+        return answer(given.error === "absent" ? 404 : given.result < 0 ? 422 : 200, { ...given, release, modules: named.length });
       }
       if (what === "watch") return answer(200, await shard.watch());
       if (what === "peers") {

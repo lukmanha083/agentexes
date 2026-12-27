@@ -311,7 +311,7 @@ Integers **in keys** are big-endian and of fixed width, so that the order of the
 |---|---|---|
 | `meta` | A name (§5.1) | See §5.1 |
 | `atom` | The atom's text: 1–255 bytes of UTF-8 | Empty |
-| `actor` | `serial:u64be` | `priority:u8 flags:u8 until wait` (§5.3) |
+| `actor` | `serial:u64be` | `priority:u8 flags:u8 until wait [release]` (§5.3) |
 | `state` | `serial:u64be chunk:u32be` | A piece of the continuation (§5.4) |
 | `mailbox` | `serial:u64be arrival:u64be` | `stamp:uleb(64) key document` (§5.5) |
 | `relation` | `serial:u64be kind:u8 …` | See §5.6 |
@@ -323,7 +323,7 @@ Integers **in keys** are big-endian and of fixed width, so that the order of the
 
 `serial` is always the serial of a Pid of this shard.
 
-The names `outbox`, `inbox`, `host_call` and `module` are kept for M7 and M8 (specification §8.6) and are not defined here. `outbox` and `inbox` are defined by contract 08 §7, with one more kind of row in `relation` and the format 2 of a store that holds any of them. `host_call`, and a table `capability` beside it, are defined by contract 09 §7, with the format 3. A build of M5 or M6 neither reads nor writes them.
+The names `outbox`, `inbox`, `host_call` and `module` are kept for M7 and M8 (specification §8.6) and are not defined here. `outbox` and `inbox` are defined by contract 08 §7, with one more kind of row in `relation` and the format 2 of a store that holds any of them. `host_call`, and a table `capability` beside it, are defined by contract 09 §7, with the format 3. A build of M5 or M6 neither reads nor writes them. `module` is not a table of the shard: a module comes from its host at every activation, loaded or held (contract 07 §3.1), and what a host keeps of them is the host's (contract 07 §6.3). The release of an actor is in its row (§5.3), with the format 4.
 
 ### 5.1 `meta`
 
@@ -348,11 +348,15 @@ At activation the table is built from the build's pre-registered atoms, the modu
 A row exists exactly for every durable actor that is alive.
 
 - `priority`: `0x00` max, `0x01` high, `0x02` normal.
-- `flags`: bit 0 is `trap_exit` as the actor's last commit left it (05 §4.6). The other bits are 0.
+- `flags`: bit 0 is `trap_exit` as the actor's last commit left it (05 §4.6). Bit 1 says that the row ends with `release`. The other bits are 0.
 - `until`: `0x00`, the actor waits for ever or is at its start; or `0x01 time:uleb(64)`, it waits until the shard's time is this (05 §3.4). The time is that of the completed commit plus the timeout; for a timeout of 0, that time itself.
 - `wait = incarnation:uleb(64) carried:uleb(64) unpaid:uleb(64)`: the **wait record**, written when the actor is dropped from memory and kept current while it is passive (§8.2, §8.3). `carried` is what the turn in progress has spent on searching the mailbox (05 §3.3, C17), `unpaid` how many messages arrived since and were looked at and left. A record whose `incarnation` is not the shard's is read as two zeros. A new actor's record is three zeros.
 
-The row is written when the actor is spawned, when a commit changes `trap_exit` or `until`, and when the wait record is. An actor whose every receive waits for ever writes it once.
+- `release = uleb(32)`, not 0: the release the actor is bound to (specification §11; contract 07 §3.1). It is there, and bit 1 of `flags` is set, exactly for an actor of a release other than the base release: the row of an actor of the base release is what it was before releases. A row whose bit 1 is set and that has no release, or the release 0, is not a row (§9.3).
+
+The row is written when the actor is spawned, when a commit changes `trap_exit` or `until`, and when the wait record is. An actor whose every receive waits for ever writes it once. An actor keeps its release for its life, until an upgrade gives it another (specification §11).
+
+A store that holds a row with a release has the format **4** (§5.1), written in the first transaction that writes such a row. A build of this contract reads 1 to 4; a build before releases refuses 4. A shard gets the format 4 with the first durable actor of a release that was declared, and never by a deploy alone: a deployment that declares no release to its shards can be rolled back (specification §11). The releases themselves are no rows of the shard: its host gives them at every activation (contract 07 §3.1).
 
 ### 5.4 `state`
 
@@ -645,5 +649,5 @@ This contract does not end that loop. BEAM's answer to a failure that repeats is
 |---|---|
 | M6 | The Durable Object adapter; alarms from `due`; what an eviction looks like to the host; what a host does when activations fail one after another (§9.4) |
 | M7 | `outbox` and `inbox`; relations with actors of other shards, and telling them of a lost volatile actor (specification §8.4 step 4). Written as contract 08 §7 |
-| M8 | `host_call` and `module`; capabilities and their serials beyond the reserved bound; reading a continuation of an older release (specification §11). `host_call` and the table `capability` are written as contract 09 §7 |
+| M8 | `host_call` and `module`; capabilities and their serials beyond the reserved bound; reading a continuation of an older release (specification §11). `host_call` and the table `capability` are written as contract 09 §7; the release of an actor as §5.3, and the modules as what a host gives (contract 07 §3.1) |
 | Later | Writing only what changed of a continuation; state beyond `max_state_bytes` in R2 (specification §8.3); an engine other than SQLite under the store (§2.5); how programs reach their tables, and the engines written on them (§2.6) |

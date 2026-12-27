@@ -615,6 +615,8 @@ Three instructions may need a module that the shard has not loaded: `CALL_EXT` /
 
 External calls made by a closure's code are resolved through the release of the actor that is running it.
 
+A release has what it names and the standard library, and nothing of another release: a name that the actor's release does not have is `undef` though another release of the shard has a module of it. So is every name for an actor whose release the shard was not declared (contract 07 §3.1). `CALL_CLOSURE` needs no release: the module of a closure is the one of its hash, in whatever release it is. As built, no actor waits for a module: one that is not held is `undef` (the second row is issue #216).
+
 ---
 
 ## 11. Pre-registered atoms

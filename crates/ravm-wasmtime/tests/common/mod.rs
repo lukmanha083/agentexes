@@ -275,6 +275,16 @@ impl Boundary for Taped {
         self.bytes("load", Some(input), result)
     }
 
+    fn hold(&mut self, input: &[u8]) -> Result<Vec<u8>, Error> {
+        let result = self.inner.hold(input);
+        self.bytes("hold", Some(input), result)
+    }
+
+    fn release(&mut self, input: &[u8]) -> Result<Vec<u8>, Error> {
+        let result = self.inner.release(input);
+        self.bytes("release", Some(input), result)
+    }
+
     fn open(&mut self, input: &[u8]) -> Result<Vec<u8>, Error> {
         let result = self.inner.open(input);
         self.bytes("open", Some(input), result)
@@ -460,6 +470,180 @@ pub fn spawning_as(module: &str, function: &str, arguments: &[Term], durable: bo
         term(&mut input, argument);
     }
     input
+}
+
+/// The input of `ravm_release` (contract 07 §3.1): the number of a
+/// release, and the identities of its modules.
+pub fn releasing(number: u32, modules: &[&[u8]]) -> Vec<u8> {
+    let mut input = Vec::new();
+    write_uleb(&mut input, u64::from(number));
+    write_uleb(&mut input, modules.len() as u64);
+    for identity in modules {
+        input.extend_from_slice(identity);
+    }
+    input
+}
+
+/// The modules of [`releases`]: `app`, whose asker waits for a message,
+/// calls the standard library, which is of every release, asks `lib`
+/// which it is and ends with that, and whose parent spawns a
+/// durable asker and is one; and modules `lib`, which say 1 and 2, and
+/// one that says 0, for the base release.
+pub const RELEASES: [&str; 4] = [
+    "module app abi 1
+const #{durable => true}
+
+func asker/0 export locals 0 stack 2
+    ATOM infinity
+    RECEIVE @never
+    POP
+    NIL
+    CALL_EXT lists:reverse/1
+    POP
+    CALL_EXT lib:which/0
+    RAISE exit
+never:
+    ATOM never
+    RAISE exit
+end
+
+func parent/0 export locals 0 stack 4
+    ATOM app
+    ATOM asker
+    NIL
+    CONST 0
+    SPAWN
+    POP
+    TAIL_CALL asker/0
+end
+",
+    "module lib abi 1\nfunc which/0 export locals 0 stack 1\n    INT 1\n    RETURN\nend\n",
+    "module lib abi 1\nfunc which/0 export locals 0 stack 1\n    INT 2\n    RETURN\nend\n",
+    "module lib abi 1\nfunc which/0 export locals 0 stack 1\n    INT 0\n    RETURN\nend\n",
+];
+
+/// What [`releases`] was answered: the codes of what was refused, and
+/// for each of the two lives what the four actors ended with when they
+/// were asked: the parent and the child of the release 1, and those of
+/// the release 2.
+#[derive(Debug, PartialEq)]
+pub struct Released {
+    pub refused: Vec<i32>,
+    pub lives: [Vec<Option<Vec<u8>>>; 2],
+}
+
+/// A shard with actors of two releases side by side (specification
+/// §11), through the boundary: the release 1 is declared before the
+/// shard is opened and the release 2 while it runs, and the next life
+/// is given both before it is opened. In each life a parent and its
+/// child of either release are asked which `lib` theirs is.
+pub fn releases(side: Side<'_>, store: &MemoryStore) -> Released {
+    let files = assembled(&RELEASES);
+    let [main, one, two, zero] = &files[..] else {
+        unreachable!("four modules");
+    };
+    let refusal = |result: Result<Vec<u8>, Error>| match result {
+        Err(Error::Refused(code)) => code,
+        other => panic!("{other:?}"),
+    };
+    let rest = |instance: &mut dyn Boundary| {
+        while instance.run().expect("runs") == 1 {}
+        news(&instance.take().expect("is answered"))
+    };
+    // A durable parent, and its child.
+    let family = |instance: &mut dyn Boundary| {
+        let output = instance
+            .spawn(&spawning_as("app", "parent", &[], true))
+            .expect("spawns");
+        let parent = u64::from_le_bytes(output.try_into().expect("a serial"));
+        let child = rest(instance)
+            .into_iter()
+            .find_map(|record| match record {
+                News::Began {
+                    serial, parent: of, ..
+                } if of == parent => Some(serial),
+                _ => None,
+            })
+            .expect("a child");
+        [parent, child]
+    };
+    // What the actor ends with once it is asked.
+    let asked = |instance: &mut dyn Boundary, actor: u64| {
+        let which = Term::atom("which").expect("an atom");
+        assert_eq!(instance.send(&sending(actor, &which)), Ok(vec![]));
+        rest(instance).into_iter().find_map(|record| match record {
+            News::Ended { serial, reason, .. } if serial == actor => reason,
+            _ => None,
+        })
+    };
+    let mut refused = Vec::new();
+
+    let mut instance = side.instance(Box::new(store.clone()));
+    let app = instance.load(main).expect("loads");
+    // The base release has a `lib` of its own, which no actor here is
+    // to find.
+    instance.load(zero).expect("loads");
+    let first = instance.hold(one).expect("is held");
+    // A release names modules the instance has, one for a name, and
+    // its number is not 0.
+    refused.push(refusal(instance.release(&releasing(1, &[&app, &[7; 32]]))));
+    refused.push(refusal(instance.release(&releasing(0, &[&app, &first]))));
+    refused.push(refusal(
+        instance.release(releasing(1, &[&app]).split_last().expect("bytes").1),
+    ));
+    assert_eq!(instance.release(&releasing(1, &[&app, &first])), Ok(vec![]));
+    assert_eq!(instance.open(&opening(1, 0, &[])), Ok(vec![1, 0]));
+    let old = family(&mut *instance);
+    // The second `lib` is held by the shard that runs, in no release:
+    // a module of its name is there, and `ravm_load` refuses it.
+    refused.push(refusal(instance.load(two)));
+    let second = instance.hold(two).expect("is held");
+    assert_eq!(
+        instance.hold(two),
+        Ok(second.clone()),
+        "the same module again"
+    );
+    refused.push(refusal(instance.release(&releasing(2, &[&first, &second]))));
+    assert_eq!(
+        instance.release(&releasing(2, &[&app, &second])),
+        Ok(vec![])
+    );
+    // The same again is the same release, and another is none.
+    assert_eq!(
+        instance.release(&releasing(2, &[&second, &app])),
+        Ok(vec![])
+    );
+    refused.push(refusal(instance.release(&releasing(2, &[&app, &first]))));
+    let new = family(&mut *instance);
+    let actors = [old[1], new[1], old[0], new[0]];
+    // The children are asked in this life, and their parents in the
+    // next.
+    let mut lives = [Vec::new(), Vec::new()];
+    for actor in &actors[..2] {
+        lives[0].push(asked(&mut *instance, *actor));
+    }
+    drop(instance);
+
+    let mut instance = side.instance(Box::new(store.clone()));
+    instance.load(main).expect("loads");
+    instance.load(zero).expect("loads");
+    assert_eq!(instance.hold(one), Ok(first.clone()));
+    assert_eq!(instance.hold(two), Ok(second.clone()));
+    assert_eq!(
+        instance.release(&releasing(2, &[&app, &second])),
+        Ok(vec![])
+    );
+    assert_eq!(instance.release(&releasing(1, &[&app, &first])), Ok(vec![]));
+    refused.push(refusal(instance.release(&releasing(2, &[&app, &first]))));
+    assert_eq!(instance.open(&opening(1, 20, &[])), Ok(vec![2, 1]));
+    rest(&mut *instance);
+    for actor in &actors[2..] {
+        lives[1].push(asked(&mut *instance, *actor));
+    }
+    // A root actor of this life is of the release 2.
+    let last = family(&mut *instance);
+    lives[1].push(asked(&mut *instance, last[0]));
+    Released { refused, lives }
 }
 
 /// The input of `ravm_resources` (contract 09 §9.1): the resources in
