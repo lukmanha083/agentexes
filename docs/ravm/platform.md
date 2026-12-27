@@ -1618,26 +1618,27 @@ Under `npx wrangler dev` an instance asks the files of the Worker on the address
 
 ### 33.2 What was found on Cloudflare
 
-From the previews of the pull request (27 December 2026; an instance of `lite`, 1/16 of a processor; the image of the tests; one run). The times are of an actor's request, from its start to its reply.
+From the previews of the pull request (27 December 2026; an instance of `lite`, 1/16 of a processor; the image of the tests), two runs, of which the second had every part right. The times are of an actor's request, from its start to its reply.
 
 | | Found |
 |---|---|
-| The first request of a new instance that asks for a file (one that is not there) | 1.8 s, with the start |
-| A file put into the store by the Container: 1, 10, 100 MiB | 1.0, 2.6, 9.9 s |
-| The same read from the store | 0.8, 0.8, 18.5 s |
-| A transfer put: 1, 10 MiB | 1.1, 2.1 s |
-| A transfer read | 0.6, 1.8 s |
-| 1 MiB read by an instance that runs, and by one that is started for it | 0.66 s; 1.36 s |
-| The whole way with 1 MiB, the instance not running: the sandbox puts a transfer, the Container reads it and puts its bytes back, the sandbox takes them in | 2.7 + 3.3 + 1.1 = 7.0 s (the first is of a new sandbox; of the second 1.3 s are the files, the rest the start) |
-| The whole way with 10 MiB, the instance running | 9.2 + 3.9 + 7.2 = 20.3 s |
-| The same bytes made and read in the Container alone: 1, 10 MiB | 0.23, 0.15 s |
+| The first request of a new instance that asks for a file (one that is not there) | 1.6 and 1.8 s, with the start |
+| A file put into the store by the Container: 1, 10, 100 MiB | 1.0 to 1.2 s; 1.8 to 2.6 s; 9.9 to 10.6 s |
+| The same read from the store | 0.6 to 0.8 s; 0.8 to 0.9 s; 11.7 to 18.5 s |
+| A transfer put: 1, 10 MiB | 1.1 to 1.4 s; 2.1 to 2.4 s |
+| A transfer read | 0.6 to 1.3 s; 1.8 to 2.6 s |
+| 1 MiB read by an instance that runs, and by one that is started for it | 0.4 to 0.7 s; 1.4 to 2.1 s |
+| 1 MiB read after 75 s alone, by a new instance | 1.9 s |
+| The whole way with 1 MiB, the instance not running: the sandbox puts a transfer, the Container reads it and puts its bytes back, the sandbox takes them in | 2.7 + 3.3 + 1.1 = 7.0 s, and 2.4 + 3.1 + 1.2 = 6.7 s (the first part is of a new sandbox; of the second 1.3 to 1.8 s are the files, the rest the start) |
+| The whole way with 10 MiB, the instance running | 9.2 + 3.9 + 7.2 = 20.3 s, and 11.0 + 4.7 + 2.8 = 18.5 s |
+| The same bytes made and read in the Container alone: 1, 10 MiB | 0.18 to 0.23 s; 0.14 to 0.15 s |
 | An instance of another name, and one that was not given the files | The first finds no such file (404), the second no such host |
 | A transfer of 17 MiB | Refused (413), nothing written |
 
 - **The files cost a tenth to a fifth of a second for each MiB**, through the Worker, with an instance of this size, and half a second or more for each file whatever its size. The 100 MiB are at the bound of what an instance sends in one request.
-- **Most of the way is the sandbox's.** Of the 20 s for 10 MiB, 16 are the two commands of the sandbox, which carries every byte through its guest; the Container's part is 4. Against the same bytes in the Container alone the whole way is a hundred times longer. So work that is known to be large begins in a Container, with its files put into the store from outside, and the way from a sandbox is for work that turned out not to fit: some seconds for a megabyte, and not for hundreds.
-- **A start adds 0.7 to 2 s** to the first request, as in §31.2.
-- **An instance left alone was not ended after 75 s** in this run. The platform counts the time an instance is left alone from when its object is at rest, and an object that watches its instance (`monitor`) is kept from that for minutes. So the object ends the instance itself, by an alarm set once when a request ends and set again while requests go on (`alarm` of `vessel.ts`); the time the platform is told is for an instance whose object is gone.
+- **Most of the way is the sandbox's.** Of the 18 to 20 s for 10 MiB, 14 to 16 are the two commands of the sandbox, which carries every byte through its guest; the Container's part is 4 to 5. Against the same bytes in the Container alone the whole way is a hundred times longer. So work that is known to be large begins in a Container, with its files put into the store from outside, and the way from a sandbox is for work that turned out not to fit: some seconds for a megabyte, and not for hundreds.
+- **A start adds 0.7 to 2 s** to the first request, as in §31.2, and so does an instance that slept: it is started anew.
+- **An instance left alone was not ended after 75 s** in the first run. The platform counts the time an instance is left alone from when its object is at rest, and an object that watches its instance (`monitor`) is kept from that for minutes. So the object ends the instance itself, by an alarm set once when a request ends and set again while requests go on (`alarm` of `vessel.ts`); the time the platform is told is for an instance whose object is gone. In the second run the instance was a new one after 75 s.
 
 ### 33.3 What is not there yet
 
