@@ -12,13 +12,26 @@
 //   POST /spin?ms=N      computes for N ms, then answers
 //   GET  /big?n=N        N bytes
 //   POST /exit           ends the process
+//   POST /local?n=N      makes N bytes and reads them, here alone
+//
+// The files of the sandbox of the instance's name, asked of the host
+// `sandbox.files`, which answers only an instance that was given them
+// (contract 09 §4.6). KIND is `transfer` or `store`:
+//
+//   POST /make?kind=KIND&name=X&n=N   puts N bytes as X
+//   POST /take?kind=KIND&name=X       reads X
+//   POST /work?from=X&to=Y            reads the transfer X and puts its bytes as the transfer Y
+//   POST /drop?kind=KIND&name=X       deletes X
+//
+// Each answers with the bytes, their CRC-32 and the milliseconds.
 //
 // A POST that carries `Idempotency-Key` is answered with what its first
 // one was: the key is held from the start of the request, so that one
 // which comes again while the first is at work waits for it.
 
-import { createServer } from "node:http";
+import { createServer, request as outbound } from "node:http";
 import { randomUUID } from "node:crypto";
+import { crc32 } from "node:zlib";
 
 const born = randomUUID();
 const started = Date.now();
@@ -33,6 +46,48 @@ async function bodyOf(request) {
   const parts = [];
   for await (const part of request) parts.push(part);
   return Buffer.concat(parts);
+}
+
+/** `n` bytes in pieces, which are never whole in memory. */
+function* pieces(n) {
+  for (let at = 0, piece = 0; at < n; at += 65536, piece += 1) yield Buffer.alloc(Math.min(65536, n - at), piece & 0xff);
+}
+
+/** A request of the files of the sandbox: `source` is the pieces of a
+ *  body of `length` bytes, and `each` is given the pieces of the
+ *  answer. What came of it: the status, the bytes of the answer, their
+ *  CRC-32, and its text when it is no success. */
+function files(method, path, { length, source, each } = {}) {
+  return new Promise((done, failed) => {
+    const asking = outbound({ host: "sandbox.files", port: 80, method, path, headers: length === undefined ? {} : { "content-length": length } }, (answer) => {
+      let [bytes, crc] = [0, 0];
+      const said = [];
+      answer.on("data", (piece) => {
+        bytes += piece.length;
+        crc = crc32(piece, crc);
+        if (answer.statusCode !== 200) said.push(piece);
+        else each?.(piece);
+      });
+      answer.on("end", () => done({ status: answer.statusCode, bytes, crc, ...(said.length > 0 ? { said: Buffer.concat(said).toString().slice(0, 300) } : {}) }));
+      answer.on("error", failed);
+    });
+    asking.on("error", failed);
+    // A host that does not answer is not waited for until the request ends.
+    asking.setTimeout(30_000, () => asking.destroy(new Error("the files of the sandbox did not answer")));
+    (async () => {
+      for (const piece of source ?? []) {
+        if (!asking.write(piece)) await new Promise((drained) => asking.once("drain", drained));
+      }
+      asking.end();
+    })().catch(failed);
+  });
+}
+
+/** The path of a file: only a kind and a name the host knows are sent. */
+function filed(url, name = url.searchParams.get("name")) {
+  const kind = url.searchParams.get("kind") ?? "transfer";
+  if (kind !== "transfer" && kind !== "store") throw new Error("kind is transfer or store");
+  return `/${kind}/${encodeURIComponent(name ?? "")}`;
 }
 
 async function answer(request, url, body) {
@@ -63,6 +118,46 @@ async function answer(request, url, body) {
     }
     case "GET /big":
       return [200, Buffer.alloc(bounded(url.searchParams.get("n"), 8 << 20), "x")];
+    case "POST /local": {
+      const from = Date.now();
+      let [bytes, crc] = [0, 0];
+      for (const piece of pieces(bounded(url.searchParams.get("n"), 128 << 20))) {
+        bytes += piece.length;
+        crc = crc32(piece, crc);
+      }
+      return [200, { bytes, crc, ms: Date.now() - from }];
+    }
+    case "POST /make": {
+      const n = bounded(url.searchParams.get("n"), 128 << 20);
+      const from = Date.now();
+      let crc = 0;
+      const source = (function* () {
+        for (const piece of pieces(n)) {
+          crc = crc32(piece, crc);
+          yield piece;
+        }
+      })();
+      const put = await files("PUT", filed(url), { length: n, source });
+      return [put.status, { bytes: n, crc, ms: Date.now() - from, said: put.said }];
+    }
+    case "POST /take": {
+      const from = Date.now();
+      const got = await files("GET", filed(url));
+      return [got.status, { ...got, ms: Date.now() - from }];
+    }
+    case "POST /work": {
+      const from = Date.now();
+      const held = [];
+      const got = await files("GET", filed(url, url.searchParams.get("from")), { each: (piece) => held.push(piece) });
+      if (got.status !== 200) return [got.status, got];
+      const read_ms = Date.now() - from;
+      const put = await files("PUT", filed(url, url.searchParams.get("to")), { length: got.bytes, source: held });
+      return [put.status, { bytes: got.bytes, crc: got.crc, read_ms, ms: Date.now() - from, said: put.said }];
+    }
+    case "POST /drop": {
+      const dropped = await files("DELETE", filed(url));
+      return [dropped.status, { dropped: dropped.status === 200 }];
+    }
     case "POST /exit":
       setTimeout(() => process.exit(0), 50);
       return [200, { exiting: true }];

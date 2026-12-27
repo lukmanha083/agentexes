@@ -5,10 +5,14 @@
  * Nothing of the work is here (specification §12.3): the instance sleeps
  * when it is left alone and starts anew, and the object stores only
  * which of its instances a request with a key was sent to, so that one
- * that comes again is not made by an instance that never saw it.
+ * that comes again is not made by an instance that never saw it. An
+ * instance that is given the files of the sandbox of its name asks for
+ * them by HTTP, which the object routes to an entrypoint of the Worker
+ * (`src/files.ts`): it has no other way out.
  */
 
 import { DurableObject } from "cloudflare:workers";
+import { type Carried, FILES_HOST } from "./files";
 
 /** The port the server of a Container listens on. */
 const PORT = 8080;
@@ -37,6 +41,9 @@ export type Answered =
   | { ok: true; status: number; headers: [string, string][]; body: Uint8Array; started_ms: number }
   | { ok: false; code: "not_started" | "too_late" | "too_large" | "lost" | "gone"; said?: string };
 
+/** What an instance asks of the files of a sandbox goes to. */
+type Routed = { Files(options: { props: Carried }): Fetcher };
+
 export class Vessel extends DurableObject {
   /** The start that is under way, for the requests that come meanwhile. */
   #starting: Promise<number> | null = null;
@@ -46,6 +53,9 @@ export class Vessel extends DurableObject {
   #readied = false;
   /** What the last failure of a start or of a request said, for a test. */
   #last = "";
+  /** Whose files the instance that runs was given, in this life of the
+   *  object. */
+  #carried: string | null = null;
 
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env as never);
@@ -78,6 +88,7 @@ export class Vessel extends DurableObject {
           // Counted before it runs: a request is never taken for one of
           // an instance that it was not sent to.
           this.ctx.storage.kv.put("instance", this.#instance() + 1);
+          this.#carried = null;
           try {
             container.start({ enableInternet: false });
           } catch (thrown) {
@@ -90,6 +101,7 @@ export class Vessel extends DurableObject {
           const ended = (thrown?: unknown): void => {
             up = false;
             this.#readied = false;
+            this.#carried = null;
             if (thrown !== undefined) this.#last = `ended: ${String(thrown)}`;
           };
           void container.monitor().then(() => ended(), ended);
@@ -124,8 +136,10 @@ export class Vessel extends DurableObject {
   /** Makes a request of the server, of at most `most` bytes of answer,
    *  by the time `until`. `key` is that of a request which is sent again
    *  with it: one that was sent to an instance before this one is not
-   *  made, since the server that knew its key is gone. */
-  async request(asked: Asked, until: number, most: number, key?: string): Promise<Answered> {
+   *  made, since the server that knew its key is gone. With `files` the
+   *  instance reaches the files of that sandbox, from this request until
+   *  it ends. */
+  async request(asked: Asked, until: number, most: number, key?: string, files?: Carried): Promise<Answered> {
     // Nothing is started for a request whose time has passed.
     if (Date.now() >= until) return { ok: false, code: "too_late" };
     const sql = this.ctx.storage.sql;
@@ -143,6 +157,14 @@ export class Vessel extends DurableObject {
       // The time of this request passed while the instance started.
       if (ready === null || Date.now() >= until) return { ok: false, code: "too_late" };
       started_ms = ready;
+      // Before the request that may ask for them. The platform keeps the
+      // route while the instance runs; the object says it again in each
+      // of its lives.
+      const carried = files === undefined ? null : `${files.bucket}/${files.sandbox}`;
+      if (files !== undefined && carried !== this.#carried) {
+        await this.ctx.container!.interceptOutboundHttp(FILES_HOST, (this.ctx.exports as unknown as Routed).Files({ props: files }));
+        this.#carried = carried;
+      }
     } catch (thrown) {
       return { ok: false, code: "not_started", said: String(thrown) };
     } finally {
@@ -206,6 +228,7 @@ export class Vessel extends DurableObject {
     if (stopped) {
       await container.destroy();
       this.#readied = false;
+      this.#carried = null;
     }
     return { stopped, instance: this.#instance(), last: this.#last };
   }

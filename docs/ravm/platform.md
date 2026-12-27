@@ -1562,13 +1562,13 @@ From the previews of the pull request (26 December 2026; an instance of `lite`, 
 | A start right after the instance of the same object was ended | 1.4, 12.8 and 25.8 s in the run that had them: far longer than a first start |
 | An actor answered while a request of another computes for 4 s | After 0.16 to 0.26 s |
 
-- **A start after an end is slow, and not as `wrangler dev` has it** (0.25 s there). Within a second of `destroy`, the platform takes 1 to 26 s until the new instance answers, and a port that was taken before the instance listened never came to answer: in the first runs the request waited its 30 s and was `unavailable`, and the next one, with a port taken anew, was answered at once. So the object takes the port at every try of the health (`#ready` of `vessel.ts`). An instance that sleeps after a minute alone and is asked again later was not timed.
+- **A start after an end is slow, and not as `wrangler dev` has it** (0.25 s there). Within a second of `destroy`, the platform takes 1 to 26 s until the new instance answers, and a port that was taken before the instance listened never came to answer: in the first runs the request waited its 30 s and was `unavailable`, and the next one, with a port taken anew, was answered at once. So the object takes the port at every try of the health (`#ready` of `vessel.ts`). An instance that slept after a minute alone and is asked again is in §33.2.
 - **A call costs some 50 ms more than under `wrangler dev`**, the way from the object of the shard to that of the Container and into the instance. A statement of D1 costs the like (§28.2).
 - The requests of the table are of one instance. Many instances at once, and what a start takes with a large image, are not measured.
 
 ### 31.3 What is not there yet
 
-- **The hand-over from a sandbox** (contract 09 §12): a Container has no binding, so it reads a transfer of a sandbox through the Worker (an entrypoint its outbound requests are routed to) or not at all, and what that takes by size is not measured.
+- The hand-over from a sandbox is §33.
 - **One image.** Every resource of kind `container` names the one class of this Worker. A deployment with several kinds of work has a class for each, which is a line of the configuration and a subclass.
 - **The size of an instance** is that of the configuration (`lite`: 1/16 of a processor, 256 MiB), for every request.
 - **A rollback** of the Worker (`wrangler rollback`) does not bring back the image before.
@@ -1599,3 +1599,19 @@ What a run writes, counted under `wrangler dev` (every statement of `store.ts`, 
 
 So the pipeline leaves out what a change does not call for (`scripts/light.mjs`, `docs/engineering_setup.md` §7): a preview runs the conformance run and the channels only for a change to what they hold, which leaves some 34,000 rows, and staging runs no suite for a merge that changed nothing of the runtime. Not done: a conformance run whose cases share the library of one object.
 
+
+## 33. From a sandbox to a Container (issue #213)
+
+A sandbox says when work does not fit it (contract 09 §4.5: `no_room`, `out_of_memory`, or how full it is), and the work then goes to a Container. The two exchange files: the transfers of the sandbox, of 16 MiB at most, and its store, for what is larger (`sandbox/docs/sandbox/specification.md` §5.7, its contract 03). Both are objects of the bucket of the sandbox's Worker, under the sandbox's name.
+
+**How a Container reaches them.** A Container has no binding, and its instances are started without a way to the Internet. What an instance asks of the host `sandbox.files` by HTTP, the platform routes to an entrypoint of the Worker (`ctx.container.interceptOutboundHttp`, which the object of the Container calls before the first request that may ask for files, and again in each of its lives; `Files` of `src/files.ts`). The entrypoint is made for one sandbox, the one of the instance's name, and answers from the bucket (the binding `FILES`, the bucket of the sandbox's Worker): `GET`, `PUT` and `DELETE` of `/transfer/NAME` and `/store/NAME`, a body passed on as it arrives, in either direction, and refused before anything is written when it is past what the sandbox allows (a transfer of more than 16 MiB, more than 32 transfers, a store past 1,024 MiB or 1,000 objects: the bounds of `sandbox/worker/src/transfers.js` and `store.js`, which are written a second time in `files.ts`). An instance that was not given the files finds no such host. The platform bounds the body of one request an instance sends out at 100 MiB.
+
+**Who is given them.** A resource of kind `container` names the bucket beside its binding (`"files"` in `deployment.json` and in `POST /shard/NAME/bind`; the column `files` of the registry). A Container and a sandbox of one name belong together, so the scope of such a resource is a scope of sandboxes too (contract 09 §4.6). An instance keeps the route until it ends: one that was started through a resource with files and is then asked through one without still has it.
+
+**The way** is three calls of an actor, with what it holds between them in its own state: `sandbox.exec` with a command that ends in `transfer put NAME` (or `store-put`), `container.request` of the Container of the same name, whose server reads the file, works and puts its result, and `sandbox.exec` with `transfer get NAME`. Nothing moves by itself: the host does not start a Container when a sandbox refuses.
+
+### 33.1 How to run it
+
+`npm run handover -- [--real] [--sizes=1,10,100] [--no-sleep] [--save[=AS]]`, against a deployment; it is a part of `npm run remote`, with `--real`. Its shard is its own (`handover-…`), with two resources of the binding `VESSEL` under a prefix of the run (`sb-RUN-`), `tank` with the files and `bare` without, and with `--real` the sandboxes of the binding `SANDBOX` under the same prefix. The server of the tests puts, reads and deletes files of a size (`/make`, `/take`, `/drop`), reads a transfer and puts its bytes as another (`/work`), and makes the same bytes without a file (`/local`). The files of a test are deleted by the door `POST /files/NAME/clear`, which takes a name of a test alone.
+
+Under `npx wrangler dev` an instance asks the files of the Worker on the address of the Docker bridge. A firewall of the machine that drops what comes from the bridge (as `ufw` does by default) leaves such a request without an answer, and the part needs a rule for it (`ufw allow in on docker0`); the parts without files run as they are.

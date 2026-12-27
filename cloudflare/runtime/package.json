@@ -32,6 +32,7 @@
     "keys": "node scripts/keys.mjs",
     "sandbox": "node scripts/sandbox.mjs",
     "containers": "node scripts/containers.mjs",
+    "handover": "node scripts/handover.mjs",
     "place": "node scripts/place.mjs",
     "terms": "node scripts/terms.mjs"
   },

@@ -16,7 +16,13 @@
   "version_metadata": { "binding": "VERSION" },
   "vars": { "COMPATIBILITY_DATE": "2026-12-01" },
   // Modules, under their identity (docs/ravm/platform.md §16).
-  "r2_buckets": [{ "binding": "MODULES", "bucket_name": "ravm-modules" }],
+  "r2_buckets": [
+    { "binding": "MODULES", "bucket_name": "ravm-modules" },
+    // The transfers and the store of the sandboxes (the bucket of the
+    // sandbox's own Worker, sandbox/worker), which a Container that is
+    // given them reaches those of its name of (src/files.ts).
+    { "binding": "FILES", "bucket_name": "agentexes-sandbox-backups" }
+  ],
   // The registry (specification §10.3): the namespace, its shards, its
   // slot table, its modules and its deployments. Bound by name: a
   // release finds or makes the database of its Worker and gives its id

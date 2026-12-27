@@ -158,11 +158,11 @@ Rules for the boundary:
    |---|---|---|
    | Pack the files the work needs | The agent, in the sandbox | `tar -czf - -C /work project \| transfer put project.tgz` |
    | Start a Container for the work, telling it the sandbox's name and the two transfer names | The platform | Its own business (RAVM specification §12.3) |
-   | Fetch the files | The Container | `GET /<name>/transfer?name=project.tgz` with the Worker's token, or the bucket itself |
-   | Hand the result back | The Container | `PUT /<name>/transfer?name=result.tgz` |
+   | Fetch the files | The Container | `GET /<name>/transfer?name=project.tgz` with the Worker's token, or the bucket itself (in RAVM: `GET http://sandbox.files/transfer/project.tgz`) |
+   | Hand the result back | The Container | `PUT /<name>/transfer?name=result.tgz` (in RAVM: `PUT http://sandbox.files/transfer/result.tgz`) |
    | Take the result in | The agent, in the sandbox | `transfer get result.tgz \| tar -xzf - -C /work` |
 
-   A transfer holds at most 16 MiB, a sandbox at most 32 of them. The two routes do not pass through the sandbox's Durable Object, so a Container can fetch and hand back while the sandbox runs a command. What is not built: the Container, and the platform's part. **Verify** there: that a Container can reach the Worker's routes, or is given the bucket; Transfers that were never taken in are deleted by the bucket 7 days after they were written (the lifecycle rule `expire-transfers`, specification §5.7).
+   A transfer holds at most 16 MiB, a sandbox at most 32 of them. The two routes do not pass through the sandbox's Durable Object, so a Container can fetch and hand back while the sandbox runs a command. The platform's part is built in RAVM (its contract 09 §4.6, `docs/ravm/platform.md` §33): a Container of the sandbox's name is given the bucket, through the Worker that started it, under these bounds. Transfers that were never taken in are deleted by the bucket 7 days after they were written (the lifecycle rule `expire-transfers`, specification §5.7).
 4. Durable state stays in the sandbox. A Container's disk is lost when it stops (RAVM specification, "never the home of durable state").
 
 ## 9. What this contract does not solve

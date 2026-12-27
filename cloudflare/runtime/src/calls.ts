@@ -6,6 +6,7 @@
  *  as bytes: `{ok, Value}` or `{error, Reason}`. */
 import { KINDS as KIND_NAMES, type Declared } from "./registry";
 import { decode, textOf, uleb as put } from "./terms";
+import type { Carried } from "./files";
 import type { Answered, Asked } from "./vessel";
 
 /** The functions, by their numbers (contract 09 §11). */
@@ -87,6 +88,9 @@ export interface Resource {
  *  each the secret of the Worker of that name after a prefix. */
 export interface Bound {
   binding?: string;
+  /** Of a Container: the binding of the bucket the sandboxes keep their
+   *  files in, which an instance then reaches those of its name of. */
+  files?: string;
   headers?: Record<string, { secret: string; prefix?: string }>;
 }
 
@@ -97,12 +101,12 @@ export function given(list: Declared[]): { input: Uint8Array; bound: Record<stri
   const out: number[] = [];
   put(BigInt(list.length), out);
   const bound: Record<string, Bound> = {};
-  for (const { name, kind, rights, scope, keyed, binding, headers } of list) {
+  for (const { name, kind, rights, scope, keyed, binding, files, headers } of list) {
     out.push(...textOf(name), KIND_NAMES[kind]!, (rights.includes("read") ? READ : 0) | (rights.includes("write") ? WRITE : 0), keyed ? 1 : 0, ...textOf(scope));
     const names = Object.keys(headers);
     put(BigInt(names.length), out);
     for (const header of names) out.push(...textOf(header));
-    bound[name] = { ...(binding === null ? {} : { binding }), ...(names.length === 0 ? {} : { headers }) };
+    bound[name] = { ...(binding === null ? {} : { binding }), ...(files === null ? {} : { files }), ...(names.length === 0 ? {} : { headers }) };
   }
   return { input: Uint8Array.from(out), bound };
 }
@@ -601,7 +605,7 @@ async function sandboxed(call: Call, args: unknown[], resource: Resource, sandbo
 /** The objects of a Container class, by a binding of the Worker. */
 interface Vessels {
   idFromName(name: string): DurableObjectId;
-  get(id: DurableObjectId): { request(asked: Asked, until: number, most: number, key?: string): Promise<Answered> };
+  get(id: DurableObjectId): { request(asked: Asked, until: number, most: number, key?: string, files?: Carried): Promise<Answered> };
 }
 
 /** How often a Container is asked when its object is lost under a
@@ -644,6 +648,9 @@ async function contained(call: Call, args: unknown[], resource: Resource, bound:
   }
   if (headers === null) return refused("unavailable");
   const request: Asked = { method, path, headers: [...headers], ...(sent === undefined ? {} : { body: sent }) };
+  // The files of the sandbox of the same name, when the deployment
+  // gives them to the Containers of this resource.
+  const files: Carried | undefined = bound.files === undefined ? undefined : { sandbox: name, bucket: bound.files };
   // What is said when nothing more can be tried: a request with a key
   // that may have been made is not said to be undone.
   let tried = false;
@@ -654,7 +661,7 @@ async function contained(call: Call, args: unknown[], resource: Resource, bound:
     const last = tries + 1 >= VESSEL_TRIES;
     let answered: Answered;
     try {
-      answered = await vessels.get(vessels.idFromName(name)).request(request, call.until, RESULT_BYTES, call.class === KEYED ? key : undefined);
+      answered = await vessels.get(vessels.idFromName(name)).request(request, call.until, RESULT_BYTES, call.class === KEYED ? key : undefined, files);
     } catch {
       // The object was lost under the request, and whether the
       // Container was asked is not known.
