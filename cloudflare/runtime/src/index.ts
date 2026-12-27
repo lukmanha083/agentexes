@@ -3,6 +3,7 @@ import { given, type Bound } from "./calls";
 import { COUNTS, GIVES, TAKES } from "./module";
 
 import { answer, body, said } from "./http";
+import { cleared } from "./files";
 import { gateway, place } from "./gateway";
 import { keep, keyed, keyOf, keys, Refused, registered, rightsOf, unkeyed, wanted, write, type Key } from "./registry";
 import { FAULTS, hex, MISHAPS, MODULE_BYTES, moduleKey, type Fault, type Mishap, type Step } from "./shard";
@@ -12,6 +13,7 @@ import { TROUBLES, type Trouble } from "./stand";
 export { Shard } from "./shard";
 export { Stand } from "./stand";
 export { Vessel } from "./vessel";
+export { Files } from "./files";
 
 /** A service for the tests of `http.fetch`, which a resource names by
  *  its binding (`ctx.exports.Echo`) and nothing reaches from outside:
@@ -85,7 +87,8 @@ const CALLS: readonly string[] = [...TAKES, ...GIVES, ...COUNTS, "batch"];
  *    POST /shard/NAME/clear          deletes its storage
  *    POST /stand/NAME/troubles       `["lose-before", …]`: what happens to the next calls of the stand-in of a sandbox, for a test
  *    POST /stand/NAME/clear          deletes what it holds
- *    POST /vessel/NAME/stop          ends the instance of the Container NAME, one of a test (`vs-…`)
+ *    POST /vessel/NAME/stop          ends the instance of the Container NAME, one of a test (`vs-…`, `sb-…`)
+ *    POST /files/NAME/clear          deletes the transfers and the store of the sandbox NAME in the bucket `FILES`, one of a test (`sb-…`)
  *    POST /sandbox/NAME/clear        deletes the sandbox NAME of the binding `SANDBOX`, one of a test (`sb-…`)
  */
 export default {
@@ -184,12 +187,24 @@ export default {
       }
     }
 
-    // Only a Container of a test, by the prefix `scripts/containers.mjs` gives.
-    const held = /^\/vessel\/(vs-[A-Za-z0-9_-]{1,61})\/stop$/.exec(url.pathname);
+    // Only a Container of a test, by the prefix `scripts/containers.mjs`
+    // gives, or `scripts/handover.mjs` with the sandbox of its name.
+    const held = /^\/vessel\/((?:vs|sb)-[A-Za-z0-9_-]{1,61})\/stop$/.exec(url.pathname);
     if (held !== null) {
       if (request.method !== "POST") return answer(405, { error: "POST" });
       try {
         return answer(200, await env.VESSEL.get(env.VESSEL.idFromName(held[1]!)).stop());
+      } catch (error) {
+        return answer(500, { error: said(error) });
+      }
+    }
+
+    // Only the files of a sandbox of a test.
+    const filed = /^\/files\/(sb-[A-Za-z0-9_-]{1,61})\/clear$/.exec(url.pathname);
+    if (filed !== null) {
+      if (request.method !== "POST") return answer(405, { error: "POST" });
+      try {
+        return answer(200, { cleared: await cleared(env.FILES, filed[1]!) });
       } catch (error) {
         return answer(500, { error: said(error) });
       }

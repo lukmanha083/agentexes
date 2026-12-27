@@ -1525,7 +1525,7 @@ A command that is made once has a commit more in the shard, for its mark (2.2 co
 
 A Container is where work goes that is too heavy for an isolate or needs programs an isolate has not (specification §12.3; contract 09 §4.6). An actor makes a request of the server in one, as one of HTTP, by a host call through a capability of kind `container`, which names the Containers whose names begin with its scope. The object of a shard makes such a request as it makes the others (§28).
 
-**How the object reaches a Container.** A Container belongs to a Durable Object class of the Worker (`"containers"` of `wrangler.jsonc`: the class and its image), and there is an instance for every object of that class. The class is `Vessel` (`src/vessel.ts`, the binding `VESSEL`), which a resource names as its binding. Its object is found by the name the actor gave and has one method, `request`: it starts the instance when none runs (`ctx.container.start`, without a way to the Internet), asks `GET /health` of the port 8080 until the server answers, has the instance end when it is left alone for a minute (`setInactivityTimeout`), and hands the request on. An instance that ends by itself is seen (`monitor`), and one whose request failed is asked for its health before the next. The object stores one thing: which of its instances a request with a key was sent to (the table `sent`, a number that is counted up at every start), until a minute past the time of the request. Nothing of the package `@cloudflare/containers` is used: the API of the object is enough, and the package is marked as deprecated.
+**How the object reaches a Container.** A Container belongs to a Durable Object class of the Worker (`"containers"` of `wrangler.jsonc`: the class and its image), and there is an instance for every object of that class. The class is `Vessel` (`src/vessel.ts`, the binding `VESSEL`), which a resource names as its binding. Its object is found by the name the actor gave and has one method, `request`: it starts the instance when none runs (`ctx.container.start`, without a way to the Internet), asks `GET /health` of the port 8080 until the server answers, has the instance end when it is left alone for a minute (an alarm of the object, set once for the time alone; §33.2), and hands the request on. An instance that ends by itself is seen (`monitor`), and one whose request failed is asked for its health before the next. The object stores one thing: which of its instances a request with a key was sent to (the table `sent`, a number that is counted up at every start), until a minute past the time of the request. Nothing of the package `@cloudflare/containers` is used: the API of the object is enough, and the package is marked as deprecated.
 
 **What becomes the reply** (`contained` of `calls.ts`):
 
@@ -1562,13 +1562,13 @@ From the previews of the pull request (26 December 2026; an instance of `lite`, 
 | A start right after the instance of the same object was ended | 1.4, 12.8 and 25.8 s in the run that had them: far longer than a first start |
 | An actor answered while a request of another computes for 4 s | After 0.16 to 0.26 s |
 
-- **A start after an end is slow, and not as `wrangler dev` has it** (0.25 s there). Within a second of `destroy`, the platform takes 1 to 26 s until the new instance answers, and a port that was taken before the instance listened never came to answer: in the first runs the request waited its 30 s and was `unavailable`, and the next one, with a port taken anew, was answered at once. So the object takes the port at every try of the health (`#ready` of `vessel.ts`). An instance that sleeps after a minute alone and is asked again later was not timed.
+- **A start after an end is slow, and not as `wrangler dev` has it** (0.25 s there). Within a second of `destroy`, the platform takes 1 to 26 s until the new instance answers, and a port that was taken before the instance listened never came to answer: in the first runs the request waited its 30 s and was `unavailable`, and the next one, with a port taken anew, was answered at once. So the object takes the port at every try of the health (`#ready` of `vessel.ts`). An instance that slept after a minute alone and is asked again is in §33.2.
 - **A call costs some 50 ms more than under `wrangler dev`**, the way from the object of the shard to that of the Container and into the instance. A statement of D1 costs the like (§28.2).
 - The requests of the table are of one instance. Many instances at once, and what a start takes with a large image, are not measured.
 
 ### 31.3 What is not there yet
 
-- **The hand-over from a sandbox** (contract 09 §12): a Container has no binding, so it reads a transfer of a sandbox through the Worker (an entrypoint its outbound requests are routed to) or not at all, and what that takes by size is not measured.
+- The hand-over from a sandbox is §33.
 - **One image.** Every resource of kind `container` names the one class of this Worker. A deployment with several kinds of work has a class for each, which is a line of the configuration and a subclass.
 - **The size of an instance** is that of the configuration (`lite`: 1/16 of a processor, 256 MiB), for every request.
 - **A rollback** of the Worker (`wrangler rollback`) does not bring back the image before.
@@ -1599,3 +1599,51 @@ What a run writes, counted under `wrangler dev` (every statement of `store.ts`, 
 
 So the pipeline leaves out what a change does not call for (`scripts/light.mjs`, `docs/engineering_setup.md` §7): a preview runs the conformance run and the channels only for a change to what they hold, which leaves some 34,000 rows, and staging runs no suite for a merge that changed nothing of the runtime. Not done: a conformance run whose cases share the library of one object.
 
+
+## 33. From a sandbox to a Container (issue #213)
+
+A sandbox says when work does not fit it (contract 09 §4.5: `no_room`, `out_of_memory`, or how full it is), and the work then goes to a Container. The two exchange files: the transfers of the sandbox, of 16 MiB at most, and its store, for what is larger (`sandbox/docs/sandbox/specification.md` §5.7, its contract 03). Both are objects of the bucket of the sandbox's Worker, under the sandbox's name.
+
+**How a Container reaches them.** A Container has no binding, and its instances are started without a way to the Internet. What an instance asks of the host `sandbox.files` by HTTP, the platform routes to an entrypoint of the Worker (`ctx.container.interceptOutboundHttp`, which the object of the Container calls before the first request that may ask for files, and again in each of its lives; `Files` of `src/files.ts`). The entrypoint is made for one sandbox, the one of the instance's name, and answers from the bucket (the binding `FILES`, the bucket of the sandbox's Worker): `GET`, `PUT` and `DELETE` of `/transfer/NAME` and `/store/NAME`, a body passed on as it arrives, in either direction, and refused before anything is written when it is past what the sandbox allows (a transfer of more than 16 MiB, more than 32 transfers, a store past 1,024 MiB or 1,000 objects: the bounds of `sandbox/worker/src/transfers.js` and `store.js`, which are written a second time in `files.ts`). An instance that was not given the files finds no such host. The platform bounds the body of one request an instance sends out at 100 MiB.
+
+**Who is given them.** A resource of kind `container` names the bucket beside its binding (`"files"` in `deployment.json` and in `POST /shard/NAME/bind`; the column `files` of the registry). A Container and a sandbox of one name belong together, so the scope of such a resource is a scope of sandboxes too (contract 09 §4.6). An instance keeps the route until it ends: one that was started through a resource with files and is then asked through one without still has it.
+
+**The way** is three calls of an actor, with what it holds between them in its own state: `sandbox.exec` with a command that ends in `transfer put NAME` (or `store-put`), `container.request` of the Container of the same name, whose server reads the file, works and puts its result, and `sandbox.exec` with `transfer get NAME`. A result past what a transfer holds is put in the store by the Container, and read by the sandbox in parts (`store get NAME OFFSET LENGTH`, 8 MiB at most in one). Nothing moves by itself: the host does not start a Container when a sandbox refuses.
+
+### 33.1 How to run it
+
+`npm run handover -- [--real] [--sizes=1,10,100] [--no-sleep] [--save[=AS]]`, against a deployment; it is a part of `npm run remote`, with `--real`. Its shard is its own (`handover-…`), with two resources of the binding `VESSEL` under a prefix of the run (`sb-RUN-`), `tank` with the files and `bare` without, and with `--real` the sandboxes of the binding `SANDBOX` under the same prefix. The server of the tests puts, reads and deletes files of a size (`/make`, `/take`, `/drop`), reads a transfer and puts its bytes as another (`/work`), and makes the same bytes without a file (`/local`). The files of a test are deleted by the door `POST /files/NAME/clear`, which takes a name of a test alone.
+
+Under `npx wrangler dev` an instance asks the files of the Worker on the address of the Docker bridge. A firewall of the machine that drops what comes from the bridge (as `ufw` does by default) leaves such a request without an answer, and the part needs a rule for it (`ufw allow in on docker0`); the parts without files run as they are.
+
+### 33.2 What was found on Cloudflare
+
+From the previews of the pull request (27 December 2026; an instance of `lite`, 1/16 of a processor; the image of the tests), two runs, of which the second had every part right. The times are of an actor's request, from its start to its reply.
+
+| | Found |
+|---|---|
+| The first request of a new instance that asks for a file (one that is not there) | 1.6 and 1.8 s, with the start |
+| A file put into the store by the Container: 1, 10, 100 MiB | 1.0 to 1.2 s; 1.8 to 2.6 s; 9.9 to 10.6 s |
+| The same read from the store | 0.6 to 0.8 s; 0.8 to 0.9 s; 11.7 to 18.5 s |
+| A transfer put: 1, 10 MiB | 1.1 to 1.4 s; 2.1 to 2.4 s |
+| A transfer read | 0.6 to 1.3 s; 1.8 to 2.6 s |
+| 1 MiB read by an instance that runs, and by one that is started for it | 0.4 to 0.7 s; 1.4 to 2.1 s |
+| 1 MiB read after 75 s alone, by a new instance | 1.9 s |
+| The whole way with 1 MiB, the instance not running: the sandbox puts a transfer, the Container reads it and puts its bytes back, the sandbox takes them in | 2.7 + 3.3 + 1.1 = 7.0 s, and 2.4 + 3.1 + 1.2 = 6.7 s (the first part is of a new sandbox; of the second 1.3 to 1.8 s are the files, the rest the start) |
+| The whole way with 10 MiB, the instance running | 9.2 + 3.9 + 7.2 = 20.3 s, and 11.0 + 4.7 + 2.8 = 18.5 s |
+| The same bytes made and read in the Container alone: 1, 10 MiB | 0.18 to 0.23 s; 0.14 to 0.15 s |
+| An instance of another name, and one that was not given the files | The first finds no such file (404), the second no such host |
+| A transfer of 17 MiB | Refused (413), nothing written |
+
+- **The files cost a tenth to a fifth of a second for each MiB**, through the Worker, with an instance of this size, and half a second or more for each file whatever its size. The 100 MiB are at the bound of what an instance sends in one request.
+- **Most of the way is the sandbox's.** Of the 18 to 20 s for 10 MiB, 14 to 16 are the two commands of the sandbox, which carries every byte through its guest; the Container's part is 4 to 5. Against the same bytes in the Container alone the whole way is a hundred times longer. So work that is known to be large begins in a Container, with its files put into the store from outside, and the way from a sandbox is for work that turned out not to fit: some seconds for a megabyte, and not for hundreds.
+- **A start adds 0.7 to 2 s** to the first request, as in §31.2, and so does an instance that slept: it is started anew.
+- **An instance left alone was not ended after 75 s** in the first run. The platform counts the time an instance is left alone from when its object is at rest, and an object that watches its instance (`monitor`) is kept from that for minutes. So the object ends the instance itself, by an alarm set once when a request ends and set again while requests go on (`alarm` of `vessel.ts`); the time the platform is told is for an instance whose object is gone. In the second run the instance was a new one after 75 s.
+
+### 33.3 What is not there yet
+
+- **The files are an instance's until it ends.** An instance is found by its name alone, so one that was given the files through one resource keeps them when it is asked through another of the same names without them, and after the deployment took the files from the resource. Resources that name different buckets for the same names would take the route from each other; a deployment has one bucket of sandboxes.
+- **The bounds are written twice.** `files.ts` has those of the sandbox's Worker as numbers, and what a store holds as a variable of this Worker (`FILES_STORE_MB`, 0 for no store), which a deployment sets as it sets `STORE_MAX_MB` of the sandbox's Worker: neither Worker reads the other's.
+- **A bound can be passed by what is written at once**, as in the sandbox's Worker: the objects are counted, then the body is written, and two writes that count together both pass.
+- **Nothing is moved by the host.** An actor that is answered `no_room` moves its work itself. A host call that names a sandbox and has a Container take over would need two capabilities in one request (contract 09 §12).
+- A Container has the files of one sandbox, the one of its name. Work over the files of several is several instances, or files the actor carries.
