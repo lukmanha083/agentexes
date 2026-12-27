@@ -363,6 +363,31 @@ func set_trap_exit_badarg/0 export locals 0 stack 1 ; ! error badarg
     RETURN
 end
 
+; REBIND (contract 05 §10.1). An actor of the base release may say the
+; release it is of; a release its shard was not declared is none, and
+; neither is a term that is no number of one. What it does with releases
+; declared is in tests/releases.rs.
+func rebind_to_its_own/0 export locals 0 stack 1     ; ! exit 0
+    INT 0
+    REBIND
+    RAISE exit
+end
+func rebind_undeclared/0 export locals 0 stack 1     ; ! error badarg
+    INT 7
+    REBIND
+    RETURN
+end
+func rebind_negative/0 export locals 0 stack 1       ; ! error badarg
+    INT -1
+    REBIND
+    RETURN
+end
+func rebind_badarg/0 export locals 0 stack 1         ; ! error badarg
+    ATOM next
+    REBIND
+    RETURN
+end
+
 func monitor_gets_a_down/0 export locals 0 stack 5  ; ! exit {'DOWN', boom}
     ATOM actors
     ATOM fail

@@ -191,8 +191,24 @@ fn world() -> &'static (AtomTable, Release) {
         let tree = assemble(TREE, DEFAULT_MAX_MODULE_BYTES)
             .unwrap_or_else(|error| panic!("tree.rasm:{}: {error} ({:?})", error.line, error.kind));
         add(&tree);
+        // The tree of the release 1 is held from the start, as a host
+        // holds the modules of a release before any life needs them.
+        let next = sim::next_of(TREE).expect("tree.rasm says its side");
+        let loaded = LoadedModule::load(&next, SHARD, &mut atoms).expect("loads");
+        release.hold(loaded);
         (atoms, release)
     })
+}
+
+/// The modules of the release 1: the library, and `tree.rasm` with its
+/// side changed.
+fn next() -> Vec<[u8; 32]> {
+    let next = sim::next_of(TREE).expect("tree.rasm says its side");
+    ravm_std::MODULES
+        .iter()
+        .map(|module| ravm_format::module::hash(module.bytes))
+        .chain([*next.hash()])
+        .collect()
 }
 
 /// A tree in a shard of its own, and what was done to it.
@@ -249,6 +265,7 @@ impl Run {
     }
 
     fn of(mut replay: Replay, spec: Spec) -> Self {
+        replay.next = next();
         let boot = replay.spawn("tree", "boot", &[spec.term()]);
         Self {
             replay,
@@ -329,8 +346,15 @@ impl Run {
             // Time, while the tree may be in the middle of something: a
             // restart is forgotten, a wait for a child runs out.
             18 => self.replay.apply(&Event::Advance(1 + rng.below(2_500))),
-            _ if rng.below(4) == 0 => self.stop(),
-            _ => self.kill(victim),
+            _ => match rng.below(4) {
+                0 => self.stop(),
+                // Asked to go to the release 1 (specification §11): a
+                // supervisor and a server go there between two of
+                // their messages, a durable actor that is no server
+                // drops the message, and the tree is what it was.
+                1 => self.replay.apply(&Event::Upgrade(victim.serial.get())),
+                _ => self.kill(victim),
+            },
         }
     }
 

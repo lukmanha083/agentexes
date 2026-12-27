@@ -351,7 +351,8 @@ fn a_kill_from_outside_cannot_be_trapped_and_tells_killed() {
 /// bytes that choose the configuration, the number of events, the events
 /// (two bytes each), and a module file: the world of the simulation, and
 /// the actors of the semantic suite. Each is there a second time under a
-/// log that loses shards and lets the store fail.
+/// log that loses shards and lets the store fail, and a third time under
+/// one that asks its actors to go to another release.
 #[test]
 #[ignore = "writes files; run it to refresh the fuzz seeds"]
 #[cfg(not(target_family = "wasm"))]
@@ -372,17 +373,30 @@ fn write_fuzz_seeds() {
         // arguments.
         let whole = (0u8..20).flat_map(|n| [0, n, 1, n, 6, n, 7, n, 8, 7]);
         // The same, with a shard lost before every second run of slices,
-        // and a store that fails some writes into the others: 11 and 22
+        // and a store that fails some writes into the others: 12 and 24
         // more than the 8 of a run.
         let lost =
-            (0u8..20).flat_map(|n| [0, n, 1, n, 6, n, 7, n, if n % 2 == 0 { 19 } else { 30 }, n]);
+            (0u8..20).flat_map(|n| [0, n, 1, n, 6, n, 7, n, if n % 2 == 0 { 20 } else { 32 }, n]);
         // And functions started with the resources of the shard granted
         // (bit 5), volatile and durable (bit 6), whose requests the host
         // says it makes (9) and answers (10).
         let asking = || (0u8..24).flat_map(|n| [0, 32 | n, 0, 96 | n, 8, 7, 9, n, 10, n, 8, 7]);
         let whole: Vec<u8> = whole.chain(asking()).collect();
         let lost: Vec<u8> = lost.chain(asking()).collect();
-        for (name, events) in [(name.to_string(), whole), (format!("{name}-lives"), lost)] {
+        // And durable actors that are asked to go to a second release
+        // (11), with messages before and after, and a shard lost after
+        // every second of them.
+        let upgrading: Vec<u8> = (0u8..24)
+            .flat_map(|n| {
+                let run = if n % 2 == 0 { 20 } else { 8 };
+                [0, 64 | n, 1, n, 11, n, 1, n, run, 7]
+            })
+            .collect();
+        for (name, events) in [
+            (name.to_string(), whole),
+            (format!("{name}-lives"), lost),
+            (format!("{name}-upgrades"), upgrading),
+        ] {
             let mut seed = vec![
                 31,
                 6,

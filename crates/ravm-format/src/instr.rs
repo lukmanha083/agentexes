@@ -299,6 +299,7 @@ opcodes! {
     0x80 Whereis "WHEREIS" None 1 1 Next;
     0x81 Yield "YIELD" None 0 0 Next;
     0x82 HostCall "HOST_CALL" HostCount 0 1 Next;
+    0x83 Rebind "REBIND" None 1 1 Next;
 }
 
 impl Opcode {
@@ -561,8 +562,8 @@ mod tests {
     }
 
     #[test]
-    fn there_are_97_opcodes_with_unique_names_and_bytes() {
-        assert_eq!(Opcode::ALL.len(), 97);
+    fn there_are_98_opcodes_with_unique_names_and_bytes() {
+        assert_eq!(Opcode::ALL.len(), 98);
         for pair in Opcode::ALL.windows(2) {
             assert!(pair[0].byte() < pair[1].byte());
         }
@@ -572,7 +573,7 @@ mod tests {
         }
         assert_eq!(Opcode::from_byte(0x00), None);
         assert_eq!(Opcode::from_byte(0x0A), None);
-        assert_eq!(Opcode::from_byte(0x83), None);
+        assert_eq!(Opcode::from_byte(0x84), None);
     }
 
     #[test]

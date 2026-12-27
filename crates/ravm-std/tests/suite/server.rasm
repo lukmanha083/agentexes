@@ -629,3 +629,140 @@ func a_signal_ends_one_that_does_not_trap_without_terminate/0 export locals 1 st
     MAKE_TUPLE 2
     RETURN
 end
+
+; An upgrade (specification §11). A suite has the base release alone,
+; so a server goes to the release 0, which it is of: its CodeChange is
+; called as for any other. Two releases are in tests/upgrade.rs.
+;
+; A counter's record with a CodeChange, which does what How says: `grow`
+; gives a counter whose Other counts by hundreds, with 1000 and the
+; release it came from added to the count.
+func changing/1 locals 0 stack 7
+    ATOM server
+    MAKE_CLOSURE init/1 0
+    MAKE_CLOSURE handle/2 0
+    MAKE_CLOSURE ignore/2 0
+    SELF
+    MAKE_CLOSURE terminate/3 1
+    LOAD_LOCAL 0
+    MAKE_CLOSURE change/3 1
+    MAKE_TUPLE 6
+    RETURN
+end
+func change/3 locals 0 stack 5          ; captured: How
+    LOAD_LOCAL 0
+    SWITCH_ATOM grow @grow, refuse @refuse, crash @crash, wrong @wrong, _ @bad
+grow:
+    ATOM ok
+    MAKE_CLOSURE count_other/2 0
+    CALL counter/1
+    LOAD_LOCAL 2
+    GET_ELEMENT 0
+    INT 1000
+    ADD
+    LOAD_LOCAL 1
+    ADD
+    ATOM none
+    MAKE_TUPLE 2
+    MAKE_TUPLE 3
+    RETURN
+refuse:
+    ATOM error
+    ATOM refused
+    MAKE_TUPLE 2
+    RETURN
+crash:
+    ATOM crashed
+    RAISE error
+wrong:
+    ATOM ok
+    ATOM oops
+    LOAD_LOCAL 2
+    MAKE_TUPLE 3
+    RETURN
+bad:
+    ATOM oops
+    RETURN
+end
+; What a counter begun at 5 answers after it was asked to go to Release
+; and got a reply nobody waits for: with the record `grow` gives, that
+; counts 100.
+func upgraded/2 locals 1 stack 4
+    LOAD_LOCAL 0
+    CALL changing/1
+    INT 5
+    INT 1000
+    CALL_EXT server:start_link/3
+    GET_ELEMENT 1
+    STORE_LOCAL 2
+    LOAD_LOCAL 2
+    ATOM upgrade
+    LOAD_LOCAL 1
+    MAKE_TUPLE 2
+    SEND
+    LOAD_LOCAL 2
+    ATOM reply
+    MAKE_REF
+    ATOM stray
+    MAKE_TUPLE 3
+    SEND
+    LOAD_LOCAL 2
+    CALL get/1
+    RETURN
+end
+
+func an_upgrade_runs_code_change_on_the_state/0 export locals 0 stack 2     ; = {ok, 1105}
+    ATOM grow
+    INT 0
+    CALL upgraded/2
+    RETURN
+end
+func a_code_change_that_gives_an_error_leaves_the_server/0 export locals 0 stack 2  ; = {ok, 5}
+    ATOM refuse
+    INT 0
+    CALL upgraded/2
+    RETURN
+end
+func a_code_change_that_raises_leaves_the_server/0 export locals 0 stack 2  ; = {ok, 5}
+    ATOM crash
+    INT 0
+    CALL upgraded/2
+    RETURN
+end
+func a_code_change_that_gives_no_result_leaves_the_server/0 export locals 0 stack 2     ; = {ok, 5}
+    ATOM bad
+    INT 0
+    CALL upgraded/2
+    RETURN
+end
+func a_code_change_that_gives_no_server_leaves_the_server/0 export locals 0 stack 2     ; = {ok, 5}
+    ATOM wrong
+    INT 0
+    CALL upgraded/2
+    RETURN
+end
+func an_upgrade_to_a_release_the_shard_has_not/0 export locals 0 stack 2    ; = {ok, 5}
+    ATOM grow
+    INT 7
+    CALL upgraded/2
+    RETURN
+end
+func an_upgrade_to_what_is_no_release/0 export locals 0 stack 2     ; = {ok, 5}
+    ATOM grow
+    ATOM next
+    CALL upgraded/2
+    RETURN
+end
+func a_server_without_code_change_takes_an_upgrade/0 export locals 1 stack 4    ; = {ok, 5}
+    INT 5
+    CALL pid/1
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    ATOM upgrade
+    INT 0
+    MAKE_TUPLE 2
+    SEND
+    LOAD_LOCAL 0
+    CALL get/1
+    RETURN
+end
