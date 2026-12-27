@@ -250,7 +250,7 @@ Since M5 the benchmarks measure persistence on six workloads (`benches/workloads
 |---|---|
 | Ruleset "Protect main" | Pull request required (no approval, since there is one maintainer); all four CI jobs must pass on an up-to-date branch; linear history; no force-push; no deletion |
 | Merging | Squash only; auto-merge allowed; branch deleted after merge |
-| Dependabot | Version updates (weekly), alerts, security-fix pull requests. It cannot read the Cargo workspace of `timeseries/`, which has a crate of the root workspace: `cargo update` there by hand; its CI audits the lock file |
+| Dependabot | Version updates (weekly), alerts, security-fix pull requests. It cannot read the Cargo workspace of `timeseries/`, which has a crate of the root workspace: its versions are raised by hand, in `timeseries/Cargo.toml` and with `cargo update` there; its CI audits the lock file |
 | Secret scanning | On, with push protection |
 | CodeQL | Default setup, languages `rust` and `actions` |
 | Private vulnerability reporting | On; see `SECURITY.md` |
