@@ -150,13 +150,14 @@ fn series(sensor: Sensor, times: &[i64], random: &mut Random) -> Vec<Reading> {
 }
 
 impl Load {
-    /// Every series: those of the first device, then of the next.
-    pub fn readings(&self) -> Vec<Vec<Reading>> {
-        let mut random = Random(7);
+    /// Every series of so many days: those of the first device, then of
+    /// the next.
+    pub fn readings(&self, days: i64) -> Vec<Vec<Reading>> {
+        let mut random = Random(2026);
         let mut all = Vec::new();
         for _ in 0..self.devices {
             let late = random.below(self.every - 20);
-            let beats = (END - START) / self.every;
+            let beats = days * DAY / self.every;
             let times: Vec<i64> = (0..beats)
                 .map(|i| START + i * self.every + late + random.below(20))
                 .collect();
@@ -173,10 +174,11 @@ impl Load {
     pub fn arrivals<'a>(
         &self,
         all: &'a [Vec<Reading>],
+        days: i64,
         mut arrive: impl FnMut(i64, usize, &[&'a [Reading]]),
     ) {
         let mut rest: Vec<&[Reading]> = all.iter().map(Vec::as_slice).collect();
-        for beat in 1..=(END - START) / self.sync + 1 {
+        for beat in 1..=days * DAY / self.sync + 1 {
             for (device, rest) in rest.chunks_mut(self.sensors.len()).enumerate() {
                 // The devices sync one after the other within the beat.
                 let within = self.sync * device as i64 / self.devices as i64;

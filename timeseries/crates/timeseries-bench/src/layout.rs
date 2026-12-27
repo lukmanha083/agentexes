@@ -129,8 +129,10 @@ pub struct Packed {
     block: usize,
     sensors: usize,
     /// What the open rows hold, by series: what an object that is awake
-    /// has in memory. Reading does not use it.
+    /// has in memory.
     open: Vec<Vec<Reading>>,
+    /// Whether reading may use `open`, or has to read the open row.
+    pub awake: bool,
     /// The first day of each device that is not summarized.
     day: Vec<i64>,
 }
@@ -146,8 +148,7 @@ impl Packed {
         let db = open(
             path,
             cache_kib,
-            "CREATE TABLE block (series INTEGER, first INTEGER, last INTEGER NOT NULL,
-             data BLOB NOT NULL, PRIMARY KEY (series, first)) WITHOUT ROWID;
+            "CREATE TABLE block (key INTEGER PRIMARY KEY, data BLOB NOT NULL);
              CREATE TABLE open (device INTEGER PRIMARY KEY, data BLOB NOT NULL);
              CREATE TABLE summary (series INTEGER, step INTEGER, day INTEGER,
              data BLOB NOT NULL, PRIMARY KEY (series, step, day)) WITHOUT ROWID",
@@ -158,9 +159,19 @@ impl Packed {
             block,
             sensors,
             open: vec![Vec::new(); devices * sensors],
+            awake: true,
             day: vec![START; devices],
         })
     }
+}
+
+/// The bits of a key that are a time.
+const LAST: i64 = (1 << 42) - 1;
+
+/// The key of the block of a series whose last reading is at `t`, a time
+/// from 1970 to 2109.
+fn key(series: usize, t: i64) -> i64 {
+    (series as i64) << 42 | t
 }
 
 /// The open row: for each series of the device, the length of its block
@@ -194,13 +205,8 @@ impl Layout for Packed {
             while open.len() >= self.block {
                 let full: Vec<Reading> = open.drain(..self.block).collect();
                 self.written += tx
-                    .prepare_cached("INSERT INTO block VALUES (?1, ?2, ?3, ?4)")?
-                    .execute(params![
-                        series as i64,
-                        full[0].t,
-                        full[full.len() - 1].t,
-                        encode(&full)
-                    ])?;
+                    .prepare_cached("INSERT INTO block VALUES (?1, ?2)")?
+                    .execute(params![key(series, full[full.len() - 1].t), encode(&full)])?;
             }
         }
         if has_any(new) {
@@ -235,15 +241,23 @@ impl Layout for Packed {
     }
 
     fn range(&self, series: usize, from: i64, to: i64, out: &mut Vec<Reading>) -> Result<()> {
-        let mut select = self.db.prepare_cached(
-            "SELECT data FROM block WHERE series = ?1 AND first <= ?3 AND first >= coalesce(
-             (SELECT max(first) FROM block WHERE series = ?1 AND first <= ?2), ?2) ORDER BY first",
-        )?;
-        let mut rows = select.query(params![series as i64, from, to])?;
-        while let Some(row) = rows.next()? {
-            if decode_range(row.get_ref(0)?.as_blob()?, from, to, out)? {
-                return Ok(());
+        let open = &self.open[series];
+        if !self.awake || open.first().is_none_or(|first| from < first.t) {
+            let mut select = self.db.prepare_cached(
+                "SELECT data FROM block WHERE key BETWEEN ?1 AND ?2 ORDER BY key",
+            )?;
+            let mut rows = select.query([key(series, from), key(series, LAST)])?;
+            while let Some(row) = rows.next()? {
+                if decode_range(row.get_ref(0)?.as_blob()?, from, to, out)? {
+                    return Ok(());
+                }
             }
+        }
+        if self.awake {
+            let from = open.partition_point(|r| r.t < from);
+            let to = open.partition_point(|r| r.t <= to);
+            out.extend_from_slice(&open[from..to]);
+            return Ok(());
         }
         let mut select = self
             .db
@@ -275,7 +289,14 @@ impl Layout for Packed {
 
     fn delete_before(&mut self, t: i64) -> Result<usize> {
         // A block that has something younger stays until that is old too.
-        Ok(self.db.execute("DELETE FROM block WHERE last < ?1", [t])?)
+        let mut deleted = 0;
+        for series in 0..self.open.len() {
+            deleted += self.db.execute(
+                "DELETE FROM block WHERE key >= ?1 AND key < ?2",
+                [key(series, 0), key(series, t)],
+            )?;
+        }
+        Ok(deleted)
     }
 
     fn written(&self) -> usize {

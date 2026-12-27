@@ -1,11 +1,14 @@
 //! One row for a reading against packed blocks, in SQLite: the test of
-//! `timeseries/research.md` §4, and its pass mark (§5).
+//! `timeseries/research.md` §7, with the pass mark of §5. The first test
+//! (§4) is commit 518e070.
 //!
 //! `cargo run --release -p timeseries-bench -- DIRECTORY [CACHE_KIB]`, where
 //! DIRECTORY is for the databases, which are written again.
 
 mod layout;
 mod load;
+#[cfg(test)]
+mod tests;
 
 use layout::{Layout, Packed, Result, Rows, count, has_any};
 use load::{DAY, DAYS, END, HOUR, LOADS, Load, MINUTE, Random, START};
@@ -14,8 +17,8 @@ use std::time::Instant;
 use timeseries_core::Reading;
 
 /// The size of a block the pass mark is asked of, and the others.
-const BLOCK: usize = 512;
-const OTHERS: [usize; 2] = [128, 2048];
+const BLOCK: usize = 128;
+const OTHERS: [usize; 2] = [256, 512];
 const LENGTHS: [(&str, i64); 5] = [
     ("10 minutes", 10 * MINUTE),
     ("1 hour", HOUR),
@@ -47,9 +50,9 @@ fn fresh(directory: &Path, name: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn fill(load: &Load, all: &[Vec<Reading>], layout: &mut dyn Layout) -> Result<()> {
+fn fill(load: &Load, all: &[Vec<Reading>], days: i64, layout: &mut dyn Layout) -> Result<()> {
     let mut result = Ok(());
-    load.arrivals(all, |now, device, new| {
+    load.arrivals(all, days, |now, device, new| {
         if result.is_ok() {
             result = layout.arrive(now, device, new);
         }
@@ -59,10 +62,12 @@ fn fill(load: &Load, all: &[Vec<Reading>], layout: &mut dyn Layout) -> Result<()
 
 /// Runs one load, and says whether it reaches the pass mark.
 fn run(load: &Load, directory: &Path, cache_kib: i64) -> Result<bool> {
-    let all = load.readings();
+    let all = load.readings(DAYS);
     let total: usize = all.iter().map(Vec::len).sum();
     let mut arrivals = 0;
-    load.arrivals(&all, |_, _, new| arrivals += usize::from(has_any(new)));
+    load.arrivals(&all, DAYS, |_, _, new| {
+        arrivals += usize::from(has_any(new))
+    });
     println!(
         "\n## {}: {total} readings, {arrivals} arrivals, {:.1} in each",
         load.name,
@@ -70,18 +75,19 @@ fn run(load: &Load, directory: &Path, cache_kib: i64) -> Result<bool> {
     );
 
     let mut rows = Rows::new(&fresh(directory, "rows.db")?, cache_kib)?;
-    fill(load, &all, &mut rows)?;
+    fill(load, &all, DAYS, &mut rows)?;
     let mut passed = true;
     for block in [BLOCK].into_iter().chain(OTHERS) {
         let path = fresh(directory, "packed.db")?;
         let mut packed = Packed::new(&path, cache_kib, block, load.devices, load.sensors.len())?;
-        fill(load, &all, &mut packed)?;
+        fill(load, &all, DAYS, &mut packed)?;
         println!("\n### Blocks of {block}\n");
         let good = compare(&all, &rows, &packed)?;
         if block == BLOCK {
             passed = good;
             summaries(all.len(), &rows, &packed)?;
         }
+        without_memory(&all, &rows, &mut packed)?;
         let deleted = packed.delete_before(START + DAYS / 2 * DAY)?;
         println!("rows deleted for the first half: {deleted}");
     }
@@ -114,7 +120,7 @@ fn compare(all: &[Vec<Reading>], rows: &Rows, packed: &Packed) -> Result<bool> {
     println!("| Range | Where | Rows, median (95th) µs | Packed | Packed / rows | |");
     println!("|---|---|---|---|---|---|");
     let mut passed = fewer >= 10.0;
-    let mut random = Random(11);
+    let mut random = Random(4711);
     for (name, length) in LENGTHS {
         for at_end in [false, true] {
             let asked: Vec<_> = (0..PLACES)
@@ -158,6 +164,28 @@ fn compare(all: &[Vec<Reading>], rows: &Rows, packed: &Packed) -> Result<bool> {
     Ok(passed)
 }
 
+/// Tells the times at the end of the data when the open row is read for
+/// every range.
+fn without_memory(all: &[Vec<Reading>], rows: &Rows, packed: &mut Packed) -> Result<()> {
+    packed.awake = false;
+    let mut random = Random(4712);
+    for (name, length) in &LENGTHS[..2] {
+        let asked: Vec<_> = (0..PLACES)
+            .map(|_| {
+                let series = random.below(all.len() as i64) as usize;
+                (series, END - length, END - 1)
+            })
+            .collect();
+        let [a, b] = time(all, &asked, rows, packed)?;
+        println!(
+            "the last {name} without memory: {:.1} µs from rows, {:.1} µs packed",
+            a.0, b.0
+        );
+    }
+    packed.awake = true;
+    Ok(())
+}
+
 /// Asks both layouts for the same ranges in turns, holds the answers
 /// against the readings, and gives the median and the 95th of a hundred
 /// of each, in µs.
@@ -199,7 +227,7 @@ fn time(
 /// Times the summaries by hour of 7 and of 30 days, and holds them
 /// against each other.
 fn summaries(series: usize, rows: &Rows, packed: &Packed) -> Result<()> {
-    let mut random = Random(13);
+    let mut random = Random(4713);
     for days in [7, DAYS] {
         let mut times = [Vec::new(), Vec::new()];
         for _ in 0..50 {
