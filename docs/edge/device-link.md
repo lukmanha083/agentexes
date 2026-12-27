@@ -1,6 +1,6 @@
 # The cloud link on the device: the plan
 
-**Status:** a draft of 27 December 2026, for review. Nothing of it is built.
+**Status:** a plan of 27 December 2026, whose §7 was decided the same day as proposed. The trial of §2 comes first.
 **Implements:** the device's side of what the gateway takes ([gateway.md](gateway.md)): contract C6 §2, §3 and §6.5 ([06-cloud-link.md](contracts/06-cloud-link.md)), and `publish` and `wall_ms` of C2 (§6.2, §6.11). The first part of Edge M5 on the board.
 
 ## 1. What it is
@@ -82,9 +82,9 @@ Against Cloudflare itself it is tried only if you agree to a deployment. What on
 
 Marks 2 and 3 are first held by tests on the computer, at every step of a sync, and then on the board. A mark that is missed is told as missed.
 
-## 7. For you to decide
+## 7. What was decided
 
-| | Question | Proposed |
+| | Question | Decided |
 |---|---|---|
 | 1 | The trial of §2 first, and stop if it does not fit? | **Yes.** It is the cheapest way to learn whether the rest can be built as planned |
 | 2 | Messages in RAM only? | **Yes.** A reset loses at most what was not sent yet, some minutes of readings. Keeping each batch in flash wears it out; it comes with *must arrive* |
