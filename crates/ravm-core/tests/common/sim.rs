@@ -42,7 +42,7 @@ use ravm_core::shard::{
     SendError, Shard, SpawnError,
 };
 use ravm_core::store::{MemoryStore, Row, Store, StoreError, TableRow, rows};
-use ravm_format::module::DEFAULT_MAX_MODULE_BYTES;
+use ravm_format::module::{DEFAULT_MAX_MODULE_BYTES, Module};
 use ravm_format::rasm::assemble;
 use ravm_format::rtf::{Context, encode_document};
 use ravm_format::term::{Id, Term};
@@ -651,7 +651,76 @@ none:
     NIL
     RETURN
 end
+
+; An actor that counts its `step`s, those of the release 0 apart from
+; those of the release 1, goes to the release of {upgrade, N}
+; (specification §11) and is from there on what that release has under
+; this name, and ends with its two counts at anything else. Together
+; they are the steps it was sent, whatever was lost meanwhile.
+func turner/2 export locals 1 stack 4
+    slots old new message
+    ATOM infinity
+    RECEIVE @none
+    STORE_LOCAL message
+    LOAD_LOCAL message
+    ATOM step
+    EQ
+    JUMP_IF_FALSE @other
+    LOAD_LOCAL old
+    INT 1
+    CALL side/0
+    SUB
+    ADD
+    LOAD_LOCAL new
+    CALL side/0
+    ADD
+    TAIL_CALL turner/2
+other:
+    LOAD_LOCAL message
+    TEST_ARITY 2 @done
+    LOAD_LOCAL message
+    GET_ELEMENT 0
+    ATOM upgrade
+    EQ
+    JUMP_IF_FALSE @done
+    LOAD_LOCAL message
+    GET_ELEMENT 1
+    REBIND
+    POP
+    LOAD_LOCAL old
+    LOAD_LOCAL new
+    TAIL_CALL_EXT w:turner/2
+done:
+    LOAD_LOCAL old
+    LOAD_LOCAL new
+    MAKE_TUPLE 2
+    RAISE exit
+none:
+    NIL
+    RETURN
+end
+func side/0 locals 0 stack 1
+    INT 0               ; the side of this release
+    RETURN
+end
 ";
+
+/// The line of a world that says which release it is of, and what it
+/// is in the next: the module of the release 1 ([`Event::Upgrade`]) is
+/// the world with this one line changed.
+const SIDE: (&str, &str) = (
+    "    INT 0               ; the side of this release",
+    "    INT 1               ; the side of this release",
+);
+
+/// The module of `source` as the release 1 has it, if the world has
+/// one.
+pub fn next_of(source: &str) -> Option<Module> {
+    source.contains(SIDE.0).then(|| {
+        assemble(&source.replace(SIDE.0, SIDE.1), DEFAULT_MAX_MODULE_BYTES)
+            .unwrap_or_else(|error| panic!("{error} ({:?})", error.kind))
+    })
+}
 
 /// The world, assembled and loaded.
 pub fn world() -> (AtomTable, Release) {
@@ -666,6 +735,13 @@ pub fn world_of(id: u32, source: &str) -> (AtomTable, Release) {
         .unwrap_or_else(|error| panic!("{error} ({:?})", error.kind));
     let loaded = LoadedModule::load(&module, id, &mut atoms).expect("loads");
     release.add(loaded).expect("a new name");
+    // What the release 1 has is held in every life, as a host gives a
+    // shard its modules before it opens it: an actor that went there
+    // has frames of it.
+    if let Some(next) = next_of(source) {
+        let loaded = LoadedModule::load(&next, id, &mut atoms).expect("loads");
+        release.hold(loaded);
+    }
     (atoms, release)
 }
 
@@ -1041,6 +1117,10 @@ pub enum Event {
     /// way, after it said it would make it if that is asked of its
     /// class: `{ok, N}` of this number, or `{error, not_found}` for 0.
     Answer(u64, i64),
+    /// Declare the shard the release 1, if it has it not, and ask the
+    /// actor with this serial to go there (specification §11); with 0,
+    /// the actor that was started by an event last.
+    Upgrade(u64),
 }
 
 /// A configuration and what is done to a shard that has it.
@@ -1278,6 +1358,69 @@ pub fn requests() -> Log {
     Log { config, events }
 }
 
+/// A log with upgrades (specification §11), for the tests that lose a
+/// shard at every write: a durable actor and a volatile one count
+/// their steps, are asked to go to the release 1 between them, and say
+/// at the end how many they counted in each release: the durable one
+/// [`UPGRADED`]. Its first [`UPGRADES_BEGIN`] events start the two: a
+/// shard that is lost before them gives its actors other serials.
+pub fn upgrades() -> Log {
+    let run = |slices| vec![Event::Run(1); slices];
+    let step = |serial| Event::Send(serial, atom("step"));
+    let zeros = || vec![Term::Integer(0), Term::Integer(0)];
+    let events = [
+        vec![
+            Event::Adopt("turner", zeros()),
+            Event::Spawn("turner", zeros()),
+        ],
+        run(2),
+        vec![step(1), step(1), step(2)],
+        run(3),
+        // Asked with a step before it in the mailbox and two behind.
+        vec![step(1), Event::Upgrade(1), step(1), step(1)],
+        run(2),
+        vec![Event::Upgrade(2), step(2)],
+        run(6),
+        // Asked again, it is where it is asked to go.
+        vec![Event::Upgrade(1), step(1)],
+        run(4),
+        // More of them, a slice for each, for the losses between.
+        vec![step(1)],
+        run(2),
+        vec![step(1)],
+        run(2),
+        vec![step(1), step(2)],
+        run(4),
+        vec![step(1)],
+        run(2),
+        vec![step(1)],
+        run(2),
+        vec![step(1)],
+        run(2),
+        // What is no step and no upgrade ends them; a number, which a
+        // host of the boundary can say without an atom of the shard.
+        vec![
+            Event::Send(1, Term::Integer(0)),
+            Event::Send(2, Term::Integer(0)),
+        ],
+        run(6),
+    ]
+    .concat();
+    let config = Config {
+        shard_slice: 40,
+        // No actor that waits is kept in memory.
+        max_loaded: 0,
+        passivate_after: 0,
+        ..Config::default()
+    };
+    Log { config, events }
+}
+
+/// What the durable actor of [`upgrades`], the first, ends with: the
+/// steps it counted in the release 0 and in the release 1.
+pub const UPGRADED: (i64, i64) = (3, 9);
+pub const UPGRADES_BEGIN: usize = 4;
+
 /// A log with links, monitors and exit signals between shards (contract
 /// 08 §4), for the tests that lose a shard at every write: durable and
 /// volatile actors link, monitor and signal actors of another shard,
@@ -1471,6 +1614,27 @@ fn log(seed: u64, durable: bool) -> Log {
         events.push(Event::Advance(3));
         events.push(Event::Run(2));
     }
+    // And in one log of five, actors that go to the release 1
+    // (specification §11) between their steps, and others that are
+    // asked to and know nothing of it.
+    if seed % 5 == 2 {
+        let start = |function, arguments| match durable {
+            true => Event::Adopt(function, arguments),
+            false => Event::Spawn(function, arguments),
+        };
+        let zeros = || vec![Term::Integer(0), Term::Integer(0)];
+        events.extend([
+            start("turner", zeros()),
+            Event::Run(2),
+            Event::Upgrade(1 + seed % SERIALS),
+            Event::Run(2),
+            Event::Upgrade(0),
+            Event::Run(3),
+            start("turner", zeros()),
+            Event::Upgrade(2 + seed % SERIALS),
+            Event::Run(3),
+        ]);
+    }
     // And in one log of four, actors that ask the host and wait for
     // its replies: one is answered, one times out, and a statement is
     // begun and answered.
@@ -1548,6 +1712,14 @@ pub struct Replay {
     again: bool,
     pub spawned: BTreeSet<Id>,
     exited: BTreeSet<Id>,
+    /// The modules of the release 1, for [`Event::Upgrade`]: those of
+    /// the world, unless whoever made the shard says others.
+    pub next: Vec<[u8; 32]>,
+    /// Whether the shard was declared the release 1: its host declares
+    /// it to every life from then on.
+    upgraded: bool,
+    /// The actor that was started by an event last (the helpers of a test start their own).
+    started: Option<Id>,
 }
 
 impl Replay {
@@ -1642,7 +1814,11 @@ impl Replay {
                 exits: self.exits.len(),
             });
             match (lives.build)(Box::new(Fused::new(store, &lives.fuse))) {
-                Ok(shard) => {
+                Ok(mut shard) => {
+                    // A host declares its releases to every life.
+                    if self.upgraded {
+                        shard.declare(1, &self.next).expect("declared before");
+                    }
                     self.shard = shard;
                     self.spawned = actors;
                     break;
@@ -1702,6 +1878,9 @@ impl Replay {
             exits: Vec::new(),
             spawned: BTreeSet::new(),
             exited: BTreeSet::new(),
+            next: next_of(WORLD).iter().map(|module| *module.hash()).collect(),
+            upgraded: false,
+            started: None,
         }
     }
 
@@ -1942,7 +2121,10 @@ impl Replay {
         let came_to = match event {
             Event::Spawn(function, arguments) => {
                 match spawn(&mut self.shard, function, arguments) {
-                    Ok(pid) => pid.serial.get(),
+                    Ok(pid) => {
+                        self.started = Some(pid);
+                        pid.serial.get()
+                    }
                     Err(SpawnError::Undefined) => panic!("the world has no {function}"),
                     Err(SpawnError::BadArg) => u64::MAX,
                     Err(SpawnError::SystemLimit) => u64::MAX - 1,
@@ -1951,7 +2133,10 @@ impl Replay {
             }
             Event::Adopt(function, arguments) => {
                 match adopt(&mut self.shard, function, arguments) {
-                    Ok(pid) => pid.serial.get(),
+                    Ok(pid) => {
+                        self.started = Some(pid);
+                        pid.serial.get()
+                    }
                     Err(SpawnError::Undefined) => panic!("the world has no {function}"),
                     Err(SpawnError::BadArg) => u64::MAX,
                     Err(SpawnError::SystemLimit) => u64::MAX - 1,
@@ -2047,6 +2232,32 @@ impl Replay {
                 }
                 None => 0,
             },
+            Event::Upgrade(serial) => {
+                let to = match serial {
+                    0 => self.started,
+                    serial => Some(self.about(*serial)),
+                };
+                // A shard that has stopped is declared nothing: its
+                // next life is.
+                let declared = self.upgraded
+                    || (self.shard.stopped().is_none()
+                        && self.shard.declare(1, &self.next).is_ok());
+                // What a host knows of its releases is not the shard's
+                // to lose, and no part of what the event came to.
+                self.upgraded = declared;
+                let message =
+                    Term::tuple(vec![atom("upgrade"), Term::Integer(1)]).expect("a tuple");
+                match to {
+                    Some(to) if declared => match self.shard.send(to, &message) {
+                        Ok(()) => 0,
+                        Err(SendError::SystemLimit) => 1,
+                        Err(SendError::MailboxFull) => 2,
+                        Err(SendError::NoActor) => 3,
+                        Err(SendError::Stopped) => 4,
+                    },
+                    _ => 5,
+                }
+            }
             Event::Fail(writes) => {
                 let lives = self.lives.as_ref().expect("a replay with lives");
                 lives.fuse.fail_after(*writes);

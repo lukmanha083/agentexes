@@ -250,6 +250,7 @@ Meanings are in contract 05. Errors listed here are those raised at the instruct
 | `0x80` | `WHEREIS` | | `name → pid-or-undefined` | `badarg` | S |
 | `0x81` | `YIELD` | | `→` | — | S |
 | `0x82` | `HOST_CALL` | `host` h, `count` n | `a₀ … aₙ₋₁ → r` | per host ABI | W |
+| `0x83` | `REBIND` | | `release → release` | `badarg` | S |
 
 Operand types checked at the instruction (`badarg` otherwise):
 
@@ -264,6 +265,7 @@ Operand types checked at the instruction (`badarg` otherwise):
 | `EXIT_SIGNAL` | `pid`: a Pid. `reason`: any term |
 | `REGISTER` | `name`: an Atom other than `undefined`. `pid`: a Pid. Further conditions in contract 05 §6 |
 | `UNREGISTER`, `WHEREIS` | An Atom |
+| `REBIND` | An Integer that is the number of a release (contract 05 §10.1) |
 
 - `SEND`, `SPAWN*` and `EXIT_SIGNAL` copy a term that will leave the actor, so the size and type rules of contract 02 §5.1 and §6.3 apply at the instruction: `system_limit` if it is too large, `badarg` if it contains a type that cannot be sent to that destination.
 - A receive that finds a message pushes it and continues with the next instruction. On timeout it pushes nothing and control goes to `L`.
@@ -392,7 +394,7 @@ Calling it with `1.5` raises `badarith`, because `ADD` does not mix a Float with
 
 | BEAM | RAVM |
 |---|---|
-| Register machine, about 180 generic opcodes | Stack machine, 97 opcodes |
+| Register machine, about 180 generic opcodes | Stack machine, 98 opcodes |
 | Arithmetic converts between integer and float | Mixing them raises `badarith` |
 | Tuple elements and `element/2` are 1-based | Everything is 0-based |
 | Tests read a register and leave it | Tests pop their operand |

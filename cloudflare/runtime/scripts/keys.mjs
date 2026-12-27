@@ -135,6 +135,7 @@ try {
     "a start by a key that starts nothing": await call(user, "/gateway/k0/start", starting),
     "a placement by a key that starts nothing": await call(idle, "/gateway/start", { entry: "keeper-anon" }),
     "a message to a name it does not list": await call(user, "/gateway/k1/send", { message: atom("stop") }),
+    "a message that asks an actor it reaches to go to another release": await call(user, "/gateway/k0/send", { message: { tuple: [atom("upgrade"), 1] } }),
     "a request of a name it does not list": await call(user, "/gateway/k1/request", { entry: "keeper-get", args: [atom("k1"), note] }),
     "a request through an entry it does not list": await call(user, "/gateway/k0/request", { entry: "keeper-peek", args: [note] }),
     "a request by a module and a function": await call(user, "/gateway/k0/request", { module: "keeper", function: "get", args: [{ map: [] }, atom("k0"), note] }),

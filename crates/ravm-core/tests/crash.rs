@@ -601,3 +601,52 @@ fn what_durable_actors_come_to_does_not_depend_on_where_a_shard_is_lost() {
     }
     assert!(once > 500 && twice > 300, "{once} {twice}");
 }
+
+/// What the durable actor of the log with upgrades ended with.
+fn upgraded(replay: &Replay) -> Vec<Option<Term>> {
+    replay
+        .exits
+        .iter()
+        .filter(|(pid, _)| pid.serial.get() == 1)
+        .map(|(_, reason)| reason.clone())
+        .collect()
+}
+
+/// The same of upgrades (specification §11): an actor that goes to a
+/// release between two of its messages has handled each of them once,
+/// those before in the release it was of and those after in the one it
+/// went to, wherever its shard is lost.
+#[test]
+fn an_upgrade_loses_no_message_and_handles_none_twice_wherever_the_shard_is_lost() {
+    let log = sim::upgrades();
+    let events = sim::steps(&log);
+    let (old, new) = sim::UPGRADED;
+    let counts = Term::tuple(vec![Term::Integer(old), Term::Integer(new)]).expect("a tuple");
+    let expected = vec![Some(counts)];
+    let whole = sim::run_in_replay(Replay::with_lives(log.config), &log);
+    assert_eq!(upgraded(&whole), expected);
+    // Lost at every write after the two actors are there.
+    // A fuse counts from where a replay is made: its activation is
+    // behind it.
+    let mut begun = replay_of(&log)();
+    let writes = |replay: &Replay| replay.lives.as_ref().expect("lives").fuse.writes();
+    let made = writes(&begun);
+    for event in &events[..sim::UPGRADES_BEGIN] {
+        begun.apply(event);
+    }
+    let begin = writes(&begun) - made;
+    let mut losses = 0;
+    for first in begin.. {
+        let (replay, rested) = sim::drive(replay_of(&log)(), &events, &[first]);
+        assert!(rested, "lost at write {first}: no rest");
+        if replay.lost() == 0 {
+            break;
+        }
+        assert_eq!(upgraded(&replay), expected, "lost at write {first}");
+        losses += 1;
+    }
+    assert!(losses > 40, "{losses}");
+    let swept = sim::sweep(&replay_of(&log), &events, &[], 0.., true)
+        .unwrap_or_else(|what| panic!("{what}"));
+    assert!(swept.losses > 40, "{swept:?}");
+}

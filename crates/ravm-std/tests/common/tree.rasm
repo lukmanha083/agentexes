@@ -358,3 +358,10 @@ found:
     HEAD
     RETURN
 end
+; Which release this module is of: the release 1 that a fault declares
+; (tree.rs) has this module with the one line changed, so that it is
+; another module of the same name.
+func side/0 locals 0 stack 1
+    INT 0               ; the side of this release
+    RETURN
+end

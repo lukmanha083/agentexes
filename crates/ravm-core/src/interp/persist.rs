@@ -743,7 +743,8 @@ impl Settle {
             Ok(Step::Paused) => Ok(Step::Paused),
             Ok(Step::Done(mut restored)) => {
                 // The release is not in a continuation.
-                restored.process.bind(process.binding());
+                restored.process.binding = process.binding;
+                restored.process.bound = process.bound;
                 Ok(Step::Done((restored.process, core::mem::take(bytes))))
             }
             Err(RestoreError::NoRoom) => Err(SettleError::SystemLimit),

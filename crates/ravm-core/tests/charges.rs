@@ -40,6 +40,29 @@ done:
     RETURN
 end
 
+; N times: the release the actor is of, said again, and dropped with
+; another operand.
+func rebinds/1 export locals 0 stack 3
+loop:
+    LOAD_LOCAL 0
+    INT 0
+    EQ
+    JUMP_IF_TRUE @done
+    SELF
+    INT 0
+    REBIND
+    POP
+    POP
+    LOAD_LOCAL 0
+    INT 1
+    SUB
+    STORE_LOCAL 0
+    JUMP @loop
+done:
+    NIL
+    RETURN
+end
+
 ; N times: the same two operands, sent.
 func sends/1 export locals 0 stack 3
 loop:
@@ -408,6 +431,13 @@ fn each(function: &str) -> u64 {
     let (few, many) = (cost(function, &[100]), cost(function, &[300]));
     assert_eq!((many - few) % 200, 0, "{function} is not linear");
     (many - few) / 200
+}
+
+#[test]
+fn a_rebind_costs_one() {
+    // `REBIND` between the two operands and the two `POP`s: one
+    // instruction more, and nothing for what it does at the commit.
+    assert_eq!(each("rebinds"), each("pops") + 1);
 }
 
 #[test]

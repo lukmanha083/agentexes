@@ -240,6 +240,13 @@ fn a_shard_with_requests_lost_at_a_write_leaves_in_the_file_what_it_leaves_in_me
     lost_at_every_write(&sim::requests(), "requests");
 }
 
+/// And of one whose actors go to another release (specification §11):
+/// the row of an actor that names its release.
+#[test]
+fn a_shard_with_upgrades_lost_at_a_write_leaves_in_the_file_what_it_leaves_in_memory() {
+    lost_at_every_write(&sim::upgrades(), "upgrades");
+}
+
 fn lost_at_every_write(log: &sim::Log, name: &str) {
     let events = sim::steps(log);
     let config = log.config;

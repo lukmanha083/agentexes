@@ -408,6 +408,7 @@ Until M8 one bearer token opens everything (specification §10.7). In its place 
 | `address` | The same of an actor by its address (specification §10.6) |
 | `admin` | Everything: what the three rights above allow, for every entry, name and address, and the door of a shard, the registry, the modules, and a start without an entry |
 
+- A key that may send to an actor may send it any message but `{upgrade, Release}` (specification §11), which the gateway takes from `admin` alone: a release is declared to a shard by `admin`, and when an actor goes there is the deployment's to say too. An actor of the shard can still send it, as any message.
 - A request is held against the key whose secret it carries, in the gateway, before any shard is asked. One that goes beyond the key is answered `403` and reaches no shard.
 - A secret is never in the repository or in the registry, which may hold a digest of it.
 - A **request** (specification §10.7) starts a function in the shard of the actor it asks, and a function can find, send to and end any actor of its shard. So a key without `admin` makes a request only through an entry it lists, which fixes the module and the function; the entry's grants are given as at a start. A key with `admin` names any function, as today.

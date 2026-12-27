@@ -24,7 +24,7 @@ The aim is that **a host can be written from this document alone**, and that two
 | H7 | **The boundary has a number**, which the host asks for before anything else. A host and a module with different numbers do not run together | §1.2 |
 | H8 | **What leaves a shard is given only for transactions that are committed.** The module holds back what the open transaction did; a host cannot let it out by mistake | §5.5 |
 
-What is not here yet, and by which issue it comes: an actor that goes to another release, and a shard that follows one (M8, issues #215 and #216); a release as a shard is declared it is in §3.1, which raised the number of the boundary to 9. Host calls are contract 09, whose §9 defines what this boundary has for them, named in §3.9 here: the resources of a deployment and the start of an actor that is granted some, two imports that are not the store's (§4.4), and the requests of asynchronous calls with their results. They raised the number to 8. The times of requests count for `ravm_next_timer` (§3.3) with the timeouts of actors (contract 09 §5.4): a shard with an unanswered request and no actor that waits does not answer −1. Messages to and from other shards came with M7: their calls are contract 08 §10 and are named in §3.8 here, and they raised the number to 6. Each adds calls and raises the number of §1.2; none changes a call defined here but as this paragraph says.
+What is not here yet, and by which issue it comes: a shard that follows a release (M8, issue #216; an actor goes to another release by an instruction of its own, contract 05 §10.1, asked by a message, for which this boundary has no call beside `ravm_send`); a release as a shard is declared it is in §3.1, which raised the number of the boundary to 9. Host calls are contract 09, whose §9 defines what this boundary has for them, named in §3.9 here: the resources of a deployment and the start of an actor that is granted some, two imports that are not the store's (§4.4), and the requests of asynchronous calls with their results. They raised the number to 8. The times of requests count for `ravm_next_timer` (§3.3) with the timeouts of actors (contract 09 §5.4): a shard with an unanswered request and no actor that waits does not answer −1. Messages to and from other shards came with M7: their calls are contract 08 §10 and are named in §3.8 here, and they raised the number to 6. Each adds calls and raises the number of §1.2; none changes a call defined here but as this paragraph says.
 
 ## 1. The module
 
@@ -303,7 +303,7 @@ The host then drops the instance and everything it took from it that it has not 
 
 | | Comes with |
 |---|---|
-| An actor that waits for a module; an actor that goes to another release, and a release that is taken away | M8 (issues #215, #216) |
+| An actor that waits for a module, and a release that is taken away | M8 (issue #216) |
 | The slices of a trace (`Record::Slice`), and reading an actor's state for introspection | M9 |
 
 Each is an addition: new exports, new records of `ravm_take` with tags above `0x05`, new writes of `commit` never. A host of version 1 that meets a record it does not know has met a module of another number, which §1.2 rules out.
