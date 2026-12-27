@@ -260,5 +260,5 @@ One run, without a wrong answer: `results/cloud-2026-12-27.txt`. The Worker was 
 - **The database is the small part.** From the Worker, a call that does nothing takes 6.8 ms. An hour of readings adds nothing that can be seen beside it, a day 1.4 ms, and a write 2.2 ms, its commit taken in.
 - **From here most of it is the way to Cloudflare**: 30 ms to the Worker alone, and 5 to 8 ms more for an answer of the near object.
 - **The place of the object is worth more than all else**: the same questions took 186 to 212 ms of the object in Paris, five to six times as long.
-- **An object that lost its memory** took 36 ms from the Worker in the mean and 23 in the median, but one of the 20 or more took 193.
+- **An object that lost its memory** took 36 ms from the Worker in the mean and 23 in the median, and 193 at worst, of 20 times.
 - It was one place, one client and some minutes of one day. Other databases were not deployed beside it, so this says nothing of being faster than one in the same city.
