@@ -80,9 +80,9 @@ In `worker/`: `npm ci`, then `npm run module && npm run types && npm run check &
 
 ## Not there yet
 
-- **A deployment**: one token opens every site, and the place of an object (a location hint, `research.md` §12) is not chosen.
+- **A deployment**: one token opens every site, and it makes an object wherever it is first asked for; the gateway of the devices chooses the place.
 - **A bound on the first `close`**: it reads all that a series has since the last closed day at once, which years of old readings sent in one day would make much.
-- **The way from a device**: the gateway that gives its batch to the object of its site, and what makes a batch on the device.
+- **The way from a device**: the gateway that gives its batch to the object of its site is `edge/gateway/`, run locally only; nothing makes a batch on the device yet.
 - **Names** for sources and channels, and days in the time zone of a site.
 - **Old blocks in R2** as Parquet/Iceberg, for Basin or DuckDB.
 - **The host calls** by which RAVM actors reach it, after M8.

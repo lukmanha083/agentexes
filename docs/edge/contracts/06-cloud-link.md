@@ -40,18 +40,48 @@ Sections 1–7 are **normative**: the protocol between a device and the control 
 
 ### 2.1 Envelope
 
-A request and a response are each a COSE_Sign1 (C5 §3.3) with content type `edge-link-req` or `edge-link-res`, payload the deterministic CBOR of §3.1 or §3.2.
+A request and a response are each a COSE_Sign1 (C5 §3.3) with content type `edge-link-req` or `edge-link-res`, payload the deterministic CBOR of §3.1 or §3.2. It is the array of RFC 9052 §4.2 without a tag, which the Edge Data Model does not have, its unprotected header is empty, and it is deterministic CBOR itself.
 
 ### 2.2 Requests
 
-- Signed by the device key. `kid` is the device id's first 8 bytes; the gateway finds the device's public key from its id (§8.2) and checks the signature before anything else.
+- Signed by the device key. `kid` is the device id's first 8 bytes. The gateway takes the whole id from the payload, as two ids may begin alike (the first bytes of a UUID v7 are the time it was made), refuses a `kid` that does not agree with it, finds the device's public key (§8.2) and checks the signature before it believes anything else of the payload.
 - The payload has `ctr`, a counter the device raises for every request and keeps in flash (reserving blocks of 64 and skipping to the next block after a restart, so flash is written once per 64 requests). The twin refuses a `ctr` ≤ the last it accepted: replay protection without clocks.
-- A revoked device (C5 §2.3) is refused with HTTP 403 and no body.
+- A device that is revoked (C5 §2.3) or not known, and a signature that is wrong, are refused with HTTP 403 and no body, all three alike. Bytes that are no envelope of a request are refused with 400.
 
 ### 2.3 Responses
 
 - Signed by a `server` key (C5 §3.1), and carry `req_hash`, the SHA-256 of the request's COSE bytes. The device refuses a response that does not answer its request.
 - The response carries the server's time (`now_ms`), which the device uses to set its clock (§3.4).
+
+### 2.4 An example
+
+A request with the batch of §6.5.1 as message 7, and its response. The keys are those of tests 1 (the device) and 2 (the server) of RFC 8032 §7.1; the device is `01936f8e-2c00-7abc-8def-0123456789ab`. Made without the code that is tested against it.
+
+The request, 328 bytes:
+
+```
+84581ca30127036d656467652d6c696e6b2d726571044801936f8e2c007abca058
+e4a9617601626677a363736571016770656e64696e67f46776657273696f6e6530
+2e312e306275708184076d74656c656d657472792f656e76583ea5616e04617382
+a3616300616484190859010022616502a361630161648319019c082464736b6970
+810261741b000001a19467e800617601626474192710006363747218406477616b
+6568696e74657276616c666465766963655001936f8e2c007abc8def0123456789
+ab666576656e74738068646f776e5f61636b006a73746174655f68617368582000
+000000000000000000000000000000000000000000000000000000000000005840
+d47ef4c7610d89e927efed769a4f94e91b79201326ee560f6cbf5a87742344500f
+93910c0993d97ec7eae2a6a0d685c9128d3ad080813dcc698e5a8ed842bf0c
+```
+
+The response, 189 bytes, at 1793491260000:
+
+```
+84581ca30127036d656467652d6c696e6b2d726573044839f713d0a644253fa058
+59a661760164646f776e80666e6f775f6d731b000001a19468d2606675705f6163
+6b07687265715f6861736858207c30ebbd8df41dd83f017df5dfa918af85eccf1f
+29fbadbd986edb84b2460f276a6576656e74735f61636b0058407e58647dfb58e3
+b4e472a0a5a8e244ff9d6f9b5c02fa5161b6a192ec8303d5dc5ceef99bd1472c37
+1526081b49d4fb00df18175bd268f0668eba4607a192870f
+```
 
 ## 3. Sync
 
@@ -66,7 +96,7 @@ A request and a response are each a COSE_Sign1 (C5 §3.3) with content type `edg
   "state_hash": bytes(32),               // hash of its current state document
   "state": { … } | absent,               // §5.2, only if state_hash changed since last acknowledged
   "events": [ … ],                        // §5.3, oldest first, at most 64
-  "up": [ [seq, topic, payload, flags] ],// §6, messages to the cloud
+  "up": [ [seq, topic, payload, flags] ],// §6, messages to the cloud; payload: bytes
   "down_ack": int,                        // highest downlink seq applied
   "wake": text }                          // reason for this sync: boot, interval, trigger, request, safe_mode
 ```
@@ -80,7 +110,7 @@ A request and a response are each a COSE_Sign1 (C5 §3.3) with content type `edg
   "goal": <COSE_Sign1 goal> | absent,     // only if different from goal_hash
   "state_ack": bytes(32) | absent,        // the state hash the twin stored
   "events_ack": int,                       // events taken, from the head of the list sent
-  "up_ack": int,                           // highest uplink seq applied
+  "up_ack": int | absent,                  // highest uplink seq applied; absent if there is nothing to acknowledge
   "down": [ [seq, topic, payload] ],       // §6
   "next_sync_ms": int | absent,            // a hint; the goal's interval otherwise
   "error": [code, text] | absent }
@@ -258,7 +288,7 @@ The control plane is also an MQTT broker, over WebSocket only (§1), on the same
 
 ### 6.5 Telemetry
 
-*State: the database takes a batch and refuses what is none (`timeseries/README.md`, checked against the example below). The gateway, the device and `wall_estimate_ms` are not built.*
+*State: the database takes a batch and refuses what is none (`timeseries/README.md`, checked against the example below). So does the gateway ([gateway.md](../gateway.md)). Neither is deployed; the device and `wall_estimate_ms` are not built.*
 
 A message whose topic is `telemetry` or begins with `telemetry/` is a **batch**: many readings of a device's sensors, a time and a number each. It goes to the time-series database ([`/timeseries`](../../../timeseries/README.md)). A message on any other topic is opaque, as before.
 
@@ -417,7 +447,7 @@ The gateway decodes a request's CBOR and gives it to RAVM in RTF, in the Externa
 
 | Actor | Tier | Holds | Count |
 |---|---|---|---|
-| `fleet_dir` | durable, named | Map from device id to twin Pid, and each device's public key and status | One per shard |
+| `fleet_dir` | durable, named | Map from device id to twin Pid | One per shard |
 | twin | durable | Last request `ctr`; goal and its hash; state and its hash; uplink mark; downlink queue; last events | One per device |
 | group | durable, named per group via its own directory entry | Members, current release, rollout plan (cohorts, percent, pause on failure rate) | One per device group |
 | release registry | durable, named | Signed releases known to the fleet (blobs themselves in R2) | One per namespace |
@@ -428,6 +458,8 @@ The gateway decodes a request's CBOR and gives it to RAVM in RTF, in the Externa
 **The MQTT connection object** is not a RAVM actor. A WebSocket must end in a Durable Object, and holding thousands of sockets is not what a RAVM shard is for. So each MQTT client's socket ends in a small Durable Object written in TypeScript beside the gateway, using WebSocket hibernation. It parses MQTT packets, turns them into requests to the client's session actor (CONNECT, PUBLISH, SUBSCRIBE, PUBACK, …; payloads as Binaries, §7), and writes the session actor's answers and deliveries back as packets. The session state lives in RAVM, so a connection object that is evicted loses nothing but the socket, and the client reconnects to its session.
 
 ### 8.2 Why a directory, not names
+
+*Decided on 27 December 2026: the register of devices (id, public key, site, source, revoked) is in D1 and is asked by the gateway ([gateway.md](../gateway.md)). `fleet_dir` keeps only the map from a device to its twin. Until there are twins the gateway keeps no `ctr` and no mark, acknowledges telemetry only, and answers any other message with the error `NOT_SUPPORTED`.*
 
 RAVM names are atoms, registered per shard (RAVM contract 05 §6), atoms cannot be made from data, and an outside request may only use atoms a shard already knows (contract 02 §5). Device ids must therefore not become names. Instead:
 
@@ -442,7 +474,7 @@ The directory's map grows with the devices of its shard. Until RAVM issue #75 le
 ### 8.3 A sync, step by step
 
 1. Device → gateway: signed request.
-2. Gateway: verifies the signature with the public key it caches from `fleet_dir` (first contact: asks it), stores the telemetry (§6.5.5), converts CBOR to RTF (§7), routes to shard S.
+2. Gateway: verifies the signature with the public key of the register (§8.2), stores the telemetry (§6.5.5), converts CBOR to RTF (§7), routes to shard S.
 3. `fleet_dir` → twin: the request.
 4. Twin, in one turn: checks `ctr`; applies uplink messages above its mark (sends each to its topic partition); stores the state if its hash changed; takes events; computes whether the device's goal changed (it holds the goal its group gave it); builds the response; commits. RAVM commits the turn's state and its sends together (RAVM specification §8.3), so an acknowledgement is never sent for something not stored.
 5. Gateway: signs the response with the server key (a Cloudflare secret, never in RAVM state), returns it.

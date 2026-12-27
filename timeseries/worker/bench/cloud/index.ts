@@ -5,15 +5,8 @@
 import door from "../../src/index";
 import { Site as Database } from "../../src/site";
 
-const colo = async () => /colo=(\w+)/.exec(await (await fetch("https://www.cloudflare.com/cdn-cgi/trace")).text())?.[1];
-
 export class Site extends Database {
   nothing(): void {}
-
-  /** Where the object is. */
-  where() {
-    return colo();
-  }
 
   /** Has the object lose its memory. */
   end(): void {

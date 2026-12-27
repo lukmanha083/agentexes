@@ -131,6 +131,17 @@ export class Site extends DurableObject<Env> {
     return Array.from({ length: out.length / 2 }, (_, i) => ({ source: out[2 * i]!, channel: out[2 * i + 1]! }));
   }
 
+  /** The data centre the object is in, by its code, or null if it cannot
+   *  tell. An object that was not there is made by this call. */
+  async where(): Promise<string | null> {
+    try {
+      const trace = await fetch("https://www.cloudflare.com/cdn-cgi/trace");
+      return /^colo=(\w+)$/m.exec(await trace.text())?.[1] ?? null;
+    } catch {
+      return null;
+    }
+  }
+
   /** Says for how many days things are kept. The next alarm deletes what
    *  is older. */
   async keep(keep: Keep): Promise<void> {

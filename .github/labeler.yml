@@ -16,6 +16,7 @@ edge:
           - "crates/edge-*/**"
           - "docs/edge/**"
           - ".github/workflows/edge.yml"
+          - ".github/workflows/gateway.yml"
 
 sandbox:
   - changed-files:
@@ -66,6 +67,7 @@ deps:
           - "Cargo.lock"
           - "fuzz/Cargo.lock"
           - "cloudflare/**/package-lock.json"
+          - "edge/gateway/package-lock.json"
           - "memory/package-lock.json"
           - "timeseries/Cargo.lock"
           - "timeseries/worker/package-lock.json"

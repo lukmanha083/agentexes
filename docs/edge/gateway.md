@@ -1,6 +1,6 @@
 # The gateway of the devices: the plan
 
-**Status:** a plan for review, 27 December 2026. No code yet. §7 is what a person has to decide.
+**Status:** a plan of 27 December 2026, whose §7 was decided the same day. It is built and holds its marks on a computer (§9); it is not deployed.
 **Implements:** the part of contract C6 that telemetry needs ([06-cloud-link.md](contracts/06-cloud-link.md) §1, §2, §3, §6.5)
 
 ## 1. What it is
@@ -44,8 +44,8 @@ Two tables in D1:
 
 1. Longer than 64 KiB: `413`.
 2. Read the COSE envelope and the device id in it, look the device up, and check the signature **before anything else of the payload is believed**. No such device, a revoked one, or a wrong signature: `403` without a body, the same for all three.
-3. Not a request of C6 §3.1: a signed response with an error.
-4. Give each telemetry message to the site, in the order of `seq`. A batch that is wrong is logged and counts as dealt with.
+3. Not a request of C6 §3.1: a signed response with an error. (Bytes that are not even an envelope were refused in step 2, with `400`.)
+4. Give each telemetry message to the site, in the order of `seq`, 64 at most: the others are not acknowledged and come again. A batch that is wrong is logged and counts as dealt with.
 5. If the site fails: `503`, nothing acknowledged. The device sends all of it again.
 6. Sign the response: `req_hash`, `now_ms`, `up_ack`, and an error if there was one.
 
@@ -55,7 +55,7 @@ Two tables in D1:
 
 | Part | Where |
 |---|---|
-| The envelope, the request and the response as bytes | `crates/edge-link`, Rust, over the CBOR of `edge-core`. The firmware can use the same code, and so can the client of the tests |
+| The envelope, the request and the response as bytes | `crates/edge-link`, Rust, over the CBOR of `edge-core`, which the firmware can use too; `crates/edge-link-cf` is it as a Wasm module |
 | The Worker | `edge/gateway/`, TypeScript: the crate as a Wasm module, D1, and a binding to `Site` of the Worker `agentexes-timeseries` |
 | Signatures | Web Crypto of Workers. Tried in the local runtime: it takes a raw Ed25519 public key, verifies, and signs as a test vector of RFC 8032 says. No new dependency |
 | The server key | A secret of the Worker, never in the repository |
@@ -80,9 +80,9 @@ Written before the code. All local, in `wrangler dev` and Vitest:
 
 Then, only if a deployment is agreed to: a sync from here to a site nearby takes **at most 100 ms** in the median, measured with the device in memory and without. The lookup in D1 is the unknown: the database is in one region, and a device that syncs every 5 minutes will seldom be in memory.
 
-## 7. To be decided
+## 7. What was decided
 
-| | Question | Proposed |
+| | Question | Decided |
 |---|---|---|
 | 1 | A gateway without the twin first? | **Yes.** Telemetry then works from request to storage without RAVM programs that do not exist yet. The price: no commands to a device and no updates until the twin is there |
 | 2 | Its own Worker, or part of the RAVM runtime's? | **Its own.** The runtime's is deployed by a pipeline and carries much else. The twin is reached by a binding later |
@@ -96,3 +96,22 @@ Then, only if a deployment is agreed to: a sync from here to a site nearby takes
 3. `/v1/link`, with marks 1, 3 and 4.
 4. The losses (mark 2) and the time (mark 6), told in this document whatever comes of them.
 5. A temporary deployment to measure, if it is agreed to then.
+
+## 9. What came of it: the marks hold, locally
+
+27 December 2026, by the tests of `edge/gateway/test/`, whose device shares no code with the gateway, and `npm run bench`.
+
+| | |
+|---|---|
+| 1. Nobody else gets in | **Yes**: another key, another id, every byte of a request changed in turn, a revoked and an unknown device. `403`, or `400` where the bytes are no envelope any more; no row written |
+| 2. Nothing acknowledged is lost, nothing stored twice | **Yes**: a request of three batches with the site failing before or after each of them and losing its memory, and with one or two answers lost. The readings and the rows written are the same as without a loss |
+| 3. No row more than the batches alone | **Yes**, over 60 syncs |
+| 4. The client refuses a wrong response | **Yes**: every byte changed in turn, and the answer to another request |
+| 5. The hint, and one source for each device | **Yes**, with 20 devices registered at once, each twice |
+| 6. At most 5 ms more than the door | **Yes**: it added nothing that can be seen, 4.3 ms against 4.8 for 20 readings and 3.9 against 4.5 for 120, in the median of 300 |
+
+The request and response of C6 §2.4 were made by a third program; the gateway answers the one with the other, to the byte.
+
+- **The failures are errors thrown at those points**, with the object put out of memory after them. An object that Cloudflare ends in the middle was not tried.
+- **Anybody can have the gateway look up a device** by sending an envelope with a made-up id: one read of D1 each, before the signature can be checked. A limit on requests is for the deployment.
+- **Not known**: the lookup in D1 from where the devices are, and all else that a deployment shows (§6).

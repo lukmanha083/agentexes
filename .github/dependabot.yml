@@ -41,6 +41,14 @@ updates:
       timeseries-worker:
         patterns: ["*"]
   - package-ecosystem: npm
+    directory: /edge/gateway
+    schedule:
+      interval: weekly
+    labels: [deps, edge]
+    groups:
+      edge-gateway:
+        patterns: ["*"]
+  - package-ecosystem: npm
     directory: /memory
     schedule:
       interval: weekly
