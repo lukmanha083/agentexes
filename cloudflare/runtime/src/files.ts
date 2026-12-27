@@ -28,12 +28,14 @@ export interface Carried {
 }
 
 const NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/;
-/** As the sandbox has them: a transfer, the transfers of a sandbox, the
- *  objects of its store and what they hold together. */
+/** As the sandbox has them: a transfer, the transfers of a sandbox and
+ *  the objects of its store. What a store holds together is the
+ *  deployment's to say (`FILES_STORE_MB`, as `STORE_MAX_MB` of the
+ *  sandbox's Worker: 0 is no store), and this if it does not. */
 const TRANSFER_BYTES = 16 << 20;
 const TRANSFERS = 32;
 const STORED = 1000;
-const STORE_BYTES = 1024 << 20;
+const STORE_MB = 1024;
 
 const folders = (sandbox: string): [string, string] => [`transfers/${sandbox}/`, `store/${sandbox}/`];
 const said = (status: number, code: string): Response => Response.json({ ok: false, error: { code } }, { status });
@@ -70,6 +72,9 @@ export class Files extends WorkerEntrypoint<Env, Carried> {
     const name = asked[2]!;
     const [transfers, store] = folders(sandbox);
     const moved = asked[1] === "transfer";
+    const megabytes = Number((this.env as unknown as { FILES_STORE_MB?: string }).FILES_STORE_MB ?? STORE_MB);
+    const room = (Number.isFinite(megabytes) && megabytes >= 0 ? megabytes : STORE_MB) * (1 << 20);
+    if (!moved && room === 0) return said(503, "not_available");
     const prefix = moved ? transfers : store;
     const key = prefix + name;
     if (request.method === "GET") {
@@ -97,7 +102,7 @@ export class Files extends WorkerEntrypoint<Env, Carried> {
     const old = objects.find((object) => object.key === key);
     if (old === undefined && objects.length >= (moved ? TRANSFERS : STORED)) return refused(409, moved ? "too_many_transfers" : "too_many_stored");
     const held = objects.reduce((sum, object) => sum + object.size, 0) - (old?.size ?? 0);
-    if (!moved && held + length > STORE_BYTES) return refused(507, "store_full");
+    if (!moved && held + length > room) return refused(507, "store_full");
     // Passed on as it arrives: it is never whole in memory.
     await bucket.put(key, request.body.pipeThrough(new FixedLengthStream(length)));
     return Response.json({ ok: true, name, bytes: length });

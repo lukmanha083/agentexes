@@ -1642,7 +1642,7 @@ From the previews of the pull request (27 December 2026; an instance of `lite`, 
 ### 33.3 What is not there yet
 
 - **The files are an instance's until it ends.** An instance is found by its name alone, so one that was given the files through one resource keeps them when it is asked through another of the same names without them, and after the deployment took the files from the resource. Resources that name different buckets for the same names would take the route from each other; a deployment has one bucket of sandboxes.
-- **The bounds are written twice.** `files.ts` has those of the sandbox's Worker as numbers. A sandbox deployment that sets another size of its store (`STORE_MAX_MB`, or 0 for none) is not heard here.
+- **The bounds are written twice.** `files.ts` has those of the sandbox's Worker as numbers, and what a store holds as a variable of this Worker (`FILES_STORE_MB`, 0 for no store), which a deployment sets as it sets `STORE_MAX_MB` of the sandbox's Worker: neither Worker reads the other's.
 - **A bound can be passed by what is written at once**, as in the sandbox's Worker: the objects are counted, then the body is written, and two writes that count together both pass.
 - **Nothing is moved by the host.** An actor that is answered `no_room` moves its work itself. A host call that names a sandbox and has a Container take over would need two capabilities in one request (contract 09 §12).
 - A Container has the files of one sandbox, the one of its name. Work over the files of several is several instances, or files the actor carries.

@@ -17,6 +17,8 @@
 //   Container alone.
 //
 //   RUNTIME_URL=… RUNTIME_TOKEN=… npm run handover -- [--real] [--sizes=1,10,100] [--no-sleep] [--save[=AS]]
+import { createHash } from "node:crypto";
+
 import { decode, encode } from "../src/terms.ts";
 import { about, ask, bytes, keep, saving, shard as named, transcript } from "./door.mjs";
 
@@ -228,10 +230,12 @@ try {
       const entry = { mib: size, running };
       const [out, out_ms] = await one(exec("w", `head -c ${size * MIB} /dev/zero | transfer put in.bin`));
       const [work, work_ms] = await one(req("tank", "w", "POST", "/work?from=in.bin&to=out.bin"));
-      const [back, back_ms] = await one(exec("w", "transfer get out.bin | wc -c"));
+      const [back, back_ms] = await one(exec("w", "transfer get out.bin | md5sum"));
       expect(out.code === 0, `${size} MiB: the sandbox puts a transfer: ${JSON.stringify(out)}`);
       expect(work.status === 200 && work.json?.bytes === size * MIB, `${size} MiB: the Container reads it and puts its result: ${JSON.stringify(work)}`);
-      expect(back.code === 0 && Number(back.stdout) === size * MIB, `${size} MiB: the sandbox takes the result in: ${JSON.stringify(back)}`);
+      // The bytes the sandbox put, and not only as many.
+      const digest = createHash("md5").update(Buffer.alloc(size * MIB)).digest("hex");
+      expect(back.code === 0 && back.stdout.startsWith(digest), `${size} MiB: the sandbox takes the result in, the bytes it put: ${JSON.stringify(back)}`);
       // The same bytes, made where they are worked on.
       const [alone, alone_ms] = await one(req("tank", "w", "POST", `/local?n=${size * MIB}`));
       expect(alone.status === 200 && alone.json?.bytes === size * MIB, `${size} MiB: the same in the Container alone: ${JSON.stringify(alone)}`);

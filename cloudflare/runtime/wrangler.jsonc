@@ -14,7 +14,10 @@
   "preview_urls": false,
   "observability": { "enabled": true },
   "version_metadata": { "binding": "VERSION" },
-  "vars": { "COMPATIBILITY_DATE": "2026-12-01" },
+  // FILES_STORE_MB: what the store of a sandbox holds, for a Container
+  // that writes to it (src/files.ts); as STORE_MAX_MB of the sandbox's
+  // Worker (sandbox/worker/wrangler.toml).
+  "vars": { "COMPATIBILITY_DATE": "2026-12-01", "FILES_STORE_MB": "1024" },
   // Modules, under their identity (docs/ravm/platform.md §16).
   "r2_buckets": [
     { "binding": "MODULES", "bucket_name": "ravm-modules" },

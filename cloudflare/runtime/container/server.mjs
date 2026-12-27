@@ -88,8 +88,7 @@ function files(method, path, { length, source, each } = {}) {
 }
 
 /** The path of a file: only a kind and a name the host knows are sent. */
-function filed(url, name = url.searchParams.get("name")) {
-  const kind = url.searchParams.get("kind") ?? "transfer";
+function filed(url, name = url.searchParams.get("name"), kind = url.searchParams.get("kind") ?? "transfer") {
   if (kind !== "transfer" && kind !== "store") throw new Error("kind is transfer or store");
   return `/${kind}/${encodeURIComponent(name ?? "")}`;
 }
@@ -150,12 +149,13 @@ async function answer(request, url, body) {
       return [got.status, { ...got, ms: Date.now() - from }];
     }
     case "POST /work": {
+      // Of transfers alone: the file is whole in memory here.
       const from = Date.now();
       const held = [];
-      const got = await files("GET", filed(url, url.searchParams.get("from")), { each: (piece) => held.push(piece) });
+      const got = await files("GET", filed(url, url.searchParams.get("from"), "transfer"), { each: (piece) => held.push(piece) });
       if (got.status !== 200) return [got.status, got];
       const read_ms = Date.now() - from;
-      const put = await files("PUT", filed(url, url.searchParams.get("to")), { length: got.bytes, source: held });
+      const put = await files("PUT", filed(url, url.searchParams.get("to"), "transfer"), { length: got.bytes, source: held });
       return [put.status, { bytes: got.bytes, crc: got.crc, read_ms, ms: Date.now() - from, said: put.said }];
     }
     case "POST /drop": {

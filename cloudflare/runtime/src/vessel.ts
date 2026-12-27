@@ -208,6 +208,7 @@ export class Vessel extends DurableObject {
         // Of the instance it was said to: another that was started
         // meanwhile has no route yet.
         if (instance === this.#instance()) this.#carried = carried;
+        if (Date.now() >= until) return { ok: false, code: "too_late" };
       }
     } catch (thrown) {
       return { ok: false, code: "not_started", said: String(thrown) };
