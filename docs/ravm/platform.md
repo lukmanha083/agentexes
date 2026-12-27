@@ -1668,6 +1668,8 @@ The same through every call is a tape of the conformance run (`npm run conforman
 
 Under `npx wrangler dev` (27 December 2026): every expectation held. The keepers that were started in the first release answered 1 and those of the second 2, side by side, their children as they, and a new root actor 2; after the object was ended each answered as before. Giving a shard that runs a release of two modules that R2 had took 14 ms. The tape of the conformance run was the same as the native run in all its calls.
 
+On Cloudflare, in the preview of the pull request (27 December 2026): the same, every expectation of the part held and the tape of the conformance run was the same as the native run. Giving a shard that runs a release of two modules that R2 had took 605 ms, the two reads of R2 and the registry among it; one run, so no more than an order of size.
+
 ### 34.3 What is not there
 
 - No actor changes its release (issue #215), and no shard learns of one by itself or drops a module (issue #216). A shard keeps every module it was ever given, in its memory and in `h_releases`.

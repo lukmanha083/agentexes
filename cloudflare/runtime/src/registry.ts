@@ -717,6 +717,15 @@ export async function write(db: D1Database, want: Wanted, worker: string): Promi
           "WHERE NOT EXISTS (SELECT 1 FROM namespaces WHERE name = ?1 AND table_version = ?2 AND release = ?3)",
       )
       .bind(NAMESPACE, tableBefore, releaseBefore),
+    // And against the last release that was read: one that a caller
+    // registered since has the number a new release would be given
+    // here, which a deployment without modules would take with it.
+    db
+      .prepare(
+        "INSERT INTO namespaces (name, slots, table_version, release, changed_at) SELECT '', NULL, 0, 0, 0 " +
+          "WHERE (SELECT COALESCE(MAX(release), 0) FROM release_modules WHERE namespace = ?1) > ?2",
+      )
+      .bind(NAMESPACE, before?.last_release ?? 0),
     ...fresh.map((shard) =>
       db
         .prepare("INSERT INTO shards (namespace, number, object, config, added_at) VALUES (?1, ?2, ?3, ?4, ?5)")
