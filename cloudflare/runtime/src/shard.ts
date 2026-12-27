@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import module from "./built/ravm_cf.wasm";
 import { BAD_BATCH, BAD_INPUT, BAD_MODULE, BAD_RELEASE, BAD_STATE, BUSY, Failed, GIVES, Runtime, STOPPED, TAKES } from "./module";
 import { type Bound, type Call, ONCE, type Resource, failed, keyOf, make, refused, requested, resources as resourcesOf } from "./calls";
-import { NAMESPACE } from "./registry";
+import { deployed, NAMESPACE, releaseOf } from "./registry";
 import { encode } from "./terms";
 import { probe } from "./store";
 
@@ -348,6 +348,20 @@ function releasing(number: number, identities: string[]): Uint8Array {
   }
   return input.subarray(0, at);
 }
+/** After how long a shard that could not come to a release tries
+ *  again: the requests meanwhile are answered on the release it has. */
+const FOLLOW_AGAIN_MS = 5_000;
+/** How long a request waits for its shard to come to a release: a
+ *  registry or a bucket that does not answer holds it up no longer, and
+ *  the request is done on the release the shard has. */
+const FOLLOW_MS = 10_000;
+/** What a shard says of a release it was asked to come to. */
+export interface Followed {
+  /** The release of the greatest number it was declared. */
+  release: number;
+  followed: boolean;
+  error?: string;
+}
 /** The table of what stands behind the names (`Bound`), as JSON in one
  *  row: apart from the resources, of which a release that reads them
  *  takes every row for the input. */
@@ -514,6 +528,15 @@ export class Shard extends DurableObject<Env> {
    *  was told, each the input of its call in hex. */
   #held = new Set<string>();
   #told = new Set<string>();
+  /** The release of the greatest number the instance was declared, the
+   *  coming to one that is under way, and when one that failed is
+   *  tried again. */
+  #release = 0;
+  #following: Promise<void> | null = null;
+  #again = 0;
+  /** How often the shard came to a release, how often it could not,
+   *  and why not the last time. */
+  readonly follows: { came: number; failed: number; why: string | null } = { came: 0, failed: 0, why: null };
   /** The channels to other shards, by the index of the shard. */
   readonly #channels = new Map<number, Channel>();
   /** By when each channel that has something to send needs the object
@@ -613,6 +636,7 @@ export class Shard extends DurableObject<Env> {
           } else this.#staged.push({ kind, bytes: input });
           seen.add(mark);
         }
+        if (name === "release") this.#release = Math.max(this.#release, Number(uleb(input, 0)[0]));
       }
       // The resources a host gives before the opening are kept with
       // what the shard is activated with: every life is given them
@@ -785,7 +809,10 @@ export class Shard extends DurableObject<Env> {
             break;
           }
           if (kind === HELD) this.#held.add(hex(identity));
-          else this.#told.add(hex(input));
+          else {
+            this.#told.add(hex(input));
+            this.#release = Math.max(this.#release, Number(uleb(input, 0)[0]));
+          }
         }
       }
       if (why === null && resources !== null) {
@@ -859,13 +886,92 @@ export class Shard extends DurableObject<Env> {
    *  shard is activated with. A module that is not there, or what is no
    *  release, is said with its result, and the shard is as it was but
    *  for the modules it holds. */
-  async release(number: number, identities: string[]): Promise<{ result: number; error?: string; identity?: string }> {
+  async release(number: number, identities: string[], end?: "held" | "declared"): Promise<{ result: number; error?: string; identity?: string }> {
     for (const identity of identities) {
       const fetched = await this.module(identity, true);
       if (fetched.result < 0) return { result: fetched.result, error: fetched.error ?? "refused", identity };
     }
+    // For a test: the object is ended between the modules and the
+    // release, or after it, with what was written waited for.
+    if (end === "held") await this.#ended();
     const { result } = await this.call("release", releasing(number, identities), 0);
+    if (end === "declared") await this.#ended();
     return result === BAD_RELEASE ? { result, error: "bad_release" } : { result };
+  }
+
+  /** Ends the object for a test, with what it wrote kept. */
+  async #ended(): Promise<never> {
+    this.#drop("ended by a test");
+    await this.ctx.storage.sync();
+    this.ctx.abort("ended by a test");
+    throw new Failed("ended by a test");
+  }
+
+  /** Has the shard come to the release `number` of the registry
+   *  (specification §11), if it is open and of a lesser one: its
+   *  modules are read from the registry, one query, and those the
+   *  object does not hold from R2, and the release is declared and
+   *  kept. Whoever asks meanwhile waits for the same. With `told`, by a
+ *  request or a batch, only up to the release of the deployment. A shard that
+   *  cannot come to it (a registry or a bucket that fails, a release
+   *  that is none) stays on the one it has, says why, and is not asked
+   *  again for a time: it is no reason to refuse what it can do. */
+  async follow(number: number, end?: "held" | "declared", told = false): Promise<Followed> {
+    // Its own tries: a coming that another began, to a lesser release
+    // perhaps, is waited for and is none of them.
+    for (let tries = 0; tries < 2; ) {
+      let open = false;
+      try {
+        open = this.#activate() && this.#opened;
+      } catch (error) {
+        return { release: 0, followed: false, error: error instanceof Error ? error.message : String(error) };
+      }
+      if (!open) return { release: 0, followed: false, error: "not_open" };
+      if (this.#release >= number) return { release: this.#release, followed: true };
+      if (this.#following === null) {
+        if (end === undefined && Date.now() < this.#again) break;
+        this.#following = this.#come(number, end, told).finally(() => (this.#following = null));
+        tries += 1;
+      }
+      try {
+        await this.#following;
+      } catch (error) {
+        // Only the end a test asked for: whoever asked for it is told.
+        if (end !== undefined) throw error;
+      }
+    }
+    if (this.#release >= number) return { release: this.#release, followed: true };
+    return { release: this.#release, followed: false, error: this.follows.why ?? "not followed" };
+  }
+
+  /** `told`: the number is one a request or a batch named, and no
+   *  release of the deployment yet is none to come to, so that a
+   *  release a caller of the door gave one shard stays with it. */
+  async #come(number: number, end: "held" | "declared" | undefined, told: boolean): Promise<void> {
+    try {
+      if (told && number > (await deployed(this.env.REGISTRY))) throw new Failed(`the release ${number} is not the deployment's`);
+      const identities = await releaseOf(this.env.REGISTRY, number);
+      if (identities === null) throw new Failed(`no release ${number} is registered`);
+      const given = await this.release(number, identities, end);
+      if (given.result < 0) throw new Failed(`the release ${number} was refused: ${given.result} ${given.error ?? ""} ${given.identity ?? ""}`);
+      this.follows.came += 1;
+      this.follows.why = null;
+    } catch (error) {
+      // The end of the object by a test is no release that failed.
+      if (end !== undefined && this.#runtime === null) throw error;
+      this.#again = Date.now() + FOLLOW_AGAIN_MS;
+      this.follows.failed += 1;
+      this.follows.why = error instanceof Error ? error.message : String(error);
+      console.error(`the shard did not come to the release ${number}: ${this.follows.why}`);
+    }
+  }
+
+  /** Before a request that names the release of the deployment: the
+   *  shard comes to it first, and the request is done whether it did. */
+  async #toward(release: number): Promise<void> {
+    // `follow` says why it could not, and does not throw; one that
+    // takes too long goes on without the request.
+    if (release > 0 && !(this.#opened && this.#release >= release)) await within(this.follow(release, undefined, true), FOLLOW_MS).catch(() => undefined);
   }
 
   /** The module file R2 has under `identity`, in hex, or why it is
@@ -1089,6 +1195,8 @@ export class Shard extends DurableObject<Env> {
         if (runtime === null) return;
         const name = this.#peer(peer);
         const [length, batch] = name === undefined ? [1, new Uint8Array()] : runtime.batch(peer);
+        // The release of the instance the batch is of: said with it.
+        const release = this.#release;
         if (length <= 0) {
           this.#guards.delete(peer);
           // The alarm that was armed for the call is armed for what is
@@ -1125,14 +1233,14 @@ export class Shard extends DurableObject<Env> {
           this.carried.calls += 1;
           if (fault === "lose") throw new Failed("the call was lost by a test");
           channel.stub ??= this.env.SHARD.get(this.env.SHARD.idFromName(name));
-          answer = await within(channel.stub.deliver(batch), CALL_MS);
-          if (fault === "twice") answer = await within(channel.stub.deliver(batch), CALL_MS);
+          answer = await within(channel.stub.deliver(batch, release), CALL_MS);
+          if (fault === "twice") answer = await within(channel.stub.deliver(batch, release), CALL_MS);
           if (fault === "forget") throw new Failed("the answer was lost by a test");
           if (fault === "late") channel.late = batch;
           else if (channel.late !== undefined && answer.result === 0) {
             const late = channel.late;
             channel.late = undefined;
-            await within(channel.stub.deliver(late), CALL_MS);
+            await within(channel.stub.deliver(late, release), CALL_MS);
           }
           if (answer.result === 0 && !(DIGITS.test(answer.incarnation ?? "") && DIGITS.test(answer.number ?? ""))) {
             throw new Failed("an answer without its mark");
@@ -1193,7 +1301,7 @@ export class Shard extends DurableObject<Env> {
    *  applied is held for it; one that is held too long, and one that
    *  is refused, is answered with the refusal. A batch whose sender is
    *  no shard of the namespace is not given to the shard. */
-  async deliver(batch: Uint8Array): Promise<Delivered> {
+  async deliver(batch: Uint8Array, release = 0): Promise<Delivered> {
     // The head of a batch: two versions, and the sender (contract 08 §5.1).
     const from = Number(uleb(batch, 2)[0]);
     if (this.#peer(from) === undefined) {
@@ -1201,6 +1309,9 @@ export class Shard extends DurableObject<Env> {
       this.carried.turned_away += 1;
       return { result: BAD_BATCH };
     }
+    // The release of the sender: a shard comes to it before it takes
+    // what a shard of that release sent (specification §11).
+    await this.#toward(release);
     const until = Date.now() + HOLD_MS;
     for (;;) {
       let refusal: Given | undefined;
@@ -1249,6 +1360,7 @@ export class Shard extends DurableObject<Env> {
       this.#idle.length === 0 &&
       this.#asked.size === 0 &&
       this.#requests.size === 0 &&
+      this.#following === null &&
       this.#applied.length === 0 &&
       this.#answers.size === 0
     );
@@ -1588,6 +1700,7 @@ export class Shard extends DurableObject<Env> {
     this.#staged = [];
     this.#held.clear();
     this.#told.clear();
+    this.#release = 0;
     this.#resources = null;
     this.#binding = null;
     // The requests go with the instance: the next life is given those
@@ -1648,7 +1761,8 @@ export class Shard extends DurableObject<Env> {
    *  and not before: nobody is told of an input that may be lost
    *  (contract 07 §6.2). The gate of the object holds the answer until
    *  that commit is durable (`platform.md` §7.1). */
-  async give(name: "spawn" | "start" | "send" | "whereis", input: Uint8Array, end = false): Promise<Given> {
+  async give(name: "spawn" | "start" | "send" | "whereis", input: Uint8Array, end = false, release = 0): Promise<Given> {
+    await this.#toward(release);
     let answer: Given | undefined;
     const output = this.#input(name, input, (refused) => (answer = refused));
     if (output === null) return answer!;
@@ -1668,7 +1782,8 @@ export class Shard extends DurableObject<Env> {
    *  the gateway knew of this shard's fill (specification §10.6). An
    *  actor that is spawned by another, or started under a name, is not
    *  asked this. */
-  async place(input: Uint8Array, by: "spawn" | "start" = "spawn"): Promise<Given> {
+  async place(input: Uint8Array, by: "spawn" | "start" = "spawn", release = 0): Promise<Given> {
+    await this.#toward(release);
     // An activation that fails has spawned nothing, and says so: a call
     // that fails at the gateway is one that may have.
     let active: boolean;
@@ -1697,7 +1812,8 @@ export class Shard extends DurableObject<Env> {
    *  `ravm_spawn`), and the answer is how it ended, which is told when
    *  the transaction it ended in is committed. With it, how many slices
    *  the shard ran meanwhile and how long that took by the clock. */
-  async request(input: Uint8Array, by: "spawn" | "start" = "spawn"): Promise<Given | Asked> {
+  async request(input: Uint8Array, by: "spawn" | "start" = "spawn", release = 0): Promise<Given | Asked> {
+    await this.#toward(release);
     let answer: Given | undefined;
     const began = Date.now();
     const slices = this.slices;
@@ -1814,6 +1930,8 @@ export class Shard extends DurableObject<Env> {
     held: number | null;
     fill: Fill | null;
     reported: number | null;
+    release: number;
+    follows: { came: number; failed: number; why: string | null };
     restart: boolean;
     carried: Carried;
     made: Made;
@@ -1833,6 +1951,8 @@ export class Shard extends DurableObject<Env> {
       held: runtime?.held() ?? null,
       fill: runtime === null ? null : this.#fill(runtime),
       reported: this.#reported ?? null,
+      release: this.#release,
+      follows: this.follows,
       restart: this.#restart,
       carried: this.carried,
       made: this.made,
@@ -2111,6 +2231,8 @@ export class Shard extends DurableObject<Env> {
     this.#unknown.clear();
     this.#faults = [];
     this.#reported = undefined;
+    this.#again = 0;
+    Object.assign(this.follows, { came: 0, failed: 0, why: null });
     this.#armed = null;
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();

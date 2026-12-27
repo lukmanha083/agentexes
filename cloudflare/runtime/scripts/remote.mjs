@@ -36,6 +36,10 @@
 //   releases      modules registered as releases, a shard given two of
 //                 them, and its actors each on the release it was
 //                 started in, also after the object was ended
+//   follow        shards that come to a release of the registry by
+//                 themselves, also ended in the middle of it, and the
+//                 shards of the deployment that come to its next
+//                 release with a request of the gateway
 //   keys          callers with keys that allow some of the gateway, a
 //                 root actor that gets its capabilities by an entry and
 //                 has them in its next life, and a resource that the
@@ -67,7 +71,7 @@
 // Every part is run, also after one that failed. With --save the result
 // is kept as results/remote.json, and those of the conformance run, of
 // the clients and of the losses as results/conformance.json,
-// clients.json, clients-lose.json, plans.json, names.json, place.json, channels.json, channels-deploy.json, hosts.json, releases.json, keys.json, sandbox.json, containers.json, sandbox-real.json, handover.json and losses.json. The clients need the
+// clients.json, clients-lose.json, plans.json, names.json, place.json, channels.json, channels-deploy.json, hosts.json, releases.json, follow.json, keys.json, sandbox.json, containers.json, sandbox-real.json, handover.json and losses.json. The clients need the
 // deployment's shard open with its modules (`npm run bootstrap`).
 import { spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
@@ -103,6 +107,7 @@ const PARTS = [
   ["channels", ["channels.mjs", ...(save ? ["--save"] : [])]],
   ["hosts", ["hosts.mjs", ...(save ? ["--save"] : [])]],
   ["releases", ["releases.mjs", ...(save ? ["--save"] : [])]],
+  ["follow", ["follow.mjs", ...(save ? ["--save"] : [])]],
   ["keys", ["keys.mjs", ...(save ? ["--save"] : [])]],
   ["sandbox", ["sandbox.mjs", ...(save ? ["--save"] : [])]],
   ["containers", ["containers.mjs", ...(save ? ["--save"] : [])]],

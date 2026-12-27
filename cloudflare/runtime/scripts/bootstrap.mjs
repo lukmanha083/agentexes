@@ -2,14 +2,18 @@
 // §10.3, §10.7, docs/ravm/platform.md §18, §24): the modules of
 // `deployment.json` are kept in R2 under their identities, the deployment
 // is written to the registry in D1, and what the registry then has is
-// what the shards are given: each its modules, and each opened with its
-// parameters. So a shard that the registry had before is opened as the
-// registry has it, whatever the file says of it now. The gateway opens no shard: this does,
-// once for a deployment, and again without harm. A shard that is open
-// already is given the modules it does not have, and is not opened again:
-// it keeps the number and the parameters it was first opened with, and the
-// module it has of a name when the source of that module has changed
-// (releases of actor code are M9). To have the new, its storage is cleared.
+// what the shards are given: each opened with its parameters, and each
+// the release of the deployment (specification §11). So a shard that the
+// registry had before is opened as the registry has it, whatever the file
+// says of it now. The gateway opens no shard: this does, once for a
+// deployment, and again without harm. A shard that is open already is
+// not opened again: it keeps the number and the parameters it was first
+// opened with. The modules of the file are a release: when they are
+// other than those of the release before, every shard is given the new
+// one here, its new root actors are of it, and the actors it has stay
+// on theirs until they are asked to go (`{upgrade, Release}`). A shard
+// that this run does not reach comes to the release with the first
+// request the gateway sends it (docs/ravm/platform.md §35).
 //
 //   RUNTIME_URL=… RUNTIME_TOKEN=… npm run bootstrap -- [--move-slots] [--test-shards]
 //
@@ -32,8 +36,9 @@
 //   slots    the slot table: ranges of the 4,096 slots, each on a shard
 //            by its number. Ranges other than those that hold are a new
 //            version of the table
-//   modules  RASM sources, from the root of the repository. Modules other
-//            than those of the last release are a new release
+//   modules  RASM sources, from the root of the repository: the release
+//            of the deployment. Modules other than those of the release
+//            before are the next release
 //   resources  what the programs of the deployment may reach (contract 09
 //            §2.1): a name, a kind, rights, a scope, and what stands
 //            behind the name, a binding of the Worker and headers from
@@ -53,10 +58,8 @@ import { ask, bytes, spread, transcript } from "./door.mjs";
 const moving = process.argv.slice(2).includes("--move-slots");
 
 const BAD_STATE = -2;
-const BAD_MODULE = -9;
 /** A name to ask a shard for, to see whether it is open. */
 const PROBE = new TextEncoder().encode("bootstrap");
-const LOADED = 32;
 
 const deployment = JSON.parse(readFileSync(new URL("../deployment.json", import.meta.url), "utf8"));
 // A shard the file has for a test is a shard of the deployment only
@@ -180,21 +183,30 @@ for (const { name, number, config } of registry.shards) {
     continue;
   }
   const open = found.result !== BAD_STATE;
-  const kept = [];
-  for (const identity of registry.modules) {
-    const given = await ask(`/shard/${name}/module`, bytes(identity));
-    // A shard that runs keeps the module it has of a name, whatever the
-    // bytes of the new one (contract 07 §3.1): it is said, and is no failure.
-    if (open && given.result === BAD_MODULE && given.error === undefined) kept.push(identity);
-    else if (given.result !== LOADED) wrong.push(`shard ${name} was not given ${identity}: ${given.result} ${given.error ?? ""}`);
+  if (!open) {
+    const opened = await ask(`/shard/${name}/call/open`, opening(number, config ?? {}));
+    if (opened.result < 0) {
+      wrong.push(`shard ${name} did not open: ${opened.result}`);
+      result.shards[name] = "failed";
+      continue;
+    }
   }
-  if (open) {
-    result.shards[name] = kept.length === 0 ? "open already" : { "open already, with its own module in place of": kept };
+  // The release of the deployment, to the shard that runs: its modules
+  // from R2, those it does not hold, and the release declared. A shard
+  // that has it is as it was.
+  // A deployment without modules has no release to give.
+  if (registry.modules.length === 0) {
+    result.shards[name] = open ? "open already" : "opened";
     continue;
   }
-  const opened = await ask(`/shard/${name}/call/open`, opening(number, config ?? {}));
-  if (opened.result < 0) wrong.push(`shard ${name} did not open: ${opened.result}`);
-  result.shards[name] = opened.result < 0 ? "failed" : "opened";
+  try {
+    const given = await ask(`/shard/${name}/release`, JSON.stringify({ release: registry.release }));
+    if (given.result < 0) throw new Error(`refused with ${given.result} ${given.error ?? ""} ${given.identity ?? ""}`);
+    result.shards[name] = open ? "open already" : "opened";
+  } catch (error) {
+    wrong.push(`shard ${name} was not given the release ${registry.release}: ${error.brief ?? error.message}`);
+    result.shards[name] = "failed";
+  }
 }
 
 // Which object is which shard of the namespace: what a channel finds its

@@ -20,7 +20,7 @@
 import { FULL, MODULE_BYTES, ROOM, type Asked, type Given, type Shard } from "./shard";
 import { answer, body, said } from "./http";
 import { append, bytesOf, decode, encode, TermError, textOf, uleb } from "./terms";
-import { entryNamed, full, shardOf, shardsOf, type Entry, type Key } from "./registry";
+import { entryNamed, full, releaseNow, shardOf, shardsOf, type Entry, type Key } from "./registry";
 
 /** The most a request or an answer may hold: one message (contract 02 §6.2). */
 const REQUEST_BYTES = MODULE_BYTES;
@@ -89,6 +89,7 @@ export async function place(request: Request, shards: DurableObjectNamespace<Sha
     return answer(503, { error: "no_registry", message: said(error) }, { "Retry-After": "1" });
   }
   if (known.length === 0) return answer(503, { error: "no_namespace", message: "the deployment has no shards yet" });
+  const release = await releaseNow(registry);
   const byNumber = (one: { number: number }, other: { number: number }): number => one.number - other.number;
   const roomy = known.filter(({ fill }) => fill < ROOM).sort((one, other) => other.fill - one.fill || byNumber(one, other));
   const saidFull = known.filter(({ fill }) => fill >= ROOM).sort((one, other) => one.fill - other.fill || byNumber(one, other));
@@ -97,7 +98,7 @@ export async function place(request: Request, shards: DurableObjectNamespace<Sha
   for (const shard of [...roomy, ...saidFull].slice(0, MOST_ASKED)) {
     let given: Given;
     try {
-      given = await shards.get(shards.idFromName(shard.object)).place(input, what.by);
+      given = await shards.get(shards.idFromName(shard.object)).place(input, what.by, release);
     } catch (error) {
       // The object may have spawned the actor before it failed: no
       // other shard is asked, which would start a second.
@@ -162,7 +163,7 @@ export async function gateway(
     return answer(503, { error: "no_registry", message: said(error) }, { "Retry-After": "1" });
   }
   if (object === null) return answer(503, { error: "no_namespace", message: "the deployment has no slot table yet" });
-  const response = await asked(shards.get(shards.idFromName(object)), name, what, fields, of, null);
+  const response = await asked(shards.get(shards.idFromName(object)), name, what, fields, of, null, await releaseNow(registry));
   // Which object the slot table chose, for whoever looks into a request.
   response.headers.set("Ravm-Shard", object);
   return response;
@@ -192,26 +193,28 @@ async function addressed(
     return answer(503, { error: "no_registry", message: said(error) }, { "Retry-After": "1" });
   }
   if (object === undefined) return answer(404, { error: "no_shard", shard: number });
-  const response = await asked(shards.get(shards.idFromName(object)), `${number}.${pid}`, what, fields, of, pid);
+  const response = await asked(shards.get(shards.idFromName(object)), `${number}.${pid}`, what, fields, of, pid, await releaseNow(registry));
   response.headers.set("Ravm-Shard", object);
   return response;
 }
 
 /** What the shard of a name answers a request of the gateway with; of
- *  an address, when `pid` is the serial of its actor. */
-async function asked(shard: DurableObjectStub<Shard>, name: string, what: string, fields: Record<string, unknown>, of: Target | null, pid: bigint | null): Promise<Response> {
+ *  an address, when `pid` is the serial of its actor. The shard is told
+ *  the release of the deployment with the first call, and comes to it
+ *  before it does what is asked (specification §11). */
+async function asked(shard: DurableObjectStub<Shard>, name: string, what: string, fields: Record<string, unknown>, of: Target | null, pid: bigint | null, release: number): Promise<Response> {
   // An address whose actor is not there, as a name that nobody holds.
   const none = (result: number): Response => (pid !== null && result === -6 ? answer(404, { error: "no_actor", name }) : refusal(result));
   try {
     if (of !== null && what === "start") {
-      const given = await shard.give(of.by, of.input(null));
+      const given = await shard.give(of.by, of.input(null), false, release);
       if (given.result < 0) return refusal(given.result);
       return answer(200, { pid: serial(given.output), ...leftOut(given.output, of) });
     }
     if (of !== null) {
       // For an address the request actor is about its actor, whose Pid
       // is its first argument (contract 07 §3.4).
-      const given = await shard.request(of.input(pid), of.by);
+      const given = await shard.request(of.input(pid), of.by, release);
       if (given.result < 0) return none(given.result);
       const ended = given as Asked;
       return answer(200, { how: ended.how, reason: ended.reason.length > 0 ? decode(ended.reason) : null });
@@ -222,12 +225,12 @@ async function asked(shard: DurableObjectStub<Shard>, name: string, what: string
     const document = encodeTerm(message);
     let to = pid;
     if (to === null) {
-      const found = await shard.give("whereis", Uint8Array.from(textOf(name)));
+      const found = await shard.give("whereis", Uint8Array.from(textOf(name)), false, release);
       if (found.result < 0) return refusal(found.result);
       to = BigInt(serial(found.output));
       if (to === 0n) return answer(404, { error: "no_actor", name });
     }
-    const sent = await shard.give("send", sending(to, document));
+    const sent = await shard.give("send", sending(to, document), false, pid === null ? 0 : release);
     if (sent.result < 0) return none(sent.result);
     return answer(200, { sent: true });
   } catch (error) {

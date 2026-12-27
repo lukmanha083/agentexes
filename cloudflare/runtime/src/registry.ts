@@ -151,6 +151,11 @@ interface Table {
 /** The table of this isolate, and when it was last held against D1. */
 let held: { table: Table | null; at: number } | null = null;
 
+/** The release of the deployment as this isolate last read it with the
+ *  version of the table, whether there is a table or none: it goes
+ *  forward only. */
+let latest = 0;
+
 /** The slot of `name`: the top twelve bits of its SHA-256, which are not
  *  taken modulo the number of shards (§10.3). */
 export async function slotOf(name: string): Promise<number> {
@@ -166,8 +171,9 @@ export async function shardOf(db: D1Database, name: string): Promise<string | nu
   const now = Date.now();
   if (held === null || now - held.at >= TABLE_AGE_MS) {
     try {
-      const row = await db.prepare("SELECT table_version FROM namespaces WHERE name = ?1").bind(NAMESPACE).first<{ table_version: number }>();
+      const row = await db.prepare("SELECT table_version, release FROM namespaces WHERE name = ?1").bind(NAMESPACE).first<{ table_version: number; release: number }>();
       const version = row?.table_version ?? 0;
+      latest = Math.max(latest, row?.release ?? 0);
       const read = (held?.table?.version ?? 0) === version ? (held?.table ?? null) : version === 0 ? null : await table(db, version);
       // A namespace without a table is asked again by the next request:
       // its first table is to be used as soon as it is written.
@@ -185,6 +191,21 @@ export async function shardOf(db: D1Database, name: string): Promise<string | nu
     }
   }
   return held.table?.objects[await slotOf(name)] ?? null;
+}
+
+/** The release of the deployment (specification §11), as this isolate
+ *  read it with its slot table: what the gateway tells a shard with a
+ *  request, so that the shard comes to it first. Within
+ *  [`TABLE_AGE_MS`] of the registry, and with every request while the
+ *  namespace has no slot table; what was read last when the registry
+ *  cannot be read, which holds no request up. */
+export async function releaseNow(db: D1Database): Promise<number> {
+  try {
+    await shardOf(db, "");
+  } catch {
+    // The copy there is, if there is one.
+  }
+  return latest;
 }
 
 /** Forgets the table of this isolate: the next name reads it again. */
@@ -604,6 +625,13 @@ async function allKept(db: D1Database, modules: string[]): Promise<void> {
   if (absent !== undefined) throw new Refused(422, `the module ${absent} was not kept: POST /modules first`);
 }
 
+/** The release of the deployment as the registry has it now; 0 for a
+ *  namespace that was never written. */
+export async function deployed(db: D1Database): Promise<number> {
+  const row = await db.prepare("SELECT release FROM namespaces WHERE name = ?1").bind(NAMESPACE).first<{ release: number }>();
+  return row?.release ?? 0;
+}
+
 /** The modules of the release `number`, by their identities in their
  *  order; null for a release that was not registered. */
 export async function releaseOf(db: D1Database, number: number): Promise<string[] | null> {
@@ -705,7 +733,10 @@ export async function write(db: D1Database, want: Wanted, worker: string): Promi
   const tableVersion = tableBefore + (want.slots === null || (before !== null && same(before.slots, want.slots)) ? 0 : 1);
   // A new release has the number after the last that was registered,
   // which a caller may have done since the deployment (`register`).
-  const release = before !== null && before.release > 0 && same(before.modules, want.modules) ? releaseBefore : (before?.last_release ?? 0) + 1;
+  // Modules that are none name no release: the one before stays, so
+  // that the release of the deployment is always one a shard can come
+  // to.
+  const release = (before !== null && before.release > 0 && same(before.modules, want.modules)) || (want.modules.length === 0 && before !== null) ? releaseBefore : (before?.last_release ?? 0) + 1;
   const statements = [
     db.prepare("INSERT OR IGNORE INTO namespaces (name, slots, table_version, release, changed_at) VALUES (?1, ?2, 0, 0, ?3)").bind(NAMESPACE, SLOTS, now),
     // Held against what was read: when another wrote the namespace

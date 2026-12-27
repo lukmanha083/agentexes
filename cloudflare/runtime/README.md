@@ -21,7 +21,7 @@ A Worker with a Durable Object over SQLite that runs one shard: the runtime as a
 | `scripts/plans.mjs` | Replays plans of the simulation of several shards, each shard an object and the script the network between them, against the native run |
 | `scripts/timers.mjs` | Measures timeouts of 1 ms to 1 s in memory and out of it, brings a shard back with an alarm after a minute, and has an alarm find nothing due |
 | `deployment.json` | What a deployment has: its shards with their parameters, its slot table, the modules the shards are given, and the resources and the entries (contract 09 §2). The bootstrap writes it to the registry |
-| `scripts/bootstrap.mjs` | Writes `deployment.json` to the registry, gives the shards the registry then has their resources and their modules, through R2, and opens them: once for a deployment, before it takes requests |
+| `scripts/bootstrap.mjs` | Writes `deployment.json` to the registry, opens the shards the registry then has, and gives them their resources and the release of the deployment, its modules through R2: once for a deployment, before it takes requests, and again for its next release |
 | `scripts/place.mjs` | Fills the small shard through the gateway and sees the next root actor without a name start elsewhere; asks and stops actors by their addresses |
 | `scripts/names.mjs` | Starts tallies under names of two shards: a name is found from outside in the shard of its slot, and one registered in another shard is not |
 | `scripts/registry.mjs` | Holds the registry against `deployment.json`, has deployments that are none refused, and moves the slot of a name to another shard and back, with the gateway asked until it follows |
@@ -30,6 +30,7 @@ A Worker with a Durable Object over SQLite that runs one shard: the runtime as a
 | `scripts/terms.mjs` | Checks the JSON form of terms against the conformance vectors of contract 02 §3.2, in both directions, with no Worker |
 | `scripts/adopt.mjs` | Starts a durable actor from outside, ends its object, and has the next life count from what was stored |
 | `scripts/modules.mjs` | Keeps a module in R2, gives it to a shard that runs and to one before its opening, and has a shard go on with it after its object ended |
+| `scripts/follow.mjs` | Has shards of its own come to a release of the registry by themselves, also ended in the middle of it, and writes the deployment with two modules more to see its shards come to that release with a request of the gateway (`npm run follow`; `platform.md` §35) |
 | `scripts/releases.mjs` | Registers modules as releases, has what is none refused, gives a shard two releases, and has its actors each answer with the module of the release it was started in, side by side and after the object ended (`npm run releases`; `platform.md` §34) |
 | `scripts/memory.mjs` | Fills a shard until it refuses, and has one whose memory grew give it back by ending its object |
 | `scripts/conformance.mjs` | Runs the semantic suite, the suite of the standard library, the cases across shards (two objects for each) and the examples of durable actors in objects, each case held against the runtime without Wasm by every call |
