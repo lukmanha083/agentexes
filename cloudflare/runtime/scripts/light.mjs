@@ -37,8 +37,11 @@ const SHARD = [
   /^crates\//,
   BUILD,
   /^cloudflare\/runtime\/src\/(shard|module|store|index)\.ts$/,
-  /^cloudflare\/runtime\/scripts\/door\.mjs$/,
+  // The door of the scripts, and what builds the module and puts the
+  // Worker there.
+  /^cloudflare\/runtime\/scripts\/(door|module|release|remote)\.mjs$/,
   /^cloudflare\/runtime\/(wrangler\.jsonc|package(-lock)?\.json|deployment\.json)$/,
+  /^\.github\/workflows\/deploy\.yml$/,
 ];
 
 /** What the conformance run holds: the runtime behind the boundary, the

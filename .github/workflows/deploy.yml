@@ -218,9 +218,16 @@ jobs:
   # A merge to main: the staging Worker, checked by the gateway and by the
   # remote suite. Its check
   # run is named "Staging", which production looks for.
+  #
+  # Run by hand on main (workflow_dispatch) it is the whole suite on the
+  # staging Worker, whatever the commit changed, and its check run is
+  # named "Full suite": a version is released from a commit that has it,
+  # since the "Staging" of a merge may have run a part of the suite.
   staging:
-    name: Staging
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    name: ${{ github.event_name == 'workflow_dispatch' && 'Full suite' || 'Staging' }}
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: staging
@@ -267,7 +274,13 @@ jobs:
         # is looked for among them.)
         env:
           GH_TOKEN: ${{ github.token }}
+          FULL: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
+          if [ "$FULL" = true ]; then
+            echo "the suite: all of it"
+            echo "without=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           changed=$(git diff --no-renames --name-only HEAD^1 HEAD || true)
           previewed=
           head=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
@@ -276,7 +289,13 @@ jobs:
             tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$head" --jq .tree.sha || true)
             passed=$(gh api --method GET "repos/$GITHUB_REPOSITORY/commits/$head/check-runs" -f check_name=Preview \
               --jq 'if any(.check_runs[]; .conclusion == "success") then "success" else empty end' || true)
-            if [ "$tree" = "$(git rev-parse 'HEAD^{tree}')" ] && [ "$passed" = success ]; then
+            # The commit held all of main as it was before the merge:
+            # then what its preview ran, that commit merged with main
+            # as it was then, was this tree too. (The same tree alone
+            # does not say it, of a main that was changed and changed
+            # back meanwhile.)
+            behind=$(gh api "repos/$GITHUB_REPOSITORY/compare/$(git rev-parse HEAD^1)...$head" --jq .behind_by || true)
+            if [ "$tree" = "$(git rev-parse 'HEAD^{tree}')" ] && [ "$behind" = 0 ] && [ "$passed" = success ]; then
               previewed=--previewed
               echo "the preview of $head passed for this tree"
             fi
@@ -310,15 +329,22 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: The commit is on main and staging passed for it
+      - name: The commit is on main, and staging and the whole suite passed for it
         env:
           GH_TOKEN: ${{ github.token }}
+        # "Staging" is the check of the merge, which may have run a part
+        # of the suite (scripts/light.mjs); "Full suite" is the whole of
+        # it on the staging Worker, run by hand for the commit of a
+        # version (the workflow, on main).
         run: |
           git fetch --no-tags origin main
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main
-          conclusion=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs" \
-            --jq '.check_runs[] | select(.name == "Staging") | .conclusion' | head -n 1)
-          test "$conclusion" = success
+          for check in "Staging" "Full suite"; do
+            conclusion=$(gh api --method GET "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs" -f check_name="$check" \
+              --jq 'if any(.check_runs[]; .conclusion == "success") then "success" else "none" end')
+            echo "$check: $conclusion"
+            test "$conclusion" = success
+          done
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
