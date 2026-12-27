@@ -1,0 +1,58 @@
+# The time-series database (timeseries/README.md): a Cargo workspace of its
+# own. Separate from ci.yml because it is outside the root workspace, and
+# runs only when something under timeseries/ changes, or what it is tested
+# against: the decoder of edge-core and the example of contract C6 §6.5.
+name: Time series
+
+on:
+  push:
+    branches: [main]
+    paths: ["timeseries/**", "Cargo.toml", "crates/edge-core/**", "docs/edge/contracts/06-cloud-link.md", ".github/workflows/timeseries.yml"]
+  pull_request:
+    paths: ["timeseries/**", "Cargo.toml", "crates/edge-core/**", "docs/edge/contracts/06-cloud-link.md", ".github/workflows/timeseries.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: timeseries-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+defaults:
+  run:
+    working-directory: timeseries
+
+jobs:
+  timeseries:
+    name: Time series
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: timeseries
+      - run: cargo fmt --all --check
+      - run: cargo lint
+      - run: cargo test --release --locked
+      - run: cargo wasm-check
+      - run: cargo wasm-lint
+      - name: Dependency audit of the workspace's own lock file
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: timeseries/Cargo.toml
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: timeseries/worker/package-lock.json
+      # In the runtime of Workers. No account and no secret.
+      - name: The Worker
+        working-directory: timeseries/worker
+        run: npm ci && npm run module && npm run types && npm run check && npm test

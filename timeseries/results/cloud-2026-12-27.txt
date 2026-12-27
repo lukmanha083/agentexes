@@ -1,0 +1,48 @@
+The Worker answers in SIN. The objects: near in SIN, far (hint weur) in CDG.
+
+2004000 readings in each object.
+
+From this computer, 100 times each, in turns, over a connection that is open:
+
+| | Median, ms | 95th |
+|---|---|---|
+| nothing: the Worker alone | 29.7 | 44.6 |
+| near: 10 minutes | 34.5 | 50.1 |
+| near: 1 hour | 34.4 | 51.0 |
+| near: 1 day | 38.1 | 49.5 |
+| near: 6 days by hour | 35.8 | 47.8 |
+| near: write 20 readings | 35.8 | 53.5 |
+| far: 10 minutes | 187.9 | 200.7 |
+| far: 1 hour | 186.2 | 209.7 |
+| far: 1 day | 211.9 | 247.4 |
+| far: 6 days by hour | 192.2 | 236.7 |
+| far: write 20 readings | 194.4 | 214.2 |
+
+From the Worker to the object, 100 calls each, one after the other:
+
+| | Mean, ms | Median | 95th |
+|---|---|---|---|
+| near: nothing | 6.8 | 6 | 10 |
+| near: 10 minutes | 6.7 | 7 | 8 |
+| near: 1 hour | 7.0 | 7 | 10 |
+| near: 1 day | 8.2 | 8 | 12 |
+| near: write 20 readings | 9.0 | 9 | 11 |
+| near: 1 hour, its memory lost (20) | 36.0 | 23 | 193 |
+| far: nothing | 160.6 | 157 | 172 |
+| far: 10 minutes | 159.1 | 156 | 169 |
+| far: 1 hour | 160.1 | 157 | 173 |
+| far: 1 day | 186.7 | 184 | 199 |
+| far: write 20 readings | 169.0 | 166 | 180 |
+| far: 1 hour, its memory lost (20) | 195.3 | 190 | 278 |
+
+| Mark | ms | At most | |
+|---|---|---|---|
+| from the Worker, near: 1 hour, mean | 7.0 | 10 | ok |
+| from the Worker, near: 1 day, mean | 8.2 | 15 | ok |
+| from the Worker, near: write, mean | 9.0 | 20 | ok |
+| from here, near: 1 hour, median | 34.4 | 100 | ok |
+| from here, near: write, median | 35.8 | 100 | ok |
+
+PASSED
+
+timeseries-measure is deleted.

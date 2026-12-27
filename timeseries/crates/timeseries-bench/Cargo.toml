@@ -1,0 +1,15 @@
+[package]
+name = "timeseries-bench"
+description = "One row for a reading against packed blocks, in SQLite (timeseries/research.md §4)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+timeseries-core.workspace = true
+rusqlite.workspace = true

@@ -1,0 +1,61 @@
+# The gateway of the devices (edge/gateway/README.md): a Worker over a crate
+# of the root workspace. Separate from ci.yml because it needs Node, and
+# runs only when something it is made of or tested against changes.
+name: Gateway
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "edge/gateway/**"
+      - "crates/edge-link/**"
+      - "crates/edge-link-cf/**"
+      - "crates/edge-core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "timeseries/Cargo.*"
+      - "timeseries/crates/**"
+      - "timeseries/worker/src/**"
+      - "timeseries/worker/scripts/module.mjs"
+      - "docs/edge/contracts/06-cloud-link.md"
+      - ".github/workflows/gateway.yml"
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gateway-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  gateway:
+    name: Gateway
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            timeseries
+      - name: Clippy over the exports of the module
+        run: cargo clippy --locked --target wasm32-unknown-unknown -p edge-link-cf -- -D warnings
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: edge/gateway/package-lock.json
+      # In the runtime of Workers. No account and no secret.
+      - name: The Worker
+        working-directory: edge/gateway
+        run: npm ci && npm run module && npm run types && npm run check && npm test

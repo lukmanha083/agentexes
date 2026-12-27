@@ -1,0 +1,19 @@
+// The gateway of the devices (docs/edge/gateway.md). Not deployed. Its
+// secrets are TOKEN, for who registers devices, and SERVER_KEY, by which it
+// signs. The id of the database is written by who deploys it.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "agentexes-edge-gateway",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "d1_databases": [
+    { "binding": "DEVICES", "database_name": "edge-devices", "migrations_dir": "migrations" }
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "SITE", "class_name": "Site", "script_name": "agentexes-timeseries" }
+    ]
+  }
+}

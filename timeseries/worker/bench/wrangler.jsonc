@@ -1,0 +1,11 @@
+// For `npm run bench`, which runs it on this computer. Not deployed.
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "timeseries-bench",
+  "main": "index.ts",
+  "compatibility_date": "2026-12-01",
+  "durable_objects": {
+    "bindings": [{ "name": "BENCH", "class_name": "Bench" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Bench"] }]
+}

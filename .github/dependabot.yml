@@ -24,6 +24,30 @@ updates:
     groups:
       sandbox:
         patterns: ["*"]
+  - package-ecosystem: cargo
+    directory: /timeseries
+    schedule:
+      interval: weekly
+    labels: [deps, timeseries]
+    groups:
+      timeseries:
+        patterns: ["*"]
+  - package-ecosystem: npm
+    directory: /timeseries/worker
+    schedule:
+      interval: weekly
+    labels: [deps, timeseries]
+    groups:
+      timeseries-worker:
+        patterns: ["*"]
+  - package-ecosystem: npm
+    directory: /edge/gateway
+    schedule:
+      interval: weekly
+    labels: [deps, edge]
+    groups:
+      edge-gateway:
+        patterns: ["*"]
   - package-ecosystem: npm
     directory: /memory
     schedule:

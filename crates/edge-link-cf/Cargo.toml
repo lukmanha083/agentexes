@@ -1,0 +1,27 @@
+[package]
+name = "edge-link-cf"
+description = "The bytes of the cloud link (edge-link) as a Wasm module for the gateway of the devices."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# The lints of the workspace, with `unsafe_code` denied and not forbidden,
+# so that `src/abi.rs` can declare the exports of the module
+# (docs/engineering_setup.md §5.1).
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+
+[dependencies]
+edge-link.workspace = true

@@ -1,0 +1,15 @@
+// The gateway and the object of a site in one Worker, for the
+// bench. Not deployed.
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "edge-gateway-bench",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-01",
+  "d1_databases": [
+    { "binding": "DEVICES", "database_name": "edge-devices", "database_id": "local", "migrations_dir": "../migrations" }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "SITE", "class_name": "Site" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Site"] }]
+}

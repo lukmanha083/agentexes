@@ -1,0 +1,15 @@
+[package]
+name = "timeseries-sqlite"
+description = "The store of a time-series database in a SQLite file."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+timeseries-core.workspace = true
+rusqlite.workspace = true
