@@ -51,27 +51,30 @@ async function signerOf(seed: string | undefined): Promise<Signer> {
 
 type Done = Pick<Told, "up_ack" | "error">;
 
-/** Gives the telemetry to the site, in its order, up to the first message
- *  that is something else. Whatever is acknowledged is stored. */
+/** Gives the telemetry to the site, in its order. Whatever is acknowledged is
+ *  stored. A message that is something else is not acknowledged, and so
+ *  nothing after it, but the telemetry after it is stored: it comes again
+ *  and changes nothing then. */
 async function store(env: Env, id: string, device: Device, all: Message[]): Promise<Done> {
-  const done: Done = { up_ack: null, error: null };
   const site = siteOf(env, device.site, device.hint);
+  let up_ack: bigint | null = null;
+  let error: Done["error"] = null;
+  let held: Done["error"] = null;
   for (const { seq, topic, payload } of all.slice(0, MOST)) {
     if (!isTelemetry(topic)) {
-      done.error = [NOT_SUPPORTED, `message ${seq}: only telemetry is taken yet`];
-      break;
+      held ??= [NOT_SUPPORTED, `message ${seq}: only telemetry is taken yet`];
+      continue;
     }
     const told = await site.batch(device.source, payload);
-    if ("wrong" in told) {
-      // It would be as wrong the next time: the device is to drop it.
-      done.error = [INVALID_ARGUMENT, `message ${seq}: ${told.wrong}`];
-      console.warn({ device: id, seq: String(seq), topic, wrong: told.wrong });
-    } else if (told.old + told.wrong_time > 0) {
-      console.warn({ device: id, seq: String(seq), topic, old: told.old, wrong_time: told.wrong_time });
+    // It would be as wrong the next time: the device is to drop it.
+    const wrong = "wrong" in told ? told.wrong : told.old + told.wrong_time > 0 ? `${told.old} old, ${told.wrong_time} of a wrong time` : null;
+    if (wrong !== null) {
+      error = [INVALID_ARGUMENT, `message ${seq}: ${wrong}`];
+      console.warn({ device: id, seq: String(seq), topic, wrong });
     }
-    done.up_ack = seq;
+    if (held === null) up_ack = seq;
   }
-  return done;
+  return { up_ack, error: held ?? error };
 }
 
 /** `POST /v1/link`: a sync of a device (docs/edge/gateway.md §4). */

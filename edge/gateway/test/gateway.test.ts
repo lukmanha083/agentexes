@@ -79,9 +79,12 @@ describe("a sync", () => {
     const told = await sync(device);
     expect([told.up_ack, told.error![0]]).toEqual([1, 9]);
     expect(device.kept.map(([seq]) => seq)).toEqual([2, 3]);
-    expect(await stored("others", source)).toHaveLength(5);
+    // The telemetry after it is stored all the same, and once.
+    expect((await stored("others", source)).map(([t]) => t)).toEqual([...times(5), ...times(15).slice(10)]);
+    const wrote = await rows("others");
     // What is first is not acknowledged at all.
     expect((await sync(device)).up_ack).toBeUndefined();
+    expect(await rows("others")).toBe(wrote);
   });
 
   it("has a device drop a batch that is wrong, and says why", async () => {
@@ -95,6 +98,14 @@ describe("a sync", () => {
     // Also if nothing comes after it.
     device.publish("telemetry/env", Uint8Array.of(0xff));
     expect((await sync(device)).up_ack).toBe(3);
+  });
+
+  it("says that readings were left out by their time", async () => {
+    const { device, source } = await registered("ahead");
+    device.publish("telemetry", batch(Date.now() + 9 * MINUTE, 10 * MINUTE, [[1, 2]]));
+    const told = await sync(device);
+    expect([told.up_ack, told.error]).toEqual([1, [2, "message 1: 0 old, 1 of a wrong time"]]);
+    expect(await stored("ahead", source)).toHaveLength(1);
   });
 
   it("takes 64 messages of a request, and the others the next time", async () => {

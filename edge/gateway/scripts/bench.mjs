@@ -75,6 +75,7 @@ try {
     console.log(`| ${rows * 4} readings | ${told.join(" | ")} | ${adds.toFixed(2)} | ${adds <= MOST ? "ok" : "NOT REACHED"} |`);
   }
   console.log(`\n${passed ? "PASSED" : "FAILED"}: at most ${MOST} ms`);
+  if (!passed) process.exitCode = 1;
 } finally {
   if (dev) process.kill(-dev.pid);
   rmSync(state, { recursive: true, force: true });

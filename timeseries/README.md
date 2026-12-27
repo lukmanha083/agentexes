@@ -55,7 +55,7 @@ The JSON of the door is for people and tests.
 
 **What a device sends** is a batch: many readings of its channels in CBOR, 1.3 to 1.7 bytes a reading for slow sensors. Its layout is contract C6 §6.5 (`docs/edge/contracts/06-cloud-link.md`), and the test reads the example there. A Worker gives it to `Site.batch(source, bytes)`, which stores all of it or, if it is not of the layout, says what is wrong and stores nothing: that is an answer and not an error, because the device has to be told that it arrived. The CBOR is read by `edge-core`, the one crate used from outside this folder.
 
-The largest batch, 61,440 readings, took 4 ms to read and store on this computer (native, in memory). The most a wrong one of 64 KiB was found to cost is 61 ms: maps of thousands of keys, in which each key is looked for among the others.
+The largest batch, 61,440 readings, took 4 ms to read and store on this computer (native, in memory), all of it new. One into days that are closed costs three rows more for each channel and day, which is why a batch is of 7 days at most. The most a wrong one of 64 KiB was found to cost is 61 ms: maps of thousands of keys, in which each key is looked for among the others.
 
 ## The rows
 

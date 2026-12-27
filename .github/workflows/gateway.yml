@@ -11,8 +11,13 @@ on:
       - "crates/edge-link/**"
       - "crates/edge-link-cf/**"
       - "crates/edge-core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "timeseries/Cargo.*"
       - "timeseries/crates/**"
       - "timeseries/worker/src/**"
+      - "timeseries/worker/scripts/module.mjs"
       - "docs/edge/contracts/06-cloud-link.md"
       - ".github/workflows/gateway.yml"
   pull_request:

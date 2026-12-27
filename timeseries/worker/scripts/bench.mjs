@@ -94,6 +94,7 @@ try {
   let passed = true;
   for (const [name, load] of Object.entries(LOADS)) passed = (await run(name, load)) && passed;
   console.log(`\n${passed ? "PASSED" : "FAILED"}`);
+  if (!passed) process.exitCode = 1;
 } finally {
   process.kill(-dev.pid);
   rmSync(state, { recursive: true, force: true });

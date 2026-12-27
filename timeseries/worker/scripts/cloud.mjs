@@ -46,8 +46,9 @@ async function start() {
     there = false;
   }
   if (there) throw new Error(`there is a Worker ${NAME} already`);
-  const said = wrangler(["deploy", "-c", config]);
+  // Also if it fails half way.
   deployed = true;
+  const said = wrangler(["deploy", "-c", config]);
   base = /https:\/\/\S+\.workers\.dev/.exec(said)?.[0];
   if (!base) throw new Error("no address in what the deployment said");
   wrangler(["secret", "put", "TOKEN", "-c", config], { input: token });
@@ -228,17 +229,37 @@ async function run() {
   mark("from here, near: write, median", median(took["near: write 20 readings"]), 100);
   console.log("\n| Mark | ms | At most | |\n|---|---|---|---|");
   for (const [what, ms, most, ok] of passes) console.log(`| ${what} | ${ms.toFixed(1)} | ${most} | ${ok ? "ok" : "NOT REACHED"} |`);
-  console.log(`\n${passes.every(([, , , ok]) => ok) ? "PASSED" : "FAILED"}`);
+  const passed = passes.every(([, , , ok]) => ok);
+  console.log(`\n${passed ? "PASSED" : "FAILED"}`);
+  if (!passed) process.exitCode = 1;
+}
+
+function clean() {
+  if (dev) process.kill(-dev.pid);
+  dev = undefined;
+  if (deployed) {
+    deployed = false;
+    try {
+      wrangler(["delete", "-c", config, "--force"]);
+      console.log(`\n${NAME} is deleted.`);
+    } catch (error) {
+      process.exitCode = 1;
+      console.error(`\n${NAME} MAY STILL BE THERE: delete it by hand. ${error.stderr}`);
+    }
+  }
+  rmSync(scratch, { recursive: true, force: true });
+}
+
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.on(signal, () => {
+    clean();
+    process.exit(1);
+  });
 }
 
 try {
   await start();
   await run();
 } finally {
-  if (dev) process.kill(-dev.pid);
-  rmSync(scratch, { recursive: true, force: true });
-  if (deployed) {
-    wrangler(["delete", "-c", config, "--force"]);
-    console.log(`\n${NAME} is deleted.`);
-  }
+  clean();
 }

@@ -7,9 +7,9 @@ name: Time series
 on:
   push:
     branches: [main]
-    paths: ["timeseries/**", "crates/edge-core/**", "docs/edge/contracts/06-cloud-link.md", ".github/workflows/timeseries.yml"]
+    paths: ["timeseries/**", "Cargo.toml", "crates/edge-core/**", "docs/edge/contracts/06-cloud-link.md", ".github/workflows/timeseries.yml"]
   pull_request:
-    paths: ["timeseries/**", "crates/edge-core/**", "docs/edge/contracts/06-cloud-link.md", ".github/workflows/timeseries.yml"]
+    paths: ["timeseries/**", "Cargo.toml", "crates/edge-core/**", "docs/edge/contracts/06-cloud-link.md", ".github/workflows/timeseries.yml"]
 
 permissions:
   contents: read
@@ -43,6 +43,10 @@ jobs:
       - run: cargo test --release --locked
       - run: cargo wasm-check
       - run: cargo wasm-lint
+      - name: Dependency audit of the workspace's own lock file
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: timeseries/Cargo.toml
       - uses: actions/setup-node@v7
         with:
           node-version: 22

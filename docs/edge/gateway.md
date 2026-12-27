@@ -22,10 +22,10 @@ device ── POST /v1/link, COSE_Sign1 ──► gateway ──► D1: which de
 
 The contract has the twin keep the last `ctr` and the highest `seq` of each device. There is no twin yet, and the gateway does not keep them in its place:
 
-- **Telemetry does not need it.** A batch that comes twice, by a retry or a replay, has the same readings and changes nothing (C6 §6.5.5).
+- **Telemetry does not need it.** A batch that comes twice, by a retry or a replay, has the same readings and changes nothing (C6 §6.5.5), as a device never gives one time two values (§6.5.3).
 - **It would cost.** One row more for a sync turns the 16.6 times fewer rows written of the load *Site* (`timeseries/research.md` §10) into 9.1, below the mark of 10 the design was chosen by. That is worked out and not measured: 100,800 arrivals besides 120,603 rows.
 
-So `up_ack` is worked out from the request alone: the last message before the first that was not dealt with. **What needs the marks waits for the twin**: a request with a message that is no telemetry is acknowledged up to that message, and the answer says `NOT_SUPPORTED`. State and events are not acknowledged, so the device keeps them.
+So `up_ack` is worked out from the request alone: the last message before the first that was not dealt with. **What needs the marks waits for the twin**: a request with a message that is no telemetry is acknowledged up to that message, and the answer says `NOT_SUPPORTED`. The telemetry after it is stored but not acknowledged, so it comes again with each sync, and only the first 64 messages of a request are looked at: **until there is a twin, a container should publish telemetry only**. State and events are not acknowledged, so the device keeps them.
 
 ## 3. Registration
 
@@ -45,7 +45,7 @@ Two tables in D1:
 1. Longer than 64 KiB: `413`.
 2. Read the COSE envelope and the device id in it, look the device up, and check the signature **before anything else of the payload is believed**. No such device, a revoked one, or a wrong signature: `403` without a body, the same for all three.
 3. Not a request of C6 §3.1: a signed response with an error. (Bytes that are not even an envelope were refused in step 2, with `400`.)
-4. Give each telemetry message to the site, in the order of `seq`, 64 at most: the others are not acknowledged and come again. A batch that is wrong is logged and counts as dealt with.
+4. Give each telemetry message to the site, in the order of `seq`, 64 at most: the others are not acknowledged and come again. A batch that is wrong, or has readings left out by their time, is logged and counts as dealt with, and the answer names the last.
 5. If the site fails: `503`, nothing acknowledged. The device sends all of it again.
 6. Sign the response: `req_hash`, `now_ms`, `up_ack`, and an error if there was one.
 
@@ -114,4 +114,5 @@ The request and response of C6 §2.4 were made by a third program; the gateway a
 
 - **The failures are errors thrown at those points**, with the object put out of memory after them. An object that Cloudflare ends in the middle was not tried.
 - **Anybody can have the gateway look up a device** by sending an envelope with a made-up id: one read of D1 each, before the signature can be checked. A limit on requests is for the deployment.
+- **A registered device can still make its site work hard**: a request of many small batches into days that are over is some 100,000 rows by estimate. No batch holds the site for long (7 days at most, C6 §6.5.1), and the answer to such a device is to revoke it.
 - **Not known**: the lookup in D1 from where the devices are, and all else that a deployment shows (§6).

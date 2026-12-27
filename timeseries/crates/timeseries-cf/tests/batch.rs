@@ -7,7 +7,8 @@ use timeseries_cf::{Calls, Refusal};
 use timeseries_sqlite::SqliteStore;
 
 const T: i64 = 1_793_491_200_000;
-const NOW: f64 = (T + 86_400_000) as f64;
+const WEEK: i64 = 7 * 86_400_000;
+const NOW: f64 = (T + WEEK) as f64;
 const CONTRACT: &str = include_str!("../../../../docs/edge/contracts/06-cloud-link.md");
 
 fn calls() -> Calls<SqliteStore> {
@@ -136,6 +137,10 @@ fn every_form_of_a_batch_is_taken() {
             with(&batch, "dt", Some(ints([1, 499]))),
             rows(&[(0, 5.0), (1, 6.0), (500, 4.0)]),
         ),
+        (
+            with(&batch, "dt", Some(ints([1, WEEK - 1]))),
+            rows(&[(0, 5.0), (1, 6.0), (WEEK, 4.0)]),
+        ),
         // Keys of a later version.
         (with(&batch, "later", Some(Null)), all.clone()),
         (one(with(&plain(), "later", Some(Int(1)))), all.clone()),
@@ -195,6 +200,11 @@ fn what_is_no_batch_is_refused_whole() {
         with(&first, "dt", None),
         with(&two, "dt", Some(ints([1]))),
         with(&most, "n", Some(Int(4097))),
+        // A step of none, also where no row takes it.
+        with(&with(&first, "n", Some(Int(1))), "dt", Some(Int(0))),
+        // A millisecond more than a week.
+        set("dt", ints([WEEK, 1])),
+        set("dt", Int(WEEK)),
         Int(1),
         with(&batch, "v", None),
         with(&batch, "t", None),

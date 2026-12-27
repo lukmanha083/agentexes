@@ -8,6 +8,9 @@ use timeseries_core::{CHANNELS, Reading};
 const VERSION: i64 = 1;
 /// The most decimals a value has.
 const DECIMALS: i32 = 6;
+/// The most time from the first row to the last: a write into a day that is
+/// closed has it summarized again, so a batch may not be of thousands.
+const SPAN: i64 = 7 * 86_400_000;
 /// Up to here every whole number is a float.
 const WHOLE: u64 = 1 << 53;
 
@@ -65,19 +68,20 @@ fn times(batch: &Value) -> Option<Vec<i64>> {
     let steps = rows as usize - 1;
     let steps = match batch.get("dt") {
         None if steps == 0 => Vec::new(),
-        Some(&Value::Int(step)) => vec![step; steps],
+        Some(&Value::Int(step)) if step >= 1 => vec![step; steps],
         Some(Value::Array(each)) if each.len() == steps => {
             each.iter().map(int).collect::<Option<_>>()?
         }
         _ => return None,
     };
-    let mut t = int(batch.get("t")?)?;
+    let first = int(batch.get("t")?)?;
+    let mut t = first;
     let mut times = vec![t];
     for step in steps {
         t = t.checked_add(step).filter(|_| step >= 1)?;
         times.push(t);
     }
-    Some(times)
+    (t.checked_sub(first)? <= SPAN).then_some(times)
 }
 
 /// The readings of one series, which has a value for each of `times` but

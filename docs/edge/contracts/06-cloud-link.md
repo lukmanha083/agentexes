@@ -303,7 +303,8 @@ batch  = { "v": 1,                     // version of this layout
            "t": int,                   // time of the first row, Unix ms (§6.5.3)
            "n": int,                   // rows, 1 to 4,096
            "dt": int | [int] | absent, // ms from each row to the next: one for all, or n − 1 of them.
-                                       //   Each at least 1. Absent only if n is 1
+                                       //   Each at least 1. Absent only if n is 1.
+                                       //   At most 7 days from the first row to the last
            "s": [ series ] }           // 1 to 64, no channel twice
 
 series = { "c": int,                   // channel, 0 to 63 (§6.5.2)
@@ -314,6 +315,7 @@ series = { "c": int,                   // channel, 0 to 63 (§6.5.2)
 ```
 
 - **A row is one time** at which the device read its sensors. Every series has a value for each row, in their order, but for those in `skip`. So `d` or `f`, exactly one of them, has `n` less the length of `skip` entries, and at least one.
+- **At most 7 days in a batch**, because a write into a day that is over has the database summarize it again, three rows for each channel. A device that was away longer sends several.
 - `e` goes with `d` only.
 - **`d` with `e`**: the value is the running sum of `d` divided by 10^`e`. A sensor that gives 21.37 sends 2137 with `e` 2. The running sum stays within ±2⁵³. This is the form to use: a slow sensor takes one byte or two for each reading, and a float nine.
 - **`f`** is for numbers that are no decimals of up to 6 places.
@@ -359,6 +361,7 @@ An hour of 8 sensors is within the default `message_bytes` of 4,096 (C1 §8) if 
 - A container takes the time of a reading from `edge:time@1.wall_ms`. While that is `NOT_SUPPORTED`, it keeps its readings by `monotonic_us` and gives them their times when it is there.
 - **That does not work for a device that sleeps.** After deep sleep wall time is unsynced until the next sync (§3.4), and what was read on waking should go with that very sync. So it takes `wall_estimate_ms` (C2 §6.2), the time by the RTC since the last sync. It drifts, by how much is to be measured; telemetry bears a second, and what needs true time uses `wall_ms`.
 - Rows rise in time within a batch. Batches may come late and in any order.
+- **A device never gives one time two values.** The one that arrives last would stay, and a request that was held up may arrive after a later one.
 - The database leaves out a reading more than 10 minutes ahead of its clock, and one of a day whose readings were deleted.
 
 #### 6.5.4 Who it is from
@@ -459,7 +462,7 @@ The gateway decodes a request's CBOR and gives it to RAVM in RTF, in the Externa
 
 ### 8.2 Why a directory, not names
 
-*Decided on 27 December 2026: the register of devices (id, public key, site, source, revoked) is in D1 and is asked by the gateway ([gateway.md](../gateway.md)). `fleet_dir` keeps only the map from a device to its twin. Until there are twins the gateway keeps no `ctr` and no mark, acknowledges telemetry only, and answers any other message with the error `NOT_SUPPORTED`.*
+*Decided on 27 December 2026: the register of devices (id, public key, site, source, revoked) is in D1 and is asked by the gateway ([gateway.md](../gateway.md)). `fleet_dir` keeps only the map from a device to its twin. Until there are twins the gateway keeps no `ctr` and no mark, stores telemetry only, and acknowledges nothing from the first message on that is something else, with the error `NOT_SUPPORTED`.*
 
 RAVM names are atoms, registered per shard (RAVM contract 05 §6), atoms cannot be made from data, and an outside request may only use atoms a shard already knows (contract 02 §5). Device ids must therefore not become names. Instead:
 
