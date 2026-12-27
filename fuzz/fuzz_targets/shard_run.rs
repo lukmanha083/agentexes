@@ -7,7 +7,8 @@
 //! integers and Pids as arguments, sends a message, kills an actor, asks
 //! one to collect, gives one a name, lets time pass, gives the shard a
 //! batch of another shard, answers a part of what the shard has for that
-//! one (contract 08), or runs shard slices.
+//! one (contract 08), declares the shard a second release and asks an
+//! actor to go there (specification §11), or runs shard slices.
 //!
 //! Nothing may panic. After every event and every slice the shard must
 //! agree with itself ([`Shard::check`]) and its store must hold it
@@ -226,6 +227,9 @@ impl World<'_> {
         // ones (contract 06 §6.3), and half of the events are about its
         // actors.
         let first = std::cell::Cell::new(1);
+        // Whether the release 1 was declared: the module again, under a
+        // number of its own (specification §11).
+        let upgraded = std::cell::Cell::new(false);
         let revive = |shard: &mut Shard| {
             store.lose();
             asked.borrow_mut().clear();
@@ -237,11 +241,15 @@ impl World<'_> {
                 .expect("the store of this shard");
             shard.trace_slices(true);
             resources(shard);
+            // A host declares its releases to every life.
+            if upgraded.get() {
+                let _ = shard.declare(1, &[*self.module.hash()]);
+            }
             first.set(shard.next_serials()[0]);
         };
         for (index, [kind, to]) in self.events.iter().enumerate() {
             if life == Life::Lives {
-                match kind / 11 {
+                match kind / 12 {
                     _ if index == self.events.len() / 2 => revive(&mut shard),
                     1 => revive(&mut shard),
                     2 => store.fail_after(u64::from(to % 16)),
@@ -250,7 +258,7 @@ impl World<'_> {
             }
             let from = if to & 0x80 == 0 { 1 } else { first.get() };
             let serial = from + u64::from(*to) % SERIALS;
-            let came_to = match kind % 11 {
+            let came_to = match kind % 12 {
                 0 if !entries.is_empty() => {
                     let entry = &entries[usize::from(*to) % entries.len()];
                     let arguments: Vec<Term> = (0..entry.arity)
@@ -292,6 +300,22 @@ impl World<'_> {
                     spawned.map_or(0, |pid| pid.serial.get())
                 }
                 1 => u64::from(shard.send(pid(serial), &message(*to)).is_ok()),
+                // The release 1 is declared, and an actor asked to go
+                // there: one that knows the message does (`REBIND`),
+                // and any other has a message more.
+                11 => {
+                    if shard.declare(1, &[*self.module.hash()]).is_ok() {
+                        upgraded.set(true);
+                    }
+                    let asked = Term::atom("upgrade")
+                        .and_then(|upgrade| Term::tuple(vec![upgrade, Term::Integer(1)]));
+                    match asked {
+                        Some(message) if upgraded.get() => {
+                            u64::from(shard.send(pid(serial), &message).is_ok())
+                        }
+                        _ => 2,
+                    }
+                }
                 2 => u64::from(shard.kill(pid(serial))),
                 3 => u64::from(shard.request_collection(pid(serial))),
                 4 => u64::from(shard.register("name", pid(serial))),
@@ -370,7 +394,7 @@ impl World<'_> {
                             if begun && waits {
                                 marked.borrow_mut().push(reference);
                             }
-                            if kind % 11 == 10 && !waits {
+                            if kind % 12 == 10 && !waits {
                                 let atom = |name: &str| Term::atom(name).expect("an atom");
                                 let pair = |tag: &str, value: Term| {
                                     Term::tuple(vec![atom(tag), value]).expect("a tuple")

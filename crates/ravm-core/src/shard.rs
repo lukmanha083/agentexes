@@ -561,6 +561,8 @@ pub(crate) enum Effect {
     Signal { to: Id, reason: Reason },
     /// Trap exits from this commit on, or stop.
     TrapExit(bool),
+    /// Be of this release (`REBIND`, contract 05 §10.1).
+    Rebind,
     /// Ask the host (contract 09 §3.4).
     Request {
         /// The Reference the call gave.
@@ -3195,7 +3197,7 @@ impl Shard {
                 actor.priority,
                 actor.trap_exit,
                 &actor.stored,
-                actor.process.binding(),
+                actor.process.bound(),
             );
             if self.storage.stopped.get().is_some() {
                 return false;
@@ -3264,13 +3266,8 @@ impl Shard {
             actor.clean = true;
             if self.storage.store.is_some() {
                 let own = child.get();
-                self.storage.put_actor(
-                    own,
-                    priority,
-                    false,
-                    &actor.stored,
-                    actor.process.binding(),
-                );
+                self.storage
+                    .put_actor(own, priority, false, &actor.stored, actor.process.bound());
                 actor.stored.pieces = self.storage.put_state(own, &state, 0);
                 actor.stored.due = Some(0);
                 self.storage.put(rows::DUE, &rows::due(0, own), &[]);
@@ -4215,7 +4212,7 @@ impl Shard {
                     actor.priority,
                     actor.trap_exit,
                     &actor.stored,
-                    actor.process.binding(),
+                    actor.process.bound(),
                 );
             }
             if let Some(time) = time {
@@ -4868,6 +4865,24 @@ impl Shard {
                     self.post(to.shard, body.encode(), durable);
                 }
             }
+            Effect::Rebind => {
+                if let Some(actor) = self.actors.get_mut(&serial) {
+                    // The process is of the last release its turn
+                    // said, which a turn that went there and back did
+                    // not change.
+                    let (before, now) = (actor.process.bound(), actor.process.binding());
+                    actor.process.settle();
+                    if actor.durable && before != now {
+                        self.storage.put_actor(
+                            serial.get(),
+                            actor.priority,
+                            actor.trap_exit,
+                            &actor.stored,
+                            now,
+                        );
+                    }
+                }
+            }
             Effect::TrapExit(traps) => {
                 if let Some(actor) = self.actors.get_mut(&serial)
                     && actor.trap_exit != traps
@@ -4879,7 +4894,7 @@ impl Shard {
                             actor.priority,
                             traps,
                             &actor.stored,
-                            actor.process.binding(),
+                            actor.process.bound(),
                         );
                     }
                 }
@@ -7052,10 +7067,10 @@ impl Shard {
                     actor.trap_exit,
                     actor.stored.until,
                     actor.stored.wait,
-                    actor.process.binding(),
+                    actor.process.bound(),
                 ),
             );
-            if actor.process.binding() != BASE && self.storage.format.0 < rows::FORMAT_RELEASES {
+            if actor.process.bound() != BASE && self.storage.format.0 < rows::FORMAT_RELEASES {
                 return Err(format!(
                     "{pid:?} is of a release and the format is not that of releases"
                 ));

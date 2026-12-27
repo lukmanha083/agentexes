@@ -57,6 +57,81 @@ func parent/0 export locals 0 stack 4
     POP
     TAIL_CALL asker/0
 end
+
+; A walker adds what `lib` says to its sum at every `step`, goes to the
+; release of {upgrade, N} (specification §11), and ends with its sum at
+; anything else.
+func walker/1 export locals 1 stack 3
+    slots sum message
+    ATOM infinity
+    RECEIVE @never
+    STORE_LOCAL message
+    LOAD_LOCAL message
+    ATOM step
+    EQ
+    JUMP_IF_FALSE @other
+    LOAD_LOCAL sum
+    CALL_EXT lib:which/0
+    ADD
+    TAIL_CALL walker/1
+other:
+    LOAD_LOCAL message
+    TEST_ARITY 2 @done
+    LOAD_LOCAL message
+    GET_ELEMENT 1
+    REBIND
+    POP
+    LOAD_LOCAL sum
+    TAIL_CALL walker/1
+done:
+    LOAD_LOCAL sum
+    RAISE exit
+never:
+    ATOM never
+    RAISE exit
+end
+
+; Goes to the release 2 and back in one turn, and ends with what `lib`
+; said there, what it says after, and the release it had come from.
+func trial/0 export locals 1 stack 4
+    slots was
+    ATOM infinity
+    RECEIVE @never
+    POP
+    INT 2
+    REBIND
+    STORE_LOCAL was
+    CALL_EXT lib:which/0
+    LOAD_LOCAL was
+    REBIND
+    POP
+    CALL_EXT lib:which/0
+    LOAD_LOCAL was
+    MAKE_TUPLE 3
+    RAISE exit
+never:
+    ATOM never
+    RAISE exit
+end
+
+; Goes to the release of its message, spawns an asker, and is one.
+func breeder/0 export locals 0 stack 4
+    ATOM infinity
+    RECEIVE @never
+    GET_ELEMENT 1
+    REBIND
+    POP
+    ATOM app
+    ATOM asker
+    NIL
+    CONST 0
+    SPAWN
+    POP
+    TAIL_CALL asker/0
+never:
+    ATOM never
+    RAISE exit
+end
 ";
     assemble(source, DEFAULT_MAX_MODULE_BYTES).expect("assembles")
 }
@@ -126,6 +201,29 @@ fn start(shard: &mut Shard, function: &str) -> Id {
 fn asked(shard: &mut Shard, pid: Id) -> Term {
     shard.send(pid, &atom("which")).expect("sent");
     let records = settle(shard);
+    ended(shard, &records, pid)
+}
+
+/// The message that asks an actor to go to `release`.
+fn upgrade(release: i64) -> Term {
+    tuple(vec![atom("upgrade"), int(release)])
+}
+
+/// The release the row of the one actor of `store` names.
+fn stored_release(store: &MemoryStore) -> Option<u32> {
+    let rows: Vec<_> = store
+        .rows()
+        .into_iter()
+        .filter(|(table, _, _)| table == rows::ACTOR)
+        .collect();
+    let [(_, _, row)] = &rows[..] else {
+        panic!("one actor");
+    };
+    rows::read_release(row)
+}
+
+/// What `pid` ended with, among `records`.
+fn ended(shard: &Shard, records: &[Record], pid: Id) -> Term {
     records
         .iter()
         .find_map(|record| match record {
@@ -420,4 +518,134 @@ fn a_row_that_names_another_release_is_not_what_the_shard_holds() {
     handle.put(rows::ACTOR, &key, &row).expect("put");
     handle.commit().expect("commit");
     assert_eq!(shard.check_stored(), Ok(()));
+}
+
+/// Starts `app:walker/1` at 0 for the host, durable or not.
+fn walker(shard: &mut Shard, durable: bool) -> Id {
+    let module = shard.atoms().lookup("app").expect("atom");
+    let function = shard.atoms().lookup("walker").expect("atom");
+    shard
+        .spawn_durable(module, function, &[int(0)], Priority::Normal, durable)
+        .expect("spawns")
+}
+
+/// Declares the release 2 to a shard that runs.
+fn declare_two(shard: &mut Shard) {
+    let (app, two) = (app(), lib(2));
+    shard.hold_module(&two).expect("held");
+    shard
+        .declare(2, &[*app.hash(), *two.hash()])
+        .expect("declared");
+}
+
+/// Sends `pid` each of `messages` and lets the shard come to rest.
+fn tell(shard: &mut Shard, pid: Id, messages: &[Term]) -> Vec<Record> {
+    for message in messages {
+        shard.send(pid, message).expect("sent");
+    }
+    settle(shard)
+}
+
+#[test]
+fn an_actor_goes_to_a_release_between_two_turns() {
+    for durable in [true, false] {
+        let store = MemoryStore::new();
+        let mut shard = open(&store, 1);
+        let pid = walker(&mut shard, durable);
+        declare_two(&mut shard);
+        // What is in its mailbox before the upgrade is handled in the
+        // release 1, what comes after it in the release 2, and nothing
+        // twice or not at all: 1 + 1 + 2 + 2 + 2.
+        let step = atom("step");
+        let records = tell(
+            &mut shard,
+            pid,
+            &[
+                step.clone(),
+                step.clone(),
+                upgrade(2),
+                step.clone(),
+                step.clone(),
+                step,
+                atom("tell"),
+            ],
+        );
+        assert_eq!(ended(&shard, &records, pid), int(8), "durable: {durable}");
+    }
+}
+
+#[test]
+fn the_row_of_an_actor_that_went_to_a_release_names_it_in_the_next_life() {
+    let store = MemoryStore::new();
+    let mut shard = open(&store, 1);
+    let pid = walker(&mut shard, true);
+    declare_two(&mut shard);
+    tell(&mut shard, pid, &[atom("step")]);
+    assert_eq!(stored_release(&store), Some(1));
+    tell(&mut shard, pid, &[upgrade(2), atom("step")]);
+    assert_eq!(stored_release(&store), Some(2));
+    drop(shard);
+    store.lose();
+    let mut shard = open(&store, 2);
+    settle(&mut shard);
+    let records = tell(&mut shard, pid, &[atom("step"), atom("tell")]);
+    assert_eq!(ended(&shard, &records, pid), int(1 + 2 + 2));
+}
+
+#[test]
+fn an_actor_goes_below_no_release_it_committed_and_back_within_a_turn() {
+    let store = MemoryStore::new();
+    let mut shard = open(&store, 1);
+    // An actor of the release 1 tries the release 2 and goes back: what
+    // it calls meanwhile is of the release 2, and its row is as it was.
+    let pid = start(&mut shard, "trial");
+    declare_two(&mut shard);
+    let records = tell(&mut shard, pid, &[atom("go")]);
+    assert_eq!(
+        ended(&shard, &records, pid),
+        tuple(vec![int(2), int(1), int(1)])
+    );
+    // One that is of the release 2 goes back to no release below it,
+    // and to none the shard was not declared.
+    for (to, started) in [(1, "walker"), (3, "walker")] {
+        let module = shard.atoms().lookup("app").expect("atom");
+        let function = shard.atoms().lookup(started).expect("atom");
+        let pid = shard
+            .spawn_durable(module, function, &[int(0)], Priority::Normal, true)
+            .expect("spawns");
+        let records = tell(&mut shard, pid, &[upgrade(to)]);
+        assert_eq!(ended(&shard, &records, pid), atom("badarg"), "to {to}");
+    }
+}
+
+#[test]
+fn a_child_is_of_the_release_its_spawner_went_to() {
+    let store = MemoryStore::new();
+    let mut shard = open(&store, 1);
+    let pid = start(&mut shard, "breeder");
+    declare_two(&mut shard);
+    let child = child_of(&tell(&mut shard, pid, &[upgrade(2)]), pid);
+    assert_eq!(asked(&mut shard, child), int(2));
+    assert_eq!(asked(&mut shard, pid), int(2));
+}
+
+#[test]
+fn an_actor_that_was_dropped_from_memory_goes_to_a_release() {
+    let store = MemoryStore::new();
+    let config = Config {
+        passivate_after: 1,
+        ..Config::default()
+    };
+    let mut shard = open_with(&store, 1, config);
+    let pid = walker(&mut shard, true);
+    declare_two(&mut shard);
+    tell(&mut shard, pid, &[atom("step")]);
+    shard.advance(10);
+    settle(&mut shard);
+    assert_eq!((shard.actors(), shard.in_memory()), (1, 0));
+    // It is loaded for the message, and its row names the release.
+    tell(&mut shard, pid, &[upgrade(2)]);
+    assert_eq!(stored_release(&store), Some(2));
+    let records = tell(&mut shard, pid, &[atom("step"), atom("tell")]);
+    assert_eq!(ended(&shard, &records, pid), int(1 + 2));
 }

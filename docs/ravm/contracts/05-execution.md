@@ -617,6 +617,22 @@ External calls made by a closure's code are resolved through the release of the 
 
 A release has what it names and the standard library, and nothing of another release: a name that the actor's release does not have is `undef` though another release of the shard has a module of it. So is every name for an actor whose release the shard was not declared (contract 07 §3.1). `CALL_CLOSURE` needs no release: the module of a closure is the one of its hash, in whatever release it is. As built, no actor waits for a module: one that is not held is `undef` (the second row is issue #216).
 
+### 10.1 Going to another release
+
+`REBIND(release)` binds the actor that runs it to the release of that number and pushes the number of the release it was bound to. From the instruction on, in the same turn, its `CALL_EXT` and its spawns are resolved through the new release, and a child it spawns is bound to it; the frames it has and the closures it holds are what they were (a closure names its module by hash), so what changes is what a name means. This is the upgrade of specification §11: an actor's program says where its boundary is, by running the instruction there.
+
+| Operand | Outcome |
+|---|---|
+| The number of a release the shard was declared, or 0, not below the release the actor was bound to at its last commit | The actor is bound to it |
+| A number below that release | Raises `badarg` |
+| A number of no release of the shard, or a term that is no such number | Raises `badarg` |
+
+- **Not below the last commit.** An actor goes forward, and within one turn back to where the turn began: so a turn can go to a release, find that it cannot go on there, and go back (a `code_change` that fails), and nothing that asks an actor to go to an older release takes it there. The way back for a deployment is a release of a greater number that has the old modules.
+- **It is the actor's at the commit.** The binding is part of the actor's state: it is the turn's while the turn runs, and a turn that does not commit leaves the actor bound as it was, for a durable actor in its row (contract 06 §5.3) and its next life.
+- **`REBIND` of the release the actor is of** binds it to that, and pushes it: an actor can ask which release it is of.
+
+The instruction does not load anything and waits for nothing: a release is declared to the shard by its host, with its modules held (contract 07 §3.1), before an actor is asked to go there.
+
 ---
 
 ## 11. Pre-registered atoms

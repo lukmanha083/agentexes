@@ -8,12 +8,15 @@
 ;   ignore(Received<M>, S) -> Next<S>
 ;   stop_on_exit(Received<M>, S) -> Next<S>
 ;
-; Server<A, M, S> is {server, Init, Handle, Other, Terminate}:
+; Server<A, M, S> is {server, Init, Handle, Other, Terminate}, or
+; {server, Init, Handle, Other, Terminate, CodeChange}:
 ;
-;   Init:      fn(A) -> Result<S, Term>      {ok, S} | {error, Reason}
-;   Handle:    fn(M, S) -> Next<S>
-;   Other:     fn(Received<M>, S) -> Next<S>
-;   Terminate: fn(Term, S)
+;   Init:       fn(A) -> Result<S, Term>      {ok, S} | {error, Reason}
+;   Handle:     fn(M, S) -> Next<S>
+;   Other:      fn(Received<M>, S) -> Next<S>
+;   Terminate:  fn(Term, S)
+;   CodeChange: fn(Integer, S) -> Result<(Server<A, M, T>, T), Term>
+;                                             {ok, Server, T} | {error, Reason}
 ;
 ; Next<S> is {continue, S} or {stop, Reason, S}. StartError is
 ; {init, Reason}, `timeout`, {down, Reason} or {already_started, Pid}.
@@ -36,7 +39,16 @@
 ; the second stops the server with the reason of an 'EXIT', unless that
 ; is `normal`, and drops the rest.
 ;
-; The library has no handlers. If start_link raises (a Timeout that is
+; {upgrade, Release} is taken by the loop itself (§5.5; specification
+; §11): the actor goes to that release, a turn of its own between two
+; messages, and with a CodeChange that is called with the release it
+; was of and the state, as the first thing the actor does in the new
+; one. What it gives is the server from then on. If it gives anything
+; else, or raises, the actor is of the release it was of and the server
+; is as it was; so it is after a Release that is none the shard has, or
+; is below the actor's own.
+;
+; The library has no other handlers. If start_link raises (a Timeout that is
 ; none, a name that was taken a moment ago) and its caller catches that,
 ; what it had done so far stays: an actor that is linked, perhaps named,
 ; and waits for nothing. Let the raise end the turn. enter/2 is where the new actor begins; it is not for calling.
@@ -71,11 +83,7 @@ func start/4 locals 3 stack 5
     slots name spec arg timeout pid ref message
     ; What is no server would only fail in the child.
     LOAD_LOCAL spec
-    TEST_ARITY 5 @bad
-    LOAD_LOCAL spec
-    GET_ELEMENT 0
-    ATOM server
-    EQ
+    CALL is_server/1
     JUMP_IF_FALSE @bad
     LOAD_LOCAL name
     IS_NIL @named
@@ -248,6 +256,19 @@ func loop/2 locals 2 stack 3
     RECEIVE @bad
     STORE_LOCAL message
     LOAD_LOCAL message
+    TEST_ARITY 2 @mine
+    LOAD_LOCAL message
+    GET_ELEMENT 0
+    ATOM upgrade
+    EQ
+    JUMP_IF_FALSE @mine
+    LOAD_LOCAL spec
+    LOAD_LOCAL state
+    LOAD_LOCAL message
+    GET_ELEMENT 1
+    TAIL_CALL upgrade/3
+mine:
+    LOAD_LOCAL message
     LOAD_LOCAL state
     LOAD_LOCAL message
     CALL is_other/1
@@ -297,6 +318,81 @@ bad:
     LOAD_LOCAL next
     MAKE_TUPLE 2
     RAISE error
+end
+
+; The loop of an actor that was asked to go to the release `to`
+; (specification §11): of that release, with what its CodeChange gives
+; of the state, or as it was.
+func upgrade/3 locals 2 stack 3
+    slots spec state to old result
+rebind:
+    LOAD_LOCAL to
+    REBIND
+    STORE_LOCAL old
+change:
+    LOAD_LOCAL spec
+    TEST_ARITY 6 @same
+    LOAD_LOCAL old
+    LOAD_LOCAL state
+    LOAD_LOCAL spec
+    GET_ELEMENT 5
+    CALL_CLOSURE 2
+    STORE_LOCAL result
+    LOAD_LOCAL result
+    TEST_ARITY 3 @back
+    LOAD_LOCAL result
+    GET_ELEMENT 0
+    ATOM ok
+    EQ
+    JUMP_IF_FALSE @back
+    LOAD_LOCAL result
+    GET_ELEMENT 1
+    CALL is_server/1
+    JUMP_IF_FALSE @back
+changed:
+    LOAD_LOCAL result
+    GET_ELEMENT 1
+    LOAD_LOCAL result
+    GET_ELEMENT 2
+    TAIL_CALL loop/2
+failed:
+    POP
+    POP
+back:
+    LOAD_LOCAL old
+    REBIND
+    POP
+same:
+    LOAD_LOCAL spec
+    LOAD_LOCAL state
+    TAIL_CALL loop/2
+refused:
+    POP
+    POP
+    JUMP @same
+    handler @rebind @change @refused
+    handler @change @changed @failed
+end
+
+; Whether a term is a Server: the tag and the count of its fields, as
+; start_link sees one.
+func is_server/1 locals 0 stack 2
+    slots spec
+    LOAD_LOCAL spec
+    TEST_ARITY 5 @six
+    JUMP @tag
+six:
+    LOAD_LOCAL spec
+    TEST_ARITY 6 @no
+tag:
+    LOAD_LOCAL spec
+    GET_ELEMENT 0
+    ATOM server
+    EQ
+    RETURN
+no:
+    ATOM false
+    RETURN
 end
 
 ; Whether a message is one of those that go to Other.

@@ -384,6 +384,9 @@ pub struct Process {
     /// The release its external calls and its spawns are resolved
     /// through (specification §11).
     binding: u32,
+    /// The release it was bound to at its last commit: `REBIND` goes to
+    /// none below it (contract 05 §10.1).
+    bound: u32,
 }
 
 impl Process {
@@ -409,6 +412,7 @@ impl Process {
             collected: false,
             collections: 0,
             binding: BASE,
+            bound: BASE,
         }
     }
 
@@ -422,6 +426,19 @@ impl Process {
     /// are resolved through it from now on.
     pub fn bind(&mut self, release: u32) {
         self.binding = release;
+        self.bound = release;
+    }
+
+    /// The release it was bound to at its last commit.
+    #[must_use]
+    pub fn bound(&self) -> u32 {
+        self.bound
+    }
+
+    /// Its turn is committed: the release it is bound to is the one it
+    /// goes below no more.
+    pub(crate) fn settle(&mut self) {
+        self.bound = self.binding;
     }
 
     /// The process's terms.
@@ -1451,7 +1468,8 @@ impl Process {
             | O::SpawnMonitor
             | O::Register
             | O::Unregister
-            | O::Whereis => match turn {
+            | O::Whereis
+            | O::Rebind => match turn {
                 Some(turn) => self.exec_actor(release, atoms, budget, op, turn),
                 None => Err(Stop::Unsupported(opcode)),
             },
@@ -1821,6 +1839,26 @@ impl Process {
                     _ => return Err(error(known::BADARG)),
                 };
                 self.effect(turn, Effect::TrapExit(traps))
+            }
+            // `REBIND` (contract 05 §10.1): at once for what the turn calls
+            // and spawns after it, and the actor's from the commit on.
+            Opcode::Rebind => {
+                let to = match self.arena.view(self.one()?) {
+                    View::Integer(number) => u32::try_from(number)
+                        .ok()
+                        .filter(|number| *number >= self.bound && release.has(*number))
+                        .ok_or(error(known::BADARG))?,
+                    _ => return Err(error(known::BADARG)),
+                };
+                // Before anything is done: after a collection the
+                // instruction runs again.
+                let from = self.arena.integer(i64::from(self.binding)).map_err(built)?;
+                turn.effects
+                    .try_reserve(1)
+                    .map_err(|_| error(known::SYSTEM_LIMIT))?;
+                turn.effects.push(Effect::Rebind);
+                self.binding = to;
+                self.replace(1, from)
             }
             Opcode::Receive | Opcode::ReceiveRef => {
                 let Operands::One(label) = op.operands else {

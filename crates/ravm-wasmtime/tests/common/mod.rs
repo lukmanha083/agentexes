@@ -880,6 +880,14 @@ pub struct Replay<'a> {
     /// with that committed (contract 09 §9.4).
     pub asked: BTreeMap<u64, u8>,
     made: BTreeSet<u64>,
+    /// The module files of the release 1, for [`Event::Upgrade`], the
+    /// first of them the world of that release: held by every life, and
+    /// declared to every life once the release was (specification §11).
+    /// None for a shard of another world.
+    next: Vec<Vec<u8>>,
+    upgraded: bool,
+    /// The actor that was started from outside last.
+    started: Option<u64>,
 }
 
 impl<'a> Replay<'a> {
@@ -975,7 +983,16 @@ impl<'a> Replay<'a> {
             resources: resourcing(&sim::resources()),
             asked: BTreeMap::new(),
             made: BTreeSet::new(),
+            next: Vec::new(),
+            upgraded: false,
+            started: None,
         };
+        // The world of the simulation has a release 1: itself with one
+        // line changed, and the stand-ins as they are.
+        if replay.modules == self::modules() {
+            let next = sim::next_of(sim::WORLD).expect("the world has a next");
+            replay.next = vec![next.as_bytes().to_vec(), replay.modules[1].clone()];
+        }
         replay.activate();
         replay
     }
@@ -1041,6 +1058,14 @@ impl<'a> Replay<'a> {
             for module in &self.modules {
                 instance.load(module).expect("loads");
             }
+            // What the release 1 has is held by every life, and the
+            // release declared to those after the one that was first.
+            if let Some(world) = self.next.first() {
+                instance.hold(world).expect("held");
+                if self.upgraded {
+                    instance.release(&self.release_one()).expect("declared");
+                }
+            }
             instance.resources(&self.resources).expect("resources");
             let input = opening(self.shard, self.now, &parameters(&self.config));
             let opened = instance.open(&input);
@@ -1102,6 +1127,17 @@ impl<'a> Replay<'a> {
         stopped
     }
 
+    /// The input of `ravm_release` for the release 1.
+    fn release_one(&self) -> Vec<u8> {
+        let identities: Vec<_> = self
+            .next
+            .iter()
+            .map(|module| ravm_format::module::hash(module))
+            .collect();
+        let identities: Vec<&[u8]> = identities.iter().map(|identity| &identity[..]).collect();
+        releasing(1, &identities)
+    }
+
     /// Adds what a call came to, and what left the shard by it. Whether
     /// the shard stopped.
     fn came_to(&mut self, result: Result<Vec<u8>, Error>) -> bool {
@@ -1135,6 +1171,15 @@ impl<'a> Replay<'a> {
         };
         self.number(u64::from(number.cast_unsigned()));
         (number, self.took())
+    }
+
+    /// Keeps the serial a start from outside gave.
+    fn note_started(&mut self, result: &Result<Vec<u8>, Error>) {
+        if let Ok(output) = result
+            && let Some(serial) = output.get(..8)
+        {
+            self.started = Some(u64::from_le_bytes(serial.try_into().expect("eight bytes")));
+        }
     }
 
     /// The actor an event about `serial` is about: after a loss one of
@@ -1271,6 +1316,7 @@ impl<'a> Replay<'a> {
                     let names: Vec<&str> = resources.iter().map(|one| &*one.name).collect();
                     let input = starting("w", function, &arguments, durable, &names);
                     let result = self.instance().start(&input);
+                    self.note_started(&result);
                     self.came_to(result);
                     return;
                 }
@@ -1287,7 +1333,35 @@ impl<'a> Replay<'a> {
                     }
                 };
                 let result = self.instance().spawn(&input);
+                self.note_started(&result);
                 self.came_to(result);
+            }
+            // The release is declared to the shard that runs, once, and
+            // the actor asked by a message (specification §11). A shard
+            // of another world has no release to go to.
+            Event::Upgrade(serial) => {
+                if self.next.is_empty() {
+                    return;
+                }
+                if !self.upgraded {
+                    let input = self.release_one();
+                    let result = self.instance().release(&input);
+                    let (code, _, _) = self.gave(result);
+                    self.upgraded = code == 0;
+                }
+                let to = match serial {
+                    0 => self.started,
+                    serial => Some(self.about(*serial)),
+                };
+                if let (Some(to), true) = (to, self.upgraded) {
+                    let message = Term::tuple(vec![
+                        Term::atom("upgrade").expect("an atom"),
+                        Term::Integer(1),
+                    ])
+                    .expect("a tuple");
+                    let result = self.instance().send(&sending(to, &message));
+                    self.came_to(result);
+                }
             }
             Event::Send(serial, message) => {
                 let input = sending(self.about(*serial), &outside(message));

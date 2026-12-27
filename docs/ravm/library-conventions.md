@@ -130,6 +130,7 @@ A call does not use a further turn to look for them: an actor that was called us
 | The message | What a loop of the library does with it |
 |---|---|
 | `{reply, Ref, Value}`, `{'DOWN', Ref, Pid, Reason}`, `{'EXIT', Pid, Reason}` | Gives it to `other` (§5.2). The loop cannot know which references its actor still waits on or which monitors it holds, so it does not decide what is stale: `other` does, and drops what it does not know |
+| `{upgrade, Release}` | Takes it itself: the actor goes to that release (§5.5). No `M` has this shape |
 | Anything else | Gives it to `handle` as a message of the actor's type |
 
 In the language the receive of the oldest message does this sorting, and gives:
@@ -205,7 +206,7 @@ A module of callbacks is passed as a struct whose fields are closures. There is 
 
 In the language this is how a trait is passed when it is not known statically, a table of functions. A compiler that knows the implementation may call the functions directly instead; the library does not depend on which.
 
-A closure names its module by hash (contract 02 §5.2), so a server keeps running the code it was started with. Replacing it while it runs is `code_change`, which comes with releases in M8 and will replace the record; the record is a field of the loop's state so that it can.
+A closure names its module by hash (contract 02 §5.2), so a server keeps running the code it was started with. Replacing it while it runs is `code_change` (§5.5), which gives a new record; the record is a field of the loop's state so that it can.
 
 ### 5.2 `server`
 
@@ -288,6 +289,27 @@ fn timer::cancel(timer: Timer);
 A task is started as in §4.5, without the link: spawned with a monitor, and sent the `ReplyTo` that carries the monitor's reference as its first message. Its result is the reply, so `wait` is step 2 of §4.2, with one difference: after a timeout it also kills the task. A task is waited for once, by the actor that started it (the reply and the monitor are that actor's), and by `wait` only if its actor takes no oldest message in between: a loop would get the reply first (§5.2). The kill takes effect when the turn in which `wait` returned commits; until then the task runs and what it commits stays. If that turn is aborted (the waiter raises an `error`, or a check at its commit fails), the kill never happens, and the task, which has no link, runs to its end with nobody waiting: so a timeout does not promise that the work stopped, only that the waiter asked for it. A task whose `work` raises gives `{error, {down, Reason}}` through the monitor; no handler is needed for that. `work` is a closure without arguments that has captured what it needs. `wait_all` waits for each task of a list in its order and gives the results in that order; its timeout is that of each wait and not of them all, because the shard's time cannot be read and so what is left of a time cannot be known. The tasks run side by side, so a wait behind a long one mostly finds its answer already there.
 
 A timer is an actor that waits with a receive timeout and then sends, one actor for each timer: `after` is milliseconds in the range of a `Timeout`, `every` the same from 1, and anything else raises `badarg` in who asks. The timer monitors `to` and waits for the time and for the `'DOWN'` with that one reference, so a timer of either kind ends, and sends nothing, when `to` has ended. `send_every` measures each interval from the send before it, and sends until it is cancelled or `to` no longer exists. Timers become due in the order of their times, and those of one time in the order of their actors' Pids (contract 05 §3.4); but a timer sends in the turn its time starts, and that turn is as long as its message is large, so a timer with a large message can send after one that was due later. Only timers with messages of one size, started by one actor, send in the order in which they are due. A timer whose send is refused ends as any sender does (`mailbox_full`, contract 05 §3.5), and a `send_every` then sends no more; nobody is told. `cancel` ends the timer's actor with an exit signal, which like every effect is applied when the turn that called `cancel` commits: until then the timer goes on and may send again, what it sent stays sent, and if that turn is aborted the timer was not cancelled. So who cancels may still get messages from it afterwards.
+
+### 5.5 An upgrade
+
+A server goes to another release (specification §11) when its loop takes `{upgrade, Release}`: a message like any other, so between two of the actor's messages, after those that were in its mailbox before it. The loop runs `REBIND` (contract 05 §10.1) and then the sixth field of its record, if it has one:
+
+```rust
+struct Server<A, M, S> {                    // {server, Init, Handle, Other, Terminate, CodeChange}
+    …
+    code_change: fn(i64, S) -> Result<(Server<A, N, T>, T), Term>,   // {ok, Server, T} | {error, Reason}
+}
+```
+
+- **`code_change(from, state)`** is called once the actor is of the new release, with the number of the release it came from. It is a closure of the old module, as the whole record is; what makes it reach the new code is that it calls its module **by name** (`CALL_EXT`, which is resolved through the actor's release), and that function, of the new module, gives the new record and the state as the new code wants it. The record and the state it gives are the server from the next message on, in the same turn.
+- **A `code_change` that fails leaves the server as it was**: one that raises, gives `{error, Reason}` or anything that is no `{ok, Server, T}` with a record. The actor is bound to the release it came from again, in the same turn, with the state and the record it had; nobody is told, and the next `{upgrade, Release}` tries again. What a handler cannot catch (contract 05 §1.4: the limits of a turn or of the actor's memory) ends the actor as in any callback.
+- **A record of five fields** has no `code_change`: the actor goes to the release, and its closures run on as they are. What they call by name is of the new release.
+- **A `Release` the actor cannot go to** (one the shard was not declared, one below the actor's own, a term that is no number) leaves the server as it was, of the release it was of.
+- **The release the actor is of already** is one it can go to: `code_change` is called again, with that number for the release it came from, so it must take a state that is already of the new shape.
+- **A supervisor** is a server of five fields. Once it is of a release, the children it starts are of it (a child is bound as its spawner is), and a `start` that calls its module by name starts what that release has. The children it has are not touched: each goes when it is asked. Its specification is not changed by an upgrade.
+- **An actor that waits for a reply** inside a callback (`call`) takes that reply by its reference; the upgrade stays in its mailbox until the loop takes it.
+
+Who sends the message is the host of the shard, or any actor: it asks, and what it asks for is only what the shard was declared and never a release below the actor's own.
 
 ## 6. What this leaves to the language design
 

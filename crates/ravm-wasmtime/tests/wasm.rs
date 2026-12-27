@@ -518,6 +518,30 @@ fn an_instance_lost_at_any_write_recovers_as_the_runtime_does_without_wasm() {
     assert!(losses > 100 && cut > losses / 2, "{losses} {cut}");
 }
 
+/// Specification §11: an actor behind the boundary goes to a release
+/// that was declared to the shard that runs, by a message, and counts
+/// every step once, those before in the release it was of; the same
+/// through the module as without Wasm, in memory and over the file.
+#[test]
+fn an_upgrade_through_the_module_is_that_of_the_runtime_without_wasm() {
+    let log = sim::upgrades();
+    let stores = [MemoryStore::new(), MemoryStore::new()];
+    let native = common::run(Side::Native, &log, &stores[0]);
+    let wasm = common::run(Side::Wasm(module()), &log, &stores[1]);
+    assert!(native.sequence == wasm.sequence, "the sequences differ");
+    assert!(stores[0].rows() == stores[1].rows(), "the rows differ");
+    let (old, new) = sim::UPGRADED;
+    let counts = Term::tuple(vec![Term::Integer(old), Term::Integer(new)]).expect("a pair");
+    let said = wasm
+        .reasons
+        .iter()
+        .filter(|reason| **reason == document(&counts))
+        .count();
+    // The durable actor and the volatile one, which was asked after as
+    // many steps.
+    assert!(said >= 1, "{:?}", wasm.reasons);
+}
+
 /// Contract 09 §9: a shard behind the boundary is given its resources,
 /// its actors are started with them, and what they ask of the host
 /// leaves in `ravm_take` and is answered by `ravm_begun` and
