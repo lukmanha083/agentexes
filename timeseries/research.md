@@ -167,3 +167,26 @@ One run, without an error; the whole output is `results/pack2-2026-12-27.txt`. B
 - Beyond what is included, a month of *Device* is 0.03 USD of rows written against 2.06, and one of *Site* 0.52 against 8.60.
 
 Not known still: how fast it is in Wasm and in a Durable Object. The first version is built on this layout; what it does is in `README.md`.
+
+## 9. In a Durable Object: the plan
+
+*27 December 2026, written and committed before its code. Local, in the runtime of Workers (`wrangler dev`, Vitest); nothing is deployed.*
+
+What is built: `crates/timeseries-cf`, the core as a Wasm module, and `worker/`, a Durable Object `Site` with a store over its own SQLite, an alarm that closes the days and deletes by age, and a door over HTTP with a token.
+
+**Keys.** A key has 63 bits, a number of JavaScript is exact to 53, and the object's SQL binds numbers as floats. So a key crosses as two halves of 32 bits and is put together in the statement, as whole numbers.
+
+**A write is one `transactionSync` around the call of the module.** If it fails, the transaction is undone, and the instance is dropped and opened again.
+
+What it has to show:
+
+| | Asked for |
+|---|---|
+| 1 | **The rows Cloudflare's runtime counts (`rowsWritten`) are those counted here**: the day of 8 series of the native test, 288 arrivals, 536 blocks, then 24 summaries and `meta` |
+| 2 | At least **10 times fewer rows written** than one row for a reading, by the same counter |
+| 3 | **No range slower** than from one row for a reading, by the mean time of a range |
+| 4 | Keys at both ends of their 63 bits come back exactly; a write that fails leaves nothing; an object that lost its memory answers as before |
+
+2 and 3 are measured in one object that has both layouts (`worker/bench/`), with loads like *Device* and *Site* of §4 but 7 days long, and ranges of 10 minutes, 1 hour, 1 day and 7 days, at random places and at the end: 16 in all. Both give the same `Float64Array`, and the answers are compared. The clock of an object may stand still while it computes, so a script outside times requests of many ranges each, in turns, and takes off the time of an empty one. One run decides. If one of the 16 is slower, it is told, and nothing is tuned until it was.
+
+**What it cannot say**: the times on Cloudflare's machines, and what a commit waits there.
