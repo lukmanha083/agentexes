@@ -229,7 +229,7 @@ One versioned encoding used for cross-shard messages, persisted state, external 
 
 ### 5.5 Instruction groups
 
-Every instruction's opcode, operands, stack effect, errors and cost class are fixed in `contracts/04-instructions.md`. In summary, format version 1 has 97 instructions:
+Every instruction's opcode, operands, stack effect, errors and cost class are fixed in `contracts/04-instructions.md`. In summary, format version 1 has 98 instructions:
 
 | Group | Instructions |
 |---|---|
@@ -247,6 +247,7 @@ Every instruction's opcode, operands, stack effect, errors and cost class are fi
 | Names | `REGISTER`, `UNREGISTER`, `WHEREIS` |
 | Scheduling | `YIELD` |
 | Host | `HOST_CALL` |
+| Releases | `REBIND` |
 
 `CALL` targets a function in the same module. `CALL_EXT` targets an import, resolved through the release the actor is bound to (§11).
 
@@ -794,7 +795,7 @@ Nothing of a request or an answer is in the repository: the token and the secret
 - A module is immutable and identified by the SHA-256 hash of its bytes (`contracts/03-module-format.md` §3). Stored in R2, cached in the shard's SQLite and memory.
 - A **release** maps module names to hashes. Releases are registered in D1.
 - An actor is bound to one release. `CALL_EXT` resolves names through that release.
-- **Upgrade** happens only at a turn boundary: the actor's binding is switched and, if the module exports a `code_change` function, it is run on the state term as the first thing in the next turn. A failed `code_change` leaves the actor on the old release.
+- **Upgrade** happens only at a turn boundary: the actor's binding is switched and, if its server has a `code_change` function, it is run on the state term as the first thing in the new release. A failed `code_change` leaves the actor on the old release.
 - An actor waiting deep inside nested calls (not in a standard server loop) stays on its old release until it returns to a boundary. Old modules are kept while any actor refers to them.
 
 This gives BEAM's hot code loading without its hardest edge: there is never a forced kill of processes running old code.

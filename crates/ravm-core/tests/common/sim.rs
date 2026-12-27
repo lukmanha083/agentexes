@@ -1119,7 +1119,7 @@ pub enum Event {
     Answer(u64, i64),
     /// Declare the shard the release 1, if it has it not, and ask the
     /// actor with this serial to go there (specification §11); with 0,
-    /// the actor that was started from outside last.
+    /// the actor that was started by an event last.
     Upgrade(u64),
 }
 
@@ -1718,7 +1718,7 @@ pub struct Replay {
     /// Whether the shard was declared the release 1: its host declares
     /// it to every life from then on.
     upgraded: bool,
-    /// The actor that was started from outside last.
+    /// The actor that was started by an event last (the helpers of a test start their own).
     started: Option<Id>,
 }
 

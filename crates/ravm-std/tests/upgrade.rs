@@ -7,6 +7,7 @@
 //! - In the release 1 it is `{Sum, Count}`, and its `code_change` makes
 //!   that of a sum.
 //! - In the release 2 its `code_change` raises.
+//! - In the release 3 it raises after a receive, so after a commit.
 
 use ravm_core::atoms::AtomTable;
 use ravm_core::code::{LoadedModule, Release};
@@ -131,7 +132,9 @@ fn shop(release: u32) -> Module {
         _ => (
             "    LOAD_LOCAL 0\n    INT 0\n    MAKE_TUPLE 2",
             "    LOAD_LOCAL 1\n    GET_ELEMENT 0\n    LOAD_LOCAL 0\n    GET_ELEMENT 1\n    ADD\n    LOAD_LOCAL 1\n    GET_ELEMENT 1\n    INT 1\n    ADD\n    MAKE_TUPLE 2",
-            if release == 1 {
+            if release == 3 {
+                "    INT 0\n    RECEIVE @none\n    POP\nnone:\n    ATOM too_late\n    RAISE error"
+            } else if release == 1 {
                 // A sum becomes {Sum, 0}; what is that already stays.
                 "    LOAD_LOCAL 1\n    IS_INT @same\n    ATOM ok\n    CALL record/0\n    LOAD_LOCAL 1\n    INT 0\n    MAKE_TUPLE 2\n    MAKE_TUPLE 3\n    RETURN\nsame:\n    ATOM ok\n    CALL record/0\n    LOAD_LOCAL 1\n    MAKE_TUPLE 3\n    RETURN"
             } else {
@@ -179,7 +182,7 @@ fn shard() -> Shard {
     }
     let loaded = LoadedModule::load(&shop(0), SHARD, &mut atoms).expect("loads");
     release.add(loaded).expect("a new name");
-    for next in [1, 2] {
+    for next in [1, 2, 3] {
         let loaded = LoadedModule::load(&shop(next), SHARD, &mut atoms).expect("loads");
         release.hold(loaded);
     }
@@ -291,6 +294,28 @@ fn a_code_change_that_raises_leaves_the_server_in_its_release() {
     // The shop of the release 2 refuses: the server is as it was, of
     // the release 1, and goes on.
     upgrade(&mut shard, "shop", 2);
+    add(&mut shard, 5);
+    assert_eq!(
+        told(&mut shard),
+        tuple(vec![Term::Integer(10), Term::Integer(2)])
+    );
+}
+
+#[test]
+fn a_code_change_that_fails_after_a_commit_leaves_the_server_alive_with_its_state() {
+    let mut shard = started();
+    declare(&mut shard, 1);
+    declare(&mut shard, 3);
+    upgrade(&mut shard, "shop", 1);
+    add(&mut shard, 5);
+    settle(&mut shard);
+    let shop = named(&shard, "shop");
+    // The `code_change` of the release 3 waits, which commits the
+    // release, and raises: no way back, and the server is not ended by
+    // the attempt (contract 05 §10.1).
+    upgrade(&mut shard, "shop", 3);
+    settle(&mut shard);
+    assert_eq!(named(&shard, "shop"), shop);
     add(&mut shard, 5);
     assert_eq!(
         told(&mut shard),

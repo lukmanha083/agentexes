@@ -152,7 +152,7 @@ During a turn, instructions that act on anything outside the actor's own frames 
 | Add or remove a name | `REGISTER`, `UNREGISTER` |
 | Start an asynchronous host call | `HOST_CALL` on an asynchronous host function |
 
-`SET_TRAP_EXIT` is not an effect on anything outside the actor, but its new value also becomes real only when the turn commits (§4.6).
+`SET_TRAP_EXIT` is not an effect on anything outside the actor, but its new value also becomes real only when the turn commits (§4.6). So it is with `REBIND` (§10.1): the turn itself runs in the release it went to, and the actor is of it from the commit.
 
 Not effects, because they concern only the actor itself: `SELF`, `MAKE_REF`, `WHEREIS`, an immediate host call, and all computation.
 
@@ -627,9 +627,9 @@ A release has what it names and the standard library, and nothing of another rel
 | A number below that release | Raises `badarg` |
 | A number of no release of the shard, or a term that is no such number | Raises `badarg` |
 
-- **Not below the last commit.** An actor goes forward, and within one turn back to where the turn began: so a turn can go to a release, find that it cannot go on there, and go back (a `code_change` that fails), and nothing that asks an actor to go to an older release takes it there. The way back for a deployment is a release of a greater number that has the old modules.
+- **Not below the last commit.** An actor goes forward, and within one turn back to where the turn began: so a turn can go to a release, find that it cannot go on there, and go back (a `code_change` that fails; one that took a message first has ended that turn, and has no way back), and nothing that asks an actor to go to an older release takes it there. The way back for a deployment is a release of a greater number that has the old modules.
 - **It is the actor's at the commit.** The binding is part of the actor's state: it is the turn's while the turn runs, and a turn that does not commit leaves the actor bound as it was, for a durable actor in its row (contract 06 §5.3) and its next life.
-- **`REBIND` of the release the actor is of** binds it to that, and pushes it: an actor can ask which release it is of.
+- **`REBIND` of the release the actor is of** binds it to that, and pushes it: an actor can ask which release it is of. It raises `badarg` like any other for an actor whose release the shard was not declared in this life (§10).
 
 The instruction does not load anything and waits for nothing: a release is declared to the shard by its host, with its modules held (contract 07 §3.1), before an actor is asked to go there.
 

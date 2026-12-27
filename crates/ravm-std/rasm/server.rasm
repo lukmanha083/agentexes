@@ -46,7 +46,9 @@
 ; one. What it gives is the server from then on. If it gives anything
 ; else, or raises, the actor is of the release it was of and the server
 ; is as it was; so it is after a Release that is none the shard has, or
-; is below the actor's own.
+; is below the actor's own. A CodeChange should not wait for a message:
+; the turn that ends there commits the release, and if it fails after
+; that the server keeps its state and its record in the new release.
 ;
 ; The library has no other handlers. If start_link raises (a Timeout that is
 ; none, a name that was taken a moment ago) and its caller catches that,
@@ -372,6 +374,10 @@ refused:
     JUMP @same
     handler @rebind @change @refused
     handler @change @changed @failed
+    ; A CodeChange that took a message committed the release it was
+    ; called in: there is no way back, and the server is as it was but
+    ; for its release.
+    handler @back @same @refused
 end
 
 ; Whether a term is a Server: the tag and the count of its fields, as

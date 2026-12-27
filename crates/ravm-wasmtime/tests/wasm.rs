@@ -537,9 +537,9 @@ fn an_upgrade_through_the_module_is_that_of_the_runtime_without_wasm() {
         .iter()
         .filter(|reason| **reason == document(&counts))
         .count();
-    // The durable actor and the volatile one, which was asked after as
-    // many steps.
-    assert!(said >= 1, "{:?}", wasm.reasons);
+    // The durable actor counted these; the other one, which had fewer
+    // steps, ended too.
+    assert_eq!((said, wasm.reasons.len()), (1, 2), "{:?}", wasm.reasons);
 }
 
 /// Contract 09 §9: a shard behind the boundary is given its resources,
