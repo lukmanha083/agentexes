@@ -1571,6 +1571,7 @@ The same 1,000 facts, but in groups that are named in `also`, and none in the co
 
 - **Groups scale with their number**: twice as many for two, and over three times as many for four. Then the common memory is near its own limit, as each turn asks it still: 370 to 500 offers a second here, with 20 skills and no facts. So some 400 turns a second is the most for a tenant, with however many groups.
 - **One large group is worse than the common memory**, at 32 against 85. A space searches its own vectors by going through them one by one (`localVectors`), and does so for facts, skills and runs. The common memory leaves that to Vectorize. The cost of a group grows with its facts: so some hundreds in each.
+- **The 32 may be too high.** That run wrote 19,970 rows, where the same at home writes 22,310 each time, and why is not known: the Worker is deleted. The script did not check then that the index of a group was whole; it does now. A group that lacks some of its vectors is faster, not slower, so what follows from it stands. The run with four groups wrote as many rows as at home.
 - **To go beyond**, in this order: a space that keeps the common skills for some seconds, as it does the rules, so that a turn need not ask the common memory if there are no facts in it; and Vectorize for a group that is large.
 
 In all the runs wrote some 52,000 rows, 5 cents. Not tried: Vectorize itself, which adds its own time to a turn; facts that differ in length; and more than a minute or two of load.

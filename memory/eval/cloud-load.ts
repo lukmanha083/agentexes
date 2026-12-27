@@ -72,7 +72,11 @@ async function answer(env: Env, q: Asked): Promise<unknown> {
     await of.transact(Array.from({ length: to - from }, (_, i) => [
       { op: "entity" as const, id: `p${from + i}`, type: "product" }, { op: "assert" as const, subject: `p${from + i}`, predicate: "says", value: text(15) },
     ]).flat());
-    if (q.group !== undefined) await of.flushIndex();
+    // A group goes through its own vectors, so one that lacks some would look faster than it is.
+    if (q.group !== undefined) {
+      const { pending, leftOut, error } = await of.flushIndex();
+      if (pending > 0 || leftOut > 0 || error !== null) throw new Error(`the index is not whole: ${pending} wait, ${leftOut} left out, ${error}`);
+    }
   } else if (q.step === "skills") {
     const text = texts(77);
     for (let i = from; i < to; i++) await common.proposeSkill({ actor: "ci", name: `skill-${i}`, when: text(12), how: text(80), for: ["*"] });
