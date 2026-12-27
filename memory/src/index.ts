@@ -2,7 +2,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type { DecideInput, SettleInput } from "./approvals";
 import type { EndRun, JudgeRun, RunQuery, RunsQuery, StartRun, StepInput } from "./runs";
-import { fromCommon, isSkillId, type Skill, type ProposeSkill, type ReviewSkill, type SkillsQuery, type UseSkill } from "./skills";
+import { OFFER_ALL, fromCommon, isSkillId, type Skill, type ProposeSkill, type ReviewSkill, type SkillsQuery, type UseSkill } from "./skills";
 import { from, LAYERS, type ContextInput, type Near, type Offer, type ToCompact, type TurnContext } from "./layers";
 import { migrate, UNFIT } from "./schema";
 import { COMMON, commonId, hasTables, opens, refused, shardName, type BaseEntry, type Place, type SpacesQuery } from "./spaces";
@@ -323,6 +323,10 @@ export class Shard extends DurableObject<Env> {
     return attempt(() => this.memory.skillsOf(q, reader));
   }
 
+  async usable(actor: string, but: string[]): Promise<Skill[]> {
+    return this.memory.usable(actor, but);
+  }
+
   spaces(q?: SpacesQuery) { return attempt(() => this.memory.spaces(q)); }
 
   /** Deletes all there is of a space. There is no way back. */
@@ -559,11 +563,24 @@ export class Shard extends DurableObject<Env> {
   skills(q?: SkillsQuery) { return this.skillsFor(q); }
   private async skillsFor(q?: SkillsQuery, reader?: string): Promise<Result<Skill[]>> {
     const own = attempt(() => this.memory.skillsOf(q, reader));
-    if (!own.ok || this.place === null) return own;
-    const common = await this.common().skillsAs(q, reader);
-    if (!common.ok) return common;
-    const shown = reader === undefined ? common.value : this.memory.notHidden(common.value, reader);
-    return { ok: true, value: [...own.value, ...shown.map(fromCommon)].slice(0, q?.limit ?? 100) };
+    if (!own.ok) return own;
+    let value = own.value;
+    if (this.place !== null) {
+      const common = await this.common().skillsAs(q, reader);
+      if (!common.ok) return common;
+      const shown = reader === undefined ? common.value : this.memory.notHidden(common.value, reader);
+      value = [...value, ...shown.map(fromCommon)];
+    }
+    const limit = q?.limit ?? 100;
+    if (reader !== undefined && q?.like !== undefined && q.name === undefined && q.state === undefined && value.length < limit) {
+      let all = this.memory.usable(reader);
+      if (this.place !== null && all.length <= OFFER_ALL) {
+        const common = await this.common().usable(reader, all.map((k) => k.name));
+        all = [...all, ...common.map(fromCommon)];
+      }
+      if (all.length <= OFFER_ALL) value = [...value, ...all.filter((k) => !value.some((v) => v.id === k.id))];
+    }
+    return { ok: true, value: value.slice(0, limit) };
   }
   patterns(input: PatternsInput) { return attempt(() => this.memory.patterns(input)); }
   duplicates(q: { type: string; limit?: number }) { return attempt(() => this.memory.duplicates(q)); }

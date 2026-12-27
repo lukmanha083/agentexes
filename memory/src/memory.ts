@@ -1,6 +1,6 @@
 import { approvals, countUnclear, countWaiting, decided, decisionOf, giveApproval, keepUnclear, revokeApproval, settled, unclear, unclearEvent, useApproval, wait, waiting, waitingAction, type Approval, type Decided, type DecideInput, type Inbox, type SettleInput, type Waiting } from "./approvals";
 import { addStep, endRun, getRun, judgeable, judged, listRuns, RESULTS, rowOf, startRun, stepsOf, type Added, type EndRun, type JudgeRun, type Run, type RunQuery, type RunsQuery, type StartRun, type Step, type StepInput } from "./runs";
-import { countProposed, getSkill, listSkills, proposeSkill, readerOf, reviewable, reviewed, SKILL_STATES, skillFor, skillsOf, useSkill, type ProposeSkill, type ReviewSkill, type Skill, type SkillsQuery, type UseSkill } from "./skills";
+import { countProposed, getSkill, listSkills, proposeSkill, readerOf, reviewable, reviewed, SKILL_STATES, skillFor, skillsOf, usable, useSkill, type ProposeSkill, type ReviewSkill, type Skill, type SkillsQuery, type UseSkill } from "./skills";
 import { LAYERS, offer, toCompact, turnContext, type Compactable, type ContextInput, type Near, type Offer, type ToCompact, type TurnContext } from "./layers";
 import { addToBase, baseHead, baseSince, countUse, deletingSpace, forgetSpace, isShared, listSpaces, openSpace, placeOf, reported, setReported, setShared, settleIn, shareable, usedCommon, waitsIn, type BaseEntry, type Place, type SpaceInfo, type SpacesQuery } from "./spaces";
 import { addMessages, getSession, listSessions, messagesOf, summarize, toSummarize, type AddMessages, type Message, type Session, type SessionQuery, type SessionsQuery, type Summarize, type SummaryPart, type ToSummarize } from "./sessions";
@@ -991,6 +991,10 @@ export class Memory {
   skillsOf(q: SkillsQuery = {}, reader?: string): Skill[] {
     valid.skillsQuery(q, SKILL_STATES);
     return listSkills(this.sql, q, reader === undefined || this.mayDo(reader, "reviewSkill") ? undefined : readerOf(this.sql, reader, this.clock()), reader);
+  }
+
+  usable(actor: string, but: string[] = []): Skill[] {
+    return usable(this.sql, actor, but, this.clock());
   }
 
   /** Adds what was said to a session, which begins with its first message. */

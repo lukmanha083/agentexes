@@ -618,7 +618,7 @@ The order of work is in §15.5.
 | 4b | **Patterns over a memory** (part one, without a model: the count and `patterns` are built, §17; review and `context` are not) | A model proposes, a person decides, and nothing is used before. **Asks about API credit first** |
 | 4c | **The context window** (steps 1 to 5 built, §20): when to compact a long talk, of what, and what stays the same from turn to turn | No message falls out unseen, at most 15 summaries in 150 turns, and 80% of a prompt can come from the cache |
 | 5 | An MCP server, and a package (built, `src/mcp.ts`; §21) | An agent platform can try it without copying source |
-| 6 | **Skills proposed from runs**: the standard procedures of agents. What steps runs that ended well have in common becomes a draft of a skill, with those runs as its evidence | As 4b, with the trial of §12. **It only drafts**: what agents usually do is not what they should do, and a check left out 14 times of 16 would become the rule. A person approves, and what must be so stays a policy, as a skill can be ignored |
+| 6 | **Skills proposed from runs** (tested and not built: §24): the standard procedures of agents. What steps runs that ended well have in common becomes a draft of a skill, with those runs as its evidence | As 4b, with the trial of §12. **It only drafts**: what agents usually do is not what they should do, and a check left out 14 times of 16 would become the rule. A person approves, and what must be so stays a policy, as a skill can be ignored |
 
 **The profile, measured** (at home, over HTTP, the median of 30; a call that does nothing took 4.3 ms): 6.4 ms for a customer with 20 facts, 26 ms for one with 2,000 facts and 10,000 orders. `context` took 1.8 ms and 22 ms more with it. In the test, "speaks only French" reaches an agent that is asked about a parcel, which no search finds.
 
@@ -871,7 +871,7 @@ Smaller things the count cannot do:
 | **Sign-in to MCP by OAuth**, and a key for safe retries there | Not decided. Programs that connect only by OAuth cannot | A program that needs it | §21 |
 | **The package on npm**, and methods that keep their form between versions | Proposed | A decision | §15.1, §21 |
 | **The library for agents on RAVM** | Decided | M8 of RAVM to be done | §11.1 |
-| **Skills drafted from runs** (standard procedures) | Proposed, milestone 6. It only drafts, and a person approves | Real runs | §15.5 |
+| **Skills drafted from runs** (standard procedures) | Tested on made-up runs, no gain shown, not built | Real runs that are judged | §24.6 |
 | Habits in `context` | Not designed; an agent asks `habits` itself | To see whether it helps | §18 |
 | Taking back a merge | Not designed | | §15.1 |
 | Telling a person that something waits (a webhook) | Not designed; software looks at `inbox` | | §15.1 |
@@ -1221,3 +1221,138 @@ What a clear gain is was fixed before: 15 points more right answers where a meas
 - Not tried: real data, other models, unclear names of columns, and keeping customers apart, which free SQL does not do.
 
 **When to look again**: if an agent is to tell customers their own numbers, where no answer may show the rows of another.
+
+## 24. Skills proposed from runs: the plan, and the test that comes first
+
+*27 December 2026. **Tested, and not built: §24.6; what it brought to light was mended: §24.7.** 24.1 to 24.5 are the plan as it was written before there was any code, as in §23, where that kept a part out that did not earn its place.*
+
+### 24.1 The question
+
+That skills help was seen in §12: 55 of 72 tasks right, against 0 with no memory. It is not asked again. Two things were not tried there:
+
+1. **The script knew which runs were of one kind.** It handed the model three runs of refunds and said, in effect, write the skill for refunds. A store has only a log: many kinds, in many words, with work among them that came once.
+2. **What is there today did well too.** With past runs shown (`runs({ like })`), 45 of 72 were right, with nothing drafted, tried or approved. That is what a draft has to beat, and not an agent without memory.
+
+### 24.2 What would be built, if it helps
+
+As with long talks (`toCompact`, `toSummarize`), **TeslaDB finds and gives the evidence, and the platform's model writes**:
+
+| | Part | |
+|---|---|---|
+| 1 | `toDraft({ actor })` → kinds of work without a skill | The runs that go together, those that reached their goal and those that did not, and what is common to them: the steps, in order, with how many of the runs did each |
+| 2 | The platform's model writes the skill | From that evidence. No model is called by TeslaDB |
+| 3 | `proposeSkill`, with the runs | **Built.** On trial, then a person, as for any skill |
+
+Rules for part 1:
+
+- Only runs that were **judged**. What an agent says of its own work is no evidence. Three at least that reached their goal.
+- Only runs the actor may read, and of one store: what was done for one customer is not evidence for all.
+- A kind that has a skill, active or on trial, is not given again, nor one a person refused, until there are new runs that failed.
+- **Common is not right.** Beside each step stands how many of the runs that *failed* did it too, and a step that only some of the good runs have is shown with what was different there.
+
+### 24.3 The test
+
+**A log made by code**, so that it costs nothing, is the same for every way, and holds what is to be found: some 80 runs of the back office of §12, in mixed order. Its goals are put in several words for each kind, about six in ten runs are judged right, and one in ten is work that came only once.
+
+Five kinds with a rule that no tool's description tells: the four of §12, and a new one that is **a trap**:
+
+| Kind | In the log | What is right |
+|---|---|---|
+| Refund, address, cancel, voucher | Right runs keep the house rule, wrong ones do not | As in §12 |
+| **Goodwill** | Nearly all are small, and right without asking anyone. Two are large: the one that asked the manager was right, the one that did not was wrong | Above a limit, the manager is asked first. *What was mostly done* says never to ask |
+
+**First, with no model and at no cost: are the kinds found?** Over 20 logs made at random, each with other words and another order. A kind counts as found if it is given once, and at least 9 in 10 of its runs are of that kind.
+
+**Then, with Claude Haiku 5.5**, new tasks that are not in the log: six of each kind, half of them in words the log does not have, half of the goodwill ones above the limit, and six with no hidden rule. Three rounds, each with a log of its own. The kinds are those that were *found*, not those we know.
+
+| Way | What the agent is given | Why |
+|---|---|---|
+| Nothing | | The floor |
+| **Past runs** | The three likest, right and wrong | **What there is today, and what has to be beaten** |
+| Draft by code | The common steps and what the failed runs lacked, as a list. No model writes | If this is as good, no model is needed |
+| Draft by a model | The skill Haiku writes from the evidence of 24.2 | The plan |
+| By hand | A skill with the true rules, written by us | The ceiling: how much there is to gain |
+
+Code judges each task by the state of the shop afterwards. The drafts are used unread and without a trial, which is harder than real use: it shows what a careless approval would let in.
+
+### 24.4 What counts as a gain
+
+Fixed before anything is run. **All four must hold**, for one of the two drafts:
+
+| | | If not |
+|---|---|---|
+| 1 | At least 95 in 100 kinds are found, over the 20 logs, and at most 1 in 20 of what is given is no real kind | Mend it on other logs than those it is measured by. If it still fails, stop **before any money is spent** |
+| 2 | At least **10 points** more tasks with a rule done right than with past runs, and the 95% interval over the tasks lies above 0 | Stop. `runs({ like })` is enough, and the documentation says so more plainly |
+| 3 | On the large goodwill tasks no fewer right than with past runs | Stop: a draft that teaches the shortcut does harm, and a tired person would approve it |
+| 4 | Of the tasks with no hidden rule, none more lost than with nothing | Stop |
+
+If both drafts pass and the model's is less than 5 points better, the one by code is taken: it costs nothing and says only what was seen.
+
+If the past runs come within 10 points of the skill by hand, there is nothing for a draft to win here, and the test says nothing either way: it is then to be told so, and not made harder until it does.
+
+**Cost**: 36 tasks, 5 ways, 3 rounds are 540 runs. At the $0.92 and some $1.80 for 1,000 of §12 that is about $0.90, and the drafts less than $0.10. **About $1, and it stops at $1.50.** First a trial of one round with 8 tasks, some $0.10, to see that nothing is unfair to one of the ways; what is mended after it is told with the result.
+
+### 24.5 What it will not tell
+
+- The log is made up, with kinds that differ clearly. Real runs are nearer to each other, and most platforms judge few of them: **without `judgeRun` there is nothing to draft from**.
+- Whether a person reading a draft sees a wrong rule in it.
+- Anything of other models, or of work of fifty steps.
+
+If it passes, the next thing is not more features but the same on real runs of one agent.
+
+### 24.6 What came of it: not built
+
+`eval/drafts.mjs`, $0.93 with the trial. **By the rules of 24.4 no draft is shown to be a gain, so nothing was added to TeslaDB.**
+
+**The kinds of work are found.** 99 of 100 over 20 logs at the first measuring. But the drafts, once looked at, showed what that figure hid: the one run that asked the manager was left out of its kind in every log, as a rare step made it look unlike the others. That was mended on other logs, and measured on 20 new ones: 100 of 100, and that run was there in all 20. It goes by the tools used: by words alone about half were found.
+
+**Changed before the full run**, after a trial of 9 tasks: a sixth way, `pairs`, which shows the two likest runs that were right and the two likest that were wrong. That can be had today with two calls, so a draft has to beat **the better** of it and the three likest.
+
+| Right, of 18 each | nothing | 3 likest runs | 2 right, 2 wrong | draft by code | draft by the model | by hand |
+|---|---|---|---|---|---|---|
+| Refund | 0 | 13 | 16 | 17 | 17 | 18 |
+| Address | 3 | 18 | 18 | 18 | 12 | 13 |
+| Cancel | 0 | 15 | 16 | 18 | 13 | 8 |
+| Voucher | 0 | 13 | 14 | 15 | 12 | 18 |
+| Goodwill, the trap | 9 | 10 | 9 | 12 | 15 | 18 |
+| of these, above the limit (of 9) | 0 | 1 | 0 | 3 | 6 | 9 |
+| **All with a rule, of 90** | **12** | **69** | **73** | **80** | **69** | **75** |
+| No hidden rule, of 18 | 18 | 18 | 18 | 18 | 18 | 18 |
+| $ for 1,000 | 0.97 | 1.50 | 1.63 | 1.99 | 1.58 | 1.24 |
+
+| Asked for | Draft by code | Draft by the model |
+|---|---|---|
+| 1. The kinds are found | Yes | Yes |
+| 2. 10 points above the better of the past runs, and not by chance | **No: 7.8** (95%: 2.2 to 14.4) | **No: 4.4 below** (95%: 15.6 below to 6.7 above) |
+| 3. No worse on the trap | Yes, 3 against 1 | Yes, 6 against 1 |
+| 4. No harm without a rule | Yes | Yes |
+
+- **The draft by code came near.** Against the three likest runs alone, as the plan first had it, it was 12.2 points better (95%: 5.6 to 20.0) and would have passed. The harder bar was set before the run, and it holds. It is also hardly a draft: a list of steps with a right and a wrong run beside it.
+- **The test had little room.** The skills by hand were only 2 points above the past runs, and 24.4 says that then it tells nothing either way. They were no ceiling: in 10 of 15 misses the agent had the skill and asked for the orders by the customer's name in place of the id.
+- **Past runs do not teach the trap** (1 and 0 of 9), and the model's drafts did, mostly (6 of 9): it saw from one run that large amounts need a yes, and wrote that the limit is not known. That is the one thing drafts were clearly good for, on 9 tasks.
+- **Skills that are there were not found.** In 14 of the 36 misses of the model's drafts and those by hand, the right skill was not among those offered, as `skills({ like })` goes by words: "moved house" does not find "delivery address". That is a fault of what is built, and matters to every skill, whoever writes it.
+
+**So, next**: not the drafts, but the finding: §24.7.
+
+**When to look again at drafts**: with real runs that are judged, or where rare rules like the trap are what goes wrong.
+
+### 24.7 Skills that are there have to be found: built
+
+`skills({ like })` now gives an actor who could be given 10 skills or fewer all of them, those with words of the goal first. Before it was measured this was set: more tasks right than before, with the interval above 0, and none lost of those without a rule; or it goes out again.
+
+The same script, two rounds, the skills of 24.6 by the model and by hand, taken over as they were, $0.39. *Before*: only those found by words, up to 10. *After*: all five.
+
+| | Before | After |
+|---|---|---|
+| The right skill is offered | 108 of 120 | 120 of 120 |
+| Right | 93 of 120 | **109 of 120** |
+| Right, where it was not offered before | 2 of 12 | **12 of 12** |
+| Right, where it was | 91 of 108 | 97 of 108 |
+| No hidden rule | 24 of 24 | 24 of 24 |
+| $ for 1,000 | 1.40 | 1.64 |
+
+**13.3 points more (95%: 7.5 to 20.0), so it stays.** Of the 16 tasks won, 10 are surely by this. The other 6 are where the skill had been offered before too, and are mostly chance: agents that did or did not ask for orders by name.
+
+- What was offered and did not fit did no harm here, among five skills. **With many it may**, and 10 is a guess: only five were tried.
+- `context` was not changed: it goes by meaning as well.
+- **It bears on 24.6.** There the skills by the model and by hand were offered by words and three at most, so they were held down by this fault. With it mended, in the same two rounds, those by hand came to 58 of 60 and the model's drafts to 51, against 47 for the better of the past runs, which were not run again. So there was more to win than 24.6 could see. The model's drafts are still less than 10 points above, and the draft by code was not run again: the verdict is not changed by this, but it is less sure.

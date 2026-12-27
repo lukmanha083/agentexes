@@ -17,6 +17,8 @@ import { canonical, Rejected, type Sql } from "./sql";
  */
 export const SKILL_STATES = ["trial", "waiting", "dropped", "active", "refused", "retired", "replaced"] as const;
 export type SkillState = (typeof SKILL_STATES)[number];
+/** So few skills are all offered to one who asks for a goal: a word search does not know that "moved house" is a change of address. */
+export const OFFER_ALL = 10;
 /** The runs a skill on trial may fail before it is dropped. */
 const TRIES = 3;
 
@@ -72,7 +74,7 @@ export interface Skill {
 }
 
 export interface SkillsQuery {
-  /** A goal: the skills whose "when" has words of it, the likest and most successful first. */
+  /** A goal: the skills whose "when" has words of it, the likest and most successful first. For one who reads, the others follow if there are no more than `OFFER_ALL` in all. */
   like?: string;
   name?: string;
   /** Default: `active`; for one who reads, also their own on trial, in place of the active one of that name. `failing`: active, and more of its judged runs failed than reached their goal, three at least. */
@@ -208,6 +210,16 @@ export function skillFor(sql: Sql, u: Pick<UseSkill, "actor" | "id">, now: numbe
     rowOfSkill(u.id), u.id, ...args, u.actor, rowOfSkill(u.id),
   )[0];
   return row === undefined ? null : toSkill(sql, row);
+}
+
+/** What an actor may use: their own on trial, and the active ones that none of these hides. `but`: none of these names. One more than `OFFER_ALL` at most. */
+export function usable(sql: Sql, actor: string, but: string[], now: number): Skill[] {
+  const [test, ...args] = isFor(readerOf(sql, actor, now));
+  return sql.all<SkillRow>(
+    `SELECT * FROM ${SKILLS} WHERE ((${TRIED}) OR (state = 'active' AND ${test} AND name NOT IN (SELECT name FROM ${SKILLS} WHERE ${TRIED})))
+     AND name NOT IN (SELECT value FROM json_each(?)) ORDER BY name, version DESC LIMIT ?`,
+    actor, ...args, actor, JSON.stringify(but), OFFER_ALL + 1,
+  ).map((r) => toSkill(sql, r));
 }
 
 /** Gives a skill to a run, whose verdict then counts for it. `common`: the skill of the common memory that a space was given, if it has none of its own. */
