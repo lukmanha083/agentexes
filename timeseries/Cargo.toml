@@ -1,0 +1,30 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+license = "MIT"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+
+# Why each is here: `docs/engineering_setup.md` §4.2.
+[workspace.dependencies]
+timeseries-core = { path = "crates/timeseries-core" }
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1

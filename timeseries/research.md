@@ -1,6 +1,6 @@
 # A time-series database for agentexes: the plan, and the test that comes first
 
-*27 December 2026. §1 to §5 were written and committed before the test was run.*
+*27 December 2026. **Tested, and the pass mark was not reached (§6): short ranges are slower.** §1 to §5 are the plan as it was committed before the run.*
 
 ## 1. The question
 
@@ -76,3 +76,45 @@ Both, in both loads. If one cell fails, the test has failed: nothing more is bui
 *Awake* is no criterion, as §3 says beforehand that it cannot reach 10. It is told. So are the size of the file, blocks of 128 and 2,048, the time of a summary, and rows deleted.
 
 **What the test cannot say**: how fast it is in a Durable Object. There each row of an answer passes from SQLite to the program one by one, which should be to the harm of *rows*; and the unpacking runs in Wasm, which is to the harm of *packed*.
+
+## 6. What came of it: the mark was not reached
+
+The whole output is `results/pack-2026-12-27.txt`. **Mark 1 is reached in both loads, mark 2 is not**: 14 of the 20 ranges are as fast or faster, and 6 are slower. So the test has failed and nothing more is built.
+
+With blocks of 512; times are medians, in µs:
+
+| | Device: rows | packed | Site: rows | packed |
+|---|---|---|---|---|
+| Rows written | 2,063,548 | 13,384, **154 times fewer** | 8,597,111 | 466,607, **18 times fewer** |
+| 10 minutes, at random | 8.0 | 25.1, **slower** | 2.0 | 27.8, **slower** |
+| 10 minutes, the end | 8.2 | 35.2, **slower** | 1.9 | 32.3, **slower** |
+| 1 hour, at random | 42.4 | 37.6 | 6.9 | 30.1, **slower** |
+| 1 hour, the end | 37.0 | 36.9 | 6.2 | 32.5, **slower** |
+| 1 day, at random | 844 | 115 | 134 | 44 |
+| 7 days, at random | 5,848 | 593 | 928 | 124 |
+| 30 days | 24,162 | 2,288 | 4,010 | 418 |
+
+Told, and no criterion:
+
+| | Rows | Packed |
+|---|---|---|
+| Rows written, *Awake* | 1,031,815 | 261,572: 3.9 times fewer. §3 said at most 4 |
+| Bytes for a reading, Device and Site | 20.5 and 21.5 | 10.8 and 15.5 |
+| Rows deleted for the first 15 days, Device | 1,031,786 | 2,008 |
+| Summaries by hour of 30 days, Device | 68 ms, counted from the readings | 0.08 ms |
+
+**Why short ranges are slower.** It is mostly the table and not the unpacking:
+
+- A block of 512 is some 1,045 bytes. In a table `WITHOUT ROWID` a row over about 1,000 bytes is continued on a page of its own: `platform.md` §4 says so, and the plan did not heed it. That is also why the file is large.
+- To find a block took 23 µs before anything was unpacked. The likely reason is that SQLite reads such a row whole at each step of its search. Blocks of 128, some 260 bytes, have no such page, and 10 minutes at random in *Site* took 1.7 µs against 1.8 for rows.
+- On a copy with one whole number as the key and the same blocks of 512, finding and reading them took 12 µs in place of 39 (asked from Python). This was after the run, and is a hint and no result.
+
+**Blocks of 128 do not reach the mark either**: the last 10 minutes are slower, 13.2 µs to 6.7 in *Device* and 2.8 to 1.8 in *Site*. There the open row is read as well, which has every series of the device. They write 81 and 16.6 times fewer rows.
+
+**How the run went.** The first run ended with an error in the summaries of *Site*. The fault was in the test: four devices had nothing new in their last sync, and so their last day was not summarized. That was mended and the whole test run again; layouts, loads and marks were not changed. The times of the first run show the same six ranges slower. Other programs ran on the computer meanwhile; both layouts are asked in turns, so both bear it.
+
+**What is open, for a person to decide:**
+
+1. **A second test with the same mark**: one whole number as key, blocks of 128, and the last readings answered from the memory of the object when it is awake. Fixed beforehand again, with another seed. A range of 10 readings may still be slower, since *rows* finds it in one search and 2 µs.
+2. **Another mark for short ranges.** What was lost is some 30 µs, and a commit of an object takes 2 to 3 ms (`platform.md` §5.4). Whether 30 µs matter is no question a test can answer.
+3. **Leave it**, and keep one row for each reading: 2.06 USD a month for *Device* and 8.60 for *Site* beyond what is included, against 0.01 and 0.47.
