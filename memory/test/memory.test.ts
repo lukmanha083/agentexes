@@ -2307,6 +2307,27 @@ describe("skills", () => {
     return { s, stub, skill, approved, used, find, allow };
   }
 
+  it("is offered to an agent also if no word of the goal is in it, while there are few", async () => {
+    const { s, stub, approved, find } = await school();
+    await approved({ name: "address", when: "Change the delivery address of an order" });
+    await approved({ name: "refund", when: "Pay back an order" });
+    // The likest first, and then the others.
+    expect(await find("Pay it back", "bot")).toEqual(["refund", "address"]);
+    expect(await find("Maria moved house", "bot")).toEqual(["address", "refund"]);
+    expect((await client(stub, "bot").skills({ like: "Pay it back", limit: 1 })).map((k) => k.name)).toEqual(["refund"]);
+    // Software that searches gets what it searched for, and so does one who asks by name or state.
+    expect(await find("Maria moved house")).toEqual([]);
+    expect(await client(stub, "bot").skills({ like: "Maria moved house", state: "active" })).toEqual([]);
+    // What is on trial, or for others, is not offered by this.
+    await s.proposeSkill({ actor: "bot", name: "seal", when: "Seal an order", how: "Seal it.", for: ["bot"] });
+    expect(await find("Maria moved house", "helper")).toEqual(["address", "refund"]);
+    expect(await find("Maria moved house", "bot")).toEqual(["address", "refund", "seal"]);
+    for (let i = 0; i < 7; i++) await approved({ name: `other-${i}`, when: `Something else ${i}` });
+    expect((await find("Maria moved house", "bot")).length).toBe(10);
+    await approved({ name: "other-7", when: "Something else 7" });
+    expect(await find("Maria moved house", "bot")).toEqual([]);
+  });
+
   it("is given to no agent until a person approved it", async () => {
     const { s, skill, find, used } = await school();
     const run = (await s.startRun({ actor: "bot", goal: "Fix the login" })).id;
@@ -2949,6 +2970,28 @@ describe("spaces: a memory for each user, project or whatever is smallest", () =
     expect((await at("user:ana").skills()).map((k) => k.id)).toEqual([`common/${id}`]);
     const run = (await at("user:ana").startRun({ actor: "bot", goal: "x" })).id;
     await expect(at("user:ana").useSkill({ actor: "bot", run, id: "no-such" })).rejects.toThrow(/no active skill/);
+  });
+
+  it("offers what fits no word of the goal from both memories, only what the actor may use, and counts it whole", async () => {
+    const { common, at } = await platform();
+    const make = (s: typeof common, name: string, more: object = {}) => s.proposeSkill({ actor: "ci", name, when: `Do ${name}`, how: "So.", for: ["*"], ...more });
+    const offered = async (actor: string) => (await at("user:ana", actor).skills({ like: "zzz" })).map((k) => k.name);
+    await common.share([{ op: "entity", id: "bot2", type: "agent" }]);
+    await make(common, "both");
+    await make(common, "all");
+    await make(common, "not-theirs", { for: ["bot2"] });
+    await make(at("user:ana") as typeof common, "both");
+    await make(at("user:ana") as typeof common, "nor-this", { for: ["bot2"] });
+    // Also one who may review, and so may see the others, is offered only their own.
+    expect(await offered("bot")).toEqual(["both", "all"]);
+    expect(await offered("ci")).toEqual(await offered("bot"));
+    expect((await at("user:ana", "ci").skills()).map((k) => k.name)).toContain("not-theirs");
+    // The versions on trial that a skill of the space hides take no place in the count.
+    for (let i = 0; i < 4; i++) await make(common, "both", { actor: "bot", how: `Try ${i}.` });
+    for (let i = 0; i < 8; i++) await make(common, `c-${i}`);
+    expect(await offered("bot")).toHaveLength(10);
+    await make(common, "c-8");
+    expect(await offered("bot")).toEqual([]);
   });
 
   it("keeps a skill learned in a space there, before the common one of that name", async () => {
