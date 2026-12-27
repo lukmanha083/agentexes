@@ -144,6 +144,9 @@ export async function gateway(
   let of: Target | null = null;
   if (what === "send") {
     if (!may(key, "send", named, null)) return forbidden();
+    // When an actor goes to another release is the deployment's to say
+    // (contract 09 §8).
+    if (key.rights.admin !== true && upgrades(fields.message)) return forbidden();
   } else if (address === null || what !== "start") {
     const found = await target(fields, what as "start" | "request", named, key, registry);
     if (found instanceof Response) return found;
@@ -233,6 +236,15 @@ async function asked(shard: DurableObjectStub<Shard>, name: string, what: string
 }
 
 /** The answer to a request that goes beyond its key (contract 09 §8). */
+/** Whether a message in the JSON form is `{upgrade, Release}`, which a
+ *  server of the library goes to another release by (specification §11).
+ *  The form has one way to write an atom and one to write a tuple. */
+function upgrades(message: unknown): boolean {
+  const items = (message as { tuple?: unknown } | null)?.tuple;
+  if (!Array.isArray(items) || items.length !== 2) return false;
+  return (items[0] as { atom?: unknown } | null)?.atom === "upgrade";
+}
+
 function forbidden(): Response {
   return answer(403, { error: "forbidden", message: "the key of this request does not allow it" });
 }

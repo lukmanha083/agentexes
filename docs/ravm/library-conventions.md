@@ -310,7 +310,7 @@ struct Server<A, M, S> {                    // {server, Init, Handle, Other, Ter
 - **A supervisor** is a server of five fields. Once it is of a release, the children it starts are of it (a child is bound as its spawner is), and a `start` that calls its module by name starts what that release has. The children it has are not touched: each goes when it is asked. Its specification is not changed by an upgrade.
 - **An actor that waits for a reply** inside a callback (`call`) takes that reply by its reference; the upgrade stays in its mailbox until the loop takes it.
 
-Who sends the message is the host of the shard, or any actor: it asks, and what it asks for is only what the shard was declared and never a release below the actor's own.
+Who sends the message is the host of the shard, or any actor (from outside, the key that may do everything alone: contract 09 §8): it asks, and what it asks for is only what the shard was declared and never a release below the actor's own.
 
 ## 6. What this leaves to the language design
 
