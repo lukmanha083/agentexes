@@ -1,0 +1,8 @@
+{
+  // For eval/cloud-load.ts only: nothing outside, and nothing of the memory in use.
+  "name": "tesladb-load-test",
+  "main": "cloud-load.ts",
+  "compatibility_date": "2026-12-01",
+  "durable_objects": { "bindings": [{ "name": "SHARD", "class_name": "Shard" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Shard"] }]
+}
