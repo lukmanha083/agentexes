@@ -2,7 +2,7 @@
 
 Keeps the readings of devices, a time and a number, and gives back a range of them or what they come to by minute, hour and day. It is made for a Durable Object, where a row written is what costs: many readings are packed into one row. It does not depend on RAVM.
 
-**State**: the core, a store in a SQLite file, and a Durable Object with an HTTP door that was run on this computer only: nothing is deployed. Why it is built this way, and the tests, is in [research.md](research.md).
+**State**: the core, a store in a SQLite file, and a Durable Object with an HTTP door. Nothing is deployed; it was on Cloudflare once, to be measured (`research.md` §12). Why it is built this way, and the tests, is in [research.md](research.md).
 
 | Crate | |
 |---|---|
@@ -11,7 +11,7 @@ Keeps the readings of devices, a time and a number, and gives back a range of th
 | `timeseries-cf` | The core as a Wasm module, over a store that its host gives it, and the batch of a device (`batch.rs`) |
 | `timeseries-bench` | The test of `research.md` §7: one row for a reading against packed blocks |
 
-`worker/` is the Worker, in TypeScript: `store.ts` the rows in the SQLite of an object, `module.ts` the calls of the Wasm module, `site.ts` the Durable Object `Site`, `index.ts` the door. `bench/` there is the measurement of `research.md` §9.
+`worker/` is the Worker, in TypeScript: `store.ts` the rows in the SQLite of an object, `module.ts` the calls of the Wasm module, `site.ts` the Durable Object `Site`, `index.ts` the door. `bench/` there is the measurement of `research.md` §9, and `bench/cloud/` that of §11.
 
 ## What it does
 
@@ -76,11 +76,11 @@ A block has its times as differences from the smallest step between them, and it
 
 In this folder: `cargo fmt --all`, `cargo lint`, `cargo test --release`, `cargo wasm-check`, `cargo wasm-lint`. The bench takes some 10 minutes and 400 MB: `cargo run --release -p timeseries-bench -- DIRECTORY`.
 
-In `worker/`: `npm ci`, then `npm run module && npm run types && npm run check && npm test`. `npm run dev` runs it here, with `TOKEN` from `.dev.vars`; `npm run bench` is the measurement, some two minutes.
+In `worker/`: `npm ci`, then `npm run module && npm run types && npm run check && npm test`. `npm run dev` runs it here, with `TOKEN` from `.dev.vars`; `npm run bench` is the measurement, some two minutes. `npm run bench:cloud` deploys a Worker of its own to the account that is logged in, measures it and deletes it (`-- --local` tries it here).
 
 ## Not there yet
 
-- **A deployment**: how fast it is on Cloudflare's machines is not measured, and one token opens every site.
+- **A deployment**: one token opens every site, and the place of an object (a location hint, `research.md` §12) is not chosen.
 - **A bound on the first `close`**: it reads all that a series has since the last closed day at once, which years of old readings sent in one day would make much.
 - **The way from a device**: the gateway that gives its batch to the object of its site, and what makes a batch on the device.
 - **Names** for sources and channels, and days in the time zone of a site.

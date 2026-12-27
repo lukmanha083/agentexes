@@ -222,7 +222,7 @@ Mean time of a range in µs, in `wrangler dev` on this computer:
 
 ## 11. On Cloudflare: the plan
 
-*27 December 2026, written and committed before the run. Lukman agreed to one deployment for it, which is deleted at the end.*
+*27 December 2026, written and committed before the run. One deployment for it was agreed to, which is deleted at the end.*
 
 `npm run bench:cloud` deploys the Worker `timeseries-measure` (`worker/bench/cloud/`: the door of §9 behind a secret made for the run, and calls of an object that the Worker times), measures, and deletes it with its objects. The readings are made up: 50 devices with 4 channels, one a minute for 7 days, sent as batches (contract C6 §6.5) with the last hour kept back for the writes that are timed. Each answer is held against what was sent.
 
@@ -244,3 +244,21 @@ The marks, for the near object, in ms:
 | From here, a write, median | 100 |
 
 One run decides, and nothing is tuned until it is told. The clock of a Worker has whole milliseconds, so its means say more than its medians. **What it cannot say**: other places than this one, many clients at once, and other databases, which were not deployed beside it.
+
+## 12. What came of it: the marks are reached
+
+One run, without a wrong answer: `results/cloud-2026-12-27.txt`. The Worker was deleted after it. It answered in Singapore, where the near object was too; the far one was in Paris.
+
+| ms | Measured | At most |
+|---|---|---|
+| From the Worker, 1 hour, mean | 7.0 | 10 |
+| From the Worker, 1 day, mean | 8.2 | 15 |
+| From the Worker, a write, mean | 9.0 | 20 |
+| From here, 1 hour, median | 34.4 | 100 |
+| From here, a write, median | 35.8 | 100 |
+
+- **The database is the small part.** From the Worker, a call that does nothing takes 6.8 ms. An hour of readings adds nothing that can be seen beside it, a day 1.4 ms, and a write 2.2 ms, its commit taken in.
+- **From here most of it is the way to Cloudflare**: 30 ms to the Worker alone, and 5 to 8 ms more for an answer of the near object.
+- **The place of the object is worth more than all else**: the same questions took 186 to 212 ms of the object in Paris, five to six times as long.
+- **An object that lost its memory** took 36 ms from the Worker in the mean and 23 in the median, but one of the 20 or more took 193.
+- It was one place, one client and some minutes of one day. Other databases were not deployed beside it, so this says nothing of being faster than one in the same city.
