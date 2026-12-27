@@ -1525,7 +1525,7 @@ A command that is made once has a commit more in the shard, for its mark (2.2 co
 
 A Container is where work goes that is too heavy for an isolate or needs programs an isolate has not (specification §12.3; contract 09 §4.6). An actor makes a request of the server in one, as one of HTTP, by a host call through a capability of kind `container`, which names the Containers whose names begin with its scope. The object of a shard makes such a request as it makes the others (§28).
 
-**How the object reaches a Container.** A Container belongs to a Durable Object class of the Worker (`"containers"` of `wrangler.jsonc`: the class and its image), and there is an instance for every object of that class. The class is `Vessel` (`src/vessel.ts`, the binding `VESSEL`), which a resource names as its binding. Its object is found by the name the actor gave and has one method, `request`: it starts the instance when none runs (`ctx.container.start`, without a way to the Internet), asks `GET /health` of the port 8080 until the server answers, has the instance end when it is left alone for a minute (`setInactivityTimeout`), and hands the request on. An instance that ends by itself is seen (`monitor`), and one whose request failed is asked for its health before the next. The object stores one thing: which of its instances a request with a key was sent to (the table `sent`, a number that is counted up at every start), until a minute past the time of the request. Nothing of the package `@cloudflare/containers` is used: the API of the object is enough, and the package is marked as deprecated.
+**How the object reaches a Container.** A Container belongs to a Durable Object class of the Worker (`"containers"` of `wrangler.jsonc`: the class and its image), and there is an instance for every object of that class. The class is `Vessel` (`src/vessel.ts`, the binding `VESSEL`), which a resource names as its binding. Its object is found by the name the actor gave and has one method, `request`: it starts the instance when none runs (`ctx.container.start`, without a way to the Internet), asks `GET /health` of the port 8080 until the server answers, has the instance end when it is left alone for a minute (an alarm of the object, set once for the time alone; §33.2), and hands the request on. An instance that ends by itself is seen (`monitor`), and one whose request failed is asked for its health before the next. The object stores one thing: which of its instances a request with a key was sent to (the table `sent`, a number that is counted up at every start), until a minute past the time of the request. Nothing of the package `@cloudflare/containers` is used: the API of the object is enough, and the package is marked as deprecated.
 
 **What becomes the reply** (`contained` of `calls.ts`):
 
@@ -1615,6 +1615,29 @@ A sandbox says when work does not fit it (contract 09 §4.5: `no_room`, `out_of_
 `npm run handover -- [--real] [--sizes=1,10,100] [--no-sleep] [--save[=AS]]`, against a deployment; it is a part of `npm run remote`, with `--real`. Its shard is its own (`handover-…`), with two resources of the binding `VESSEL` under a prefix of the run (`sb-RUN-`), `tank` with the files and `bare` without, and with `--real` the sandboxes of the binding `SANDBOX` under the same prefix. The server of the tests puts, reads and deletes files of a size (`/make`, `/take`, `/drop`), reads a transfer and puts its bytes as another (`/work`), and makes the same bytes without a file (`/local`). The files of a test are deleted by the door `POST /files/NAME/clear`, which takes a name of a test alone.
 
 Under `npx wrangler dev` an instance asks the files of the Worker on the address of the Docker bridge. A firewall of the machine that drops what comes from the bridge (as `ufw` does by default) leaves such a request without an answer, and the part needs a rule for it (`ufw allow in on docker0`); the parts without files run as they are.
+
+### 33.2 What was found on Cloudflare
+
+From the previews of the pull request (27 December 2026; an instance of `lite`, 1/16 of a processor; the image of the tests; one run). The times are of an actor's request, from its start to its reply.
+
+| | Found |
+|---|---|
+| The first request of a new instance that asks for a file (one that is not there) | 1.8 s, with the start |
+| A file put into the store by the Container: 1, 10, 100 MiB | 1.0, 2.6, 9.9 s |
+| The same read from the store | 0.8, 0.8, 18.5 s |
+| A transfer put: 1, 10 MiB | 1.1, 2.1 s |
+| A transfer read | 0.6, 1.8 s |
+| 1 MiB read by an instance that runs, and by one that is started for it | 0.66 s; 1.36 s |
+| The whole way with 1 MiB, the instance not running: the sandbox puts a transfer, the Container reads it and puts its bytes back, the sandbox takes them in | 2.7 + 3.3 + 1.1 = 7.0 s (the first is of a new sandbox; of the second 1.3 s are the files, the rest the start) |
+| The whole way with 10 MiB, the instance running | 9.2 + 3.9 + 7.2 = 20.3 s |
+| The same bytes made and read in the Container alone: 1, 10 MiB | 0.23, 0.15 s |
+| An instance of another name, and one that was not given the files | The first finds no such file (404), the second no such host |
+| A transfer of 17 MiB | Refused (413), nothing written |
+
+- **The files cost a tenth to a fifth of a second for each MiB**, through the Worker, with an instance of this size, and half a second or more for each file whatever its size. The 100 MiB are at the bound of what an instance sends in one request.
+- **Most of the way is the sandbox's.** Of the 20 s for 10 MiB, 16 are the two commands of the sandbox, which carries every byte through its guest; the Container's part is 4. Against the same bytes in the Container alone the whole way is a hundred times longer. So work that is known to be large begins in a Container, with its files put into the store from outside, and the way from a sandbox is for work that turned out not to fit: some seconds for a megabyte, and not for hundreds.
+- **A start adds 0.7 to 2 s** to the first request, as in §31.2.
+- **An instance left alone was not ended after 75 s** in this run. The platform counts the time an instance is left alone from when its object is at rest, and an object that watches its instance (`monitor`) is kept from that for minutes. So the object ends the instance itself, by an alarm set once when a request ends and set again while requests go on (`alarm` of `vessel.ts`); the time the platform is told is for an instance whose object is gone.
 
 ### 33.3 What is not there yet
 

@@ -56,6 +56,11 @@ export class Vessel extends DurableObject {
   /** Whose files the instance that runs was given, in this life of the
    *  object. */
   #carried: string | null = null;
+  /** The requests under way, when the last one ended, and whether the
+   *  alarm that ends an instance left alone is set. */
+  #under = 0;
+  #asked = Date.now();
+  #alarmed = false;
 
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env as never);
@@ -123,6 +128,8 @@ export class Vessel extends DurableObject {
           if (Date.now() + PROBE_MS > began + START_MS) throw new Error(`the Container did not start in time (${this.#last})`);
           await scheduler.wait(PROBE_MS);
         }
+        // For an instance whose object is gone: the alarm ends one
+        // that is left alone while the object is there.
         await container.setInactivityTimeout(IDLE_MS);
         this.#readied = true;
         return fresh ? Date.now() - began : 0;
@@ -140,6 +147,40 @@ export class Vessel extends DurableObject {
    *  instance reaches the files of that sandbox, from this request until
    *  it ends. */
   async request(asked: Asked, until: number, most: number, key?: string, files?: Carried): Promise<Answered> {
+    this.#under += 1;
+    try {
+      return await this.#made(asked, until, most, key, files);
+    } finally {
+      this.#under -= 1;
+      this.#asked = Date.now();
+      // One alarm for the time an instance is left alone, not one for
+      // every request.
+      if (!this.#alarmed && this.ctx.container?.running === true) {
+        this.#alarmed = true;
+        await this.ctx.storage.setAlarm(this.#asked + IDLE_MS);
+      }
+    }
+  }
+
+  /** Ends an instance that nothing asked for `IDLE_MS`. The platform
+   *  counts that time only from when this object is at rest, which an
+   *  instance that runs keeps it from for minutes (`monitor`). */
+  override async alarm(): Promise<void> {
+    this.#alarmed = false;
+    const container = this.ctx.container;
+    if (container === undefined || !container.running) return;
+    const left = this.#under > 0 || this.#starting !== null ? IDLE_MS : this.#asked + IDLE_MS - Date.now();
+    if (left > 0) {
+      this.#alarmed = true;
+      await this.ctx.storage.setAlarm(Date.now() + left);
+      return;
+    }
+    await container.destroy();
+    this.#readied = false;
+    this.#carried = null;
+  }
+
+  async #made(asked: Asked, until: number, most: number, key?: string, files?: Carried): Promise<Answered> {
     // Nothing is started for a request whose time has passed.
     if (Date.now() >= until) return { ok: false, code: "too_late" };
     const sql = this.ctx.storage.sql;
