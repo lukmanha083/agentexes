@@ -24,14 +24,8 @@ updates:
     groups:
       sandbox:
         patterns: ["*"]
-  - package-ecosystem: cargo
-    directory: /timeseries
-    schedule:
-      interval: weekly
-    labels: [deps, timeseries]
-    groups:
-      timeseries:
-        patterns: ["*"]
+  # Not the Cargo workspace of /timeseries: it has a crate of the root
+  # workspace, and Dependabot then looks for its members in the root.
   - package-ecosystem: npm
     directory: /timeseries/worker
     schedule:
