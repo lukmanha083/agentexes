@@ -8,6 +8,8 @@ pub type DeviceId = [u8; 16];
 
 /// The most bytes of a topic (C6 §6.1).
 const TOPIC: usize = 128;
+/// The most levels of a topic (C6 §6.1).
+const LEVELS: usize = 8;
 
 /// A message of a device to the cloud.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,7 +71,8 @@ fn message(value: &Value) -> Option<Message> {
         return None;
     };
     number(flags)?;
-    (1..=TOPIC).contains(&topic.len()).then_some(Message {
+    let allowed = (1..=TOPIC).contains(&topic.len()) && topic.split('/').count() <= LEVELS;
+    allowed.then_some(Message {
         seq: number(seq)?,
         topic: topic.clone(),
         payload: payload.clone(),

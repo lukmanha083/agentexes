@@ -9,9 +9,9 @@ name: Edge
 on:
   push:
     branches: [main]
-    paths: ["edge/**", "!edge/gateway/**", "crates/edge-core/**", "crates/edge-proto/**", ".gitmodules", ".github/workflows/edge.yml"]
+    paths: ["Cargo.toml", "edge/**", "!edge/gateway/**", "crates/edge-core/**", "crates/edge-proto/**", ".gitmodules", ".github/workflows/edge.yml"]
   pull_request:
-    paths: ["edge/**", "!edge/gateway/**", "crates/edge-core/**", "crates/edge-proto/**", ".gitmodules", ".github/workflows/edge.yml"]
+    paths: ["Cargo.toml", "edge/**", "!edge/gateway/**", "crates/edge-core/**", "crates/edge-proto/**", ".gitmodules", ".github/workflows/edge.yml"]
 
 permissions:
   contents: read

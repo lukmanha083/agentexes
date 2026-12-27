@@ -197,6 +197,7 @@ fn what_is_no_request_is_refused() {
         up(vec![message(-1, "a", Int(0))]),
         up(vec![message(1, "", Int(0))]),
         up(vec![message(1, &"a".repeat(129), Int(0))]),
+        up(vec![message(1, "1/2/3/4/5/6/7/8/9", Int(0))]),
         up(vec![message(1, "a", Value::Null)]),
         up(vec![message(2, "a", Int(0)), message(2, "b", Int(0))]),
         up(vec![message(2, "a", Int(0)), message(1, "b", Int(0))]),
@@ -206,7 +207,7 @@ fn what_is_no_request_is_refused() {
     }
     let many = up(vec![
         message(0, &"a".repeat(128), Int(1)),
-        message(9, "b", Int(0)),
+        message(9, "1/2/3/4/5/6/7/8", Int(0)),
     ]);
     assert_eq!(decoded(&many).expect("a request").up.len(), 2);
     assert_eq!(decoded(&up(vec![])).expect("a request").up, []);

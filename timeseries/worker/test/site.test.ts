@@ -213,14 +213,16 @@ describe("the object", () => {
       await expect(object.keep({ readings: 200_000_000 })).rejects.toThrow("days");
       // Refused by the module after the day was closed.
       storage.kv.put("keep", { readings: 200_000_000 });
-      await expect(object.alarm()).rejects.toThrow("not whole");
+      await storage.deleteAlarm();
+      await object.alarm();
+      // It comes again soon, with nobody writing.
+      const again = (await storage.getAlarm())! - Date.now();
+      expect(again).toBeGreaterThan(HOUR - MINUTE);
+      expect(again).toBeLessThanOrEqual(HOUR);
     });
     expect((await days()).map((s) => s.count)).toEqual([1440]);
-    await runInDurableObject(stub, async (object, { storage }) => {
-      // The platform tries again some times, and then there is no alarm.
-      await storage.deleteAlarm();
+    await runInDurableObject(stub, async (object) => {
       await object.keep({ readings: 30 });
-      expect(await storage.getAlarm()).not.toBeNull();
       await object.alarm();
     });
     expect((await days()).map((s) => s.count)).toEqual([1440]);
@@ -283,6 +285,7 @@ describe("the door", () => {
       [send("a/readings", { source: 1, channels: [null] }), 400],
       [send("a/readings", { source: 1, channels: [{ channel: 64, readings: [] }] }), 400],
       [send("a/readings", { source: 1, channels: [], more: "x".repeat(1 << 20) }), 413],
+      [ask("a/keep", { method: "PUT", body: new ReadableStream({ start: (it) => (it.enqueue(new TextEncoder().encode("{}")), it.close()) }) }), 411],
       [send("a/keep", { weeks: 1 }, "PUT"), 400],
       [send("a/keep", { readings: 0 }, "PUT"), 400],
       [send("a/keep", { readings: null }, "PUT"), 400],

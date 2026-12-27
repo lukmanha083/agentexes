@@ -38,7 +38,10 @@ fn main() -> Result<()> {
     for load in &LOADS {
         passed &= run(load, Path::new(&directory), cache_kib)? || !load.counts;
     }
-    println!("\n{}", if passed { "PASSED" } else { "FAILED" });
+    if !passed {
+        return Err("FAILED".into());
+    }
+    println!("\nPASSED");
     Ok(())
 }
 

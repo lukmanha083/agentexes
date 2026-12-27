@@ -32,7 +32,7 @@ db.delete_summaries(Step::Minute, now - 365 * DAY)?;
 - **Left out, and counted in the answer**: what is more than 10 minutes ahead of `now`, what is not a finite number, and what is of a day whose readings were deleted.
 - **Summaries** are count, least, most and sum. `close` stores those of each day that ended an hour ago or earlier; those of later days are counted from the readings when they are asked for.
 - **Only closed days are deleted**, so the summaries of a deleted reading are there.
-- **After an error in a write** the database answers `Broken` until it is opened again. Nothing of the write is stored.
+- **After an error in a write** the database answers `Broken` until it is opened again, over a new store: it does not give back the one that has the failed write in its open transaction. Nothing of the write is stored.
 
 ## The Durable Object
 
@@ -48,7 +48,7 @@ An object `Site` is one device or one site, by its name. Another Worker calls it
 | `PUT /sites/NAME/keep` | `{"readings": 90, "minute": 365}`: for how many days, 36,500 at most. What is not named is kept for good, which is so for all at first |
 
 - **A write is one transaction.** If it fails nothing is stored, and the next call opens the database again from its rows.
-- **The alarm** comes once a day, one to two hours after midnight UTC: it closes the day and deletes what is not kept. Each time is one more row.
+- **The alarm** comes once a day, one to two hours after midnight UTC: it closes the day and deletes what is not kept. Each time is one more row. If it fails, it is logged and comes again an hour later, for as long as it fails.
 - A key has 63 bits, which a number of JavaScript does not hold: it crosses as two halves and is put together in the statement.
 
 The JSON of the door is for people and tests.

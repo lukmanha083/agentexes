@@ -103,7 +103,9 @@ impl<E: core::fmt::Display> core::fmt::Display for Error<E> {
             Self::Store(error) => write!(f, "the store failed: {error}"),
             Self::Corrupt => f.write_str("a row is not what the database wrote"),
             Self::Series => f.write_str("the number of a source or a channel is too large"),
-            Self::Broken => f.write_str("a write failed before: open the database again"),
+            Self::Broken => {
+                f.write_str("a write failed before: open the database again, over a new store")
+            }
         }
     }
 }
@@ -235,8 +237,14 @@ impl<S: Store> Database<S> {
     }
 
     /// The store below, without the database.
-    pub fn into_store(self) -> S {
-        self.store
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Broken`] after a write that failed: the store has that write
+    /// in its open transaction, and is dropped with it.
+    pub fn into_store(self) -> Result<S, Error<S::Error>> {
+        self.whole()?;
+        Ok(self.store)
     }
 
     /// Every series that was ever written.

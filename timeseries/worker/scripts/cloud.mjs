@@ -121,7 +121,7 @@ const mark = (what, value, most) => passes.push([what, value, most, value <= mos
 async function run() {
   const { colo } = (await ask("/measure", "{}")).got;
   const places = {};
-  for (const site of Object.keys(SITES)) places[site] = (await measure(site, [{ call: "where" }])).last;
+  for (const site of Object.keys(SITES)) places[site] = (await measure(site, [{ call: "where" }])).got[0];
   console.log(`The Worker answers in ${colo}. The objects: near in ${places.near}, far (hint ${SITES.far}) in ${places.far}.\n`);
 
   for (const site of Object.keys(SITES)) {
@@ -150,6 +150,24 @@ async function run() {
     return [below(DEVICES), below(CHANNELS), begin + first * MINUTE, begin + (first + minutes) * MINUTE - 1];
   };
 
+  const readings = ([source, channel, from, to], got) => {
+    const first = (from - begin) / MINUTE;
+    const right = got.readings?.length === (to + 1 - from) / MINUTE && got.readings.every(([t, v], i) => t === from + i * MINUTE && v === value(source, channel, first + i) / 100);
+    if (!right) throw new Error(`a wrong answer: ${JSON.stringify(got).slice(0, 200)}`);
+  };
+  const kept = (got) => {
+    if (got.kept !== 20) throw new Error(JSON.stringify(got));
+  };
+  /** The hours that begin in the 6 days, of channel 0. */
+  const hours = (source, got) => {
+    const first = Math.ceil(begin / HOUR) * HOUR;
+    const right = got.length === 144 && got.every(({ t, count, min, max, sum }, i) => {
+      const all = Array.from({ length: 60 }, (_, m) => value(source, 0, (t - begin) / MINUTE + m) / 100);
+      return t === first + i * HOUR && count === 60 && min === Math.min(...all) && max === Math.max(...all) && Math.abs(sum - 60 * mean(all)) < 1e-6;
+    });
+    if (!right) throw new Error(`a wrong answer: ${JSON.stringify(got).slice(0, 200)}`);
+  };
+
   // From here.
   const doors = {
     "nothing: the Worker alone": () => ask("/measure", "{}"),
@@ -158,23 +176,22 @@ async function run() {
     const read = (length) => async () => {
       const [source, channel, from, to] = place(length);
       const asked = await ask(`/sites/${site}/readings?source=${source}&channel=${channel}&from=${from}&to=${to}`);
-      const first = (from - begin) / MINUTE;
-      const right = asked.got.readings.every(([t, v], i) => t === from + i * MINUTE && v === value(source, channel, first + i) / 100);
-      if (!right || asked.got.readings.length !== length / MINUTE) throw new Error("a wrong answer");
+      readings([source, channel, from, to], asked.got);
       return asked;
     };
     doors[`${site}: 10 minutes`] = read(10 * MINUTE);
     doors[`${site}: 1 hour`] = read(HOUR);
     doors[`${site}: 1 day`] = read(DAY);
     doors[`${site}: 6 days by hour`] = async () => {
-      const asked = await ask(`/sites/${site}/summaries?source=${below(DEVICES)}&channel=0&step=hour&from=${begin}&to=${begin + 6 * DAY - 1}`);
-      if (asked.got.summaries.length < 143) throw new Error("a wrong answer");
+      const source = below(DEVICES);
+      const asked = await ask(`/sites/${site}/summaries?source=${source}&channel=0&step=hour&from=${begin}&to=${begin + 6 * DAY - 1}`);
+      hours(source, asked.got.summaries);
       return asked;
     };
     doors[`${site}: write 20 readings`] = async () => {
       const [source, bytes] = next(site);
       const asked = await ask(`/sites/${site}/batch?source=${source}`, bytes);
-      if (asked.got.kept !== 20) throw new Error(JSON.stringify(asked.got));
+      kept(asked.got);
       return asked;
     };
   }
@@ -206,8 +223,13 @@ async function run() {
     for (const [what, kind] of Object.entries(kinds)) {
       const all = [];
       for (let part = 0; part < 4; part += 1) {
-        const { took, last } = await measure(site, Array.from({ length: TURNS / 4 }, kind));
-        if (typeof last === "string" || last?.wrong) throw new Error(`${what}: ${JSON.stringify(last)}`);
+        const calls = Array.from({ length: TURNS / 4 }, kind);
+        const { took, got } = await measure(site, calls);
+        for (const [i, { call, args }] of calls.entries()) {
+          if (call === "read") readings(args, got[i]);
+          else if (call === "batch") kept(got[i]);
+          else if (typeof got[i] === "string") throw new Error(got[i]);
+        }
         all.push(...took);
       }
       inside[`${site}: ${what}`] = all;
@@ -215,7 +237,9 @@ async function run() {
     }
     const again = [];
     for (let i = 0; i < 20; i += 1) {
-      const { took } = await measure(site, [{ call: "end" }, { call: "read", args: place(HOUR, true) }]);
+      const args = place(HOUR, true);
+      const { took, got } = await measure(site, [{ call: "end" }, { call: "read", args }]);
+      readings(args, got[1]);
       again.push(took[1]);
     }
     inside[`${site}: 1 hour, its memory lost`] = again;
@@ -234,9 +258,16 @@ async function run() {
   if (!passed) process.exitCode = 1;
 }
 
+/** It may have ended by itself. */
+function stop({ pid }) {
+  try {
+    process.kill(-pid);
+  } catch (error) {
+    if (error.code !== "ESRCH") throw error;
+  }
+}
+
 function clean() {
-  if (dev) process.kill(-dev.pid);
-  dev = undefined;
   if (deployed) {
     deployed = false;
     try {
@@ -248,6 +279,8 @@ function clean() {
     }
   }
   rmSync(scratch, { recursive: true, force: true });
+  if (dev) stop(dev);
+  dev = undefined;
 }
 
 for (const signal of ["SIGINT", "SIGTERM"]) {

@@ -153,11 +153,22 @@ export class Site extends DurableObject<Env> {
     await this.#arm();
   }
 
-  /** Once a day: closes the day before, and deletes what is not kept. */
+  /** Once a day: closes the day before, and deletes what is not kept. If it
+   *  fails, it comes again: the platform gives up after some times, and a
+   *  site that is not written to would never have another. */
   override async alarm(): Promise<void> {
     // Whatever comes of it, this alarm is gone.
     this.#armed = false;
-    const now = Date.now();
+    try {
+      this.#tidy(Date.now());
+    } catch (error) {
+      console.error(error);
+      await this.ctx.storage.setAlarm(Date.now() + HOUR);
+    }
+    await this.#arm();
+  }
+
+  #tidy(now: number): void {
     this.#change((module) => {
       module.call("close", [now]);
       const keep = this.ctx.storage.kv.get<Keep>("keep") ?? {};
@@ -165,7 +176,6 @@ export class Site extends DurableObject<Env> {
         module.call("delete", [STEPS.indexOf(what as Step), now - days * DAY]);
       }
     });
-    await this.#arm();
   }
 
   /** Has the alarm come in the first hours of the next day, at a minute of

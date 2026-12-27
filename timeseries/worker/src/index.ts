@@ -51,7 +51,9 @@ async function answer(request: Request, env: Env): Promise<Response> {
   }
 
   const most = what === "batch" ? BATCH : BODY;
-  if (!(Number(request.headers.get("Content-Length") ?? NaN) <= most)) return wrong(`a body has a length, of ${most} bytes at most`, 413);
+  const length = request.headers.get("Content-Length");
+  if (length === null) return wrong("a body says its length", 411);
+  if (!(Number(length) <= most)) return wrong(`a body is of ${most} bytes at most`, 413);
   if (what === "batch") {
     const done = await site.batch(series[0], await request.bytes());
     return json(done, "wrong" in done ? 400 : 200);

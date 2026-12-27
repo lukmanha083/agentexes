@@ -437,13 +437,15 @@ fn after_a_loss_nothing_is_told_as_done() {
             if i > 0 {
                 db.close(now).expect("closed");
             }
-            let store = db.into_store();
+            let store = db.into_store().expect("a store");
             let mut db = Database::open(Failing { store, left }).expect("a database");
             if change(&mut db).is_ok() {
                 assert!(left > 1, "{left} writes");
                 break;
             }
             assert_eq!(change(&mut db), Err(Error::Broken), "{i}, {left} writes");
+            // Its open transaction may not be committed by another database.
+            assert!(matches!(db.into_store(), Err(Error::Broken)));
         }
     }
 }

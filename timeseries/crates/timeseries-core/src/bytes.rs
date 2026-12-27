@@ -49,14 +49,15 @@ impl<'a> Cursor<'a> {
         let mut shift = 0;
         loop {
             let byte = self.byte()?;
+            // The tenth byte has one bit of the 64 left, and is the last.
+            if shift == 63 && byte > 1 {
+                return Err(Corrupt);
+            }
             n |= u64::from(byte & 0x7f) << shift;
             if byte < 0x80 {
                 return Ok(n);
             }
             shift += 7;
-            if shift > 63 {
-                return Err(Corrupt);
-            }
         }
     }
 
@@ -68,5 +69,23 @@ impl<'a> Cursor<'a> {
     pub fn column(&mut self) -> Result<Cursor<'a>, Corrupt> {
         let len = usize::try_from(self.varint()?).map_err(|_| Corrupt)?;
         self.take(len).map(Cursor)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_varint_is_of_64_bits_at_most() {
+        let read = |last: &[u8]| Cursor(&[&[0x80; 9], last].concat()).varint();
+        assert_eq!(read(&[1]), Ok(1 << 63));
+        assert_eq!(
+            Cursor(&[&[0xff; 9][..], &[1]].concat()).varint(),
+            Ok(u64::MAX)
+        );
+        for last in [&[2][..], &[0x7f], &[0x80, 0], &[0x81, 0]] {
+            assert_eq!(read(last), Err(Corrupt), "{last:?}");
+        }
     }
 }

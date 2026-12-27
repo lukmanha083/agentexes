@@ -96,6 +96,11 @@ try {
   console.log(`\n${passed ? "PASSED" : "FAILED"}`);
   if (!passed) process.exitCode = 1;
 } finally {
-  process.kill(-dev.pid);
   rmSync(state, { recursive: true, force: true });
+  try {
+    process.kill(-dev.pid);
+  } catch (error) {
+    // It may have ended by itself.
+    if (error.code !== "ESRCH") throw error;
+  }
 }

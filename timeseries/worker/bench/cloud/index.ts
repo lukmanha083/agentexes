@@ -39,15 +39,16 @@ export default {
     const { name, hint, calls } = await request.json<{ name?: string; hint?: DurableObjectLocationHint; calls?: Call[] }>();
     if (name === undefined || calls === undefined) return Response.json({ colo: request.cf?.colo });
     const took: number[] = [];
-    let last: unknown;
+    const got: unknown[] = [];
     for (const call of calls) {
       // A new stub each time, as one is broken by the end of its object.
       const site = env.SITE.getByName(name, { locationHint: hint });
       // The clock of a Worker goes on when an answer comes in.
       const start = Date.now();
-      last = await does(site, call).catch(String);
+      const answer = await does(site, call).catch(String);
       took.push(Date.now() - start);
+      got.push(answer);
     }
-    return Response.json({ took, last });
+    return Response.json({ took, got });
   },
 } satisfies ExportedHandler<Env>;
