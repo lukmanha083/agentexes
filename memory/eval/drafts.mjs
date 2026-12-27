@@ -151,21 +151,21 @@ export function makeLog(seed, any = false) {
     return [k, all];
   }));
   const log = [];
-  const run = (kind, goal, steps, w, check) => {
+  const run = (kind, goal, steps, w, check, words = null) => {
     const trace = [];
     for (const [tool, input] of steps) {
       const result = TOOLS[tool][2](w, input);
       trace.push({ tool, input: JSON.stringify(input), ...(result.error === undefined ? { output: JSON.stringify(result) } : { error: result.error }) });
     }
     const wrong = check();
-    log.push({ kind, goal, trace, verdict: { reached: wrong === null, reason: wrong } });
+    log.push({ kind, words, goal, trace, verdict: { reached: wrong === null, reason: wrong } });
   };
   for (const [k, kind] of RULED.entries()) {
     for (let i = 0; i < 14; i++) {
       const large = kind === "goodwill" && i < 2;
       const well = kind === "goodwill" ? i !== 1 : i < 8;
       const t = job(kind, seed * 10_000 + k * 100 + i, four[kind][r(4)], large);
-      run(kind, t.goal, play(t, well, r), t.x.w, () => judged(t, ""));
+      run(kind, t.goal, play(t, well, r), t.x.w, () => judged(t, ""), t.words);
     }
   }
   for (const [i, make] of ONCE.entries()) {
@@ -354,11 +354,12 @@ if (args.ask) {
 
   async function work(t, arm, tenant) {
     const actor = "tester";
-    let given = "", offered = [];
+    let given = "", offered = [], shown = [];
     if (arm === "runs" || arm === "pairs") {
       // The three likest; or the two likest that were right, and the two that were not.
       const asked = arm === "runs" ? [{ limit: 3 }] : [{ limit: 2, reached: true }, { limit: 2, reached: false }];
       const past = (await Promise.all(asked.map((q) => call(tenant, "runs", { like: t.goal, actor: "learner", ...q })))).flat();
+      shown = past.map((x) => x.goal);
       const full = await Promise.all(past.map((x) => call(tenant, "run", { id: x.id })));
       if (full.length > 0) given = `\n\nPast work on tasks like it:\n\n${full.map(showRun).join("\n\n")}`;
     } else if (arm !== "none") {
@@ -398,7 +399,7 @@ if (args.ask) {
       messages.push({ role: "user", content: results });
     }
     const wrong = judged(t, text ?? "");
-    return { right: wrong === null, wrong, offered, used, trace, text, ...total };
+    return { right: wrong === null, wrong, offered, shown, used, trace, text, ...total };
   }
 
   const keep = (row) => args.out && appendFileSync(args.out, `${JSON.stringify(row)}\n`);

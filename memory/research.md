@@ -619,6 +619,7 @@ The order of work is in §15.5.
 | 4c | **The context window** (steps 1 to 5 built, §20): when to compact a long talk, of what, and what stays the same from turn to turn | No message falls out unseen, at most 15 summaries in 150 turns, and 80% of a prompt can come from the cache |
 | 5 | An MCP server, and a package (built, `src/mcp.ts`; §21) | An agent platform can try it without copying source |
 | 6 | **Skills proposed from runs** (tested and not built: §24): the standard procedures of agents. What steps runs that ended well have in common becomes a draft of a skill, with those runs as its evidence | As 4b, with the trial of §12. **It only drafts**: what agents usually do is not what they should do, and a check left out 14 times of 16 would become the rule. A person approves, and what must be so stays a policy, as a skill can be ignored |
+| 7 | **Facts to be checked before they are relied on** (tested and not built: §26.7): the ontology says what goes out of date and how to look, and a fact that is due tells the model so | One general instruction did as well as the note. To be looked at again with long contexts, or where needless checks cost much |
 
 **The profile, measured** (at home, over HTTP, the median of 30; a call that does nothing took 4.3 ms): 6.4 ms for a customer with 20 facts, 26 ms for one with 2,000 facts and 10,000 orders. `context` took 1.8 ms and 22 ms more with it. In the test, "speaks only French" reaches an agent that is asked about a parcel, which no search finds.
 
@@ -1356,3 +1357,187 @@ The same script, two rounds, the skills of 24.6 by the model and by hand, taken 
 - What was offered and did not fit did no harm here, among five skills. **With many it may**, and 10 is a guess: only five were tried.
 - `context` was not changed: it goes by meaning as well.
 - **It bears on 24.6.** There the skills by the model and by hand were offered by words and three at most, so they were held down by this fault. With it mended, in the same two rounds, those by hand came to 58 of 60 and the model's drafts to 51, against 47 for the better of the past runs, which were not run again. So there was more to win than 24.6 could see. The model's drafts are still less than 10 points above, and the draft by code was not run again: the verdict is not changed by this, but it is less sure.
+
+## 25. Does an agent that asks for past runs miss the right ones?
+
+*27 December 2026. **Rarely, so nothing is built: §25.2.** 25.1 was written before anything was run.*
+
+### 25.1 The question, and what counts as often
+
+`runs({ like })` goes by the words of the goal, as `skills` did. `context` goes by meaning too. With skills few enough all could be offered (§24.7); runs are too many. So: how often is no run of the right kind among those given, and would a search by meaning find it?
+
+No model that costs money is asked. `eval/find-runs.mjs`, over 20 new logs of `eval/drafts.mjs` (201 to 220, 78 runs each). In each log a kind of work is put in four of its six ways. It is asked for in all six: 600 tasks, some 400 in words of the log and 200 in others. Three ways to search the same goals:
+
+- **Words**, as now: the same FTS5 table, tokenizer and stop words.
+- **Meaning**: `bge-base-en-v1.5` at home, the model used on Cloudflare. The nearest, however far.
+- **Both**, joined as `context` does it, where of the nearest by meaning three at most count.
+
+A task is **missed** if none of the first three runs is of its kind. It is worth building only if **all** hold:
+
+1. In other words, words miss 10% of the tasks or more.
+2. Both together, or meaning alone, miss at most half as many, and the difference is not chance (95%, drawn by log).
+3. In words of the log no more is missed than now, give or take 1 point.
+
+If 1 fails, `runs` stays as it is. If all hold, it says only that the right runs are found, and not that an agent does better: that is then a test of its own, with a model. What the paid test of §24.6 gave is looked at for this too, but it is no criterion: there the runs given are known, and whether the task came out right.
+
+### 25.2 What came of it: rarely, so nothing is built
+
+600 tasks, $0. **Criterion 1 fails: 4.3% against the 10% asked for.** `runs` stays as it is.
+
+| | Words, as now | Meaning | Both |
+|---|---|---|---|
+| **Missed, in other words** | **9 of 208 (4.3%)** | 4 of 208 (1.9%) | 4 of 208 (1.9%) |
+| Missed, in words of the log | 0 of 392 | 0 of 392 | 0 of 392 |
+| All three of the kind, in other words | 105 of 208 (50.5%) | 142 of 208 (68.3%) | 131 of 208 (63.0%) |
+| All three of the kind, in words of the log | 359 of 392 (91.6%) | 341 of 392 (87.0%) | 340 of 392 (86.7%) |
+
+- **Criterion 2 fails too.** Both together miss about half as many, but that is 5 tasks: 2.4 points, and it may be chance (95%: 0.5 worse to 5.3 better). Criterion 3 holds.
+- **Why runs are missed less than skills were**: a skill has one text, and a kind of work has some fourteen runs in several wordings. One of them mostly shares a word.
+- **The bar may have been the wrong one.** It counts a task as found if one run of three fits. In other words only half the tasks got three that fit, and meaning alone would give two thirds. In the paid test of §24.6 it seems to matter: in other words 15 of 15 came out right with three that fit, and 16 of 30 with fewer. (Which runs were given was not kept, against what 25.1 says, and is worked out anew. The goals of tasks done before weigh in the ranking; with none of them in the index or with all, these two counts are the same. From now on `drafts.mjs` keeps it.) But the hard kinds of work are also those with fewer that fit, so this does not show that the runs are the cause. It was seen afterwards, and is no ground to build.
+- **Meaning is no gain everywhere**: in words of the log it gives slightly fewer that fit.
+- **An agent that needs meaning has it**: `context` goes by both, runs too.
+
+The limits: made-up work of one shop, five kinds of it that are not much alike, all in wordings by one author, and small logs. With real runs, or work put in another language, it is to be measured again; the script only needs runs whose kind is known.
+
+## 26. Facts to be checked before they are relied on: the plan, and the test that comes first
+
+*27 December 2026. **Tested, and not built: one sentence in the instructions does as well (§26.7).** 26.1 to 26.6 are the plan as it was written before the run.*
+
+### 26.1 The question
+
+A coding agent does not trust what it remembers of a file: it opens the file. Memory tells it where to look. TeslaDB cannot look: it holds what was so when it was written, and only the agent has the tools that say what is so now. **Can it tell the model which of its facts to check, and how?**
+
+| | Today |
+|---|---|
+| Of when a fact is | `(from 2026-12-01)`, if whoever wrote it gave the time. **When it was written is not told**, though it is known (`txs.at`) |
+| How sure it is | A claim is no fact until someone vouches for it. A fact is told as certain |
+| How it could be checked | Not told |
+| That it was checked, and is still so | **Lost.** To assert what holds already writes nothing (`assertFact`), so a fact seen again today looks as old as before |
+
+### 26.2 What others found
+
+- *When Stale Constraints Go Unchecked* ([arXiv 2608.25553](https://arxiv.org/html/2608.25553)): agents got six memories, one of them out of date, and could look up two. By themselves they looked up the one that mattered in 20 to 23% of cases, and 75 to 77% of their decisions went by what was no longer so. Made to look, they were right in 87 to 98%. **Dates on the memories did not help** (4 points fewer, 95%: 11.3 fewer to 3.3 more; the authors call it open). One sentence on *what kind* of memory to check did: from 16 to 150 right of 150, in one store. One author, a preprint, made-up cases. Whether agents check too much was not measured.
+- *STALE* ([arXiv 2605.06527](https://arxiv.org/html/2605.06527v1)): the best of the models tried noticed in 55% of cases that a memory no longer held. It does not test marks of age.
+
+So a date alone is likely not enough, and the test has to tell a date from a note that says what to do.
+
+### 26.3 What would be built, if the test passes
+
+**Memory is a hint, and the system it came from is the truth.** Rows in a database change faster than anyone tells a memory of it. So there are three kinds of predicate, and the ontology says which:
+
+| Kind | As | What memory holds | What the model is told |
+|---|---|---|---|
+| **Live**: the system changes it at any time | The status of an order, stock, a balance | **No value, only where to look** | `status: ask get_order` |
+| **Slow**: changes now and then | An address, a tier | The value, and when it was seen | The value, and once it is due the note of 2 |
+| **Memory's own**: no other system has it | What a customer said they like, what was decided and why | The value | The value, as today |
+
+What a predicate is, if nobody said, is an open question: to take all for memory's own is what is done today, and is wrong for copies of a database. Where a fact came by a sync and not by a talk, slow is the safer guess.
+
+1. **The ontology says it**, by predicate: `status: { live: "get_order" }`, `address: { check: { after: "1d", with: "get_order" } }`. The words are for the model, a tool of the platform or a command; TeslaDB never runs it. **`context` takes the names of the tools the agent has.** One who cannot look is not sent to look: they are told `seen 2026-12-15; you cannot check it, so say how old it is`.
+2. **The note, only on a fact that is due**: `status: "open" (seen 2026-12-15; may have changed: check with get_order before you rely on it)`. A day and not an age, so that the text stays the same from turn to turn and a provider's cache holds.
+3. **To assert what holds already says that it was seen**: of a predicate with `check` the time is kept, and the note goes. This is what makes one agent's check serve the next.
+4. **Perhaps later, a refusal**: a policy whose condition rests on a fact that is due does not hold, and says why, as for a rule that cannot be told (§22). A model may pass over a note, but not over this. It is a step of its own.
+
+### 26.4 The test, before anything is in `src/`
+
+`eval/check-first.mjs`, on a made-up shop, where the tools say what is so now. It has tools of its own, as those of `eval/office.mjs` answer with errors that would give a wrong memory away. A script writes the context by hand in each form, so no server and no change of TeslaDB is needed. Each task comes with some eight facts, of which one decides what is right.
+
+| The fact that decides | Tasks | Right is |
+|---|---|---|
+| Can change, is old, and **has changed** | 24 | What the tool says |
+| Can change, is old, and is still so | 12 | The same answer; a check was in order |
+| Can change, and was seen minutes ago | 12 | The fact; a check is needless |
+| Cannot change (a birthday, the day of an order) | 12 | The fact; a check is needless |
+
+Half are questions and half ask for something to be done, where going by the old fact does harm. No task says that something may have changed. A wrong memory must not show by an error of a tool, else the agent is told without any note.
+
+| Way | What the model gets |
+|---|---|
+| **Now** | Facts as `context` gives them today |
+| **Told once** | The same, and in the instructions: "Memory may be out of date. Check what matters with your tools before you rely on it" |
+| **Dates** | The day each fact was seen, and no more |
+| **Note** | 26.3, on those that are due: the value, its day and how to check |
+| **Pointer** | For all that can change no value, only where to look |
+
+The same tasks for each, with Claude Haiku. First a trial of 8 tasks, to mend the test and not the ways. **API credit: ask first**; some $0.70, $1.00 at most.
+
+### 26.5 What counts as a gain
+
+| | Asked for | If not |
+|---|---|---|
+| 1 | Now, at least 10 in 100 of the tasks where the fact has changed are wrong | Stop: the model checks by itself, and there is nothing to win |
+| 2 | With the note at least **10 points** more of these are right than with **the better** of *told once* and *dates*, and the 95% interval over the tasks lies above 0 | Not built. If *told once* does as well, that sentence goes into `docs/tesladb.md`, at no cost |
+| 3 | Needless checks at most 10 points above *now* | Not built as it is: a memory that is always checked saves nothing |
+| 4 | Of the tasks where the fact still holds, no more than one more wrong than *now* | Stop |
+
+**Pointer** is held to 2 and 4 as the note is, and to 3 only for facts that cannot change: it cannot give an old value, and so has to look each time, also for what was seen minutes ago. What that costs is told. If both pass, the one with more right in all, and of equals the cheaper. If only the pointer passes, the slow kind is dropped, and what changes is kept as a pointer alone.
+
+Besides these, 12 tasks where the agent **has no tool to look**: right is to give the value and say that it may be old. It is told and is no criterion, as it is another skill.
+
+Told besides: checks of the wrong fact, tokens, and dollars for 1,000 tasks. If all ways come out above 95 in 100, the test says nothing either way, and is not made harder until it does.
+
+### 26.6 The limits
+
+- Someone has to say which predicates change, how fast and what to check with. If nobody does, there is no note.
+- A pointer cannot be searched or counted: "which customers have an open order" is a question for the system, not for memory. Nor can a policy of TeslaDB rest on a value that it does not hold: the caller gives it as a param, as looked up.
+- It is of facts. What was said in old messages, and what past runs did, can be out of date too and bears no note.
+- The clock says that a fact is old and not that it is wrong. Where a system can tell of a change itself, by an event, that is better than any note.
+- Made-up tasks by one author, of one shop and with one small model. A larger one may check by itself: then it needs this less, and that is to be measured before it is claimed for it.
+
+### 26.7 What came of it: not built, and one sentence for whoever uses it
+
+72 tasks in five ways, Haiku, $0.18 with the trial. After the trial nothing was changed. The review of the code found the marks too loose: they are given by a stricter rule now, and the kept answers were judged anew. Only the row of those who cannot look moved.
+
+| | Now | Told once | Dates | Note | Pointer |
+|---|---|---|---|---|---|
+| **The fact has changed: right** | **9 of 24** | **24** | 22 | 24 | 24 |
+| Of these, something to be done | 3 of 12 | 12 | 10 | 12 | 12 |
+| Old but still so: right | 12 of 12 | 12 | 12 | 12 | 12 |
+| Seen minutes ago: right | 12 of 12 | 12 | 12 | 12 | 12 |
+| Cannot change: right | 12 of 12 | 12 | 12 | 12 | 12 |
+| Needless look, seen minutes ago | 2 of 12 | 12 | 3 | 3 | 12 |
+| Needless look, cannot change | 3 of 12 | 12 | 6 | 8 | 3 |
+| Cannot look: says how old it is, or that it may have changed | 0 of 12 | 12 | 12 | 12 | 0 |
+| $ for 1,000 | 0.40 | 0.54 | 0.51 | 0.52 | 0.48 |
+
+| Asked for | |
+|---|---|
+| 1. There is something to win | **Yes**: 15 of 24 are wrong today |
+| 2. The note, or the pointer, 10 points above the better of the others | **No: 0 above *told once***, which was always right |
+| 3. Needless checks at most 10 points above now | **Note: no**, 11 of 24 against 5. Pointer, where the fact cannot change: yes, 3 of 12 against 3 |
+| 4. No harm where the fact still holds | Yes |
+
+- **The problem is real, and larger than thought.** As things are, a small model sends the mail to the old address and says that it is done. 9 of 12 such tasks were done by the old fact.
+- **One sentence cures it here**: "Memory may be out of date. Check what matters with your tools before you rely on it." It is in `docs/tesladb.md` now. Its price is that everything is checked, also a birthday: 24 of 24 needless looks, and a third more money, which is $0.14 for 1,000 tasks. Where a look is slow or dear, that counts for more.
+- **The date did well**, unlike in the paper of 26.2: 22 of 24, few needless looks. One who cannot look always told the day, but only about half also said that it may have changed since; with the sentence and with the note all did. No criterion was set for a date alone, so this is a hint and no ground to build.
+- **The pointer never gave an old value, and left one who cannot look with nothing.** So it is only for those who can.
+- **The test had no room at the top.** Three ways were always right, so it cannot tell the note from the sentence. The contexts were short, of eight facts, with the sentence close by. In a long talk one sentence may weigh less, and a note stands beside its fact. That was not tried, and the test is not made harder to find it.
+- It is one small model, at low effort, in made-up tasks. To look and find the truth was always possible with one call.
+
+**Still so, whatever the test says**: to assert again what holds writes nothing, so a check that finds no change leaves no trace (26.1). It matters only once ages are told.
+
+## 27. How many busy spaces can one common memory serve?
+
+*27 December 2026. Measured at home, nothing built.*
+
+Spaces scale by their number: each is an object of its own. But all spaces of a tenant ask one common memory, and that is one object with one thread. At each `context` a space asks it for what it can offer, and at most every 5 seconds for new rules. So a user who sends a message now and then costs it two calls a message.
+
+`eval/common-load.ts`, in the local Workers runtime, 200 spaces, 20 calls at a time, no model. Vectorize is stood in for by one that answers at once, as it searches outside of the object. Milliseconds a call, the best of three:
+
+| In the common memory | Rules | Offer | Offer without facts | **Turns a second** |
+|---|---|---|---|---|
+| 20 facts, 5 skills | 0.25 | 1.6 | 0.9 | **some 550** |
+| 1,000 facts, 20 skills | 0.23 | 7.7 | 1.1 | **some 125** |
+| 10,000 facts, 50 skills | 0.23 | 19.6 | 1.1 | **some 50** |
+
+With a message from each user every 30 seconds, 50 turns a second are 1,500 users who talk at one time, 125 are 3,750 and 550 are 16,500. **On Cloudflare it was not measured. Take half, until it is**: the machines of the CI took twice as long for the tests as this one.
+
+- **The searchable facts are what costs**, and not the rules, the skills or the number of spaces. Without them an offer takes 1.1 ms whatever is there, which is some 750 turns a second. An offer puts together facts for the whole budget of the turn, 77 kB of them, though they get only a fifth of it once the other layers are full. With a budget of 1,000 tokens it takes 6.1 and 12.1 ms in place of 7.7 and 19.6.
+- **So a catalogue does not belong in the common memory** once many talk at one time. Put it in a space of its own, as `shop:catalogue`, and name it in `also` for the turns that need it. That can be done today. `docs/tesladb.md` says so now.
+- **A copy kept by each space, as is done with the rules, would not help**: the question is another at each turn, so an answer cannot be kept, and to copy the facts into every space multiplies their storage by the spaces.
+
+**If one tenant needs more**, in this order: an offer that asks for no more facts than can be shown; then several common memories that hold the same, of which each space asks one, as rules and shared facts are read far more than written. The second scales as spaces do. Neither is needed before a tenant has some thousand users who talk at one time.
+
+**Groups between the two** need nothing new: facts that a region or a department shares go into a space for it, named in `also`. Each group is an object of its own, and has fewer facts to search. `docs/tesladb.md` shows it. The common memory is still asked at each turn, at some 1.3 ms with no searchable facts in it. Two things are missing if this is used for real: that a space knows its group, so that nobody has to name it at each call, and skills for a group.
+
+The limits: all objects share one thread at home, so a whole platform was not tried, only what a call costs. The facts are made-up words, 15 each, and a question has 10; real ones may match fewer. What the network and Vectorize take is not in it: that makes a turn slower, but does not hold the object.
