@@ -30,7 +30,8 @@
 //! after them (`npm run timers`). With `-- memory` it prints the inputs
 //! of a shard whose actors hold large lists: one that builds a list and
 //! waits with it until a message comes, or for a time (`npm run
-//! memory`).
+//! memory`). With `-- releases` it prints the inputs of a shard with
+//! actors of two releases (`npm run releases`).
 //! With `-- assemble FILE…` it prints the module files of those RASM
 //! sources, for a deployment that gives them to its shards (`npm run
 //! bootstrap`). With `-- conformance` it prints the semantic suite and
@@ -475,6 +476,110 @@ fn memory() {
     );
 }
 
+/// The inputs of a shard with actors of two releases (specification
+/// §11; `npm run releases`): the module of
+/// `cloudflare/runtime/modules/versions.rasm` and two modules `lib`
+/// that say 1 and 2, an opening, the starts of a durable keeper with a
+/// child under the names `old` and `new`, a request that asks each of
+/// the four and one that asks the `lib` of a new root actor, and what
+/// an actor of the first release and of the second ends with. The
+/// runtime without Wasm is put through it first: the first release is
+/// declared before the keepers `old`, the second before `new`, and each
+/// answers with its own, in that life and the next.
+fn releases() {
+    let files = [
+        assembled(include_str!(
+            "../../../cloudflare/runtime/modules/versions.rasm"
+        )),
+        assembled(common::RELEASES[1]),
+        assembled(common::RELEASES[2]),
+    ];
+    let atom = |name: &str| Term::atom(name).expect("an atom");
+    let family = |name: &str| {
+        let child = format!("{name}_child");
+        spawning_as("versions", "family", &[atom(name), atom(&child)], true)
+    };
+    let names = ["old", "old_child", "new", "new_child"];
+    let ask = names.map(|name| spawning("versions", "ask", &[atom(name)]));
+    let which = spawning("versions", "which", &[]);
+    let answers = [1, 2].map(|number| {
+        encode_document(&Term::Integer(number), Context::Storage, usize::MAX).expect("encodes")
+    });
+
+    // What a request ends with.
+    fn ended(shard: &mut Native, input: &[u8]) -> Vec<u8> {
+        let output = shard.spawn(input).expect("spawns");
+        let serial = u64::from_le_bytes(output.try_into().expect("a serial"));
+        while shard.run().expect("runs") == 1 {}
+        news(&shard.take().expect("gives"))
+            .into_iter()
+            .find_map(|record| match record {
+                News::Ended {
+                    serial: of, reason, ..
+                } if of == serial => reason,
+                _ => None,
+            })
+            .expect("it ended with a reason")
+    }
+    let store = MemoryStore::new();
+    let mut shard = Native::new(Box::new(store.clone()));
+    shard.open(&opening(1, 0, &[])).expect("opens");
+    let held: Vec<Vec<u8>> = files
+        .iter()
+        .map(|file| shard.hold(file).expect("is held"))
+        .collect();
+    let release = |shard: &mut Native, number: u32, lib: usize| {
+        let input = common::releasing(number, &[&held[0], &held[lib]]);
+        shard.release(&input).expect("is declared");
+    };
+    release(&mut shard, 1, 1);
+    // A keeper has its name once it has run.
+    let rest = |shard: &mut Native| while shard.run().expect("runs") == 1 {};
+    shard.spawn(&family("old")).expect("spawns");
+    rest(&mut shard);
+    release(&mut shard, 2, 2);
+    shard.spawn(&family("new")).expect("spawns");
+    rest(&mut shard);
+    let expected = [0, 0, 1, 1];
+    for (input, of) in ask.iter().zip(expected) {
+        assert_eq!(ended(&mut shard, input), answers[of]);
+    }
+    assert_eq!(ended(&mut shard, &which), answers[1]);
+    drop(shard);
+    let mut shard = Native::new(Box::new(store));
+    for file in &files {
+        shard.hold(file).expect("is held");
+    }
+    release(&mut shard, 1, 1);
+    release(&mut shard, 2, 2);
+    shard.open(&opening(1, 10, &[])).expect("opens");
+    for (input, of) in ask.iter().zip(expected) {
+        assert_eq!(ended(&mut shard, input), answers[of]);
+    }
+
+    let quoted = |all: &[Vec<u8>]| {
+        all.iter()
+            .map(|bytes| format!(r#""{}""#, hex(bytes)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let asks = names
+        .iter()
+        .zip(&ask)
+        .map(|(name, input)| format!(r#""{name}": "{}""#, hex(input)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    println!(
+        r#"{{"modules": [{}], "open": "{}", "family": {{"old": "{}", "new": "{}"}}, "ask": {{{asks}}}, "which": "{}", "answers": [{}]}}"#,
+        quoted(&files),
+        hex(&opening(1, 0, &[])),
+        hex(&family("old")),
+        hex(&family("new")),
+        hex(&which),
+        quoted(&answers),
+    );
+}
+
 /// The actor of `cloudflare/runtime/modules/calls.rasm` in the runtime
 /// without Wasm, with the results a Durable Object gave its own
 /// (`scripts/hosts.mjs`): the resources, the start of the actor, the
@@ -731,7 +836,8 @@ fn idle_actors() -> Vec<String> {
 /// Wasm answered. A step `load` names its module by its place among
 /// the files. A case that did not end as its line says is no tape for
 /// another host, and ends this. After them the examples of durable
-/// actors of `ravm-host`, each a tape of the lives of one shard.
+/// actors of `ravm-host`, each a tape of the lives of one shard, and
+/// one of a shard with actors of two releases.
 fn conformance() {
     let mut files: Vec<String> = Vec::new();
     let mut suites = Vec::new();
@@ -804,9 +910,14 @@ fn conformance() {
     }
     let across = cases.join(",\n  ");
     let files: Vec<String> = files.iter().map(|file| format!(r#""{file}""#)).collect();
+    // Actors of two releases side by side, in two lives of one shard
+    // (specification §11).
+    let releases = Tape::default();
+    common::releases(Side::Taped(&releases), &MemoryStore::new());
     let examples = [
         ("durable_counter", counter()),
         ("idle_actors", idle_actors()),
+        ("releases", releases.steps()),
     ]
     .map(|(name, steps)| {
         format!(
@@ -1040,6 +1151,7 @@ fn main() {
         Some("pump") => return pump(),
         Some("timers") => return timers(),
         Some("memory") => return memory(),
+        Some("releases") => return releases(),
         Some("assemble") => return assembling(arguments),
         Some("measure") => return measure(),
         Some("hosts") => return hosts(arguments),
@@ -1058,7 +1170,7 @@ fn main() {
         }
         Some(other) => {
             panic!(
-                "no {other}: spin, sim, pump, timers, memory, assemble, measure, conformance, \
+                "no {other}: spin, sim, pump, timers, memory, releases, assemble, measure, conformance, \
                  channels or herald"
             )
         }

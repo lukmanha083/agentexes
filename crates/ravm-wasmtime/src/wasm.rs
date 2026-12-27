@@ -28,6 +28,8 @@ struct Exports {
     input: Takes,
     output: Gives,
     load: Takes,
+    hold: Takes,
+    release: Takes,
     open: Takes,
     resources: Takes,
     start: Takes,
@@ -261,6 +263,8 @@ impl Module {
             input: export!("ravm_input"),
             output: export!("ravm_output"),
             load: export!("ravm_load"),
+            hold: export!("ravm_hold"),
+            release: export!("ravm_release"),
             open: export!("ravm_open"),
             resources: export!("ravm_resources"),
             start: export!("ravm_start"),
@@ -373,6 +377,14 @@ impl Instance {
 impl Boundary for Instance {
     fn load(&mut self, input: &[u8]) -> Result<Vec<u8>> {
         self.takes(|exports| &exports.load, input)
+    }
+
+    fn hold(&mut self, input: &[u8]) -> Result<Vec<u8>> {
+        self.takes(|exports| &exports.hold, input)
+    }
+
+    fn release(&mut self, input: &[u8]) -> Result<Vec<u8>> {
+        self.takes(|exports| &exports.release, input)
     }
 
     fn open(&mut self, input: &[u8]) -> Result<Vec<u8>> {

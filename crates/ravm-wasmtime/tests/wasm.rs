@@ -17,7 +17,7 @@ use common::{
     News, Replay, Side, across, asking, conformance, net, news, opening, sending, sim, spawning,
 };
 use ravm_cf::runtime::Refusal;
-use ravm_core::store::{MemoryStore, Store, TableRow};
+use ravm_core::store::{MemoryStore, Store, TableRow, rows};
 use ravm_format::module::DEFAULT_MAX_MODULE_BYTES;
 use ravm_format::rasm::assemble;
 use ravm_format::rtf::{Context, encode_document};
@@ -185,6 +185,33 @@ fn what_a_call_refuses_it_refuses_in_wasm_as_without() {
     });
     assert_eq!(answers[0], answers[1]);
     assert_eq!(answers[0], [-2, -2, -9, -2, -3, -2, -4, -8, -6, -3, -9]);
+}
+
+/// Actors of two releases run side by side, each with the `lib` of its
+/// own, in the life that declared the second release and in the next
+/// (specification §11): natively, and the same through the module.
+#[test]
+fn actors_of_two_releases_are_each_on_their_own_in_wasm_as_without() {
+    let memory = MemoryStore::new();
+    let native = common::releases(Side::Native, &memory);
+    let (one, two) = (
+        Some(document(&Term::Integer(1))),
+        Some(document(&Term::Integer(2))),
+    );
+    assert_eq!(native.refused, [-13, -13, -3, -9, -13, -13, -13]);
+    assert_eq!(native.lives[0], [one.clone(), two.clone()]);
+    assert_eq!(native.lives[1], [one, two.clone(), two]);
+    // A store with an actor of a release has the format 4.
+    let format = |rows: &[TableRow]| {
+        rows.iter()
+            .find(|(table, key, _)| table == rows::META && key == rows::FORMAT.as_bytes())
+            .map(|(_, _, value)| value.clone())
+    };
+    assert_eq!(format(&memory.rows()), Some(vec![4]));
+
+    let over_memory = MemoryStore::new();
+    assert_eq!(common::releases(Side::Wasm(module()), &over_memory), native);
+    assert_eq!(over_memory.rows(), memory.rows());
 }
 
 /// The steps of the durable counter of `ravm-host`'s examples, through

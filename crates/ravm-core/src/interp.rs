@@ -33,7 +33,7 @@ use ravm_format::term::{Float, Id};
 use crate::arena::{Arena, BuildError, View};
 use crate::atoms::{AtomTable, known};
 use crate::budget::{Budget, Step};
-use crate::code::{Function, LoadedModule, Op, Operands, Release};
+use crate::code::{BASE, Function, LoadedModule, Op, Operands, Release};
 use crate::gc::Collection;
 use crate::host;
 use crate::ops::{Compare, Copy};
@@ -381,6 +381,9 @@ pub struct Process {
     /// collecting again would free nothing.
     collected: bool,
     collections: u64,
+    /// The release its external calls and its spawns are resolved
+    /// through (specification §11).
+    binding: u32,
 }
 
 impl Process {
@@ -405,7 +408,20 @@ impl Process {
             collect_requested: false,
             collected: false,
             collections: 0,
+            binding: BASE,
         }
+    }
+
+    /// The release the process is bound to.
+    #[must_use]
+    pub fn binding(&self) -> u32 {
+        self.binding
+    }
+
+    /// Binds the process to `release`: its external calls and its spawns
+    /// are resolved through it from now on.
+    pub fn bind(&mut self, release: u32) {
+        self.binding = release;
     }
 
     /// The process's terms.
@@ -1315,12 +1331,14 @@ impl Process {
                 let import = module.import(one()?).ok_or(OPERANDS)?;
                 // Resolved through the release each time it runs
                 // (contract 05 §10).
-                let target = release.by_name(import.module).and_then(|index| {
-                    let function = release
-                        .module(index)?
-                        .exported(import.function, import.arity)?;
-                    Some((index, function))
-                });
+                let target = release
+                    .resolve(self.binding, import.module)
+                    .and_then(|index| {
+                        let function = release
+                            .module(index)?
+                            .exported(import.function, import.arity)?;
+                        Some((index, function))
+                    });
                 let (target, function) = target.ok_or(error(known::UNDEF))?;
                 let tail = opcode == O::TailCallExt;
                 self.enter(release, target, function, usize::from(import.arity), tail)
@@ -2072,7 +2090,9 @@ impl Process {
                     }
                 }
                 let arity = u8::try_from(count).map_err(|_| badarg())?;
-                let index = release.by_name(module).ok_or(error(known::UNDEF))?;
+                let index = release
+                    .resolve(self.binding, module)
+                    .ok_or(error(known::UNDEF))?;
                 let function = release
                     .module(index)
                     .and_then(|module| module.exported(function, arity))
@@ -2092,8 +2112,11 @@ impl Process {
                 }
                 let mut copied = Vec::new();
                 copied.try_reserve(count).map_err(|_| Stop::HeapLimit)?;
+                // A child is of its parent's release.
+                let mut child = Process::new(self.arena.shard(), turn.child_words);
+                child.bind(self.binding);
                 Box::new(Spawning {
-                    child: Process::new(self.arena.shard(), turn.child_words),
+                    child,
                     rest: arguments,
                     copy: None,
                     copied,

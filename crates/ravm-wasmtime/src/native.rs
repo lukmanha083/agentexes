@@ -36,6 +36,14 @@ impl Boundary for Native {
         refused(self.runtime.load(input))
     }
 
+    fn hold(&mut self, input: &[u8]) -> Result<Vec<u8>> {
+        refused(self.runtime.hold(input))
+    }
+
+    fn release(&mut self, input: &[u8]) -> Result<Vec<u8>> {
+        refused(self.runtime.release(input))
+    }
+
     fn resources(&mut self, input: &[u8]) -> Result<Vec<u8>> {
         refused(self.runtime.resources(input))
     }

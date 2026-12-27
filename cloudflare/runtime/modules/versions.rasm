@@ -1,0 +1,81 @@
+; Actors that say which release they are of (specification §11), for
+; `npm run releases`: each asks the module `lib` of its release, of
+; which a deployment has one for every release, and the answer is the
+; number that one gives.
+module versions abi 1
+const #{durable => true}
+
+; Takes the name Name, and is a keeper.
+func keep/1 export locals 1 stack 2
+    LOAD_LOCAL 0
+    SELF
+    REGISTER
+    TAIL_CALL serve/0
+end
+
+; Sends everyone who sends it their Pid what the `lib` of its release
+; says.
+func serve/0 export locals 1 stack 2
+    ATOM infinity
+    RECEIVE @again
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    CALL_EXT lib:which/0
+    SEND
+again:
+    TAIL_CALL serve/0
+end
+
+; Starts a durable keeper under the name Child, which is of the
+; release of this actor, and is one under the name Name.
+func family/2 export locals 2 stack 4
+    ATOM versions
+    ATOM keep
+    LOAD_LOCAL 1
+    NIL
+    CONS
+    CONST 0
+    SPAWN
+    POP
+    LOAD_LOCAL 0
+    TAIL_CALL keep/1
+end
+
+; Asks the keeper Name and ends with its answer; with `nobody` if
+; there is none, or none that answers.
+func ask/1 export locals 1 stack 2
+    LOAD_LOCAL 0
+    WHEREIS
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    ATOM undefined
+    EQ
+    JUMP_IF_TRUE @none
+    LOAD_LOCAL 0
+    SELF
+    SEND
+    INT 5000
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM nobody
+    RAISE exit
+end
+
+; Ends with what the `lib` of its own release says: that of the release
+; a new root actor is of.
+func which/0 export locals 0 stack 1
+    CALL_EXT lib:which/0
+    RAISE exit
+end
+
+; The names the keepers of the test take: a caller from outside can
+; give only an atom the shard has.
+func names/0 export locals 0 stack 4
+    ATOM old
+    ATOM old_child
+    ATOM new
+    ATOM new_child
+    MAKE_TUPLE 4
+    RETURN
+end

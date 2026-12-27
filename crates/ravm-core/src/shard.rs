@@ -217,13 +217,13 @@ use ravm_format::module::Module;
 use ravm_format::rtf::{
     AtomTable as _, Context, DecodeOptions, VERSION, decode_document, encode_document, encode_term,
 };
-use ravm_format::term::{Binary, Id, Map, Term, TermType};
+use ravm_format::term::{Binary, HASH_BYTES, Id, Map, Term, TermType};
 
 use crate::arena::Arena;
 use crate::atoms::{AtomError, AtomTable, known};
 use crate::budget::{Budget, Step};
 use crate::channel::{self, BatchError, Body, Position};
-use crate::code::{LoadError, LoadedModule, Release};
+use crate::code::{BASE, LoadError, LoadedModule, Release, ReleaseError};
 use crate::host::{self, Grants, Host, MAX_GRANTS, Request, Resource, ResourceError};
 use crate::interp::{
     Class, Outcome, Persist, Place, Process, Restore, RestoreError, Restored, Settle, SettleError,
@@ -1490,8 +1490,26 @@ impl Storage {
     }
 
     /// Stores the `actor` row of `serial`.
-    fn put_actor(&mut self, serial: u64, priority: Priority, trap_exit: bool, stored: &Stored) {
-        let value = rows::actor_value_with(priority.stored(), trap_exit, stored.until, stored.wait);
+    fn put_actor(
+        &mut self,
+        serial: u64,
+        priority: Priority,
+        trap_exit: bool,
+        stored: &Stored,
+        release: u32,
+    ) {
+        let value = rows::actor_value_bound(
+            priority.stored(),
+            trap_exit,
+            stored.until,
+            stored.wait,
+            release,
+        );
+        // A row that names a release is of a format of its own, which a
+        // build before releases does not read (contract 06 §5.3).
+        if release != BASE {
+            self.format.0 = self.format.0.max(rows::FORMAT_RELEASES);
+        }
         self.put(rows::ACTOR, &rows::actor(serial), &value);
     }
 
@@ -2158,6 +2176,7 @@ impl Shard {
                 rows::FORMAT_VERSION,
                 rows::FORMAT_CHANNELS,
                 rows::FORMAT_REQUESTS,
+                rows::FORMAT_RELEASES,
             ]
             .contains(&format)
             {
@@ -2525,7 +2544,13 @@ impl Shard {
             return Err(SpawnError::Stopped);
         }
         let arity = u8::try_from(arguments.len()).map_err(|_| SpawnError::BadArg)?;
-        let index = self.release.by_name(module).ok_or(SpawnError::Undefined)?;
+        // A root actor is of the release the shard was declared last
+        // (specification §11).
+        let binding = self.release.current();
+        let index = self
+            .release
+            .resolve(binding, module)
+            .ok_or(SpawnError::Undefined)?;
         let function = self
             .release
             .module(index)
@@ -2535,6 +2560,7 @@ impl Shard {
             return Err(SpawnError::SystemLimit);
         }
         let mut process = Process::new(self.id, self.config.actor_words);
+        process.bind(binding);
         let mut words = Vec::new();
         words
             .try_reserve(arguments.len())
@@ -2952,7 +2978,7 @@ impl Shard {
                     if restored.place == Place::Start && until.is_some()
             );
         let wait = rows::read_wait(row).unwrap_or_default();
-        let (restored, (mailbox, mailbox_bytes), ((priority, trap_exit, until), word), name) =
+        let (mut restored, (mailbox, mailbox_bytes), ((priority, trap_exit, until), word), name) =
             match (restored, mailbox, stored, name) {
                 (Ok(restored), Some(mailbox), Some(stored), Ok(name)) if sound => {
                     (restored, mailbox, stored, name)
@@ -2979,6 +3005,10 @@ impl Shard {
             self.names.insert(name, serial);
             self.named.insert(serial, name);
         }
+        // The release is in the actor's row, and not in its continuation.
+        restored
+            .process
+            .bind(rows::read_release(row).unwrap_or(BASE));
         let Relations {
             links,
             monitors,
@@ -3160,8 +3190,13 @@ impl Shard {
         };
         if now != before {
             actor.stored.wait = (incarnation, now.0, now.1);
-            self.storage
-                .put_actor(serial.get(), actor.priority, actor.trap_exit, &actor.stored);
+            self.storage.put_actor(
+                serial.get(),
+                actor.priority,
+                actor.trap_exit,
+                &actor.stored,
+                actor.process.binding(),
+            );
             if self.storage.stopped.get().is_some() {
                 return false;
             }
@@ -3229,7 +3264,13 @@ impl Shard {
             actor.clean = true;
             if self.storage.store.is_some() {
                 let own = child.get();
-                self.storage.put_actor(own, priority, false, &actor.stored);
+                self.storage.put_actor(
+                    own,
+                    priority,
+                    false,
+                    &actor.stored,
+                    actor.process.binding(),
+                );
                 actor.stored.pieces = self.storage.put_state(own, &state, 0);
                 actor.stored.due = Some(0);
                 self.storage.put(rows::DUE, &rows::due(0, own), &[]);
@@ -4174,6 +4215,7 @@ impl Shard {
                     actor.priority,
                     actor.trap_exit,
                     &actor.stored,
+                    actor.process.binding(),
                 );
             }
             if let Some(time) = time {
@@ -4832,8 +4874,13 @@ impl Shard {
                 {
                     actor.trap_exit = traps;
                     if actor.durable {
-                        self.storage
-                            .put_actor(serial.get(), actor.priority, traps, &actor.stored);
+                        self.storage.put_actor(
+                            serial.get(),
+                            actor.priority,
+                            traps,
+                            &actor.stored,
+                            actor.process.binding(),
+                        );
                     }
                 }
             }
@@ -7000,13 +7047,19 @@ impl Shard {
             expect(
                 rows::ACTOR,
                 rows::actor(own),
-                rows::actor_value_with(
+                rows::actor_value_bound(
                     actor.priority.stored(),
                     actor.trap_exit,
                     actor.stored.until,
                     actor.stored.wait,
+                    actor.process.binding(),
                 ),
             );
+            if actor.process.binding() != BASE && self.storage.format.0 < rows::FORMAT_RELEASES {
+                return Err(format!(
+                    "{pid:?} is of a release and the format is not that of releases"
+                ));
+            }
             // Where the phase says until when the actor waits, the rows
             // must say the same. (A search that a message began has no
             // time, whatever the receive had.)
@@ -7291,6 +7344,41 @@ impl Shard {
         let index = self.release.add(loaded)?;
         self.atoms = atoms;
         Ok(index)
+    }
+
+    /// Holds `module` under its identity, in no release (contract 07
+    /// §3.1), and gives its index: a release that is declared names it.
+    /// A module the shard holds already is that one.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`LoadedModule::load`]. A module that is refused changes
+    /// nothing.
+    pub fn hold_module(&mut self, module: &Module) -> Result<usize, LoadError> {
+        if let Some(index) = self.release.by_hash(module.hash()) {
+            return Ok(index);
+        }
+        let mut atoms = self.atoms.clone();
+        let loaded = LoadedModule::load(module, self.id, &mut atoms)?;
+        let index = self.release.hold(loaded);
+        self.atoms = atoms;
+        Ok(index)
+    }
+
+    /// Declares the release `number` of the shard that runs, as the
+    /// modules of the identities `hashes` (specification §11). The root
+    /// actors that are started from now on are of it, if its number is
+    /// the greatest; the actors there are stay as they are.
+    ///
+    /// # Errors
+    ///
+    /// See [`ReleaseError`].
+    pub fn declare(
+        &mut self,
+        number: u32,
+        hashes: &[[u8; HASH_BYTES]],
+    ) -> Result<(), ReleaseError> {
+        self.release.declare(number, hashes)
     }
 
     /// The continuation of the durable actor `pid` as its last commit left
@@ -7988,6 +8076,36 @@ end
         assert!(shard.persist());
         assert_eq!((shard.check(), shard.check_stored()), (Ok(()), Ok(())));
         shard
+    }
+
+    #[test]
+    fn check_stored_finds_an_actor_of_a_release_in_a_store_of_another_format() {
+        let mut atoms = AtomTable::default();
+        let module = assemble(
+            "module w abi 1\nfunc wait/0 export locals 0 stack 1\n    ATOM infinity\n    RECEIVE @none\n    RETURN\nnone:\n    NIL\n    RETURN\nend\n",
+            DEFAULT_MAX_MODULE_BYTES,
+        )
+        .expect("assembles");
+        let loaded = LoadedModule::load(&module, SHARD, &mut atoms).expect("loads");
+        let mut release = Release::new();
+        release.add(loaded).expect("a new name");
+        release.declare(1, &[*module.hash()]).expect("declared");
+        let (name, function) = (
+            atoms.lookup("w").expect("atom"),
+            atoms.lookup("wait").expect("atom"),
+        );
+        let store = Box::new(MemoryStore::new());
+        let mut shard =
+            Shard::open(SHARD, Config::default(), atoms, release, store).expect("activates");
+        shard
+            .spawn_durable(name, function, &[], Priority::Normal, true)
+            .expect("spawns");
+        while shard.run() == Progress::More {}
+        assert_eq!(shard.storage.format.0, rows::FORMAT_RELEASES);
+        assert_eq!(shard.check_stored(), Ok(()));
+        shard.storage.format.0 = rows::FORMAT_REQUESTS;
+        let found = shard.check_stored().expect_err("the format");
+        assert!(found.contains("is of a release"), "{found}");
     }
 
     #[test]

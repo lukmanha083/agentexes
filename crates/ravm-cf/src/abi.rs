@@ -194,6 +194,18 @@ pub extern "C" fn ravm_load(len: i32) -> i32 {
     takes(len, Runtime::load)
 }
 
+/// Holds a module for a release (contract 07 §3.1).
+#[unsafe(no_mangle)]
+pub extern "C" fn ravm_hold(len: i32) -> i32 {
+    takes(len, Runtime::hold)
+}
+
+/// Declares a release (contract 07 §3.1).
+#[unsafe(no_mangle)]
+pub extern "C" fn ravm_release(len: i32) -> i32 {
+    takes(len, Runtime::release)
+}
+
 /// The resources of the deployment (contract 09 §9.1).
 #[unsafe(no_mangle)]
 pub extern "C" fn ravm_resources(len: i32) -> i32 {

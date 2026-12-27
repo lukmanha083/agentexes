@@ -24,6 +24,7 @@
     "timers": "node scripts/timers.mjs",
     "memory": "node scripts/memory.mjs",
     "modules": "node scripts/modules.mjs",
+    "releases": "node scripts/releases.mjs",
     "adopt": "node scripts/adopt.mjs",
     "gateway": "node scripts/gateway.mjs",
     "registry": "node scripts/registry.mjs",

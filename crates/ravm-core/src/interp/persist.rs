@@ -741,7 +741,11 @@ impl Settle {
         };
         match restore.run(bytes, release, atoms, budget) {
             Ok(Step::Paused) => Ok(Step::Paused),
-            Ok(Step::Done(restored)) => Ok(Step::Done((restored.process, core::mem::take(bytes)))),
+            Ok(Step::Done(mut restored)) => {
+                // The release is not in a continuation.
+                restored.process.bind(process.binding());
+                Ok(Step::Done((restored.process, core::mem::take(bytes))))
+            }
             Err(RestoreError::NoRoom) => Err(SettleError::SystemLimit),
             Err(_) => Err(SettleError::Fault("a continuation does not decode")),
         }

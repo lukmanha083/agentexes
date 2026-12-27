@@ -7,8 +7,11 @@
 //! that sequence. Nothing is checked again when the code runs; validation
 //! (contract 04 §3) has already shown that every index is in range.
 //!
-//! A [`Release`] is the set of modules an actor's calls are resolved
-//! against (contract 05 §10).
+//! A [`Release`] holds the modules of a shard, each under its identity,
+//! and the releases an actor's calls are resolved through (contract 05
+//! §10; specification §11): the base release, which has every module
+//! that was added to it under its name, and those that were declared,
+//! each a number and the modules it has, one for a name.
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -340,12 +343,43 @@ fn decode(
     })
 }
 
-/// The modules an actor's calls are resolved against.
+/// Why a release could not be declared (contract 07 §3.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ReleaseError {
+    /// The number is 0, which is the base release, or one that was
+    /// declared with other modules.
+    #[error("bad_release")]
+    Number,
+    /// The shard holds no module of an identity the release names.
+    #[error("no_module")]
+    Missing,
+    /// Two of its modules have one name.
+    #[error("duplicate_module")]
+    Duplicate,
+    /// The shard has as many releases as it may.
+    #[error("system_limit")]
+    Limit,
+}
+
+/// The number of the base release: the modules that were added under
+/// their names, as a shard had them before releases.
+pub const BASE: u32 = 0;
+
+/// How many releases a shard may be declared. One is some tens of bytes
+/// for each of its modules, and none is dropped while the shard runs.
+pub const MAX_RELEASES: usize = 1024;
+
+/// The modules a shard holds, and the releases an actor's calls are
+/// resolved through.
 #[derive(Debug, Clone, Default)]
 pub struct Release {
     modules: Vec<LoadedModule>,
+    /// The base release.
     by_name: BTreeMap<u32, usize>,
     by_hash: BTreeMap<[u8; HASH_BYTES], usize>,
+    /// The releases that were declared: for each its modules by their
+    /// names.
+    declared: BTreeMap<u32, BTreeMap<u32, usize>>,
 }
 
 impl Release {
@@ -355,16 +389,90 @@ impl Release {
         Self::default()
     }
 
-    /// Adds a module and returns its index in the release.
+    /// Adds a module to the base release and returns its index.
+    ///
+    /// # Errors
+    ///
+    /// [`LoadError::Duplicate`] if the base release has a module of its
+    /// name.
     pub fn add(&mut self, module: LoadedModule) -> Result<usize, LoadError> {
         if self.by_name.contains_key(&module.name) {
             return Err(LoadError::Duplicate);
         }
+        let name = module.name;
+        let index = self.hold(module);
+        self.by_name.insert(name, index);
+        Ok(index)
+    }
+
+    /// Holds a module under its identity, in no release, and returns its
+    /// index: that of the module the shard has, if it has one of this
+    /// identity.
+    pub fn hold(&mut self, module: LoadedModule) -> usize {
+        if let Some(index) = self.by_hash.get(&module.hash) {
+            return *index;
+        }
         let index = self.modules.len();
-        self.by_name.insert(module.name, index);
         self.by_hash.insert(module.hash, index);
         self.modules.push(module);
-        Ok(index)
+        index
+    }
+
+    /// Declares the release `number` as the modules of the identities
+    /// `hashes`, which the shard holds. A release that was declared is
+    /// not changed: the same modules again are the same release.
+    ///
+    /// # Errors
+    ///
+    /// See [`ReleaseError`]. A release that is refused changes nothing.
+    pub fn declare(
+        &mut self,
+        number: u32,
+        hashes: &[[u8; HASH_BYTES]],
+    ) -> Result<(), ReleaseError> {
+        if number == BASE {
+            return Err(ReleaseError::Number);
+        }
+        let mut names = BTreeMap::new();
+        for hash in hashes {
+            let index = self.by_hash(hash).ok_or(ReleaseError::Missing)?;
+            let name = self.modules.get(index).ok_or(ReleaseError::Missing)?.name;
+            if names.insert(name, index).is_some() {
+                return Err(ReleaseError::Duplicate);
+            }
+        }
+        match self.declared.get(&number) {
+            Some(before) if *before == names => Ok(()),
+            Some(_) => Err(ReleaseError::Number),
+            None if self.declared.len() >= MAX_RELEASES => Err(ReleaseError::Limit),
+            None => {
+                self.declared.insert(number, names);
+                Ok(())
+            }
+        }
+    }
+
+    /// The release a new root actor is bound to: the one of the greatest
+    /// number that was declared, or the base release.
+    #[must_use]
+    pub fn current(&self) -> u32 {
+        self.declared.keys().next_back().copied().unwrap_or(BASE)
+    }
+
+    /// Whether the shard has the release `number`.
+    #[must_use]
+    pub fn has(&self, number: u32) -> bool {
+        number == BASE || self.declared.contains_key(&number)
+    }
+
+    /// The index of the module the release `number` has under `name` (an
+    /// atom of the shard): none for a release the shard has not.
+    #[must_use]
+    pub fn resolve(&self, number: u32, name: u32) -> Option<usize> {
+        if number == BASE {
+            return self.by_name(name);
+        }
+        self.declared.get(&number)?.get(&name).copied()
     }
 
     /// The module with this index.
@@ -373,7 +481,8 @@ impl Release {
         self.modules.get(index)
     }
 
-    /// The index of the module with this name (an atom of the shard).
+    /// The index of the module the base release has under this name (an
+    /// atom of the shard).
     #[must_use]
     pub fn by_name(&self, name: u32) -> Option<usize> {
         self.by_name.get(&name).copied()
