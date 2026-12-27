@@ -1356,3 +1356,44 @@ The same script, two rounds, the skills of 24.6 by the model and by hand, taken 
 - What was offered and did not fit did no harm here, among five skills. **With many it may**, and 10 is a guess: only five were tried.
 - `context` was not changed: it goes by meaning as well.
 - **It bears on 24.6.** There the skills by the model and by hand were offered by words and three at most, so they were held down by this fault. With it mended, in the same two rounds, those by hand came to 58 of 60 and the model's drafts to 51, against 47 for the better of the past runs, which were not run again. So there was more to win than 24.6 could see. The model's drafts are still less than 10 points above, and the draft by code was not run again: the verdict is not changed by this, but it is less sure.
+
+## 25. Does an agent that asks for past runs miss the right ones?
+
+*27 December 2026. **Rarely, so nothing is built: §25.2.** 25.1 was written before anything was run.*
+
+### 25.1 The question, and what counts as often
+
+`runs({ like })` goes by the words of the goal, as `skills` did. `context` goes by meaning too. With skills few enough all could be offered (§24.7); runs are too many. So: how often is no run of the right kind among those given, and would a search by meaning find it?
+
+No model that costs money is asked. `eval/find-runs.mjs`, over 20 new logs of `eval/drafts.mjs` (201 to 220, 78 runs each). In each log a kind of work is put in four of its six ways. It is asked for in all six: 600 tasks, some 400 in words of the log and 200 in others. Three ways to search the same goals:
+
+- **Words**, as now: the same FTS5 table, tokenizer and stop words.
+- **Meaning**: `bge-base-en-v1.5` at home, the model used on Cloudflare. The nearest, however far.
+- **Both**, joined as `context` does it, where of the nearest by meaning three at most count.
+
+A task is **missed** if none of the first three runs is of its kind. It is worth building only if **all** hold:
+
+1. In other words, words miss 10% of the tasks or more.
+2. Both together, or meaning alone, miss at most half as many, and the difference is not chance (95%, drawn by log).
+3. In words of the log no more is missed than now, give or take 1 point.
+
+If 1 fails, `runs` stays as it is. If all hold, it says only that the right runs are found, and not that an agent does better: that is then a test of its own, with a model. What the paid test of §24.6 gave is looked at for this too, but it is no criterion: there the runs given are known, and whether the task came out right.
+
+### 25.2 What came of it: rarely, so nothing is built
+
+600 tasks, $0. **Criterion 1 fails: 4.3% against the 10% asked for.** `runs` stays as it is.
+
+| | Words, as now | Meaning | Both |
+|---|---|---|---|
+| **Missed, in other words** | **9 of 208 (4.3%)** | 4 of 208 (1.9%) | 4 of 208 (1.9%) |
+| Missed, in words of the log | 0 of 392 | 0 of 392 | 0 of 392 |
+| All three of the kind, in other words | 105 of 208 (50.5%) | 142 of 208 (68.3%) | 131 of 208 (63.0%) |
+| All three of the kind, in words of the log | 359 of 392 (91.6%) | 341 of 392 (87.0%) | 340 of 392 (86.7%) |
+
+- **Criterion 2 fails too.** Both together miss about half as many, but that is 5 tasks: 2.4 points, and it may be chance (95%: 0.5 worse to 5.3 better). Criterion 3 holds.
+- **Why runs are missed less than skills were**: a skill has one text, and a kind of work has some fourteen runs in several wordings. One of them mostly shares a word.
+- **The bar may have been the wrong one.** It counts a task as found if one run of three fits. In other words only half the tasks got three that fit, and meaning alone would give two thirds. In the paid test of §24.6 it seems to matter: in other words 15 of 15 came out right with three that fit, and 16 of 30 with fewer. But the hard kinds of work are also those with fewer that fit, so this does not show that the runs are the cause. It was seen afterwards, and is no ground to build.
+- **Meaning is no gain everywhere**: in words of the log it gives slightly fewer that fit.
+- **An agent that needs meaning has it**: `context` goes by both, runs too.
+
+The limits: made-up work of one shop, five kinds of it that are not much alike, all in wordings by one author, and small logs. With real runs, or work put in another language, it is to be measured again; the script only needs runs whose kind is known.

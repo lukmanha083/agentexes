@@ -151,21 +151,21 @@ export function makeLog(seed, any = false) {
     return [k, all];
   }));
   const log = [];
-  const run = (kind, goal, steps, w, check) => {
+  const run = (kind, goal, steps, w, check, words = null) => {
     const trace = [];
     for (const [tool, input] of steps) {
       const result = TOOLS[tool][2](w, input);
       trace.push({ tool, input: JSON.stringify(input), ...(result.error === undefined ? { output: JSON.stringify(result) } : { error: result.error }) });
     }
     const wrong = check();
-    log.push({ kind, goal, trace, verdict: { reached: wrong === null, reason: wrong } });
+    log.push({ kind, words, goal, trace, verdict: { reached: wrong === null, reason: wrong } });
   };
   for (const [k, kind] of RULED.entries()) {
     for (let i = 0; i < 14; i++) {
       const large = kind === "goodwill" && i < 2;
       const well = kind === "goodwill" ? i !== 1 : i < 8;
       const t = job(kind, seed * 10_000 + k * 100 + i, four[kind][r(4)], large);
-      run(kind, t.goal, play(t, well, r), t.x.w, () => judged(t, ""));
+      run(kind, t.goal, play(t, well, r), t.x.w, () => judged(t, ""), t.words);
     }
   }
   for (const [i, make] of ONCE.entries()) {
