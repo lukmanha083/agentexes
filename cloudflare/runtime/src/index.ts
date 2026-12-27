@@ -69,6 +69,7 @@ const CALLS: readonly string[] = [...TAKES, ...GIVES, ...COUNTS, "batch"];
  *    GET  /releases                  the releases that were registered last, and the one of the deployment
  *    POST /releases                  `{"modules": […]}`: the identities of modules that were kept, registered as the next release if they are one (specification §11)
  *    POST /shard/NAME/release        `{"release": NUMBER}`: the modules of a release, held by the shard, and the release declared to it
+ *    POST /shard/NAME/follow         `{"release": NUMBER}`: the shard, if it is open, comes to that release of the registry by itself, as it does when the gateway names it
  *    POST /shard/NAME/call/EXPORT    one export; `?now=` for `advance`
  *    POST /shard/NAME/give/INPUT     spawn, start, send or whereis of a shard the pump runs; `?end` ends the object after it, for a test
  *    POST /shard/NAME/request        a spawn, answered with how the actor ended
@@ -271,7 +272,7 @@ export default {
       }
     }
 
-    const asked = /^\/shard\/([a-z0-9_-]{1,64})\/((?:call|give)\/([a-z_]+)|request|settle|script|measure|fuse|watch|ring|mark|bloat|module|release|peers|deliver|network|bind|resources|mishaps|rows|end|clear)$/.exec(url.pathname);
+    const asked = /^\/shard\/([a-z0-9_-]{1,64})\/((?:call|give)\/([a-z_]+)|request|settle|script|measure|fuse|watch|ring|mark|bloat|module|release|follow|peers|deliver|network|bind|resources|mishaps|rows|end|clear)$/.exec(url.pathname);
     if (asked === null) return answer(404, { error: "POST /shard/NAME/call/EXPORT" });
     const [, name, what, call] = asked;
     const shard = env.SHARD.get(env.SHARD.idFromName(name!));
@@ -307,6 +308,13 @@ export default {
         const given = await shard.release(release, named);
         return answer(given.error === "absent" ? 404 : given.result < 0 ? 422 : 200, { ...given, release, modules: named.length });
       }
+      if (what === "follow") {
+        const { release, end, ...rest } = (await json(request, 1 << 10)) ?? {};
+        if (Object.keys(rest).length > 0 || typeof release !== "number" || !Number.isSafeInteger(release) || release < 1 || release >= 2 ** 32 || (end !== undefined && end !== "held" && end !== "declared")) {
+          return answer(400, { error: 'to follow is {"release": NUMBER}, from 1; a test ends the object with "end": "held" or "declared"' });
+        }
+        return answer(200, await shard.follow(release, end));
+      }
       if (what === "watch") return answer(200, await shard.watch());
       if (what === "peers") {
         const table: unknown = await request.json().catch(() => null);
@@ -321,7 +329,9 @@ export default {
         // No batch is larger (contract 08 §5.3).
         const batch = await body(request, 4 << 20);
         if (batch === null) return answer(413, { error: "a batch is at most 4 MiB" });
-        return answer(200, await shard.deliver(batch));
+        // For a test: the release the sender would say it is of.
+        const of = Number(url.searchParams.get("release") ?? 0);
+        return answer(200, await shard.deliver(batch, Number.isSafeInteger(of) && of > 0 ? of : 0));
       }
       if (what === "network") {
         const faults: unknown = await request.json().catch(() => null);

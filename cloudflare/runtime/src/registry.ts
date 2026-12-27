@@ -148,8 +148,9 @@ interface Table {
   objects: string[];
 }
 
-/** The table of this isolate, and when it was last held against D1. */
-let held: { table: Table | null; at: number } | null = null;
+/** The table of this isolate, the release of the deployment as it was
+ *  read with it, and when both were last held against D1. */
+let held: { table: Table | null; release: number; at: number } | null = null;
 
 /** The slot of `name`: the top twelve bits of its SHA-256, which are not
  *  taken modulo the number of shards (§10.3). */
@@ -166,7 +167,7 @@ export async function shardOf(db: D1Database, name: string): Promise<string | nu
   const now = Date.now();
   if (held === null || now - held.at >= TABLE_AGE_MS) {
     try {
-      const row = await db.prepare("SELECT table_version FROM namespaces WHERE name = ?1").bind(NAMESPACE).first<{ table_version: number }>();
+      const row = await db.prepare("SELECT table_version, release FROM namespaces WHERE name = ?1").bind(NAMESPACE).first<{ table_version: number; release: number }>();
       const version = row?.table_version ?? 0;
       const read = (held?.table?.version ?? 0) === version ? (held?.table ?? null) : version === 0 ? null : await table(db, version);
       // A namespace without a table is asked again by the next request:
@@ -176,7 +177,8 @@ export async function shardOf(db: D1Database, name: string): Promise<string | nu
         return null;
       }
       // Not over a newer table that another request read meanwhile.
-      if (held === null || (held.table?.version ?? 0) <= version) held = { table: read, at: now };
+      // The release goes forward only, as the table does.
+      if (held === null || (held.table?.version ?? 0) <= version) held = { table: read, release: Math.max(held?.release ?? 0, row?.release ?? 0), at: now };
     } catch (error) {
       // A database that fails does not take the gateway with it while
       // there is a table to go by: it is used for its time again.
@@ -185,6 +187,20 @@ export async function shardOf(db: D1Database, name: string): Promise<string | nu
     }
   }
   return held.table?.objects[await slotOf(name)] ?? null;
+}
+
+/** The release of the deployment (specification §11), as this isolate
+ *  read it with its slot table: what the gateway tells a shard with a
+ *  request, so that the shard comes to it first. Within
+ *  [`TABLE_AGE_MS`] of the registry; 0 while there is none, and when
+ *  the registry cannot be read, which holds no request up. */
+export async function releaseNow(db: D1Database): Promise<number> {
+  try {
+    await shardOf(db, "");
+  } catch {
+    // The copy there is, if there is one.
+  }
+  return held?.release ?? 0;
 }
 
 /** Forgets the table of this isolate: the next name reads it again. */
