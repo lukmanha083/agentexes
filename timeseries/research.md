@@ -219,3 +219,28 @@ Mean time of a range in µs, in `wrangler dev` on this computer:
 - It was one run, on a computer that did other things too, with ranges drawn anew at each run.
 
 **For a person to decide**: take the 4 to 11 µs, or look for them. A request to an object takes milliseconds beside them. Not known still: the times on Cloudflare's machines.
+
+## 11. On Cloudflare: the plan
+
+*27 December 2026, written and committed before the run. Lukman agreed to one deployment for it, which is deleted at the end.*
+
+`npm run bench:cloud` deploys the Worker `timeseries-measure` (`worker/bench/cloud/`: the door of §9 behind a secret made for the run, and calls of an object that the Worker times), measures, and deletes it with its objects. The readings are made up: 50 devices with 4 channels, one a minute for 7 days, sent as batches (contract C6 §6.5) with the last hour kept back for the writes that are timed. Each answer is held against what was sent.
+
+There are two objects with the same readings: **near**, made without a hint by the first request from here, and **far**, with the hint `weur`. What lies between them is what the place of an object is worth.
+
+| | Timed |
+|---|---|
+| From this computer | 10 minutes, 1 hour, 1 day, 6 days by hour, and a write of 20 readings, 100 times each, in turns; and the Worker alone |
+| From the Worker | The same calls without the summaries, a call that does nothing, and 1 hour after the object lost its memory (20 times) |
+
+The marks, for the near object, in ms:
+
+| | At most |
+|---|---|
+| From the Worker, 1 hour, mean | 10 |
+| From the Worker, 1 day, mean | 15 |
+| From the Worker, a write, mean | 20 |
+| From here, 1 hour, median | 100 |
+| From here, a write, median | 100 |
+
+One run decides, and nothing is tuned until it is told. The clock of a Worker has whole milliseconds, so its means say more than its medians. **What it cannot say**: other places than this one, many clients at once, and other databases, which were not deployed beside it.
