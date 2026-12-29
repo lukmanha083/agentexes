@@ -40,8 +40,14 @@ const NVS_KEY: &str = "key";
 const NVS_CTR: &str = "ctr";
 const NVS_SEQ: &str = "seq";
 
-/// TLS and the signatures took 8.9 KB of it in the trial.
-const STACK: usize = 12 * 1024;
+/// TLS and the signatures take some 10 KB of it (measured).
+const STACK: usize = 13 * 1024;
+/// Not the core of the containers: there a signature took turns of 10 ms
+/// with them, and a `publish` waited for one (measured).
+const CORE: i32 = 0;
+/// A sync is not begun with less free heap: TLS and a request take 22 KB,
+/// and 30 are to stay (docs/edge/device-link.md §6).
+pub const SYNC_HEAP: u32 = 52 * 1024;
 const INTERVAL_MS: u64 = 5 * 60 * 1000;
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// The largest answer that is read: without a twin it has some 200 bytes.
@@ -102,7 +108,7 @@ pub fn start(gateway: Gateway, nvs: EspDefaultNvsPartition) -> Result<[u8; 32], 
         seq: nvs.get_u64(NVS_SEQ)?.unwrap_or(0),
     };
     *lock(&LINK) = Some(Link::new(gateway.device, marks));
-    if container::spawn_detached(STACK, move || run(&gateway, &key, &nvs)).is_err() {
+    if container::spawn_detached(STACK, CORE, move || run(&gateway, &key, &nvs)).is_err() {
         // Nothing would send what is queued.
         *lock(&LINK) = None;
         return Err(sys::EspError::from_infallible::<{ sys::ESP_ERR_NO_MEM }>());
@@ -113,14 +119,33 @@ pub fn start(gateway: Gateway, nvs: EspDefaultNvsPartition) -> Result<[u8; 32], 
 
 fn run(gateway: &Gateway, key: &SigningKey, nvs: &EspNvs<NvsDefault>) {
     let mut pace = Pace::new(INTERVAL_MS);
+    let mut short = false;
     loop {
         FreeRtos::delay_ms(500);
         let half_full = lock(&LINK).as_ref().is_some_and(Link::is_half_full);
         if !pace.is_due(uptime_ms(), half_full) {
             continue;
         }
+        // As when the containers start, at boot.
+        let free = container::free_heap();
+        if free < SYNC_HEAP {
+            if !short {
+                log::warn!("[link] a sync waits for memory: {free} B are free");
+            }
+            short = true;
+            continue;
+        }
+        short = false;
         let from = uptime_ms();
+        // SAFETY: follows the least free heap from here.
+        unsafe { sys::heap_caps_monitor_local_minimum_free_size_start() };
         let outcome = sync(gateway, key, nvs);
+        // SAFETY: a query, and the end of what was begun above.
+        let least = unsafe {
+            let least = sys::esp_get_minimum_free_heap_size();
+            sys::heap_caps_monitor_local_minimum_free_size_stop();
+            least
+        };
         let now = uptime_ms();
         pace.done(now, outcome.is_ok());
         // SAFETY: a query; a null handle is the calling task.
@@ -128,9 +153,9 @@ fn run(gateway: &Gateway, key: &SigningKey, nvs: &EspNvs<NvsDefault>) {
         let ms = now - from;
         match outcome {
             Ok((stored, waiting)) => log::info!(
-                "[link] {stored} messages stored, {waiting} wait | {ms} ms | stack never used {stack} B"
+                "[link] {stored} messages stored, {waiting} wait | {ms} ms | least free heap {least} B | stack never used {stack} B"
             ),
-            Err(why) => log::warn!("[link] no sync: {why} | {ms} ms"),
+            Err(why) => log::warn!("[link] no sync: {why} | {ms} ms | least free heap {least} B"),
         }
     }
 }

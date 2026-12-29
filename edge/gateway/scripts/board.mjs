@@ -3,7 +3,8 @@
 // CERTIFICATE KEY DEVICE PUBLIC_KEY MINUTES [--lose]`. The gateway itself is
 // heard on this computer only; the board speaks to a door in front of it
 // that takes a sync and nothing else, over HTTPS. With `--lose` the door
-// loses requests and answers, and gives wrong ones.
+// loses requests and answers, gives wrong ones, and is shut for three
+// minutes after ten.
 
 import { readFileSync } from "node:fs";
 import { createServer } from "node:https";
@@ -72,7 +73,7 @@ async function sync(request, response) {
   const body = new Uint8Array(Buffer.concat(parts));
   count.syncs += 1;
   count.bytes += body.length;
-  const trouble = lose && Math.random() < 0.6 ? troubles[Math.floor(Math.random() * troubles.length)] : null;
+  const trouble = lose && Math.random() < 0.4 ? troubles[Math.floor(Math.random() * troubles.length)] : null;
   if (trouble) count[trouble] += 1;
   note(body, trouble !== "request lost");
   if (trouble === "request lost") return request.socket.destroy();
@@ -109,8 +110,18 @@ try {
   await new Promise((ready) => door.listen(Number(port), host, ready));
   console.log(`listening for ${minutes} minutes${lose ? ", with losses" : ""}`);
   const stop = new Promise((done) => process.once("SIGINT", done));
-  const over = new Promise((done) => setTimeout(done, minutes * 60_000).unref());
+  const wait = (span) => new Promise((done) => setTimeout(done, span * 60_000).unref());
+  const over = wait(minutes);
   const beat = setInterval(() => console.log(new Date().toISOString(), JSON.stringify(count), `${wrongs.length} wrong`), 60_000);
+  if (lose) {
+    wait(10).then(async () => {
+      console.log("shut");
+      door.close();
+      door.closeAllConnections();
+      await wait(3);
+      door.listen(Number(port), host, () => console.log("open again"));
+    });
+  }
   await Promise.race([stop, over]);
   clearInterval(beat);
   door.closeAllConnections();

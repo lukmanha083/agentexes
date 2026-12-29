@@ -37,7 +37,7 @@ From `edge run` to the module running takes 170 to 330 ms on a local network; st
 
 A container that waits in `poll` ends 50 to 120 ms after `edge stop`, as seen from the laptop; one without an event loop that exports `edge_on_stop` and calls the host every 100 ms, 260 to 360 ms after it; one that hears the stop and does not end is killed when its 2,000 ms of grace are over; one in a loop is ended by the host 2,026 ms after it started, its `run_slice` being 2,000. A `poll` with a timeout of 1,500 ms returns after 1,520; `delay_us` of 100 ms takes 109, of 500 µs takes 600. Fifty runs of containers that trap or leave handles open, next to one that keeps running, leave the free heap within about 2 KB of where it was.
 
-A container is started only while 48 KB of heap stay free for the radio and the agent (C4 §6.3), which on this board is three small containers at once.
+A container is started only while 60 KB of heap stay free for the radio, the agent and a sync of the cloud link (C4 §6.3), which on this board is two small containers at once.
 
 Findings that shape the runtime:
 

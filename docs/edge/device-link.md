@@ -1,6 +1,6 @@
 # The cloud link on the device: the plan
 
-**Status:** a plan of 27 December 2026, whose §7 was decided the same day as proposed. The trial of §2 passed (§9), and so did the part that runs on a computer (§10). The firmware is built (§11); the marks on the board are not measured yet.
+**Status:** a plan of 27 December 2026, whose §7 was decided the same day as proposed. The trial of §2 passed (§9), and so did the part that runs on a computer (§10). The firmware is built (§11), and the marks were measured on the board (§12).
 **Implements:** the device's side of what the gateway takes ([gateway.md](gateway.md)): contract C6 §2, §3 and §6.5 ([06-cloud-link.md](contracts/06-cloud-link.md)), and `publish` and `wall_ms` of C2 (§6.2, §6.11). The first part of Edge M5 on the board.
 
 ## 1. What it is
@@ -139,6 +139,30 @@ A request is written in one buffer, which is first what is signed and then what 
 
 29 December 2026: `link.rs`, `publish` and `wall_ms` of the firmware, `batch.rs` of the library and `edge/guests/climate`. The bytes of the library are held against the database's own decoder (`timeseries-cf/tests/sdk.rs`).
 
-The image has 1,460,768 bytes, of at most 1,490,000. On the board it starts, makes its key and waits longer after each failed sync. **Nothing else is measured there yet**: the Wi-Fi that the board knows was not in reach. For the marks, `npm run board` in `edge/gateway/` is a door for the board in front of the gateway, which loses requests and answers and gives wrong ones when told to, and compares every reading. It was tried with a device of the tests.
+The image has 1,461,648 bytes, of at most 1,490,000.
 
-Seen in passing: with three containers at the start, the least free heap was 43.5 KB before any TLS, which wants some 21. How much has to stay free for a container to be started is to be decided by mark 5.
+**Memory decided two numbers.** The first build synced while the containers were starting, and the free heap fell to 24 KB. So a sync waits until 52 KB are free (`SYNC_HEAP`), and a container is started only while 60 KB stay free, where it was 48. The price: beside `tick` and one container with a queue of messages, this board starts no third.
+
+**The link runs on the core of the radio**, at the lowest priority. The first build had it on the core of the containers, where a `publish` could wait 10 ms for a signature: mark 6 was missed with 11.4 ms, seen once in a run of 24 minutes. A container made to provoke it found 11 of 3,602 calls above 5 ms, and none of 3,606 after the change.
+
+## 12. The marks on the board
+
+29 December 2026, on the ESP32 of §9 over Wi-Fi, against the real gateway on this computer, with `npm run board` as the door between them: an hour without trouble (`tick` and `climate`), 48 minutes with losses, and 28 minutes with one container. Marks 1 to 3 were measured before the link changed its core (§11); after it came the 28 minutes, and 22 more with losses and one reset (12 of 24 syncs answered well), which passed too. For marks 4 to 6 a container of the tests publishes ten rows every 2 s, so the board syncs every 21 s and not every 5 minutes.
+
+| | Found | |
+|---|---|---|
+| 1 | 360 rows in the hour, 13 syncs: every one stored, once, with its value | ok |
+| 2 | 86 syncs reached the door, 60 were answered well: every reading of a message that was taken is stored once, but for those in RAM at a reset | ok |
+| 3 | 24 wrong answers in the log of the board over two runs, all refused; the messages came again, and before the first good answer the clock stayed unset. One more came after the log had ended | ok |
+| 4 | `NOT_SUPPORTED` before the first sync; after it 15 to 539 ms behind this computer, the time of the log line included; the most when the network was slow | ok |
+| 5 | In a sync at least 82 KB free with one container, 44 with two; 36 KB at the start, while three containers start. After 55 syncs 0.2 KB less than before | ok |
+| 6 | **Missed at first**, with a `publish` of 11.4 ms. After the change of §11 at most 1.6 ms, and the timer of 100 ms at most 38.8 ms late | ok |
+| 7 | In the logs of all runs and in the answers of the agent only the public key | ok |
+
+- **The run with losses**: 4 of 10 syncs went wrong at the door, which was also shut for 3 minutes; the board left the Wi-Fi for a minute in every seven, by a change to the firmware for this run only, and was reset three times. The rows that are missing between two others are, to the row, those that the container was told were not taken, because the queue was full.
+- **A first run with losses passed and said little**: with a message a minute, no message was ever acknowledged after a loss. It was made harder and run again.
+- **What a reset costs**: what is in RAM. The third came during an outage and lost the 16 messages of a full queue. A container that keeps its rows until it knows the time loses those too: in the first run one start gave no reading at all, as its first good sync came after five and a half minutes and the reset four minutes later.
+- **What an outage costs**: the queue holds 16 messages. At one a minute, as `climate` sends them, that is a quarter of an hour, and ten minutes more in the container. What comes after is refused, and the container knows it.
+- **Mark 5 looked missed twice**: the heap fell by 3 KB in 60 syncs. It was the log that the agent serves: it keeps the last 48 lines, and they were still being replaced by longer ones. With a log that was full of its longest lines after 4 minutes, the heap stayed. It is counted from there.
+- **Mark 7** was looked for by its form (64 hex digits, base64, a list of numbers), as nobody has the private key to compare with.
+- **Not tried**: a response of many kilobytes, and more than an hour in one piece.
