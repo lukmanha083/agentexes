@@ -21,12 +21,12 @@ const model = args.ask ? await import("./claude.mjs") : undefined;
 const small = { model: model?.SMALL, max_tokens: 6000 };
 const dayOf = (at) => new Date(at).toISOString().slice(0, 10);
 
-/** Each of a list, so many at a time. One that fails is told, and is done by the next run. */
+/** Each of a list, so many at a time. One that fails is told, and is done by the next run; the exit code says that it is not all. */
 async function each(list, most, run) {
   const queue = [...list];
   const kept = [];
   await Promise.all(Array.from({ length: most }, async () => {
-    for (let q; (q = queue.shift()); ) await run(q).then((x) => kept.push(x), (e) => console.error(`${q.question_id ?? q.q.question_id}: ${e.message}`));
+    for (let q; (q = queue.shift()); ) await run(q).then((x) => kept.push(x), (e) => { process.exitCode = 1; console.error(`${q.question_id ?? q.q.question_id}: ${e.message}`); });
   }));
   return kept;
 }

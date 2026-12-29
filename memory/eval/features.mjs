@@ -138,7 +138,7 @@ await feature("Policies, asking a person, approvals that stand, audit", async ()
   check("the inbox shows it to who may decide", JSON.stringify(await call("inbox", {}, { actor: "mia" })).includes(asked.actionId));
   const decide = (actor, more) => send("decide", { actor, actions: [asked.actionId], approve: true, ...more });
   r = await decide("eve");
-  check("who may not decide does not", r.status !== 200 || r.result[0].outcome !== "allowed", r);
+  check("who may not decide does not", r.status === 422 && /"eve" may not decide/.test(r.error), r);
   r = await decide("mia", { standing: { until: now + DAY, uses: 1, any: ["$target"] } });
   check("a yes runs it", r.result?.[0].outcome === "allowed" && values(await call("recall", { subject: "o3", predicate: "refunded" }))[0] === true, r);
   check("the yes stands for one more", (await refund("o4")).outcome === "allowed");
@@ -226,7 +226,8 @@ await feature("Runs, steps and skills", async () => {
   check("another agent is not given it", (await call("skills", { like: "login" }, { actor: "rob" })).length === 0);
   await call("useSkill", { actor: "bot", run, id: skill.id });
   await call("endRun", { actor: "bot", run, result: "reached" });
-  check("nobody judges their own run", (await send("judgeRun", { actor: "bot", run, reached: true })).result?.outcome !== "allowed");
+  const own = await send("judgeRun", { actor: "bot", run, reached: true });
+  check("nobody judges their own run", own.status === 422 && /nobody judges their own run/.test(own.error), own);
   check("a person judges it", (await call("judgeRun", { actor: "mia", run, reached: true })).outcome === "allowed");
   const r = await call("reviewSkill", { actor: "mia", id: skill.id, approve: true });
   check("a person approves the skill", r.outcome === "allowed", r);
@@ -273,7 +274,8 @@ await feature("Erasing", async () => {
   const what = { actor: "mia", facts: [f.factId] };
   const seen = await call("erasure", what);
   check("the preview shows the fact, and where only the words stand", seen.sure.length > 0 && seen.perhaps.length === 1, seen);
-  check("an agent may not erase", (await send("erase", { ...what, actor: "bot", plan: seen.plan, reason: "asked" })).result?.outcome !== "allowed");
+  const byBot = await call("erase", { ...what, actor: "bot", plan: seen.plan, reason: "asked" });
+  check("an agent may not erase", byBot.outcome === "denied", byBot);
   const r = await call("erase", { ...what, plan: seen.plan, reason: "asked by the customer", also: seen.perhaps.map((p) => p.id) });
   check("a person erases it", r.outcome === "allowed", r);
   const left = JSON.stringify([await call("history", { subject: "c2", predicate: "tier" }), await call("session", { id: "s3", actor: "bot" })]);
