@@ -1575,3 +1575,20 @@ The same 1,000 facts, but in groups that are named in `also`, and none in the co
 - **To go beyond**, in this order: a space that keeps the common skills for some seconds, as it does the rules, so that a turn need not ask the common memory if there are no facts in it; and Vectorize for a group that is large.
 
 In all the runs wrote some 52,000 rows, 5 cents. Not tried: Vectorize itself, which adds its own time to a turn; facts that differ in length; and more than a minute or two of load.
+
+## 28. The search over MCP on LongMemEval, and a word that was taken for a password
+
+*29 December 2026. `eval/mcp-lme.mjs`, at home, `bge-small`, no model asked. 90 questions, 15 of each type, each history written as sessions; the question as it is goes to `search_memory`, by the official client.*
+
+| | R@5 | R@10 | A session of the answer in the first 5, 10 | All sessions of the answer | Turns of the answer |
+|---|---|---|---|---|---|
+| All 90 | 0.967 | 0.981 | 89, 90 | 87 | 0.888 |
+| Several sessions | 0.906 | 0.906 | 15, 15 | 13 | 0.709 |
+| Preference | 0.933 | 1.000 | 14, 15 | 15 | 0.689 |
+
+A search took 34 ms in the middle, 49 for 5 in 100, and gave some 4,780 tokens. Both versions of MCP gave the same text for all 90.
+
+- **The sessions are found; not all their turns are.** Counts over several sessions and preferences are the weak ones, as in §9.
+- **Nine questions were given a line that was not as it had been said.** The two that were looked into had the same cause: `withoutSecrets` took "basic" and any word of 8 letters after it for a login, so "a basic template" was kept as "a basic [removed]", for good. Of the 189,515 different messages of the set it did so 1,174 times.
+- **Now what follows "Basic" must be a login**: `user:password` in base64, or anything at all in a field named so, as `Authorization:`. Two are left in the set, both "Basic Overnight Oats", which can be read as one. That is left so: a password kept is worse than a word lost.
+- The table is from before this was mended. In the two looked into, the changed line was in no session of the answer.
