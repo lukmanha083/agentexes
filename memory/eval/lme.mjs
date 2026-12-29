@@ -11,7 +11,7 @@ for (const [i, a] of process.argv.entries()) {
   const next = process.argv[i + 1];
   args[name] = value ?? (next === undefined || next.startsWith("--") ? true : next);
 }
-const URL_ = args.url ?? "http://127.0.0.1:8787";
+export const URL_ = args.url ?? "http://127.0.0.1:8787";
 const TOKEN = process.env.CLOUD_ADMIN_TOKEN ?? "eval";
 
 export async function call(tenant, method, body, actor) {

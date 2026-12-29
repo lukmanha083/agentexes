@@ -70,8 +70,8 @@ const STOP = new Set(
 const WORD = /[\p{L}\p{N}]+/gu;
 /** The words of a query that say something, each once. */
 const wordsIn = (query: string): string[] => [...new Set(query.toLowerCase().match(WORD) ?? [])].filter((w) => !STOP.has(w));
-/** Nearly as the index does it: "bikes" and "bike" are one. */
-const stem = (word: string): string => word.replace(/(?:ing|ed|es|s|e)$/, "") || word;
+/** Nearly as the index does it: "bikes" and "bike" are one, "studies" and "study", "planned" and "plan". */
+const stem = (word: string): string => (word.replace(/(?:ing|ed|es|s|e)$/, "") || word).replace(/([^aeiouylsz])\1$/, "$1").replace(/y$/, "i");
 
 /** The words of a query as FTS5 takes them, each an alternative; null if it has none that say anything. */
 export function matching(query: string): string | null {

@@ -14,7 +14,7 @@
 import { execFile } from "node:child_process";
 import { appendFileSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { args, call, choose, flush, isFilled, lines, markFilled, time } from "./lme.mjs";
+import { args, call, choose, flush, isFilled, lines, markFilled, time, URL_ } from "./lme.mjs";
 
 const all = JSON.parse(readFileSync(args.data, "utf8"));
 const seen = new Set(choose(args.data, 90).chosen.map((q) => q.question_id));
@@ -89,7 +89,7 @@ async function judge(q, response) {
 async function answer(q) {
   const tenant = tenantOf(q);
   const { token } = await call(tenant, "createToken", { name: "eval", actor: "bot", reads: "all", methods: ["context"] });
-  const mcp = { mcpServers: { memory: { type: "http", url: `${args.url}/t/${tenant}/mcp`, headers: { Authorization: `Bearer ${token}` } } } };
+  const mcp = { mcpServers: { memory: { type: "http", url: `${URL_}/t/${tenant}/mcp`, headers: { Authorization: `Bearer ${token}` } } } };
   const r = await claude(`Today is ${q.question_date}.\n\n${q.question}`,
     ["--system-prompt", "You are the personal assistant of a user, whose earlier conversations with you are in the memory. Answer in a few sentences at most.", "--mcp-config", JSON.stringify(mcp), "--allowedTools", "mcp__memory__search_memory"]);
   if (r.start.mcp_servers[0]?.status !== "connected") throw new Error(`the memory was ${r.start.mcp_servers[0]?.status}`);

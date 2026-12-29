@@ -2707,6 +2707,9 @@ describe("the layers of a turn", () => {
     const cut = excerpt(text, "where was the bike repaired?", 200);
     expect(cut).toMatch(/^\[…\] .*bikes were repaired in Bandung.* \[…\]$/);
     expect(cut.length).toBeLessThanOrEqual(210);
+    // A word in another form, as the index finds it.
+    for (const [asked, said] of [["study", "studies"], ["studying", "studied"], ["plan", "planned"], ["running", "run"], ["party", "parties"]])
+      expect(excerpt(`${"x ".repeat(500)}${said} ${"y ".repeat(500)}`, asked, 200)).toContain(said);
     // With none of the words in it, its beginning; and one word without an end is cut too.
     expect(excerpt(text, "tea", 200)).toMatch(/^The bike is blue/);
     expect(excerpt("z".repeat(1000), "tea", 200).length).toBeLessThanOrEqual(210);
