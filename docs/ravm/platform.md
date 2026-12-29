@@ -864,7 +864,7 @@ The three hosts are held against each other by every answer of every call, not o
 
 Since M8 the cases of the host calls are a suite of their own in all three (`hosts`, the 37 cases of `hosts.rasm`): each in a shard that is given resources before it is opened, the cases that take a map of capabilities started by `ravm_start`, and the instance of a tape with random bytes that follow from the seed of the native run. No host answers a request there: one that is waited for times out.
 
-After the suites the Durable Object runs the examples of durable actors of `ravm-host` in the same way, each a tape of the lives of one shard with its rows whenever it has come to rest: the counter, which counts on after its object was ended, and 600 actors that wait, of which at most eight are in memory and none once they have waited long enough, and which the next life has as they were.
+After the suites the Durable Object runs the examples of durable actors of `ravm-host` in the same way, each a tape of the lives of one shard with its rows whenever it has come to rest: the counter, which counts on after its object was ended, and 600 actors that wait, of which at most eight are in memory and none once they have waited long enough, and which the next life has as they were. Two more tapes are of M8: a shard with actors of two releases (`releases`, §34.1), and an actor that is sent to a release between the steps it counts (`upgrades`, the log `sim::upgrades()`; §36).
 
 ### 19.1 How to run it
 
@@ -1412,6 +1412,7 @@ In the preview of this change, a Worker on the platform, 2026-12-25, as a part o
 | `http.fetch` of the entrypoint | 49 | 1.2 | 4.6 |
 
 - **A request is one commit, and one that is made once is two**: the turn that takes a reply asks for the next, so its commit is that of the result too, and the mark of a request that is made once is a commit of its own before the service is asked. The fifth of a commit more is the start and the reading. The rows are those of the durable actor and of its request (`host_call`, contract 09 §7.2), written and deleted. Against `npx wrangler dev` on a laptop every kind but `d1.query` was 1.2 commits; the bucket's were more on the platform, where its calls take long enough for the alarm of two seconds to ring between them. What a ring commits was not looked into.
+- **An immediate call** (contract 09 §4.1) is made in the instruction and has no request, no commit and no row of its own. What one takes is measured since issue #217 by an actor that makes it many times in a row (`often/3` of `calls.rasm`), beside one that only loops as often, each timed by the script from its start until the shard rests, the least of three. Under `npx wrangler dev` (29 December 2026): a turn of the loop 1.0 µs; `clock.now` 0.20 to 0.24 µs more, of 200,000; `random.bytes` of 32 bytes 1.1 µs more; `log.write` of a line of 64 bytes 190 to 240 µs, of 5,000 and of 20,000, which is the console of `wrangler dev`. What the platform gave is §36.2.
 - **The time is the service's.** On a laptop, where a service is a file, a request took 3 to 5 ms: that is what the object adds. On the platform a call of the bucket took 200 to 650 ms, of the database and of the entrypoint some 50 ms, each with the commits around it.
 
 ### 28.3 What is not there yet
@@ -1736,3 +1737,68 @@ On Cloudflare, in the preview of the pull request (27 December 2026): every expe
 **What is waited for.** The pump tells the shard that its host gives modules (`ravm_fetching`), in every life. An actor that calls a closure of a module the shard does not hold then waits in its turn (contract 05 §10), and the object is told the identity (`#news`): it reads the module from R2, checked against its identity, keeps it in `h_releases` as a module that is held, holds it, and runs the shard, whose actor goes on. A module R2 has not is `ravm_absent`, and the call is `undef`. A bucket that fails says nothing of the module: it is asked again, a second after the first time and each time after twice as long, up to 30 seconds, until it answers, and the actor waits. An object that is ended meanwhile has answered nothing: its alarm, armed for two seconds ahead while a module is fetched, brings it back, and its next life runs the turn of a durable actor again, from its last commit, and asks again; a volatile actor that waited is lost with the instance, as any is. What was waited for and what went is in `fetched` of `POST /shard/NAME/watch`.
 
 **What was found.** Under `npx wrangler dev` (27 December 2026), by `npm run releases`: a shard with a lender of one release and two holders of the next took nothing away while the lender lived; with the lender ended, the release and its module went, from the shard and from `h_releases`. In the next life of the object, which was activated without either, a holder that was asked called its closure of that module, waited, and answered with what the module gives, 27 ms after the request, the activation, the read of R2 and the row among it; the object had fetched once. The module went again, and the second holder waited for it again.
+
+## 36. An upgrade under load, and what M8 measured (issue #217)
+
+The exit criteria of M8 (specification §15) are an upgrade under load without losing a message, and a Container-backed call that survives the loss of its shard. This section is the first on Cloudflare, says where the second is, and has in one place what was measured of the milestone.
+
+| Criterion | Natively, and through the module in Wasmtime | In Durable Objects |
+|---|---|---|
+| An upgrade without losing a message | `ravm-core`'s `tests/releases.rs` (`REBIND`, the row of the actor); the log `sim::upgrades()`, in which an actor counts its steps before and after the message that sends it to a release, with the shard lost at every write (`tests/crash.rs`, `ravm-host`'s `tests/simulation.rs` over the file, `ravm-wasmtime`'s `tests/wasm.rs` through the module); `ravm-std`'s `tests/upgrade.rs`, a supervised server with `code_change`; the example `supervise`, whose faults ask actors of a tree to go to a release | The same log as a tape of the conformance run (the example `upgrades`, §19), every call held against the runtime without Wasm; and the clients of §21 while a release is rolled out, below |
+| A call of a Container survives the loss of its shard | `tests/requests.rs` and the log `sim::requests()` under the same losses: a request that was begun is answered `interrupted`, one that was not is given to the host again, and one with a key is made again with it | `npm run containers` (§31): the object of the shard ended under a request of each class, and the instance ended under one; `npm run hosts` (§28) ends the object at every step of a request |
+
+**The clients while a release is rolled out** (`npm run clients -- --upgrade`). The eight clients of §21 count on ten durable **ledgers** in the place of the tallies, on the two shards their names fall to: a ledger is a tally that says the number of its module with every total, and goes to a release when it is sent `{upgrade, Release}`. There are two modules `ledger`, one for each of two releases (`modules/ledger.rasm`, `ledger2.rasm`): the state of the first is the total, that of the second `{v2, Total}`, and an actor that goes to a release calls `ledger:changed/1` by name, which is then the function of the module of that release and makes the one state of the other. That is the `code_change` of a server of the library (`library-conventions.md` §5.5) written out, because the library has no durable server. The script:
+
+1. writes the deployment with the first `ledger` beside its modules, which is its next release, gives it to the shards, and starts the ledgers and a chain of 1,001 durable actors, each of which holds the next, in it;
+2. lets the clients play; after a quarter of their steps it ends the objects of both shards, **writes the deployment with the second `ledger` in the place of the first**, and gives that release to one shard through the door, as a bootstrap that was broken off after its first shard would have: the other comes to it with a request of the gateway (§35);
+3. from then on sends every ledger `{upgrade, Release}` through the gateway and reads it, again every half second, until it says it is of the second module: a ledger whose shard has not come to the release stays as it is (`REBIND` raises, and it catches that);
+4. deploys the Worker meanwhile, where there is one to deploy, and ends both objects again, as `--lose` does;
+5. keeps the clients adding to the ledgers all the while, a step every quarter of a second each beside their scenarios, and lets them finish when every ledger has gone;
+6. then asks the chain to go to the release, by one message to its head that each member passes on before it goes, with a count behind it that the last member answers; and asks each shard what it takes away (`POST /shard/NAME/retire`).
+
+What must hold, beside what holds of the clients without it (§21: a tally ends at the sum of what was added, no total is answered twice, and what one client sees comes in its order): **no client sees a ledger of the first module after it saw it of the second**; every ledger is of the second module at the end, with all that was added to it in either; every member of the chain went; and each shard takes the release before away, since nothing is of it.
+
+### 36.1 How to run it
+
+`npm run clients -- [SEED] --upgrade [--crowd=N] [--save[=AS]]`, against a deployment whose shards are open (`npm run bootstrap`) or `npx wrangler dev`; it is the part `clients-upgrade` of `npm run remote`. `--crowd=N` is the members behind the head of the chain, 1,000 without it. At the end the deployment is written as it was, which is a release again, so a run leaves three releases in the registry. The conformance tape alone is `npm run conformance -- "examples upgrades"`.
+
+### 36.2 What was found
+
+Under `npx wrangler dev` (workerd on a laptop, 29 December 2026), three seeds:
+
+- **Everything held.** 480 steps of eight clients in 6.5 to 7.2 s, two to four of them not answered when the objects were ended and none wrong; each ledger at the sum of what was added to it, at most what was perhaps added more; 134 to 147 totals answered by the first module and 209 to 217 by the second, in that order for every client and every ledger.
+- **A shard was given a release of five modules, one of which it did not hold, in 98 to 117 ms**, and all ten ledgers were of the second module 1.0 to 1.3 s after the release was written, each asked once: the gateway of `wrangler dev` is one isolate, which reads the registry again after a write of its own. On Cloudflare the places it answers from each read it within 30 seconds (§35.3).
+- **The chain of 1,001 durable actors was started in 0.13 to 0.21 s and went to the release in 0.30 to 0.49 s**, the count behind the upgrade among it; a count alone took 0.05 to 0.18 s. It wrote 2,023 to 2,029 rows for that: two for an actor, its row with the release and its continuation.
+- **Each shard took the release before away**, in 73 to 167 ms, the longer for the shard of the chain, of each of which it reads a row or two.
+- **The tape of the conformance run** (`upgrades`) was the same as the native run in all its calls.
+- **`--crowd=10000`, by hand**: 10,001 actors were started in 2.4 s, counted in 1.7 s, and went to the release in 2.4 s, the count among it, with 26,090 rows written. Their shard then has more durable actors than it reads the rows of (`RETIRE_ROWS`, §35.3): asked what it takes away, it answered that it had not looked, in 0.48 s, and kept its releases; the other shard took its own away.
+
+On Cloudflare: the figures of the preview of this pull request are added below when it has run.
+
+### 36.3 What M8 measured
+
+| What | Where | On Cloudflare | Under `wrangler dev` |
+|---|---|---|---|
+| A shard that runs comes to a release of two modules | §35.2 | 544 ms | 14 to 20 ms |
+| A shard takes a release away, with a thousand durable actors | §36.2 | | 120 to 167 ms |
+| 1,001 durable actors go to a release | §36.2 | | 0.30 to 0.49 s, two rows each |
+| A module that an actor waits for, from R2 | §35.4 | | 27 ms with the activation |
+| `clock.now`, `random.bytes` of 32 bytes, `log.write` of 64 | §28.2 | | 0.2 µs, 1.1 µs, 190 to 240 µs |
+| `r2.get`, `r2.put` of 1 KiB, `r2.delete` | §28.2 | 204, 653, 227 ms | 9 to 15 ms |
+| `d1.query`, `http.fetch` of an entrypoint | §28.2 | 54 ms, 49 ms | 10 to 12 ms |
+| `sandbox.exec`, `sandbox.read`, `sandbox.write` of 1 KiB | §30.2 | 53, 41, 92 ms | |
+| `container.request` of an instance that runs; with its start | §31.2 | 44 to 93 ms; 1.5 to 2.6 s | 5 to 9 ms |
+| A file of 100 MiB put into the store of a sandbox by a Container | §33.2 | 9.9 to 10.6 s | |
+| What a key costs beside a request | §29.2 | Not seen: 255 ms against 253 ms | |
+
+The limits that were driven to in an object: six requests of a shard under way at once, with the others waiting (§28.2); a request held back past its time (`timeout`, §28.2); a service that is not reached, and a result given twice; the 10,000 durable actors above which a shard takes no release away (§36.2, by hand); and, of M7, a channel at its 10,000 records (§27.2).
+
+### 36.4 What is not there yet
+
+- **The two modules of the test differ in their state and in nothing they send.** An upgrade whose new code sends what the old does not take is the program's to order (specification §11.4); the gateway and the request actors here are of the new release while a ledger is of the old, and both take the same three messages.
+- **A server of the library is volatile**, so the upgrade of one with `code_change` is native only (`ravm-std`'s `tests/upgrade.rs`), and its actors are lost with their shard, not upgraded across a loss. The ledgers do by hand what its loop does.
+- **Nobody asks the actors but the script.** A deployment sends `{upgrade, Release}` to the actors it names (§35.3), and learns that a shard is done from `POST /shard/NAME/retire`; nothing lists the actors that are left on a release.
+- **The chain goes one actor after another**, each in a turn of its own, in one shard. Many shards that are upgraded at once, and actors that are busy with requests of their own when they are asked, were the ten ledgers alone.
+- **The limits that are held natively only**: the 1,024 releases a shard is declared (`MAX_RELEASES`), the 1,024 modules it remembers as absent, the bounds of the arguments of a host call (contract 09 §4, `tests/requests.rs`), and a result that is too large for its actor. `d1.query` has no bound on what it reads (§28.3).
+- **The time of an immediate call is a difference of two times of a script** (§28.2), so no better than some hundred nanoseconds, and a line of the log is the time of the console it is written to, which is not the platform's under `wrangler dev`.
+- A request that is under way when a release of actor code comes to its shard is answered as before: a release changes no request. It was not looked for one that failed because of it.

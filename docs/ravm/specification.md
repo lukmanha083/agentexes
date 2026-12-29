@@ -971,6 +971,13 @@ Where the exit criteria of M5 are shown, in `crates/ravm-core` unless another cr
 
 The examples of durable actors are `crates/ravm-host/examples/durable_counter.rasm`, a counter server that keeps its count when its shard is dropped and activated again, and `idle_actors.rasm`, many durable actors that wait and of which few are in memory; `ravm-host`'s `tests/examples.rs` runs both over the store in memory and over the SQLite file. They are also what the benchmarks and the calibration measure of persistence (`calibration.md` §11).
 
+Where the exit criteria of M8 are shown (`platform.md` §36 has both in Durable Objects, and what was measured of the milestone):
+
+| Criterion | Shown by |
+|---|---|
+| Upgrade under load without losing a message | Natively `ravm-core`'s `tests/releases.rs` and the log `sim::upgrades()`, in which an actor counts its steps before and after the message that sends it to a release, with the shard lost at every write (`tests/crash.rs`, `ravm-host`'s `tests/simulation.rs`, and through the module `ravm-wasmtime`'s `tests/wasm.rs`); `ravm-std`'s `tests/upgrade.rs`, a supervised server with `code_change`. In Durable Objects the same log as a tape of the conformance run, and `npm run clients -- --upgrade`: eight clients add to ten durable ledgers on two shards while the deployment is written with the next release, the objects are ended and the Worker is deployed anew, and every ledger is asked to go to the release; each ends at the sum of what was added to it, in the module of the new release, and no client sees one go back (`platform.md` §36) |
+| A Container-backed call survives shard eviction | Natively `tests/requests.rs` and the log `sim::requests()` under the same losses: a request that was begun is answered `interrupted` and not made again, and one that was not, or that has a key, is given to the host again (contract 09 §5). In Durable Objects `npm run containers`, which ends the object of the shard under a request of each class and the instance under one (`platform.md` §31), and `npm run hosts`, which ends the object at every step of a request (`platform.md` §28) |
+
 ### 15.1 Crate layout
 
 Six crates, split further only when a boundary proves real. `ravm-format` is implemented (M1) and `ravm-core` holds the sequential VM (M2) and the shard with its actors and scheduler (M3), and `ravm-std` the standard library (M4); `ravm-host` holds the store in a SQLite file and the native host over it (M5); `ravm-cf` holds the runtime as a Wasm module (M6, contract 07), and `ravm-wasmtime` the host that runs that module in Wasmtime (M6).

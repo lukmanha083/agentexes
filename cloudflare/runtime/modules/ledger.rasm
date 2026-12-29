@@ -1,0 +1,339 @@
+; A ledger: a durable tally that goes to another release when it is asked
+; to (specification §11), for the clients that count on while a release
+; is rolled out (`scripts/clients.mjs --upgrade`, `platform.md` §36).
+; This is the ledger of the first release of that test; `ledger2.rasm` is
+; that of the second, a module of the same name.
+;
+; A ledger takes {add, K}, which adds K; {add, K, From}, which adds K
+; and sends From {total, N, 1}, the total with that K in it and the
+; number of this module; {get, From}, which sends From {total, N, 1};
+; {upgrade, Release}, at which it goes to that release and is what the
+; `ledger` of that release makes of its state (`changed/1`), or stays
+; as it is when its shard has no such release; and `stop`, at which it
+; ends with {total, N}.
+;
+; Its state is the total.
+;
+; A member of a chain is a durable actor that holds the next one: it
+; passes {upgrade, Release} on and goes there, and passes on a count of
+; the members by the number of their module, {poll, From, Ones, Twos},
+; which the last sends From as {crowd, Ones, Twos}. What an upgrade of
+; many actors takes is measured with it.
+module ledger abi 1
+; The names a ledger may be given from outside: a request holds no atom
+; that the shard does not know (contract 02 §5).
+const [c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, s0, s1, crowd]
+const #{durable => true}
+
+; Takes the name, and counts from 0. The name is stored with the actor.
+func start/1 export locals 1 stack 2
+    LOAD_LOCAL 0
+    SELF
+    REGISTER
+    INT 0
+    TAIL_CALL total/1
+end
+
+; The server, with its state.
+func total/1 export locals 2 stack 5
+    ATOM infinity
+    RECEIVE @again
+    STORE_LOCAL 1
+    LOAD_LOCAL 1
+    ATOM stop
+    EQ
+    JUMP_IF_TRUE @stop
+    LOAD_LOCAL 1
+    TEST_ARITY 3 @two
+    LOAD_LOCAL 1
+    GET_ELEMENT 0
+    ATOM add
+    EQ
+    JUMP_IF_FALSE @again
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    GET_ELEMENT 1
+    ADD
+    STORE_LOCAL 0
+    LOAD_LOCAL 1
+    GET_ELEMENT 2               ; From
+    ATOM total
+    LOAD_LOCAL 0
+    INT 1
+    MAKE_TUPLE 3
+    SEND
+    JUMP @again
+two:
+    LOAD_LOCAL 1
+    TEST_ARITY 2 @again         ; anything else is dropped
+    LOAD_LOCAL 1
+    GET_ELEMENT 0
+    ATOM add
+    EQ
+    JUMP_IF_TRUE @add
+    LOAD_LOCAL 1
+    GET_ELEMENT 0
+    ATOM upgrade
+    EQ
+    JUMP_IF_TRUE @upgrade
+    LOAD_LOCAL 1
+    GET_ELEMENT 0
+    ATOM get
+    EQ
+    JUMP_IF_FALSE @again
+    LOAD_LOCAL 1
+    GET_ELEMENT 1               ; From
+    ATOM total
+    LOAD_LOCAL 0
+    INT 1
+    MAKE_TUPLE 3
+    SEND
+again:
+    LOAD_LOCAL 0
+    TAIL_CALL total/1
+add:
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    GET_ELEMENT 1
+    ADD
+    STORE_LOCAL 0
+    JUMP @again
+; To the release, and on as what its `ledger` makes of the state: the
+; name is resolved through the release the actor is of then.
+upgrade:
+    LOAD_LOCAL 1
+    GET_ELEMENT 1
+    REBIND
+    POP
+went:
+    LOAD_LOCAL 0
+    TAIL_CALL_EXT ledger:changed/1
+; No release of this shard, or one below its own: as it was.
+refused:
+    POP
+    POP
+    JUMP @again
+stop:
+    ATOM total
+    LOAD_LOCAL 0
+    MAKE_TUPLE 2
+    RAISE exit
+    handler @upgrade @went @refused
+end
+
+; What this module makes of the state of a ledger that came to its
+; release: it is the total already.
+func changed/1 export locals 0 stack 1
+    LOAD_LOCAL 0
+    TAIL_CALL total/1
+end
+
+; A request: adds K to the ledger Name and ends with its answer,
+; {total, N, Module}; with `no_tally` if there is none of that name, and
+; with `timeout` if it does not answer in ten seconds.
+func add/2 export locals 3 stack 4
+    LOAD_LOCAL 0
+    WHEREIS
+    STORE_LOCAL 2
+    LOAD_LOCAL 2
+    ATOM undefined
+    EQ
+    JUMP_IF_TRUE @none
+    LOAD_LOCAL 2
+    ATOM add
+    LOAD_LOCAL 1
+    SELF
+    MAKE_TUPLE 3
+    SEND
+    INT 10000
+    RECEIVE @late
+    RAISE exit
+late:
+    ATOM timeout
+    RAISE exit
+none:
+    ATOM no_tally
+    RAISE exit
+end
+
+; A request: asks the ledger Name for its total and ends with the answer.
+func read/1 export locals 2 stack 3
+    LOAD_LOCAL 0
+    WHEREIS
+    STORE_LOCAL 1
+    LOAD_LOCAL 1
+    ATOM undefined
+    EQ
+    JUMP_IF_TRUE @none
+    LOAD_LOCAL 1
+    ATOM get
+    SELF
+    MAKE_TUPLE 2
+    SEND
+    INT 10000
+    RECEIVE @late
+    RAISE exit
+late:
+    ATOM timeout
+    RAISE exit
+none:
+    ATOM no_tally
+    RAISE exit
+end
+
+; The head of a chain under the name Name, with N members behind it.
+func chain/2 export locals 0 stack 2
+    LOAD_LOCAL 0
+    SELF
+    REGISTER
+    LOAD_LOCAL 1
+    TAIL_CALL link/1
+end
+
+; A member with N more behind it: it starts the next, which starts its
+; own, and is of the release of the one that started it.
+func link/1 export locals 0 stack 5
+    LOAD_LOCAL 0
+    INT 0
+    EQ
+    JUMP_IF_TRUE @last
+    ATOM ledger
+    ATOM link
+    LOAD_LOCAL 0
+    INT 1
+    SUB
+    NIL
+    CONS
+    CONST 1
+    SPAWN
+    TAIL_CALL member/1
+last:
+    NIL
+    TAIL_CALL member/1
+end
+
+; A member, with the next one, or Nil for the last.
+func member/1 export locals 1 stack 6
+    ATOM infinity
+    RECEIVE @again
+    STORE_LOCAL 1
+    LOAD_LOCAL 1
+    ATOM stop
+    EQ
+    JUMP_IF_TRUE @stop
+    LOAD_LOCAL 1
+    TEST_ARITY 4 @two
+    LOAD_LOCAL 0
+    IS_NIL @pass
+    ; The last: {crowd, Ones, Twos} to who asked.
+    LOAD_LOCAL 1
+    GET_ELEMENT 1
+    ATOM crowd
+    LOAD_LOCAL 1
+    GET_ELEMENT 2
+    INT 1
+    ADD
+    LOAD_LOCAL 1
+    GET_ELEMENT 3
+    MAKE_TUPLE 3
+    SEND
+    JUMP @again
+pass:
+    LOAD_LOCAL 0
+    ATOM poll
+    LOAD_LOCAL 1
+    GET_ELEMENT 1
+    LOAD_LOCAL 1
+    GET_ELEMENT 2
+    INT 1
+    ADD
+    LOAD_LOCAL 1
+    GET_ELEMENT 3
+    MAKE_TUPLE 4
+    SEND
+    JUMP @again
+two:
+    LOAD_LOCAL 1
+    TEST_ARITY 2 @again
+    LOAD_LOCAL 1
+    GET_ELEMENT 0
+    ATOM upgrade
+    EQ
+    JUMP_IF_FALSE @again
+    LOAD_LOCAL 0
+    IS_NIL @tell
+    JUMP @go
+tell:
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    SEND
+go:
+    LOAD_LOCAL 1
+    GET_ELEMENT 1
+    REBIND
+    POP
+went:
+    LOAD_LOCAL 0
+    TAIL_CALL_EXT ledger:member/1
+again:
+    LOAD_LOCAL 0
+    TAIL_CALL member/1
+refused:
+    POP
+    POP
+    JUMP @again
+stop:
+    LOAD_LOCAL 0
+    IS_NIL @on
+    JUMP @out
+on:
+    LOAD_LOCAL 0
+    ATOM stop
+    SEND
+out:
+    ATOM stopped
+    RAISE exit
+    handler @go @went @refused
+end
+
+; A request: counts the members of the chain Name by the number of
+; their module and ends with {crowd, Ones, Twos}; with `no_chain` if
+; there is none of that name, and with `timeout` after a minute.
+func poll/1 export locals 0 stack 5
+    LOAD_LOCAL 0
+    WHEREIS
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    ATOM undefined
+    EQ
+    JUMP_IF_TRUE @none
+    LOAD_LOCAL 0
+    ATOM poll
+    SELF
+    INT 0
+    INT 0
+    MAKE_TUPLE 4
+    SEND
+    INT 60000
+    RECEIVE @late
+    RAISE exit
+late:
+    ATOM timeout
+    RAISE exit
+none:
+    ATOM no_chain
+    RAISE exit
+end
+
+; A request: asks the chain Name to go to the release Release, counts
+; its members behind that, and ends as `poll/1`.
+func roll/2 export locals 0 stack 3
+    LOAD_LOCAL 0
+    WHEREIS
+    ATOM upgrade
+    LOAD_LOCAL 1
+    MAKE_TUPLE 2
+    SEND
+    LOAD_LOCAL 0
+    TAIL_CALL poll/1
+end

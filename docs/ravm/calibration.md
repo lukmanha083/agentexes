@@ -413,7 +413,9 @@ The limits of contract 08 §8 are confirmed by it and stay: a full channel is ca
 - The 4 is what the instruction does in the shard before the host is asked: it reads its operands, looks the capability up among the shard's, and holds the resource's kind against the function's. That is a lookup in a map of at most 1,024 entries and no loop over anything an actor gives, of the order of a `MAP_GET`.
 - 1 for 64 bytes is the charge of a block that is moved (§3): the bytes are filled or read once, and checked as UTF-8 once.
 
-`tests/hosts.rs` pins the three. When the calls go through the boundary into a Durable Object they are measured there, and this section is written again with what was found.
+`tests/hosts.rs` pins the three.
+
+**In a Durable Object** (issue #217, `platform.md` §28.2 and §36.2) the calls are measured by an actor that makes one many times in a row, beside one that only loops as often. Under `npx wrangler dev` on the machine of §1, 29 December 2026: `clock.now` took 0.20 to 0.24 µs, `random.bytes` of 32 bytes 1.1 µs, and `log.write` of a line of 64 bytes 190 to 240 µs, where a turn of the loop, fourteen instructions, took 1.0 µs. So the clock, at 5 reductions, is charged what it costs beside the instructions around it and somewhat more, and random bytes, at 6, about a third of it: the bytes are the platform's source of randomness, asked through an import, which no charge for a block that is moved has in it. They stay: 32 bytes are a microsecond, and the most a call gives, 1,024, are charged 21. **A line of the log is not charged what it costs** where the console is slow: 6 reductions for a line that took two hundred microseconds under `wrangler dev`. The charge is for the shard's work, and what bounds an actor that writes lines is the ceiling of its turn (§8.5), 3.3 million lines at most; a host whose log is dear bounds the lines itself. What the platform's console takes is in `platform.md` §36.2.
 
 ## 16. Asynchronous host calls (M8, issue #210)
 
@@ -424,3 +426,17 @@ The limits of contract 08 §8 are confirmed by it and stay: a full channel is ca
 - The 16 is beside the 10 of `SEND` for a message kept until its commit and placed in a mailbox: a request is kept until its reply, which is a message placed in a mailbox too, and for a durable actor it has a row that is written and deleted. The row itself is part of the commit, as the rows of a continuation are (§11).
 
 `tests/requests.rs` pins the charge. What a request costs in a Durable Object, in commits, rows and time, is `platform.md` §28.2.
+
+## 17. An upgrade (M8, issue #217)
+
+`REBIND` (contract 05 §10.1) is charged as an instruction that looks one number up among the releases of its shard, and an actor that goes to a release writes what any turn of a durable actor writes: its row, which has the release from then on (contract 06 §5.3), and its continuation. No workload of `calibrate` has releases; what an upgrade takes was measured in Durable Objects (`platform.md` §36.2):
+
+| | Under `wrangler dev`, the machine of §1 | On Cloudflare |
+|---|---|---|
+| 1,001 durable actors asked to go to a release, one after another, with a count of them behind | 0.30 to 0.49 s, 2,023 to 2,029 rows written | `platform.md` §36.2 |
+| The same count alone | 0.05 to 0.18 s | |
+| 10,001 actors | 2.4 s, 26,090 rows; the count alone 1.7 to 1.9 s | Not run |
+| A shard takes a release away, with a thousand durable actors | 120 to 167 ms | |
+
+- **An upgrade is a turn of the actor**, and costs what a durable turn costs (§11, §12): some 0.2 ms an actor here, most of it the commits, with two rows written. Ten thousand took ten times as long as a thousand, and the actors that were out of memory were loaded for it, which is most of the count alone.
+- **What a shard reads to take a release away** is a row or two of every durable actor (`platform.md` §35.4), so its time is the actors' count: bounded at 10,000 (`RETIRE_ROWS`), above which the shard does not look, and said so in 0.48 s.

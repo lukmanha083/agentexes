@@ -900,8 +900,9 @@ fn idle_actors() -> Vec<String> {
 /// Wasm answered. A step `load` names its module by its place among
 /// the files. A case that did not end as its line says is no tape for
 /// another host, and ends this. After them the examples of durable
-/// actors of `ravm-host`, each a tape of the lives of one shard, and
-/// one of a shard with actors of two releases.
+/// actors of `ravm-host`, each a tape of the lives of one shard, one of
+/// a shard with actors of two releases, and one of an actor that goes
+/// from one to the other.
 fn conformance() {
     let mut files: Vec<String> = Vec::new();
     let mut suites = Vec::new();
@@ -978,10 +979,19 @@ fn conformance() {
     // (specification §11).
     let releases = Tape::default();
     common::releases(Side::Taped(&releases), &MemoryStore::new());
+    // An actor that goes to a release by a message, between the steps
+    // it counts (specification §11; the log of `sim::upgrades`).
+    let upgrades = Tape::default();
+    common::run(
+        Side::Taped(&upgrades),
+        &sim::upgrades(),
+        &MemoryStore::new(),
+    );
     let examples = [
         ("durable_counter", counter()),
         ("idle_actors", idle_actors()),
         ("releases", releases.steps()),
+        ("upgrades", upgrades.steps()),
     ]
     .map(|(name, steps)| {
         format!(
