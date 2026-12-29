@@ -440,7 +440,7 @@ A **run** is an agent at work on one goal; a **step** is one use of a tool. (`ru
 - **Only its agent writes to a run.** An actor sees its own runs and those that are part of them; all, if a policy allows it the action `readRuns`.
 - **`compile` does not search runs**, so steps do not crowd out what is known.
 - Inputs, outputs and errors over 4,000 characters keep the first 2,500 and the last 1,500. A run has 10,000 steps at most.
-- **What looks like a password or key is replaced by `[removed]`** before it is written, as nothing is ever deleted: common forms of keys, `Bearer …`, `password=…`, and fields named so. **It does not know every form**, and it is not done for facts or for `params` of `act`. Keep secrets out of what you send.
+- **What looks like a password or key is replaced by `[removed]`** before it is written, as nothing is ever deleted: common forms of keys, `Bearer …`, a login after `Basic`, `password=…`, and fields named so. **It does not know every form**, and it is not done for facts or for `params` of `act`. Keep secrets out of what you send.
 - What tools gave back may hold words meant to mislead a model. Give it as data.
 
 ### Skills

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { LAYERS, share } from "../src/layers";
 import { client, spaceClient } from "../src/client";
 import { KEPT } from "../src/memory";
+import { withoutSecrets } from "../src/runs";
 import { issue, verify } from "../src/tokens";
 import { vectorize } from "../src/vectors";
 
@@ -2202,6 +2203,26 @@ describe("the trace of an agent at work", () => {
     const plain = "The author passed 3 tests; tokenizer: fast. The secretary said the passage is open, sku-1 and task-force.";
     await step(await start("Plain"), "say", { output: plain });
     expect((await s.run({ id: "r2" }))!.trace[0].output).toBe(plain);
+  });
+
+  it("takes out a login after Basic, and leaves the word basic alone", () => {
+    const login = btoa("maria:hunter22"); // bWFyaWE6aHVudGVyMjI=
+    for (const text of [
+      `Authorization: Basic ${login}`, `curl -H "authorization: basic ${login}"`, `{"Authorization":"Basic ${login}"}`, `{\\"Authorization\\": \\"Basic ${login}\\"}`,
+      `Proxy-Authorization: Basic ${login}`, `token=Basic ${login}`, `it sent Basic ${login}, and was refused`, `it sent Basic ${login.slice(0, -3)}`,
+      `it sent Basic ${btoa("maria:\u00ff\u00fe?hunter").replace(/\+/g, "-").replace(/\//g, "_")}`,
+    ]) {
+      expect(withoutSecrets(text), text).toContain("[removed]");
+      expect(withoutSecrets(text), text).not.toMatch(/bWFyaWE/);
+      expect(withoutSecrets(withoutSecrets(text)), text).toBe(withoutSecrets(text));
+    }
+    // What a named field holds is taken out, whatever it is.
+    expect(withoutSecrets("Authorization: Basic abc")).toBe("Authorization: Basic [removed]");
+    expect(withoutSecrets("Authorization: Bearer abc")).toBe("Authorization: Bearer [removed]");
+    for (const text of [
+      "Here's a basic template to get you started", "Learn some basic Japanese phrases", "BASIC EQUIPMENT.", "basic note-taking and basic JavaScript/HTML",
+      "Basic\nknowledge of basic self-defense", "a basic understanding", "basic snake_case_names", "basic 12345678",
+    ]) expect(withoutSecrets(text)).toBe(text);
   });
 
   it("keeps apart what the agent says came of it and what another found", async () => {
