@@ -494,7 +494,7 @@ What was said between an actor and one other. (`sessions.ts`)
 
 ### The layers of a turn
 
-**`context({ actor, query, session?, with?, run?, also?, budget?, shares? })`** → all that an agent needs for one turn, in at most `budget` tokens, roughly counted; default 8000. (`layers.ts`)
+**`context({ actor, query, session?, with?, run?, also?, budget?, shares?, brief? })`** → all that an agent needs for one turn, in at most `budget` tokens, roughly counted; default 8000. (`layers.ts`)
 
 | Layer | Holds | Share |
 |---|---|---|
@@ -506,6 +506,8 @@ What was said between an actor and one other. (`sessions.ts`)
 | `skills` | Names, and when each is of use, with its record. Five at most. The rest comes with `useSkill` | 5 |
 
 What a layer does not need goes to the others, but not to `past`: **that gets its share at most, and 3,000 tokens at most unless you give its share yourself.** There are always more old messages, and as they are others at each turn, no cache helps. `shares` sets other weights, as `{ "past": 60, "runs": 0 }`; 0 leaves a layer out, and 1,000,000 is the most.
+
+`brief: true` is for a search rather than a turn, as `search_memory` of the MCP server is: `past` may take all that the others leave, and of its messages the first five are whole and the rest cut to the 600 letters nearest to the query, with […] where something was left out. So three times as many are seen (research.md §29).
 
 The answer:
 

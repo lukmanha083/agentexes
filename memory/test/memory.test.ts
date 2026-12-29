@@ -1,6 +1,7 @@
 import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { LAYERS, share } from "../src/layers";
+import { excerpt } from "../src/search";
 import { client, spaceClient } from "../src/client";
 import { KEPT } from "../src/memory";
 import { withoutSecrets } from "../src/runs";
@@ -2685,6 +2686,30 @@ describe("the layers of a turn", () => {
     expect(wide).toBeGreaterThan(2700);
     expect(wide).toBeLessThanOrEqual(3000);
     expect(await past({ budget: 50_000, shares: { past: 25 } })).toBeGreaterThan(4000);
+  });
+
+  it("shows more messages in a brief context, the long ones cut to what is near the query", async () => {
+    const { context, say } = await desk();
+    const filler = "it rained and we stayed inside for the day. ".repeat(60);
+    for (let i = 0; i < 20; i++) await say("long", [`${filler}My bike number ${i} was repaired. ${filler}`]);
+    const ask = { budget: 8000, shares: { recent: 0, profile: 0, past: 60 } };
+    const whole = await context("bike repairs", ask), brief = await context("bike repairs", { ...ask, brief: true });
+    expect(whole.past.length).toBeLessThan(5);
+    expect(brief.past.length).toBeGreaterThan(whole.past.length * 2);
+    expect(brief.tokens.all).toBeLessThanOrEqual(8000);
+    for (const m of brief.past) expect(m.text).toMatch(/My bike number \d+ was repaired/);
+    await expect(context("bike", { brief: 1 })).rejects.toThrow(/brief is true or false/);
+  });
+
+  it("cuts a text to the part that holds the most of what is asked", () => {
+    expect(excerpt("a short bike text", "bike", 600)).toBe("a short bike text");
+    const text = `The bike is blue. ${"x ".repeat(500)}The bikes were repaired in Bandung. ${"y ".repeat(500)}`;
+    const cut = excerpt(text, "where was the bike repaired?", 200);
+    expect(cut).toMatch(/^\[…\] .*bikes were repaired in Bandung.* \[…\]$/);
+    expect(cut.length).toBeLessThanOrEqual(210);
+    // With none of the words in it, its beginning; and one word without an end is cut too.
+    expect(excerpt(text, "tea", 200)).toMatch(/^The bike is blue/);
+    expect(excerpt("z".repeat(1000), "tea", 200).length).toBeLessThanOrEqual(210);
   });
 
   it("says when to compact, before a message falls out, and seldom", async () => {

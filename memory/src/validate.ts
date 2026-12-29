@@ -421,6 +421,7 @@ export function contextInput(v: unknown, layers: readonly string[]): void {
     names.forEach(space);
   });
   budgetOf(c, layers);
+  flag(c.brief, "brief");
 }
 
 function budgetOf(c: Record<string, unknown>, layers: readonly string[]): void {

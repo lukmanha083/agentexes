@@ -56,7 +56,7 @@ export async function fillOnce(tenant, fill, begun = async () => (await call(ten
   await markFilled(tenant);
   return true;
 }
-async function markFilled(tenant) {
+export async function markFilled(tenant) {
   // A space has the types of its tenant.
   if (!tenant.includes("/s/")) await call(tenant, "defineOntology", { types: ["eval"] });
   if (!(await isFilled(tenant))) await call(tenant, "transact", [{ op: "entity", id: FILLED, type: "eval" }]);
