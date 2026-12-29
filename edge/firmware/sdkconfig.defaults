@@ -10,3 +10,12 @@ CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 # a container's business, not a hung firmware. The first core's idle task is
 # still watched.
 CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=n
+# The link to the cloud: the most common root certificates only, and TLS
+# buffers that grow as needed and are freed (docs/edge/device-link.md §9).
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN=y
+CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
+CONFIG_MBEDTLS_DYNAMIC_FREE_CONFIG_DATA=y
+CONFIG_MBEDTLS_DYNAMIC_FREE_CA_CERT=y
+CONFIG_MBEDTLS_TLS_CLIENT_ONLY=y
+# The device joins a network and is none itself: 51 KB of the image less.
+CONFIG_ESP_WIFI_SOFTAP_SUPPORT=n

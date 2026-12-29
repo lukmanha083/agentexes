@@ -12,7 +12,7 @@ use edge_core::manifest::{Provide, Trust};
 use edge_core::Errno;
 use esp_idf_svc::sys;
 
-use crate::container::{spawn_detached, Status};
+use crate::container::{spawn_detached, Status, CORE};
 use crate::system::System;
 use crate::{host, ipc, lock, logbuf};
 
@@ -151,7 +151,7 @@ pub fn start(system: Arc<Mutex<System>>) {
             log::debug!("[manager] {unused} B of its stack never used");
         }
     };
-    if let Err(code) = spawn_detached(STACK, run) {
+    if let Err(code) = spawn_detached(STACK, CORE, run) {
         log::error!("[manager] no thread for the system manager: error {code}");
         return;
     }

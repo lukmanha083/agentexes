@@ -623,7 +623,7 @@ fn semver(version: &str) -> bool {
 
 /// Whether the topic pattern `pattern` covers `topic`: `+` is one level
 /// and a last `#` the rest (C2 §5.3).
-fn covers(pattern: &str, topic: &str) -> bool {
+pub(crate) fn covers(pattern: &str, topic: &str) -> bool {
     let (mut pattern, mut topic) = (pattern.split('/'), topic.split('/'));
     loop {
         match (pattern.next(), topic.next()) {

@@ -11,6 +11,7 @@ mod flash;
 mod host;
 mod ipc;
 mod kv;
+mod link;
 mod logbuf;
 mod manager;
 mod pins;
@@ -25,8 +26,8 @@ use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use esp_idf_svc::sys::{self, EspError};
 use esp_idf_svc::wifi::{AuthMethod, BlockingWifi, ClientConfiguration, Configuration, EspWifi};
 
-// `SSID`, `PASSWORD` and `TOKEN`, from the git-ignored dev.local.toml through
-// build.rs. An empty SSID means no Wi-Fi, an empty token no development agent.
+// `SSID`, `PASSWORD`, `TOKEN` and `GATEWAY`, from the git-ignored dev.local.toml through
+// build.rs. An empty SSID means no Wi-Fi, an empty token no development agent, no gateway no link.
 include!(concat!(env!("OUT_DIR"), "/local.rs"));
 
 /// The container run at boot, built by `cargo build --release` in
@@ -64,6 +65,15 @@ fn main() -> Result<(), EspError> {
         log::error!("Wi-Fi connect to {SSID:?} failed: {e}");
     }
 
+    // Only with the radio on, also if it did not connect: without it what
+    // the key is made of would not be random.
+    let radio = wifi.is_started().unwrap_or(false);
+    let link_key = GATEWAY.filter(|_| radio).and_then(|gateway| {
+        link::start(gateway, nvs.clone())
+            .map_err(|e| log::error!("the link to the cloud did not start: {e}"))
+            .ok()
+    });
+
     // Kept to the end of `main`, which never ends: dropping it stops the agent.
     let _agent = container::Runner::start().and_then(|runner| {
         let mut system = system::System::boot(runner);
@@ -80,7 +90,7 @@ fn main() -> Result<(), EspError> {
             log::warn!("no token in dev.local.toml: no development agent");
             return None;
         };
-        dev::start(system, token, nvs, identity())
+        dev::start(system, token, nvs, identity(), link_key)
             .map_err(|e| log::error!("the development agent did not start: {e}"))
             .ok()
     });

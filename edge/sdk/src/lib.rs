@@ -7,6 +7,7 @@
 //! A container is a `cdylib` with `#![no_std]` that exports `_start`.
 #![no_std]
 
+pub mod batch;
 pub mod cbor;
 pub mod ipc;
 pub mod rpc;
@@ -28,6 +29,8 @@ impl Errno {
     pub const WOULD_BLOCK: Errno = Errno(6);
     /// The pid does not exist or has ended.
     pub const NO_SUCH_PROCESS: Errno = Errno(8);
+    /// Not here, or not yet.
+    pub const NOT_SUPPORTED: Errno = Errno(9);
     /// The buffer is smaller than what would be written.
     pub const BUFFER_TOO_SMALL: Errno = Errno(11);
     /// The receiver cannot take more now.
@@ -95,6 +98,31 @@ pub fn close(handle: u32) {
 pub fn monotonic_us() -> u64 {
     // SAFETY: a call without arguments.
     unsafe { sys::monotonic_us() as u64 }
+}
+
+/// The time of day in Unix milliseconds. `NOT_SUPPORTED` until the device
+/// has it from the cloud (C6 §3.4).
+pub fn wall_ms() -> Result<i64, Errno> {
+    let mut ms = 0i64;
+    // SAFETY: the host writes 8 bytes.
+    checked(unsafe { sys::wall_ms(&mut ms) })?;
+    Ok(ms)
+}
+
+/// Queues a message for the cloud, best effort (C2 §6.11). `BUSY` when too
+/// much waits already: the caller keeps it and tries again later.
+pub fn publish(topic: &str, payload: &[u8]) -> Result<(), Errno> {
+    // SAFETY: the bytes of both are read before the call returns.
+    let status = unsafe {
+        sys::publish(
+            topic.as_ptr(),
+            topic.len() as u32,
+            payload.as_ptr(),
+            payload.len() as u32,
+            0,
+        )
+    };
+    checked(status).map(|_| ())
 }
 
 /// The pid of this instance.

@@ -87,6 +87,7 @@ pub fn start(
     token: Token,
     nvs: EspDefaultNvsPartition,
     identity: Identity,
+    link_key: Option<[u8; 32]>,
 ) -> Result<Agent, EspError> {
     let nvs = EspNvs::new(nvs, NVS_NAMESPACE, true)?;
     let floor = nvs.get_u64(NVS_NONCE)?.unwrap_or(0);
@@ -116,8 +117,11 @@ pub fn start(
                 sys::esp_timer_get_time() / 1000,
             )
         };
+        let link = link_key.map_or(String::new(), |key| {
+            format!("link_key={}\n", edge_proto::hex(&key))
+        });
         let text = format!(
-            "id={}\nname={}\nabi={ABI}\nchip=esp32\nfirmware={}\nuptime_ms={uptime}\nfree_heap={free}\nlowest_free_heap={low}\n{}",
+            "id={}\nname={}\nabi={ABI}\nchip=esp32\nfirmware={}\nuptime_ms={uptime}\nfree_heap={free}\nlowest_free_heap={low}\n{link}{}",
             who.id,
             who.name,
             env!("CARGO_PKG_VERSION"),

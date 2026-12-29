@@ -7,9 +7,9 @@ name: Time series
 on:
   push:
     branches: [main]
-    paths: ["timeseries/**", "Cargo.toml", "crates/edge-core/**", "docs/edge/contracts/06-cloud-link.md", ".github/workflows/timeseries.yml"]
+    paths: ["timeseries/**", "Cargo.toml", "crates/edge-core/**", "edge/sdk/src/**", "docs/edge/contracts/06-cloud-link.md", ".github/workflows/timeseries.yml"]
   pull_request:
-    paths: ["timeseries/**", "Cargo.toml", "crates/edge-core/**", "docs/edge/contracts/06-cloud-link.md", ".github/workflows/timeseries.yml"]
+    paths: ["timeseries/**", "Cargo.toml", "crates/edge-core/**", "edge/sdk/src/**", "docs/edge/contracts/06-cloud-link.md", ".github/workflows/timeseries.yml"]
 
 permissions:
   contents: read

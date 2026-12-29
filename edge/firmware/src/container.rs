@@ -15,7 +15,7 @@ use edge_core::ipc::Member;
 use edge_core::manifest::Manifest;
 use esp_idf_svc::sys::{self, wamr as w};
 
-use crate::{host, ipc, lock, logbuf, pins};
+use crate::{host, ipc, link, lock, logbuf, pins};
 
 /// Native stack of the container's thread: the interpreter runs on it.
 const THREAD_STACK: usize = 16 * 1024;
@@ -25,13 +25,14 @@ const THREAD_STACK: usize = 16 * 1024;
 const PRIORITY: usize = 1;
 /// The core containers run on: the last one, which on a chip with two is
 /// the one the radio does not use.
-const CORE: i32 = sys::SOC_CPU_CORES_NUM as i32 - 1;
+pub const CORE: i32 = sys::SOC_CPU_CORES_NUM as i32 - 1;
 /// What an instance takes besides its stacks and its linear memory
 /// (measured, edge/README.md).
 const INSTANCE: usize = 4 * 1024;
-/// Free heap that no container is started into (C4 §6.3): the radio stack
-/// and the development agent live on it.
-const NATIVE_FLOOR: usize = 48 * 1024;
+/// Free heap that no container is started into, and no message is kept in
+/// (C4 §6.3): the radio stack and the development agent live on it, and a
+/// sync of the link takes some of it for a second or two.
+const NATIVE_FLOOR: usize = link::SYNC_HEAP as usize + 8 * 1024;
 /// How long a container that is asked to stop has to end (C4 §5.2).
 pub const GRACE: Duration = Duration::from_millis(2000);
 /// How often the containers' compute time is looked at.
@@ -329,7 +330,7 @@ impl Runner {
             slot.alive = true;
             slot.holds = need;
         }
-        if let Err(code) = spawn_detached(THREAD_STACK, move || container(context, module)) {
+        if let Err(code) = spawn_detached(THREAD_STACK, CORE, move || container(context, module)) {
             let never_ran = {
                 let mut slot = lock(&shared.0);
                 slot.alive = false;
@@ -417,12 +418,16 @@ fn watch(containers: &[Shared]) {
 }
 
 /// Runs `f` on a thread of its own with `stack` bytes of stack, which is
-/// freed when `f` returns, at the priority and on the core of containers.
+/// freed when `f` returns, on `core`, at the priority of containers.
 /// Not `std::thread`: with the esp toolchain 1.100 every thread std starts
 /// leaves 176 bytes behind for good (measured, also for an empty thread
 /// that is joined), and a device starts a thread for every run of every
 /// container. A thread made by `pthread_create` leaves nothing.
-pub fn spawn_detached<F: FnOnce() + Send + 'static>(stack: usize, f: F) -> Result<(), i32> {
+pub fn spawn_detached<F: FnOnce() + Send + 'static>(
+    stack: usize,
+    core: i32,
+    f: F,
+) -> Result<(), i32> {
     extern "C" fn enter<F: FnOnce()>(f: *mut c_void) -> *mut c_void {
         // SAFETY: `f` is the box leaked below, given to this thread alone.
         let f = unsafe { Box::from_raw(f.cast::<F>()) };
@@ -440,7 +445,7 @@ pub fn spawn_detached<F: FnOnce() + Send + 'static>(stack: usize, f: F) -> Resul
         let ours = sys::esp_pthread_cfg_t {
             stack_size: stack,
             prio: PRIORITY,
-            pin_to_core: CORE,
+            pin_to_core: core,
             thread_name: c"container".as_ptr(),
             ..sys::esp_pthread_get_default_config()
         };

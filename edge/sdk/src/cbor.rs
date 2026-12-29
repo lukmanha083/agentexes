@@ -55,6 +55,13 @@ impl<'a> Writer<'a> {
         self
     }
 
+    /// The head of a map of `len` entries: their keys and values follow, the
+    /// keys in the order of their encoded bytes.
+    pub fn map(&mut self, len: usize) -> &mut Self {
+        self.head(5, len as u64);
+        self
+    }
+
     /// An integer that is not negative.
     pub fn uint(&mut self, n: u64) -> &mut Self {
         self.head(0, n);

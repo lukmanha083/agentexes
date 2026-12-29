@@ -1,6 +1,7 @@
 //! What the gateway answers (contract C6 §3.2), as far as it can without a
 //! twin: no goal, no messages, and no state or events taken.
 
+use crate::{Error, request::document};
 use edge_core::cbor::Value;
 
 /// An answer to a device.
@@ -17,6 +18,48 @@ pub struct Response {
 }
 
 impl Response {
+    /// Reads the payload of a response. What a device does not deal with
+    /// yet is not looked at.
+    ///
+    /// # Errors
+    ///
+    /// If it is not one of version 1.
+    pub fn decode(payload: &[u8]) -> Result<Self, Error> {
+        document(payload)
+            .and_then(|response| Self::of(&response))
+            .ok_or(Error::Response)
+    }
+
+    fn of(response: &Value) -> Option<Self> {
+        let int = |value: &Value| match value {
+            &Value::Int(n) if n >= 0 => Some(n),
+            _ => None,
+        };
+        if response.get("v") != Some(&Value::Int(1)) {
+            return None;
+        }
+        let Value::Bytes(req_hash) = response.get("req_hash")? else {
+            return None;
+        };
+        let error = match response.get("error") {
+            None => None,
+            Some(Value::Array(error)) => match error.as_slice() {
+                [code, Value::Text(text)] => Some((int(code)?.try_into().ok()?, text.clone())),
+                _ => return None,
+            },
+            Some(_) => return None,
+        };
+        Some(Self {
+            req_hash: req_hash.as_slice().try_into().ok()?,
+            now_ms: int(response.get("now_ms")?)?,
+            up_ack: match response.get("up_ack") {
+                None => None,
+                Some(ack) => Some(int(ack)?),
+            },
+            error,
+        })
+    }
+
     /// Its payload.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
