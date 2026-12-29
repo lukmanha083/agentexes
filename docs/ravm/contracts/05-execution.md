@@ -607,15 +607,17 @@ Three instructions may need a module that the shard has not loaded: `CALL_EXT` /
 | Situation | Outcome |
 |---|---|
 | The module is loaded | The instruction proceeds |
-| The module is known but not loaded | The actor is suspended **without ending its turn** while the shard loads and validates it (contract 03 §5), then the instruction proceeds or raises as below |
-| The name is not in the actor's release; or the module cannot be fetched, fails validation or fails a load check | Raises `undef` |
+| The module of a closure is not held, and the shard's host gives modules (contract 07 §3.10) | The actor is suspended **without ending its turn** while the host is asked for the module of that identity. When the host holds it, the instruction runs again and proceeds or raises as below; when the host says it has none, it raises `undef` |
+| The name is not in the actor's release; or the module of a closure is not held and the host gives none, or has none of its identity | Raises `undef` |
 | The module is loaded but has no exported function of that name and arity (`CALL_EXT`, `SPAWN*`) | Raises `undef` |
 | A closure's function index is not less than its module's function count, or it has more captured terms than the function has parameters | Raises `badfun` |
 | A closure is called with a number of arguments that, added to its captured terms, differs from the function's arity | Raises `badarity` |
 
 External calls made by a closure's code are resolved through the release of the actor that is running it.
 
-A release has what it names and the standard library, and nothing of another release: a name that the actor's release does not have is `undef` though another release of the shard has a module of it. So is every name for an actor whose release the shard was not declared (contract 07 §3.1). `CALL_CLOSURE` needs no release: the module of a closure is the one of its hash, in whatever release it is. As built, no actor waits for a module: one that is not held is `undef` (the second row is issue #216).
+A release has what it names and the standard library, and nothing of another release: a name that the actor's release does not have is `undef` though another release of the shard has a module of it. So is every name for an actor whose release the shard was not declared (contract 07 §3.1). `CALL_CLOSURE` needs no release: the module of a closure is the one of its hash, in whatever release it is.
+
+**An actor that waits for a module** (the second row) is one that calls a closure: a name is found through a release, and a release names only modules the shard holds, so no call by a name waits. A closure comes from wherever a term does: from an actor of a release this shard has not come to yet, by a message of another shard, or from one of a release that was taken away here, with its module forgotten (contract 07 §3.10). The actor that waits is in its turn: nothing of the turn is committed, it is in no run queue and spends nothing, the message the turn took is taken, and an exit signal ends it as it ends any actor. The turn's ceiling of reductions counts what it ran, not how long it waited. The shard tells its host the identity once, whoever waits for it (`Record::Wanted`); a shard that is lost meanwhile runs the turn of a durable actor again in its next life, from its last commit, and asks again. A module the host has not is remembered as absent, for some 1,024 identities, and a later call of a closure of it is `undef` without a question, until a module of that identity is held.
 
 ### 10.1 Going to another release
 

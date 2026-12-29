@@ -1962,6 +1962,7 @@ impl Replay {
                     self.number(reductions);
                     self.number(beyond);
                 }
+                Record::Wanted { .. } => panic!("no host of the simulation gives a module"),
                 Record::Applied { peer, mark } => {
                     self.sequence.push(4);
                     self.number(u64::from(peer));

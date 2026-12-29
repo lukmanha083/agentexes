@@ -56,6 +56,18 @@ impl Boundary for Native {
         refused(self.runtime.begun(input))
     }
 
+    fn fetching(&mut self, input: &[u8]) -> Result<Vec<u8>> {
+        refused(self.runtime.fetching(input))
+    }
+
+    fn absent(&mut self, input: &[u8]) -> Result<Vec<u8>> {
+        refused(self.runtime.absent(input))
+    }
+
+    fn retire(&mut self, input: &[u8]) -> Result<Vec<u8>> {
+        refused(self.runtime.retire(input))
+    }
+
     fn result(&mut self, input: &[u8]) -> Result<Vec<u8>> {
         refused(self.runtime.result(input))
     }

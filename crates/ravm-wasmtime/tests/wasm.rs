@@ -198,9 +198,21 @@ fn actors_of_two_releases_are_each_on_their_own_in_wasm_as_without() {
         Some(document(&Term::Integer(1))),
         Some(document(&Term::Integer(2))),
     );
-    assert_eq!(native.refused, [-13, -13, -3, -9, -13, -13, -13]);
+    assert_eq!(native.refused, [-13, -13, -3, -9, -13, -13, -13, -3, -3]);
     assert_eq!(native.lives[0], [one.clone(), two.clone()]);
-    assert_eq!(native.lives[1], [one, two.clone(), two]);
+    assert_eq!(native.lives[1], [one.clone(), two.clone(), two]);
+    // Two actors waited for a module and were given it, and one was
+    // told that there is none (contract 05 §10).
+    let undef = Some(document(&Term::atom("undef").expect("an atom")));
+    assert_eq!(native.waited, [one.clone(), one.clone(), undef]);
+    // A shard that may read no row takes nothing away; one that may,
+    // the release 1 and its module, and then the module again.
+    assert_eq!(native.retired[0], [0, 0, 0]);
+    assert_eq!(native.retired[1][..7], [1, 1, 1, 0, 0, 0, 1]);
+    assert_eq!(native.retired[2][..3], [1, 0, 1]);
+    let gone = ravm_format::module::hash(&common::assembled(&common::RELEASES)[1]);
+    assert_eq!(native.retired[1][7..], gone);
+    assert_eq!(native.retired[2][3..], gone);
     // A store with an actor of a release has the format 4.
     let format = |rows: &[TableRow]| {
         rows.iter()

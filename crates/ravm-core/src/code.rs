@@ -369,11 +369,22 @@ pub const BASE: u32 = 0;
 /// for each of its modules, and none is dropped while the shard runs.
 pub const MAX_RELEASES: usize = 1024;
 
+/// How many identities a shard remembers that its host has no module
+/// of. One more forgets them all, and they are asked for again.
+pub const MAX_ABSENT: usize = 1024;
+
 /// The modules a shard holds, and the releases an actor's calls are
 /// resolved through.
 #[derive(Debug, Clone, Default)]
 pub struct Release {
     modules: Vec<LoadedModule>,
+    /// The identities the host said it has no module of (contract 05
+    /// §10): a closure of one is `undef`, and is not asked for again.
+    absent: Vec<[u8; HASH_BYTES]>,
+    /// Where the modules are that were forgotten ([`Release::forget`]):
+    /// they stay, for the frames that stand in them, and are found by
+    /// no identity until they are held again.
+    forgotten: Vec<usize>,
     /// The base release.
     by_name: BTreeMap<u32, usize>,
     by_hash: BTreeMap<[u8; HASH_BYTES], usize>,
@@ -409,7 +420,9 @@ impl Release {
     /// index: that of the module the shard has, if it has one of this
     /// identity.
     pub fn hold(&mut self, module: LoadedModule) -> usize {
+        self.absent.retain(|absent| *absent != module.hash);
         if let Some(index) = self.by_hash.get(&module.hash) {
+            self.forgotten.retain(|forgotten| forgotten != index);
             return *index;
         }
         let index = self.modules.len();
@@ -452,6 +465,77 @@ impl Release {
         }
     }
 
+    /// Takes the releases `gone` away: their names mean nothing any
+    /// more. The modules they named are held as before.
+    pub(crate) fn retire(&mut self, gone: &[u32]) {
+        if gone.is_empty() {
+            return;
+        }
+        // Made again, and not taken from: a removal of this map would
+        // be code that nothing else needs.
+        let mut kept = BTreeMap::new();
+        for (number, names) in core::mem::take(&mut self.declared) {
+            if !gone.contains(&number) {
+                kept.insert(number, names);
+            }
+        }
+        self.declared = kept;
+    }
+
+    /// For every module the shard has, by where it is, whether a
+    /// release names it, the base release too.
+    pub(crate) fn named(&self) -> Vec<bool> {
+        let mut named = alloc::vec![false; self.modules.len()];
+        let tables = self
+            .declared
+            .values()
+            .chain(core::iter::once(&self.by_name));
+        for index in tables.flat_map(BTreeMap::values) {
+            if let Some(named) = named.get_mut(*index) {
+                *named = true;
+            }
+        }
+        named
+    }
+
+    /// The identity of the module at `index`, if the shard holds one
+    /// there that is not forgotten.
+    pub(crate) fn held(&self, index: usize) -> Option<[u8; HASH_BYTES]> {
+        let module = self.modules.get(index)?;
+        (!self.forgotten.contains(&index)).then_some(module.hash)
+    }
+
+    /// Forgets the module at `index`: a closure of it is one of a
+    /// module the shard does not hold, until it is held again.
+    pub(crate) fn forget(&mut self, index: usize) {
+        if !self.forgotten.contains(&index) {
+            self.forgotten.push(index);
+        }
+    }
+
+    /// The numbers of the releases that were declared, in their order.
+    pub fn declared(&self) -> impl Iterator<Item = u32> + '_ {
+        self.declared.keys().copied()
+    }
+
+    /// Notes that the host has no module of the identity `hash`. One
+    /// that the shard holds is not absent.
+    pub fn absent(&mut self, hash: [u8; HASH_BYTES]) {
+        if self.by_hash(&hash).is_some() || self.is_absent(&hash) {
+            return;
+        }
+        if self.absent.len() >= MAX_ABSENT {
+            self.absent.clear();
+        }
+        self.absent.push(hash);
+    }
+
+    /// Whether the host said it has no module of this identity.
+    #[must_use]
+    pub fn is_absent(&self, hash: &[u8; HASH_BYTES]) -> bool {
+        self.absent.contains(hash)
+    }
+
     /// The release a new root actor is bound to: the one of the greatest
     /// number that was declared, or the base release.
     #[must_use]
@@ -491,6 +575,7 @@ impl Release {
     /// The index of the module with this identity.
     #[must_use]
     pub fn by_hash(&self, hash: &[u8; HASH_BYTES]) -> Option<usize> {
-        self.by_hash.get(hash).copied()
+        let index = self.by_hash.get(hash).copied()?;
+        (!self.forgotten.contains(&index)).then_some(index)
     }
 }
