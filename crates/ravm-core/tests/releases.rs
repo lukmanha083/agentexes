@@ -8,11 +8,11 @@ mod common;
 use common::vm::*;
 use ravm_core::atoms::AtomTable;
 use ravm_core::code::{LoadedModule, MAX_RELEASES, Release, ReleaseError};
-use ravm_core::shard::{Config, Exit, Priority, Progress, Record, Shard, SpawnError};
+use ravm_core::shard::{Config, Exit, Priority, Progress, Record, Retired, Shard, SpawnError};
 use ravm_core::store::{MemoryStore, Store, rows};
 use ravm_format::module::{DEFAULT_MAX_MODULE_BYTES, Module};
 use ravm_format::rasm::assemble;
-use ravm_format::term::{Id, Term};
+use ravm_format::term::{Closure, Id, Term};
 
 /// The module `lib` whose `which/0` gives `number`.
 fn lib(number: i64) -> Module {
@@ -46,6 +46,17 @@ func patient/0 export locals 0 stack 2
     POP
 on:
     TAIL_CALL asker/0
+end
+
+; Calls the closure it is sent, and ends with what that gives.
+func caller/0 export locals 0 stack 2
+    ATOM infinity
+    RECEIVE @never
+    CALL_CLOSURE 0
+    RAISE exit
+never:
+    ATOM never
+    RAISE exit
 end
 
 func parent/0 export locals 0 stack 4
@@ -648,4 +659,323 @@ fn an_actor_that_was_dropped_from_memory_goes_to_a_release() {
     assert_eq!(stored_release(&store), Some(2));
     let records = tell(&mut shard, pid, &[atom("step"), atom("tell")]);
     assert_eq!(ended(&shard, &records, pid), int(1 + 2));
+}
+
+/// A closure of `which/0` of the module `far`, which no shard of these
+/// tests is given at first.
+fn far() -> (Module, Term) {
+    let far = lib(7);
+    let closure = Closure::new(*far.hash(), 0, Vec::new()).expect("a closure");
+    (far, Term::Closure(Box::new(closure)))
+}
+
+/// A caller that was sent the closure `closure`, and what the shard
+/// said until it had nothing to do.
+fn called(shard: &mut Shard, durable: bool, closure: &Term) -> (Id, Vec<Record>) {
+    let module = shard.atoms().lookup("app").expect("atom");
+    let function = shard.atoms().lookup("caller").expect("atom");
+    let pid = shard
+        .spawn_durable(module, function, &[], Priority::Normal, durable)
+        .expect("spawns");
+    settle(shard);
+    shard.send(pid, closure).expect("sent");
+    (pid, settle(shard))
+}
+
+fn wanted(records: &[Record]) -> Vec<[u8; 32]> {
+    records
+        .iter()
+        .filter_map(|record| match record {
+            Record::Wanted { hash } => Some(*hash),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_closure_of_a_module_no_host_gives_is_undef() {
+    let (_, closure) = far();
+    let mut shard = open(&MemoryStore::new(), 0);
+    let (pid, records) = called(&mut shard, false, &closure);
+    assert!(wanted(&records).is_empty());
+    assert_eq!(ended(&shard, &records, pid), atom("undef"));
+}
+
+#[test]
+fn an_actor_waits_in_its_turn_for_the_module_of_a_closure() {
+    let (far, closure) = far();
+    for durable in [false, true] {
+        let mut shard = open(&MemoryStore::new(), 0);
+        shard.fetching(true);
+        let (pid, records) = called(&mut shard, durable, &closure);
+        // The host is told, the actor is there, and nothing runs.
+        assert_eq!(wanted(&records), [*far.hash()]);
+        assert_eq!(shard.wanted(), [*far.hash()]);
+        assert!(shard.actors() == 1 && shard.run() == Progress::Idle);
+        // A second that calls it waits with the first: the host was told.
+        let (other, records) = called(&mut shard, durable, &closure);
+        assert!(wanted(&records).is_empty());
+        shard.hold_module(&far).expect("held");
+        let records = settle(&mut shard);
+        assert_eq!(ended(&shard, &records, pid), int(7));
+        assert_eq!(ended(&shard, &records, other), int(7));
+        assert!(shard.wanted().is_empty());
+        // And one that calls it now does not wait.
+        let (third, records) = called(&mut shard, durable, &closure);
+        assert_eq!(ended(&shard, &records, third), int(7));
+    }
+}
+
+#[test]
+fn a_module_the_host_has_not_is_undef_and_not_asked_for_again() {
+    let (far, closure) = far();
+    let mut shard = open(&MemoryStore::new(), 0);
+    shard.fetching(true);
+    let (pid, records) = called(&mut shard, false, &closure);
+    assert_eq!(wanted(&records), [*far.hash()]);
+    shard.absent(*far.hash());
+    let records = settle(&mut shard);
+    assert_eq!(ended(&shard, &records, pid), atom("undef"));
+    let (again, records) = called(&mut shard, false, &closure);
+    assert!(wanted(&records).is_empty());
+    assert_eq!(ended(&shard, &records, again), atom("undef"));
+    // Until it is held after all.
+    shard.hold_module(&far).expect("held");
+    let (then, records) = called(&mut shard, false, &closure);
+    assert_eq!(ended(&shard, &records, then), int(7));
+}
+
+#[test]
+fn a_shard_that_is_lost_while_an_actor_waits_asks_again_and_loses_no_message() {
+    let (far, closure) = far();
+    let store = MemoryStore::new();
+    let mut shard = open(&store, 0);
+    shard.fetching(true);
+    let (pid, records) = called(&mut shard, true, &closure);
+    assert_eq!(wanted(&records), [*far.hash()]);
+    drop(shard);
+    store.lose();
+    // The turn was not committed: the next life has the message, runs
+    // the turn again and asks again.
+    let mut shard = open(&store, 0);
+    shard.fetching(true);
+    let records = settle(&mut shard);
+    assert_eq!(wanted(&records), [*far.hash()]);
+    shard.hold_module(&far).expect("held");
+    let records = settle(&mut shard);
+    assert_eq!(ended(&shard, &records, pid), int(7));
+}
+
+#[test]
+fn an_actor_that_waits_for_a_module_is_ended_like_any_other() {
+    let (far, closure) = far();
+    let mut shard = open(&MemoryStore::new(), 0);
+    shard.fetching(true);
+    let (pid, _) = called(&mut shard, true, &closure);
+    assert!(shard.kill(pid));
+    let records = settle(&mut shard);
+    assert!(records.iter().any(
+        |record| matches!(record, Record::Exited { pid: ended, exit: Exit::Signal(_), .. } if *ended == pid)
+    ));
+    assert_eq!(shard.actors(), 0);
+    assert!(shard.wanted().is_empty());
+    // The module that comes then wakes nobody.
+    shard.hold_module(&far).expect("held");
+    assert!(settle(&mut shard).is_empty());
+}
+
+/// A module `once` whose `make/0` gives a closure of its function 1, that gives 9,
+/// and whose `stay/0` waits for a message in it and then gives 9, as
+/// its function 3 does, for a closure.
+fn once() -> Module {
+    let source = "module once abi 1
+func make/0 export locals 0 stack 1
+    MAKE_CLOSURE nine/0 0
+    RETURN
+end
+func nine/0 locals 0 stack 1
+    INT 9
+    RETURN
+end
+func stay/0 export locals 0 stack 2
+    ATOM infinity
+    RECEIVE @never
+    POP
+    INT 9
+    RAISE exit
+never:
+    ATOM never
+    RAISE exit
+end
+func wait/0 locals 0 stack 2
+    ATOM infinity
+    RECEIVE @never
+    POP
+    INT 9
+    RETURN
+never:
+    ATOM never
+    RAISE exit
+end
+func waiter/0 export locals 0 stack 1
+    MAKE_CLOSURE wait/0 0
+    RETURN
+end
+";
+    assemble(source, DEFAULT_MAX_MODULE_BYTES).expect("assembles")
+}
+
+#[test]
+fn a_release_is_taken_away_when_no_actor_is_of_it() {
+    let store = MemoryStore::new();
+    let mut shard = open(&store, 1);
+    // A durable asker of the release 1, and the release 2 after it.
+    let old = start(&mut shard, "asker");
+    settle(&mut shard);
+    let (app, one, two) = (app(), lib(1), lib(2));
+    shard
+        .declare(2, &[*app.hash(), *two.hash()])
+        .expect("declared");
+    // An actor is of the release 1, and new root actors of the 2.
+    assert_eq!(shard.retire(usize::MAX), Some(Retired::default()));
+    // In the next life the actor is in the store alone: its row is read,
+    // and a shard with more rows than it may read changes nothing.
+    drop(shard);
+    store.lose();
+    let mut shard = open(&store, 2);
+    // Not while it recovers.
+    assert_eq!(shard.retire(usize::MAX), None);
+    settle(&mut shard);
+    assert_eq!(shard.retire(0), None);
+    assert_eq!(shard.retire(usize::MAX), Some(Retired::default()));
+    assert_eq!(asked(&mut shard, old), int(1));
+    // It has ended: the release goes, and its module that no other names.
+    let gone = Retired {
+        releases: vec![1],
+        modules: vec![*one.hash()],
+    };
+    assert_eq!(shard.retire(usize::MAX), Some(gone));
+    assert_eq!(shard.retire(usize::MAX), Some(Retired::default()));
+    // An actor that is asked to go there finds no such release.
+    let walker = walker(&mut shard, false);
+    let records = tell(&mut shard, walker, &[upgrade(1)]);
+    assert_eq!(ended(&shard, &records, walker), atom("badarg"));
+    // And the release may be declared again, its module held again.
+    shard.hold_module(&one).expect("held");
+    shard
+        .declare(1, &[*app.hash(), *one.hash()])
+        .expect("declared");
+}
+
+#[test]
+fn a_module_an_actor_stands_in_is_not_forgotten() {
+    let once = once();
+    for stored in [false, true] {
+        let store = MemoryStore::new();
+        let mut shard = open(&store, 0);
+        shard.hold_module(&once).expect("held");
+        shard
+            .declare(1, &[*app().hash(), *once.hash()])
+            .expect("declared");
+        // A durable actor of the release 1 that waits in `once`, and goes
+        // nowhere: it is of the release, which stays.
+        let module = shard.atoms().lookup("once").expect("atom");
+        let function = shard.atoms().lookup("stay").expect("atom");
+        let pid = shard
+            .spawn_durable(module, function, &[], Priority::Normal, true)
+            .expect("spawns");
+        settle(&mut shard);
+        shard
+            .declare(2, &[*app().hash(), *lib(2).hash()])
+            .expect("declared");
+        if stored {
+            drop(shard);
+            store.lose();
+            // The next life is declared the release 2 alone, and holds
+            // the module in no release: the actor is in the store.
+            shard = open(&store, 0);
+            shard.hold_module(&once).expect("held");
+            shard.hold_module(&lib(2)).expect("held");
+            shard
+                .declare(2, &[*app().hash(), *lib(2).hash()])
+                .expect("declared");
+            settle(&mut shard);
+        }
+        let retired = shard.retire(usize::MAX).expect("few actors");
+        assert!(!retired.modules.contains(once.hash()), "stored: {stored}");
+        assert!(!retired.releases.contains(&1), "stored: {stored}");
+        assert_eq!(asked(&mut shard, pid), int(9));
+        // With the actor gone, both go.
+        let retired = shard.retire(usize::MAX).expect("few actors");
+        assert!(retired.modules.contains(once.hash()), "stored: {stored}");
+    }
+}
+
+/// The releases 3 and 4 after the two a shard was opened with: `once`
+/// is of the 3 alone, and new root actors are of the 4.
+fn declare_four(shard: &mut Shard, once: &Module) {
+    shard.hold_module(once).expect("held");
+    shard
+        .declare(3, &[*app().hash(), *once.hash()])
+        .expect("declared");
+    shard
+        .declare(4, &[*app().hash(), *lib(2).hash()])
+        .expect("declared");
+}
+
+#[test]
+fn a_module_of_a_release_that_goes_stays_for_an_actor_of_another_that_stands_in_it() {
+    let once = once();
+    let closure = Term::Closure(Box::new(
+        Closure::new(*once.hash(), 3, Vec::new()).expect("a closure"),
+    ));
+    for stored in [false, true] {
+        let store = MemoryStore::new();
+        // Every module is of a release, so none could be forgotten
+        // before a release goes.
+        let mut shard = open(&store, 2);
+        declare_four(&mut shard, &once);
+        // A durable actor of the release 4 that waits in a closure of
+        // `once`, which the release 3 alone names.
+        let (pid, records) = called(&mut shard, true, &closure);
+        let exits: Vec<_> = records
+            .iter()
+            .filter(|r| matches!(r, Record::Exited { .. }))
+            .collect();
+        assert!(exits.is_empty(), "{exits:?}");
+        if stored {
+            drop(shard);
+            store.lose();
+            shard = open(&store, 2);
+            declare_four(&mut shard, &once);
+            settle(&mut shard);
+        }
+        let retired = shard.retire(usize::MAX).expect("few actors");
+        assert_eq!(retired.releases, [1, 2, 3], "stored: {stored}");
+        assert_eq!(retired.modules, [*lib(1).hash()], "stored: {stored}");
+        assert_eq!(asked(&mut shard, pid), int(9), "stored: {stored}");
+        let retired = shard.retire(usize::MAX).expect("few actors");
+        assert_eq!(retired.modules, [*once.hash()], "stored: {stored}");
+    }
+}
+
+#[test]
+fn a_closure_of_a_module_that_was_forgotten_waits_for_it() {
+    let once = once();
+    let mut shard = open(&MemoryStore::new(), 0);
+    shard.fetching(true);
+    shard.hold_module(&once).expect("held");
+    let closure = Term::Closure(Box::new(
+        Closure::new(*once.hash(), 1, Vec::new()).expect("a closure"),
+    ));
+    let (pid, records) = called(&mut shard, true, &closure);
+    assert_eq!(ended(&shard, &records, pid), int(9));
+    let retired = shard.retire(usize::MAX).expect("few actors");
+    // With the two modules of `lib` that no release was declared with.
+    assert!(retired.modules.contains(once.hash()) && retired.modules.len() == 3);
+    let (pid, records) = called(&mut shard, true, &closure);
+    assert_eq!(wanted(&records), [*once.hash()]);
+    shard.hold_module(&once).expect("held");
+    let records = settle(&mut shard);
+    assert_eq!(ended(&shard, &records, pid), int(9));
 }

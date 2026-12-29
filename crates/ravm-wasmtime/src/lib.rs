@@ -61,6 +61,24 @@ pub trait Boundary {
     ///
     /// As [`Boundary::load`].
     fn release(&mut self, input: &[u8]) -> Result<Vec<u8>>;
+    /// `ravm_fetching` (contract 07 §3.10).
+    ///
+    /// # Errors
+    ///
+    /// As [`Boundary::load`].
+    fn fetching(&mut self, input: &[u8]) -> Result<Vec<u8>>;
+    /// `ravm_absent` (contract 07 §3.10).
+    ///
+    /// # Errors
+    ///
+    /// As [`Boundary::load`].
+    fn absent(&mut self, input: &[u8]) -> Result<Vec<u8>>;
+    /// `ravm_retire` (contract 07 §3.10).
+    ///
+    /// # Errors
+    ///
+    /// As [`Boundary::load`].
+    fn retire(&mut self, input: &[u8]) -> Result<Vec<u8>>;
     /// `ravm_resources` (contract 09 §9.1).
     ///
     /// # Errors

@@ -19,13 +19,16 @@ use std::process::Command;
 /// 676,031 bytes with the immediate ones, 743,809 with the requests of
 /// the asynchronous ones, their checks and their rows, and is 769,444
 /// with the calls of the boundary for them (contract 09 §9). With the
-/// releases of M8 (specification §11) it is 788,641.
-const MAX_BYTES: usize = 800_000;
+/// releases of M8 (specification §11) it is 788,641; and to 840,000
+/// with the actors that wait for a module and the releases that are
+/// taken away (contract 07 §3.10), where it is 802,780.
+const MAX_BYTES: usize = 840_000;
 
 /// The functions the module exports (contract 07 §2.1, §3, §5; contract
 /// 08 §10).
-const EXPORTS: [&str; 25] = [
+const EXPORTS: [&str; 28] = [
     "ravm_abi",
+    "ravm_absent",
     "ravm_acked",
     "ravm_advance",
     "ravm_batch",
@@ -33,6 +36,7 @@ const EXPORTS: [&str; 25] = [
     "ravm_channels",
     "ravm_check_store",
     "ravm_deliver",
+    "ravm_fetching",
     "ravm_hold",
     "ravm_input",
     "ravm_load",
@@ -43,6 +47,7 @@ const EXPORTS: [&str; 25] = [
     "ravm_release",
     "ravm_resources",
     "ravm_result",
+    "ravm_retire",
     "ravm_run",
     "ravm_send",
     "ravm_spawn",

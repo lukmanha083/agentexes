@@ -344,6 +344,30 @@ impl Persist {
 // Decoding
 // ---------------------------------------------------------------------------
 
+/// The identities of the modules the continuation `state` names (§4.2),
+/// of which `state` may be the beginning only; `None` if they cannot be
+/// read from it.
+pub(crate) fn named(state: &[u8]) -> Option<Vec<[u8; HASH_BYTES]>> {
+    let mut reader = Reader::new(state);
+    if reader.u8().ok()? != VERSION || reader.u8().ok()? != RTF_VERSION {
+        return None;
+    }
+    reader.uleb64().ok()?;
+    match reader.u8().ok()? {
+        START | RECEIVE => {}
+        RECEIVE_REF => {
+            reader.uleb32().ok()?;
+            reader.uleb64().ok()?;
+        }
+        _ => return None,
+    }
+    let modules = usize::try_from(reader.uleb32().ok()?).ok()?;
+    if modules > reader.remaining() / HASH_BYTES {
+        return None;
+    }
+    (0..modules).map(|_| reader.array().ok()).collect()
+}
+
 /// Why bytes gave no process (contract 06 §4.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum RestoreError {

@@ -227,7 +227,7 @@ use crate::code::{BASE, LoadError, LoadedModule, Release, ReleaseError};
 use crate::host::{self, Grants, Host, MAX_GRANTS, Request, Resource, ResourceError};
 use crate::interp::{
     Class, Outcome, Persist, Place, Process, Restore, RestoreError, Restored, Settle, SettleError,
-    Timeout,
+    Timeout, named as named_in,
 };
 use crate::rtf::{Encode, EncodeError};
 use crate::store::{Row, Store, StoreError, rows};
@@ -831,6 +831,8 @@ pub(crate) struct Turn<'a> {
     pub(crate) free: &'a mut usize,
     /// What the actors the turn has spawned hold, in bytes.
     pub(crate) spawned: &'a mut u64,
+    /// Whether the host gives a module that is asked for.
+    pub(crate) fetches: bool,
     /// What the shard's budget left when the slice began, in bytes
     /// (specification §7.6), and what the turn had sent and spawned
     /// then: what it sends and spawns after is held against the rest.
@@ -1806,6 +1808,24 @@ pub enum Record {
         /// The Reference of the request.
         reference: Id,
     },
+    /// An actor waits for a module the shard does not hold (contract 05
+    /// §10): the host holds it ([`Shard::hold_module`]) or says that it
+    /// has none ([`Shard::absent`]). Once for a module, whoever waits;
+    /// said again in the next life of a shard that was lost meanwhile,
+    /// and no part of a transaction.
+    Wanted {
+        /// The identity of the module.
+        hash: [u8; HASH_BYTES],
+    },
+}
+
+/// What [`Shard::retire`] took away.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Retired {
+    /// The numbers of the releases, in their order.
+    pub releases: Vec<u32>,
+    /// The identities of the modules that were forgotten.
+    pub modules: Vec<[u8; HASH_BYTES]>,
 }
 
 /// Why [`Shard::result`] took no result.
@@ -2033,6 +2053,13 @@ pub struct Shard {
     high_run: u32,
     records: Vec<Record>,
     trace: bool,
+    /// Whether the host gives modules that are asked for
+    /// ([`Shard::fetching`]).
+    fetches: bool,
+    /// The identities of the modules the host was asked for and has
+    /// not answered (contract 05 §10): the actors that wait for one are
+    /// in no run queue ([`Actor::wants`]).
+    lacking: Vec<[u8; HASH_BYTES]>,
     storage: Storage,
     /// The channels to other shards that hold a record (contract 08 §2).
     channels: BTreeMap<u32, Channel>,
@@ -2100,6 +2127,8 @@ impl Shard {
             high_run: 0,
             records: Vec::new(),
             trace: false,
+            fetches: false,
+            lacking: Vec::new(),
             storage: Storage::default(),
             channels: BTreeMap::new(),
             incoming: None,
@@ -2454,6 +2483,179 @@ impl Shard {
             && self.commit.is_none()
             && self.telling.is_none()
             && self.broken.is_empty()
+    }
+
+    /// Says whether the host gives the shard a module it asks for
+    /// (contract 05 §10): with one that does, an actor that calls a
+    /// closure of a module the shard does not hold waits for it in its
+    /// turn, the shard says which ([`Record::Wanted`]), and the host
+    /// answers with [`Shard::hold_module`] or [`Shard::absent`]. Without
+    /// one, as at first, such a call is `undef`.
+    pub fn fetching(&mut self, fetches: bool) {
+        self.fetches = fetches;
+    }
+
+    /// The host has no module of the identity `hash`: the actors that
+    /// wait for it go on, and their call is `undef`. So is every later
+    /// call of a closure of it, until a module of it is held.
+    pub fn absent(&mut self, hash: [u8; HASH_BYTES]) {
+        self.release.absent(hash);
+        self.wake(&hash);
+    }
+
+    /// The actors that waited for the module of `hash` run again.
+    fn wake(&mut self, hash: &[u8; HASH_BYTES]) {
+        let before = self.lacking.len();
+        self.lacking.retain(|lacking| lacking != hash);
+        if self.lacking.len() == before {
+            return;
+        }
+        for (serial, actor) in &mut self.actors {
+            if actor.process.wants() == Some(hash) {
+                actor.process.roused();
+                self.queues[actor.priority.queue()].push_back(*serial);
+            }
+        }
+    }
+
+    /// Whether an actor waits for the module of `hash`.
+    fn waited(&self, hash: &[u8; HASH_BYTES]) -> bool {
+        self.actors
+            .values()
+            .any(|actor| actor.process.wants() == Some(hash))
+    }
+
+    /// The identities of the modules the host was asked for and has not
+    /// answered, in the order they were asked for.
+    #[must_use]
+    pub fn wanted(&self) -> &[[u8; HASH_BYTES]] {
+        &self.lacking
+    }
+
+    /// Takes away what no actor of the shard that runs needs any more
+    /// (specification §11): the releases that no actor is of, other than
+    /// the one new root actors are of, and of the modules that no
+    /// release names then, those that no actor stands in. A release that
+    /// is taken away is as one that was never declared. A module that is
+    /// forgotten is one the shard does not hold: a closure of it that is
+    /// called is waited for, or `undef` (contract 05 §10).
+    ///
+    /// The store is read for it: the row of every durable actor, and the
+    /// beginning of its continuation if a module could be forgotten.
+    /// `None`, with nothing changed, if there are more than `most`, if
+    /// the shard is not settled, or if its store fails, which stops it.
+    pub fn retire(&mut self, most: usize) -> Option<Retired> {
+        if self.storage.stopped.get().is_some() || !self.is_settled() || self.recovering {
+            return None;
+        }
+        let named = self.release.named();
+        let declared: Vec<u32> = self.release.declared().collect();
+        // A module can be forgotten if no release names it, now or once
+        // a release has gone, and any but the current one may go.
+        let current = self.release.current();
+        let loose = named.contains(&false) || declared.iter().any(|number| *number != current);
+        // Which of the releases an actor is of, and which of the modules
+        // one stands in, by where the release has them.
+        let mut bound = alloc::vec![false; declared.len()];
+        let mut stands = alloc::vec![false; named.len()];
+        let mut binds = |number: u32| {
+            if let Ok(at) = declared.binary_search(&number) {
+                bound[at] = true;
+            }
+        };
+        let mut stand = |index: usize| {
+            if let Some(stands) = stands.get_mut(index) {
+                *stands = true;
+            }
+        };
+        binds(current);
+        // An actor of a turn that has not committed is one too.
+        for actor in self.actors.values() {
+            let unborn = actor.effects.iter().filter_map(|effect| match effect {
+                Effect::Spawn { child, .. } => Some(&**child),
+                _ => None,
+            });
+            // What a durable actor's last commit stands in is what its
+            // next life is restored from, wherever its turn has gone
+            // since.
+            let stored = named_in(&actor.state).unwrap_or_default();
+            stored
+                .iter()
+                .filter_map(|hash| self.release.by_hash(hash))
+                .for_each(&mut stand);
+            for process in core::iter::once(&actor.process).chain(unborn) {
+                binds(process.bound());
+                binds(process.binding());
+                process.standing().for_each(&mut stand);
+            }
+        }
+        let mut unread = false;
+        if let Some(store) = &self.storage.store {
+            let mut from = Vec::new();
+            let mut read = 0usize;
+            loop {
+                let (key, value) = match store.next(rows::ACTOR, &from) {
+                    Ok(None) => break,
+                    Ok(Some(row)) => row,
+                    Err(error) => {
+                        self.storage.stopped.set(Some(error));
+                        return None;
+                    }
+                };
+                read += 1;
+                if read > most {
+                    return None;
+                }
+                match rows::read_release(&value) {
+                    Some(release) => binds(release),
+                    None => unread = true,
+                }
+                if loose
+                    && let Ok(serial) = <[u8; 8]>::try_from(key.as_slice()).map(u64::from_be_bytes)
+                {
+                    match store.get(rows::STATE, &rows::state(serial, 0)) {
+                        // A module it names and the shard does not hold
+                        // is none that could be forgotten.
+                        Ok(piece) => match piece.as_deref().and_then(named_in) {
+                            Some(hashes) => hashes
+                                .iter()
+                                .filter_map(|hash| self.release.by_hash(hash))
+                                .for_each(&mut stand),
+                            None => unread = true,
+                        },
+                        Err(error) => {
+                            self.storage.stopped.set(Some(error));
+                            return None;
+                        }
+                    }
+                }
+                from = key;
+                from.push(0);
+            }
+        }
+        let mut retired = Retired::default();
+        // A row that cannot be read is of an actor that will be ended
+        // for it: until then nothing goes that it might be of.
+        if unread {
+            return Some(retired);
+        }
+        retired.releases = declared
+            .into_iter()
+            .zip(bound)
+            .filter_map(|(number, bound)| (!bound).then_some(number))
+            .collect();
+        self.release.retire(&retired.releases);
+        // What is named now: a release that went names nothing.
+        let named = self.release.named();
+        for (index, _) in named.iter().enumerate().filter(|(_, named)| !**named) {
+            if stands.get(index) == Some(&false)
+                && let Some(hash) = self.release.held(index)
+            {
+                self.release.forget(index);
+                retired.modules.push(hash);
+            }
+        }
+        Some(retired)
     }
 
     /// Records every actor slice from now on ([`Record::Slice`]), or stops
@@ -3937,6 +4139,7 @@ impl Shard {
                 effects: &mut actor.effects,
                 free: &mut self.free,
                 spawned: &mut actor.spawned,
+                fetches: self.fetches,
                 child_words: self.config.actor_words,
                 max_state_bytes: self.config.max_state_bytes,
                 names: &self.names,
@@ -4093,6 +4296,24 @@ impl Shard {
                 Outcome::Paused | Outcome::Yielded if turn_reductions >= ceiling => Exit::TurnLimit,
                 Outcome::Paused | Outcome::Yielded => {
                     self.queues[priority.queue()].push_back(serial);
+                    continue;
+                }
+                // A module its host may have: the actor waits in its
+                // turn, in no run queue, and the host is told once for
+                // a module. A turn that has had all it may have waits
+                // for nothing.
+                Outcome::Wants if turn_reductions >= ceiling => Exit::TurnLimit,
+                Outcome::Wants => {
+                    let wanted = self
+                        .actors
+                        .get(&serial)
+                        .and_then(|actor| actor.process.wants());
+                    if let Some(hash) = wanted.copied()
+                        && !self.lacking.contains(&hash)
+                    {
+                        self.lacking.push(hash);
+                        self.records.push(Record::Wanted { hash });
+                    }
                     continue;
                 }
                 Outcome::Returned(_) => Exit::Normal,
@@ -4394,6 +4615,12 @@ impl Shard {
             return;
         };
         self.uncount(actor.counted);
+        // A module that nobody waits for any more is not asked for.
+        if let Some(hash) = actor.process.wants()
+            && !self.waited(hash)
+        {
+            self.lacking.retain(|lacking| lacking != hash);
+        }
         let Actor {
             process,
             links,
@@ -6482,6 +6709,10 @@ impl Shard {
             .filter(|commit| matches!(commit.after, After::Exit { .. }))
             .map(|commit| commit.serial);
         let gone = self.telling.as_ref();
+        holds(
+            self.lacking.iter().all(|hash| self.waited(hash)),
+            "a module is asked for that no actor waits for",
+        )?;
         // Until a recovery has ended the lost volatile actors, durable
         // actors still have their links and monitors with them.
         let lost = self.recovering;
@@ -6599,8 +6830,18 @@ impl Shard {
             let queued = |queue: &VecDeque<NonZeroU64>| {
                 queue.iter().filter(|queued| *queued == serial).count()
             };
+            holds(
+                actor.process.wants().is_none_or(|hash| {
+                    matches!(actor.phase, Phase::Running)
+                        && committing != Some(*serial)
+                        && self.lacking.contains(hash)
+                }),
+                "an actor waits for a module that was not asked for, or is not in a turn",
+            )?;
             let (runnable, timer) = match actor.phase {
                 Phase::Running if committing == Some(*serial) => (0, None),
+                // In its turn, and waiting for a module.
+                Phase::Running if actor.process.wants().is_some() => (0, None),
                 Phase::Running => (1, None),
                 Phase::Looking { next, .. } => {
                     holds(
@@ -7358,6 +7599,7 @@ impl Shard {
         let loaded = LoadedModule::load(module, self.id, &mut atoms)?;
         let index = self.release.add(loaded)?;
         self.atoms = atoms;
+        self.wake(module.hash());
         Ok(index)
     }
 
@@ -7370,6 +7612,8 @@ impl Shard {
     /// Those of [`LoadedModule::load`]. A module that is refused changes
     /// nothing.
     pub fn hold_module(&mut self, module: &Module) -> Result<usize, LoadError> {
+        // One that was forgotten is loaded again, and is the one there
+        // was.
         if let Some(index) = self.release.by_hash(module.hash()) {
             return Ok(index);
         }
@@ -7377,6 +7621,7 @@ impl Shard {
         let loaded = LoadedModule::load(module, self.id, &mut atoms)?;
         let index = self.release.hold(loaded);
         self.atoms = atoms;
+        self.wake(module.hash());
         Ok(index)
     }
 
@@ -7526,6 +7771,7 @@ end
             effects: &mut effects,
             free: &mut free,
             spawned: &mut 0,
+            fetches: false,
             room: u64::MAX,
             base: 0,
             child_words: words,
@@ -7656,6 +7902,7 @@ end
                 effects: &mut Vec::new(),
                 free: &mut 0,
                 spawned: &mut 0,
+                fetches: false,
                 room: u64::MAX,
                 base: 0,
                 child_words: 0,
@@ -7744,9 +7991,16 @@ end
                 abroad: None,
             });
         }
-        let cases: [(&str, Damage); 29] = [
+        let cases: [(&str, Damage); 31] = [
             ("a serial without an actor", |shard, _, _| {
                 shard.live.insert(nobody());
+            }),
+            ("a module asked for that nobody waits for", |shard, _, _| {
+                shard.lacking.push([7; HASH_BYTES]);
+            }),
+            ("one that waits for a module at a receive", |shard, a, _| {
+                actor(shard, a).process.wanting([7; HASH_BYTES]);
+                shard.lacking.push([7; HASH_BYTES]);
             }),
             ("one that was roused and is in no queue", |shard, _, _| {
                 shard.roused.0.insert(nobody());
