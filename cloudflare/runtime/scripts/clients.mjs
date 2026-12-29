@@ -122,13 +122,13 @@ function scenario(client) {
 
 /** One request to the gateway: its status and its answer, or `failed`
  *  if the Worker gave none. */
-async function call(path, json) {
+async function call(path, json, within = REQUEST_MS) {
   try {
     const response = await fetch(new URL(path, url), {
       method: "POST",
       headers: { Authorization: `Bearer ${process.env.RUNTIME_TOKEN}`, "Content-Type": "application/json" },
       body: JSON.stringify(json),
-      signal: AbortSignal.timeout(REQUEST_MS),
+      signal: AbortSignal.timeout(within),
     });
     return { status: response.status, answer: await response.json() };
   } catch {
@@ -355,7 +355,8 @@ const median = (times) => [...times].sort((a, b) => a - b)[Math.floor(times.leng
 /** A request about the chain: `[Ones, Twos]`, its members by the
  *  number of their module, or what was answered instead, as text. */
 async function crowd(does, ...args) {
-  const got = await call(`/gateway/${CHAIN}/request`, { module: MODULE, function: does, args: [{ atom: CHAIN }, ...args] });
+  // The request waits a minute for the last member (`poll/1`).
+  const got = await call(`/gateway/${CHAIN}/request`, { module: MODULE, function: does, args: [{ atom: CHAIN }, ...args] }, 90_000);
   const [tag, ones, twos] = got.answer?.reason?.tuple ?? [];
   if (got.status === 200 && got.answer.how === 2 && tag?.atom === "crowd") return [ones, twos];
   return got.failed ? "no answer" : `${got.status} ${JSON.stringify(got.answer?.reason ?? got.answer?.error ?? null)}`;
@@ -365,10 +366,7 @@ async function crowd(does, ...args) {
  *  every member was there, and how long a count of them takes. */
 async function chained() {
   // One that a run left is stopped first, and its name waited for.
-  for (let tries = 0; tries < 40; tries += 1) {
-    if ((await call(`/gateway/${CHAIN}/send`, { message: { atom: "stop" } })).status === 404) break;
-    await sleep(100);
-  }
+  if (!(await unchained())) throw new Error("a chain that a run left was not stopped");
   const began = performance.now();
   let started;
   for (let tries = 0; tries < 3 && started?.status !== 200; tries += 1) {
@@ -380,8 +378,19 @@ async function chained() {
   const started_ms = Math.round(performance.now() - began);
   if (String(first) !== `${CROWD + 1},0`) throw new Error(`the chain of ${CROWD + 1} is ${first}`);
   const again = performance.now();
-  await crowd("poll");
+  const second = await crowd("poll");
+  if (String(second) !== `${CROWD + 1},0`) throw new Error(`the chain of ${CROWD + 1} is ${second} when it is counted again`);
   return { members: CROWD + 1, started_ms, poll_ms: Math.round(performance.now() - again) };
+}
+
+/** Stops the chain, head first, until nobody holds its name: whether
+ *  that came. */
+async function unchained() {
+  for (let tries = 0; tries < 40; tries += 1) {
+    if ((await call(`/gateway/${CHAIN}/send`, { message: { atom: "stop" } })).status === 404) return true;
+    await sleep(100);
+  }
+  return false;
 }
 
 /** The release with the second ledger, rolled out: written, given to
@@ -443,7 +452,8 @@ async function crowded(to) {
   const written = await rows();
   const rolling = performance.now();
   let went = await crowd("roll", to);
-  const roll_ms = Math.round(performance.now() - rolling);
+  // The time of an upgrade that was asked once and answered.
+  const roll_ms = String(went) === `0,${CROWD + 1}` ? Math.round(performance.now() - rolling) : null;
   // A request that failed may have come through: the count says, and
   // a chain of which none went is asked again.
   for (let tries = 0; tries < 10 && String(went) !== `0,${CROWD + 1}`; tries += 1) {
@@ -453,8 +463,9 @@ async function crowded(to) {
   if (String(went) !== `0,${CROWD + 1}`) wrong.push(`the chain of ${CROWD + 1} went to the release as ${went}`);
   const after = await rows();
   const polling = performance.now();
-  await crowd("poll");
-  noted.chain = { roll_ms, poll_ms: Math.round(performance.now() - polling), rows_written: written === null || after === null || after < written ? null : after - written };
+  const counted = await crowd("poll");
+  const poll_ms = String(counted) === `0,${CROWD + 1}` ? Math.round(performance.now() - polling) : null;
+  noted.chain = { roll_ms, poll_ms, rows_written: written === null || after === null || after < written ? null : after - written };
 
   // Nothing is of the release before: the shards take it away.
   noted.retired = [];
@@ -541,10 +552,7 @@ try {
   if (upgrade) {
     // The chain ends member by member, and the deployment is written
     // as it was.
-    for (let tries = 0; tries < 40; tries += 1) {
-      if ((await call(`/gateway/${CHAIN}/send`, { message: { atom: "stop" } })).status === 404) break;
-      await sleep(100);
-    }
+    if (!(await unchained())) wrong.push("the chain was not stopped");
     if (roll !== null) await roll.restore().catch((error) => wrong.push(`the deployment was not written back: ${error.brief ?? error.name}`));
   }
 }

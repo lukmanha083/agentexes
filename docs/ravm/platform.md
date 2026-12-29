@@ -1774,17 +1774,26 @@ Under `npx wrangler dev` (workerd on a laptop, 29 December 2026), three seeds:
 - **The tape of the conformance run** (`upgrades`) was the same as the native run in all its calls.
 - **`--crowd=10000`, by hand, in a run that asked the chain while the clients still added**: 10,001 actors were started in 2.4 s, counted in 1.7 s, and went to the release in 2.4 s, the count among it, with 26,090 rows written. Their shard then has more durable actors than it reads the rows of (`RETIRE_ROWS`, §35.3): asked what it takes away, it answered that it had not looked, in 0.48 s, and kept its releases; the other shard took its own away.
 
-On Cloudflare: the figures of the preview of this pull request are added below when it has run.
+On Cloudflare, in the preview of the pull request (29 December 2026), as the part `clients-upgrade` of the remote suite, which took 22 s:
+
+- **Everything held, with the Worker deployed anew in the middle.** 689 requests in 15.1 s, of which 209 were those the clients made while they waited for the losses; 17 were not answered when the objects were ended and replaced, three of them steps of the scenarios, and none was wrong. 276 totals were answered by the first module and 218 by the second, in that order for every client and every ledger, and each ledger ended at the sum of what was added to it.
+- **A shard was given the release in 337 ms, and all ten ledgers were of the second module 2.1 to 2.2 s after the release was written**, each asked once, on both shards: the shard that was not given the release had come to it by the first request the gateway sent it.
+- **The chain of 1,001 durable actors was started in 0.26 s and went to the release in 0.30 s**, the count behind the upgrade among it, with 2,016 rows written; a count alone took 0.11 to 0.15 s.
+- **Each shard took the release before away**, in 106 ms the shard of the chain and in 55 ms the other.
+- **The tape `upgrades`** was the same as the native run in all its calls.
+- **The immediate calls** (`npm run hosts`, of the same preview): a turn of the loop 0.70 µs; `clock.now` nothing that could be told from the loop (27 ns less, of 200,000); `random.bytes` of 32 bytes 0.31 µs; `log.write` of a line of 64 bytes 4.0 µs, of 5,000. The asynchronous ones of that run: `r2.put` 835 ms, `r2.get` 225 ms, `r2.delete` 240 ms, `d1.query` 38 ms, `http.fetch` 31 ms, as in §28.2.
+
+One run, so each figure is an order of size and no more.
 
 ### 36.3 What M8 measured
 
 | What | Where | On Cloudflare | Under `wrangler dev` |
 |---|---|---|---|
 | A shard that runs comes to a release of two modules | §35.2 | 544 ms | 14 to 20 ms |
-| A shard takes a release away, with a thousand durable actors | §36.2 | | 62 to 65 ms |
-| 1,001 durable actors go to a release | §36.2 | | 0.23 to 0.24 s, two rows each |
+| A shard takes a release away, with a thousand durable actors | §36.2 | 106 ms | 62 to 65 ms |
+| 1,001 durable actors go to a release | §36.2 | 0.30 s, two rows each | 0.23 to 0.24 s, two rows each |
 | A module that an actor waits for, from R2 | §35.4 | | 27 ms with the activation |
-| `clock.now`, `random.bytes` of 32 bytes, `log.write` of 64 | §28.2 | | 0.2 µs, 1.1 µs, 190 to 240 µs |
+| `clock.now`, `random.bytes` of 32 bytes, `log.write` of 64 | §28.2, §36.2 | Under 0.1 µs, 0.31 µs, 4.0 µs | 0.2 µs, 1.1 µs, 190 to 240 µs |
 | `r2.get`, `r2.put` of 1 KiB, `r2.delete` | §28.2 | 204, 653, 227 ms | 9 to 15 ms in the run of this day, with the script's requests; 3 to 5 ms for the request alone |
 | `d1.query`, `http.fetch` of an entrypoint | §28.2 | 54 ms, 49 ms | 10 to 12 ms, as above |
 | `sandbox.exec`, `sandbox.read`, `sandbox.write` of 1 KiB | §30.2 | 53, 41, 92 ms | |
