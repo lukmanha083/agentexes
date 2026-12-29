@@ -39,6 +39,9 @@ pub const APPLIED: u8 = 0x03;
 pub const REQUESTED: u8 = 0x04;
 /// The tag of the record of a request that is no longer wanted.
 pub const UNWANTED: u8 = 0x05;
+/// The tag of the record of a module an actor waits for (contract 07
+/// §3.10).
+pub const WANTED: u8 = 0x06;
 
 /// The most headers a resource adds (contract 09 §9.1).
 const MAX_HEADERS: u64 = 16;
@@ -435,6 +438,10 @@ fn record(out: &mut Vec<u8>, record: Record, atoms: &AtomTable) {
             out.push(UNWANTED);
             out.extend_from_slice(&reference.serial.get().to_le_bytes());
         }
+        Record::Wanted { hash } => {
+            out.push(WANTED);
+            out.extend_from_slice(&hash);
+        }
         Record::Slice { .. } => {}
     }
 }
@@ -647,6 +654,65 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
             None => staged.releases.push((number, hashes)),
         }
         Ok(Vec::new())
+    }
+
+    /// `ravm_fetching`: whether the host gives the modules the shard
+    /// asks for (contract 07 §3.10): one byte, 1 or 0. With 1 an actor
+    /// that calls a closure of a module the shard does not hold waits
+    /// for it, and a record of `ravm_take` says which.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::BadInput`], and those of every call after `ravm_open`.
+    pub fn fetching(&mut self, input: &[u8]) -> Result<Vec<u8>, Refusal> {
+        let (shard, _) = self.shard()?;
+        match input {
+            [fetches @ (0 | 1)] => shard.fetching(*fetches == 1),
+            _ => return Err(Refusal::BadInput),
+        }
+        Ok(Vec::new())
+    }
+
+    /// `ravm_absent`: the host has no module of this identity (contract
+    /// 07 §3.10): the actors that wait for it go on, to `undef`.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::BadInput`], and those of every call after `ravm_open`.
+    pub fn absent(&mut self, input: &[u8]) -> Result<Vec<u8>, Refusal> {
+        let (shard, _) = self.shard()?;
+        let hash = <[u8; HASH_BYTES]>::try_from(input).map_err(|_| Refusal::BadInput)?;
+        shard.absent(hash);
+        Ok(Vec::new())
+    }
+
+    /// `ravm_retire`: takes away the releases no actor is of and
+    /// forgets the modules none needs then (contract 07 §3.10). The
+    /// input is the most rows of actors the shard may read for it. Gives
+    /// one byte, 1 if it was done and 0 if nothing was changed, then the
+    /// numbers of the releases and the identities of the modules.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::BadInput`], and those of every call after `ravm_open`.
+    pub fn retire(&mut self, input: &[u8]) -> Result<Vec<u8>, Refusal> {
+        let (shard, _) = self.shard()?;
+        let mut input = Reader::new(input);
+        let most = read(input.uleb64())?;
+        ended(&input)?;
+        let retired = shard.retire(usize::try_from(most).unwrap_or(usize::MAX));
+        self.stopped()?;
+        let mut out = vec![u8::from(retired.is_some())];
+        let retired = retired.unwrap_or_default();
+        write_uleb(&mut out, retired.releases.len() as u64);
+        for number in retired.releases {
+            out.extend_from_slice(&number.to_le_bytes());
+        }
+        write_uleb(&mut out, retired.modules.len() as u64);
+        for hash in retired.modules {
+            out.extend_from_slice(&hash);
+        }
+        Ok(out)
     }
 
     /// `ravm_resources`: the resources of the deployment as they are

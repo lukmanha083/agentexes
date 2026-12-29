@@ -69,6 +69,61 @@ func which/0 export locals 0 stack 1
     RAISE exit
 end
 
+; A lender takes the name Name and sends every name it is sent a
+; closure of the `lib` of its release; at `stop` it ends.
+func lend/1 export locals 0 stack 3
+    LOAD_LOCAL 0
+    SELF
+    REGISTER
+again:
+    ATOM infinity
+    RECEIVE @again
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    ATOM stop
+    EQ
+    JUMP_IF_TRUE @done
+    LOAD_LOCAL 0
+    CALL_EXT lib:make/0
+    SEND
+    JUMP @again
+done:
+    ATOM stopped
+    RAISE exit
+end
+
+; A holder takes the name Name and then a closure, and sends whoever
+; sends it their Pid what the closure gives: when the module of the
+; closure is one the shard holds no more, it waits for it meanwhile
+; (contract 05 §10).
+func hold/1 export locals 1 stack 2
+    LOAD_LOCAL 0
+    SELF
+    REGISTER
+    ATOM infinity
+    RECEIVE @never
+    STORE_LOCAL 0
+    ATOM infinity
+    RECEIVE @never
+    STORE_LOCAL 1
+    LOAD_LOCAL 1
+    LOAD_LOCAL 0
+    CALL_CLOSURE 0
+    SEND
+never:
+    ATOM held
+    RAISE exit
+end
+
+; Sends the actor of the name Name the word Word, and ends.
+func nudge/2 export locals 0 stack 2
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    SEND
+    ATOM sent
+    RAISE exit
+end
+
 ; The names the keepers of the test take: a caller from outside can
 ; give only an atom the shard has.
 func names/0 export locals 0 stack 4

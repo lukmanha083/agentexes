@@ -137,6 +137,7 @@ impl Run<'_> {
                 Outcome::Unsupported(opcode) => Res::Unsupported(opcode),
                 // Only a process that a shard runs reaches a receive.
                 Outcome::Receive { .. } => panic!("a receive outside a shard"),
+                Outcome::Wants => panic!("a wait for a module outside a shard"),
                 Outcome::Fault(what) => panic!("the runtime reports a fault: {what}"),
             };
         }
