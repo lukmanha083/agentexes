@@ -124,18 +124,31 @@ const TAIL = 1500;
 const REMOVED = "[removed]";
 const NAMES = "pass(?:word|wd|phrase)?|secret|token|api[-_]?key|access[-_]?key|private[-_]?key|authorization|cookie|credentials?";
 const SECRET_NAME = new RegExp(`(?:^|[-_])(?:${NAMES})$|(?:Password|Secret|Token|ApiKey|AccessKey|PrivateKey)$`, "i");
+/** A field of such a name in a text, up to its value. */
+const NAMED = `(?:\\b|_)(?:${NAMES})\\\\?["']?\\s*[:=]\\s*\\\\?["']?`;
+const VALUE = `[^\\s"'\\\\,;&}]+`;
 const SECRETS: [RegExp, string][] = [
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, REMOVED],
   [/\b(?:sk|pk|rk)[-_][\w-]{16,}|\bgh[a-z]_\w{20,}|\bgithub_pat_\w{20,}|\bxox[a-z]-[\w-]{10,}|\bA(?:KIA|SIA)[A-Z0-9]{16}\b|\bAIza[\w-]{30,}|\btdb_[0-9a-f]+_[0-9a-f]+/g, REMOVED],
   [/\beyJ[\w-]{8,}\.[\w-]+\.[\w-]*/g, REMOVED],
-  [/\b(Bearer|Basic)\s+[\w.~+/=-]{8,}/gi, `$1 ${REMOVED}`],
+  [new RegExp(`(${NAMED}(?:Bearer|Basic)\\s+)${VALUE}`, "gi"), `$1${REMOVED}`],
+  [/\b(Bearer)\s+[\w.~+/=-]{8,}/gi, `$1 ${REMOVED}`],
   [/(\/\/[^\s:/@]+:)[^\s/@]+@/g, `$1${REMOVED}@`],
-  [new RegExp(`((?:\\b|_)(?:${NAMES})\\\\?["']?\\s*[:=]\\s*\\\\?["']?)(?!\\[removed\\]|Bearer |Basic )[^\\s"'\\\\,;&}]+`, "gi"), `$1${REMOVED}`],
+  [new RegExp(`(${NAMED})(?!\\[removed\\]|Bearer |Basic )${VALUE}`, "gi"), `$1${REMOVED}`],
 ];
+
+/** Whether it is `user:password` in base64, or the start of that. "Basic" is also a common word, and what follows it mostly another. */
+function isLogin(word: string): boolean {
+  const code = word.replace(/-/g, "+").replace(/_/g, "/");
+  // One letter over says nothing, and cannot be read.
+  const login = atob(code.length % 4 === 1 ? code.slice(0, -1) : code);
+  return login.includes(":") && !/[\x00-\x1f\x7f]/.test(login);
+}
 
 /** Takes out what looks like a password or a key, as nothing written here is ever deleted. It knows the common forms, not all. */
 export function withoutSecrets(text: string): string {
-  return SECRETS.reduce((t, [pattern, put]) => t.replace(pattern, put), text);
+  const rest = SECRETS.reduce((t, [pattern, put]) => t.replace(pattern, put), text);
+  return rest.replace(/\b(Basic\s+)([\w+/-]{8,})=*/gi, (all, basic, word) => (isLogin(word) ? `${basic}${REMOVED}` : all));
 }
 
 function clean(v: unknown): unknown {
