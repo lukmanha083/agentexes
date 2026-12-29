@@ -10,6 +10,8 @@
     "types": "wrangler types",
     "check": "tsc --noEmit",
     "test": "vitest run",
+    "device": "node scripts/device.mjs",
+    "board": "node scripts/board.mjs",
     "bench": "npm run module && node scripts/bench.mjs"
   },
   "devDependencies": {

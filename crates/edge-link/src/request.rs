@@ -7,7 +7,7 @@ use edge_core::cbor::{Value, decode};
 pub type DeviceId = [u8; 16];
 
 /// The most bytes of a topic (C6 §6.1).
-const TOPIC: usize = 128;
+pub const TOPIC: usize = 128;
 /// The most levels of a topic (C6 §6.1).
 const LEVELS: usize = 8;
 
@@ -32,7 +32,7 @@ pub struct Request {
     pub up: Vec<Message>,
 }
 
-fn document(payload: &[u8]) -> Option<Value> {
+pub(crate) fn document(payload: &[u8]) -> Option<Value> {
     let (value, taken) = decode(payload, true).ok()?;
     (taken == payload.len()).then_some(value)
 }
@@ -63,6 +63,11 @@ fn number(value: &Value) -> Option<u64> {
     }
 }
 
+/// Whether a message may have this topic (C6 §6.1).
+pub(crate) fn is_topic(topic: &str) -> bool {
+    (1..=TOPIC).contains(&topic.len()) && topic.split('/').count() <= LEVELS
+}
+
 fn message(value: &Value) -> Option<Message> {
     let Value::Array(parts) = value else {
         return None;
@@ -71,8 +76,7 @@ fn message(value: &Value) -> Option<Message> {
         return None;
     };
     number(flags)?;
-    let allowed = (1..=TOPIC).contains(&topic.len()) && topic.split('/').count() <= LEVELS;
-    allowed.then_some(Message {
+    is_topic(topic).then_some(Message {
         seq: number(seq)?,
         topic: topic.clone(),
         payload: payload.clone(),

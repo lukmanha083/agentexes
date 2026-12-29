@@ -2,7 +2,7 @@
 
 A Worker that takes the signed request of a device, stores its telemetry in the object of its site ([timeseries](../../timeseries/README.md)) and answers signed. It is the cloud link of contract C6 as far as telemetry needs it; the plan, what was decided and the marks are in [docs/edge/gateway.md](../../docs/edge/gateway.md).
 
-**State**: run on this computer only. Nothing is deployed, and no firmware speaks to it yet.
+**State**: run on this computer only. Nothing is deployed. The firmware speaks to it ([device-link.md](../../docs/edge/device-link.md)); the two were not run together yet.
 
 | | |
 |---|---|
@@ -18,6 +18,6 @@ Secrets: `TOKEN`, and `SERVER_KEY`, the seed of the server's Ed25519 key in hex.
 | `registry.ts` | Devices and sites in D1 (`migrations/`) |
 | `module.ts` | The bytes of requests and responses: the Wasm module of `crates/edge-link-cf`, over `crates/edge-link` |
 
-`npm ci`, then `npm run module && npm run types && npm run check && npm test`. The tests have a device of their own (`test/device.mjs`), which shares no code with the gateway, and the object of a site that fails when it is told to. `npm run bench` measures what the gateway adds to a batch, some 20 seconds.
+`npm ci`, then `npm run module && npm run types && npm run check && npm test`. The tests have a device of their own (`test/device.mjs`), which shares no code with the gateway, and the object of a site that fails when it is told to. `npm run device` has the device's own link (`crates/edge-link`, its example `device`) sync 400 times with requests and answers lost, answers changed, the device restarted and the gateway stopped, and compares every reading; some 20 seconds. `npm run board` is the same with a board on the network. `npm run bench` measures what the gateway adds to a batch, some 20 seconds.
 
 A message to a site is one call after the other, and each batch is a row written at least: a device does best to send one batch in a sync.

@@ -40,6 +40,8 @@ wasmtime = { version = "52.0.1", default-features = false, features = ["runtime"
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }
 # The native host only (`ravm-host`): the random bytes of `random.bytes`.
 getrandom = "0.4.4"
+# The tests of `edge-link` only: the signatures of a device and a gateway.
+ed25519-dalek = { version = "2.2.0", default-features = false }
 
 # Used for the Wasm artefact deployed to Cloudflare (M6).
 [profile.wasm-release]
