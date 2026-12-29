@@ -65,9 +65,10 @@ fn main() -> Result<(), EspError> {
         log::error!("Wi-Fi connect to {SSID:?} failed: {e}");
     }
 
-    // After Wi-Fi was started, also if it did not connect: the random
-    // numbers for the key need the radio.
-    let link_key = GATEWAY.filter(|_| !SSID.is_empty()).and_then(|gateway| {
+    // Only with the radio on, also if it did not connect: without it what
+    // the key is made of would not be random.
+    let radio = wifi.is_started().unwrap_or(false);
+    let link_key = GATEWAY.filter(|_| radio).and_then(|gateway| {
         link::start(gateway, nvs.clone())
             .map_err(|e| log::error!("the link to the cloud did not start: {e}"))
             .ok()

@@ -2,7 +2,7 @@
 
 A Worker that takes the signed request of a device, stores its telemetry in the object of its site ([timeseries](../../timeseries/README.md)) and answers signed. It is the cloud link of contract C6 as far as telemetry needs it; the plan, what was decided and the marks are in [docs/edge/gateway.md](../../docs/edge/gateway.md).
 
-**State**: run on this computer only. Nothing is deployed. The firmware speaks to it ([device-link.md](../../docs/edge/device-link.md)); the two were not run together yet.
+**State**: run on this computer only. Nothing is deployed. The firmware speaks to it ([device-link.md](../../docs/edge/device-link.md)); the two were run together, with a board on the same network (its §12).
 
 | | |
 |---|---|

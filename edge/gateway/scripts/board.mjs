@@ -13,9 +13,8 @@ import { gateway } from "./local.mjs";
 
 const [address, certificate, privateKey, id, publicKey, minutes, lose] = process.argv.slice(2);
 const [host, port] = address.split(":");
-const local = await gateway(8793);
-const { source } = await local.register({ id, public_key: publicKey, site: "board", hint: "apac" });
 const other = await crypto.subtle.generateKey("Ed25519", true, ["sign"]);
+const local = await gateway(8793);
 
 /** What each batch that arrived says, by channel and time. */
 const sent = new Map();
@@ -98,16 +97,23 @@ async function sync(request, response) {
   response.writeHead(200, { "Content-Type": "application/cose", "Content-Length": answer.length }).end(answer);
 }
 
-const door = createServer({ cert: readFileSync(certificate), key: readFileSync(privateKey) }, (request, response) => {
-  sync(request, response).catch((error) => {
-    console.error(error);
-    response.destroy();
-  });
-});
-door.on("tlsClientError", (error) => console.error(`TLS: ${error.message}`));
-
 try {
-  await new Promise((ready) => door.listen(Number(port), host, ready));
+  const { source } = await local.register({ id, public_key: publicKey, site: "board", hint: "apac" });
+  /** The syncs that are not over. */
+  const under = new Set();
+  const door = createServer({ cert: readFileSync(certificate), key: readFileSync(privateKey) }, (request, response) => {
+    const work = sync(request, response)
+      .catch((error) => {
+        console.error(error);
+        response.destroy();
+      })
+      .finally(() => under.delete(work));
+    under.add(work);
+  });
+  door.on("tlsClientError", (error) => console.error(`TLS: ${error.message}`));
+  // Such as a port that is taken, now or when the door opens again.
+  const broken = new Promise((_, failed) => door.once("error", failed));
+  await Promise.race([broken, new Promise((ready) => door.listen(Number(port), host, ready))]);
   console.log(`listening for ${minutes} minutes${lose ? ", with losses" : ""}`);
   const stop = new Promise((done) => process.once("SIGINT", done));
   const wait = (span) => new Promise((done) => setTimeout(done, span * 60_000).unref());
@@ -122,10 +128,12 @@ try {
       door.listen(Number(port), host, () => console.log("open again"));
     });
   }
-  await Promise.race([stop, over]);
+  await Promise.race([stop, over, broken]);
   clearInterval(beat);
   door.closeAllConnections();
   await new Promise((done) => door.close(done));
+  // What they gave the gateway is stored before it is counted.
+  await Promise.all(under);
 
   let readings = 0;
   for (const [channel, rows] of sent) {

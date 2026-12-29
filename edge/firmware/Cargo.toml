@@ -43,9 +43,7 @@ edge-core = { path = "../../crates/edge-core" }
 # The rules of the link to the cloud.
 edge-link = { path = "../../crates/edge-link" }
 # Its signatures: the mbedTLS of ESP-IDF has no Ed25519.
-ed25519-dalek = { version = "2.2", default-features = false }
-# The SHA-512 of ed25519-dalek, small in the place of fast: 35 KB less.
-sha2 = { version = "0.10", default-features = false, features = ["force-soft-compact"] }
+ed25519-dalek = { version = "3.0", default-features = false }
 embedded-svc = { version = "0.29", features = ["std"] }
 
 [build-dependencies]

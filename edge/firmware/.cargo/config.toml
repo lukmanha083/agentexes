@@ -4,7 +4,8 @@ target = "xtensa-esp32-espidf"
 [target.xtensa-esp32-espidf]
 linker = "ldproxy"
 runner = "./flash.sh"
-rustflags = ["--cfg", "espidf_time64"]
+# SHA-2 in its small form: the fast SHA-512 of the signatures takes 35 KB more.
+rustflags = ["--cfg", "espidf_time64", "--cfg", "sha2_backend_soft=\"compact\""]
 
 [unstable]
 build-std = ["std", "panic_abort"]

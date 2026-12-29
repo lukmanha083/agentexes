@@ -4,13 +4,15 @@
 
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { batch } from "../test/device.mjs";
 import { gateway } from "./local.mjs";
 
 const TURNS = 400;
 const STEP = 1000;
-const root = new URL("../../..", import.meta.url).pathname;
+const root = join(import.meta.dirname, "../../..");
 
 const cargo = ["build", "--quiet", "--locked", "--release", "-p", "edge-link", "--example", "device"];
 execFileSync("cargo", cargo, { cwd: root, stdio: "inherit" });
@@ -19,8 +21,9 @@ const local = await gateway(8794);
 let device;
 try {
   const id = randomBytes(16).toString("hex");
-  const program = `${root}target/release/examples/device`;
+  const program = join(root, "target/release/examples/device");
   device = spawn(program, [id, randomBytes(32).toString("hex"), local.server], { stdio: ["pipe", "pipe", "inherit"] });
+  await once(device, "spawn");
   const lines = createInterface({ input: device.stdout })[Symbol.asyncIterator]();
   const heard = async () => (await lines.next()).value;
   const say = (line) => (device.stdin.write(`${line}\n`), heard());

@@ -139,7 +139,9 @@ A request is written in one buffer, which is first what is signed and then what 
 
 29 December 2026: `link.rs`, `publish` and `wall_ms` of the firmware, `batch.rs` of the library and `edge/guests/climate`. The bytes of the library are held against the database's own decoder (`timeseries-cf/tests/sdk.rs`).
 
-The image has 1,461,648 bytes, of at most 1,490,000.
+The image had 1,461,648 bytes in the runs of §12, of at most 1,490,000.
+
+**After those runs the signatures moved to `ed25519-dalek` 3.0**, for an advisory against the curve arithmetic under 2.2 (RUSTSEC-2026-0620; only with AVX-512, which no ESP32 has). The image has 1,450,208 bytes with it, and `sha2` is there once and not twice; its small form is now set in `.cargo/config.toml`, for SHA-256 too. The board starts with it and `npm run device` passes, but **no sync was made with it on the board yet**: the stack and the time of a signature are to be looked at again.
 
 **Memory decided two numbers.** The first build synced while the containers were starting, and the free heap fell to 24 KB. So a sync waits until 52 KB are free (`SYNC_HEAP`), and a container is started only while 60 KB stay free, where it was 48. The price: beside `tick` and one container with a queue of messages, this board starts no third.
 

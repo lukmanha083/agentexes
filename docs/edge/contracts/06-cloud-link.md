@@ -243,7 +243,7 @@ A topic is a text of levels separated by `/`, at most 8 levels and 128 bytes. Co
 
 ### 6.2 Uplink
 
-- Each message the device sends has a sequence number, which only rises: numbers are reserved in flash in blocks, as `ctr` is (§2.2), so a restart may leave a gap and never uses a number again. `must arrive` messages are stored in flash with theirs until acknowledged. Best-effort messages share the sequence and are kept in RAM only: a restart or a deep sleep loses those that were not acknowledged. A message that finds the queue full is not taken (`BUSY`), and none that was taken is dropped for it.
+- Each message the device sends has a sequence number, which only rises: numbers are reserved in flash in blocks, as `ctr` is (§2.2), so a restart may leave a gap and never uses a number again. `must arrive` messages are stored in flash with theirs until acknowledged. Best-effort messages share the sequence and are kept in RAM only: a restart or a deep sleep loses those that were not acknowledged. A message that finds the queue full is not taken (`BUSY`), and none that was taken is dropped for it. *Not yet*: the gateway stores telemetry and acknowledges nothing behind any other message, so until there is a twin the device takes only topics whose first level is `telemetry` (`NOT_SUPPORTED` for the rest).
 - The twin applies a message only if its `seq` is above the last it applied, and acknowledges with `up_ack`. The device then drops everything up to `up_ack`. Duplicates from a retried request are ignored: **at-least-once transmission, exactly-once application**.
 
 ### 6.3 Downlink

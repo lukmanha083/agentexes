@@ -72,13 +72,12 @@ pub fn wall_ms() -> Option<i64> {
 
 /// Queues a message of a container whose topic is granted.
 pub fn publish(topic: &str, payload: &[u8]) -> Result<(), Errno> {
+    let mut link = lock(&LINK);
+    let link = link.as_mut().ok_or(Errno::NotSupported)?;
     if (container::budget() as usize) < topic.len() + payload.len() + MESSAGE_RECORD {
         return Err(Errno::Busy);
     }
-    lock(&LINK)
-        .as_mut()
-        .ok_or(Errno::NotSupported)?
-        .publish(topic, payload)
+    link.publish(topic, payload)
 }
 
 /// The device's key: made at the first start, and never given out.
