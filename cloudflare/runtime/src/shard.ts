@@ -1047,6 +1047,9 @@ export class Shard extends DurableObject<Env> {
     let output: Uint8Array;
     try {
       const [result, gave] = runtime.takes("retire", new Uint8Array(ulebOf(BigInt(RETIRE_ROWS))));
+      // A store that failed under it has stopped the shard: the
+      // instance is dropped, as after any call (contract 07 §6.4).
+      if (result === STOPPED || runtime.store.failed !== null) this.#drop(runtime.store.failed ?? "the shard has stopped");
       if (result < 0 || gave[0] !== 1) return none;
       output = gave;
     } catch (error) {
@@ -1113,6 +1116,9 @@ export class Shard extends DurableObject<Env> {
       return;
     }
     this.fetched[held ? "held" : "absent"] += 1;
+    // It is answered: a module that is forgotten again before the pump
+    // runs (`retire`) is asked for again, and fetched again.
+    this.#wanted.delete(identity);
     void this.#pump();
   }
 
