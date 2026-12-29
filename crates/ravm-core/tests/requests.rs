@@ -399,6 +399,7 @@ impl World {
                 Record::Slice {
                     reductions, beyond, ..
                 } => self.charged += reductions + beyond,
+                Record::Wanted { .. } => panic!("no host of these tests gives a module"),
                 Record::Exited { pid, exit, remains } => {
                     let term = |word| {
                         remains

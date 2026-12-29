@@ -42,7 +42,10 @@ export class Echo extends WorkerEntrypoint<Env> {
 /** The name of the object of a shard. */
 const SHARD_NAME = /^[a-z0-9_-]{1,64}$/;
 
-const CALLS: readonly string[] = [...TAKES, ...GIVES, ...COUNTS, "batch"];
+/** The exports the door calls as they are. Not those the object keeps
+ *  something of its own beside: what it took away with `retire`, which
+ *  has a door of its own, and that it turned the fetching on. */
+const CALLS: readonly string[] = [...TAKES.filter((name) => name !== "retire" && name !== "fetching"), ...GIVES, ...COUNTS, "batch"];
 
 /** The door of the Worker, for the scripts; the gateway is beside it (specification
  *  §10.3): each request is one call of the boundary of contract 07 to
@@ -70,6 +73,7 @@ const CALLS: readonly string[] = [...TAKES, ...GIVES, ...COUNTS, "batch"];
  *    POST /releases                  `{"modules": […]}`: the identities of modules that were kept, registered as the next release if they are one (specification §11)
  *    POST /shard/NAME/release        `{"release": NUMBER}`: the modules of a release, held by the shard, and the release declared to it
  *    POST /shard/NAME/follow         `{"release": NUMBER}`: the shard, if it is open, comes to that release of the registry by itself, as it does when the gateway names it
+ *    POST /shard/NAME/retire         takes away the releases no actor of the shard is of, and the modules none needs then (specification §11); `?rows=1` takes the rows of the modules too, for a test
  *    POST /shard/NAME/call/EXPORT    one export; `?now=` for `advance`
  *    POST /shard/NAME/give/INPUT     spawn, start, send or whereis of a shard the pump runs; `?end` ends the object after it, for a test
  *    POST /shard/NAME/request        a spawn, answered with how the actor ended
@@ -279,7 +283,7 @@ export default {
       }
     }
 
-    const asked = /^\/shard\/([a-z0-9_-]{1,64})\/((?:call|give)\/([a-z_]+)|request|settle|script|measure|fuse|watch|ring|mark|bloat|module|release|follow|peers|deliver|network|bind|resources|mishaps|rows|end|clear)$/.exec(url.pathname);
+    const asked = /^\/shard\/([a-z0-9_-]{1,64})\/((?:call|give)\/([a-z_]+)|request|settle|script|measure|fuse|watch|ring|mark|bloat|module|release|follow|retire|peers|deliver|network|bind|resources|mishaps|rows|end|clear)$/.exec(url.pathname);
     if (asked === null) return answer(404, { error: "POST /shard/NAME/call/EXPORT" });
     const [, name, what, call] = asked;
     const shard = env.SHARD.get(env.SHARD.idFromName(name!));
@@ -322,6 +326,7 @@ export default {
         }
         return answer(200, await shard.follow(release, end));
       }
+      if (what === "retire") return answer(200, await shard.retire(url.searchParams.get("rows") === "1"));
       if (what === "watch") return answer(200, await shard.watch());
       if (what === "peers") {
         const table: unknown = await request.json().catch(() => null);

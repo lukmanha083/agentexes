@@ -261,6 +261,26 @@ pub extern "C" fn ravm_start(len: i32) -> i32 {
     takes(len, Runtime::start)
 }
 
+/// Whether the host gives the modules the shard asks for (contract 07
+/// §3.10).
+#[unsafe(no_mangle)]
+pub extern "C" fn ravm_fetching(len: i32) -> i32 {
+    takes(len, Runtime::fetching)
+}
+
+/// The host has no module of an identity (contract 07 §3.10).
+#[unsafe(no_mangle)]
+pub extern "C" fn ravm_absent(len: i32) -> i32 {
+    takes(len, Runtime::absent)
+}
+
+/// Takes away the releases and modules no actor needs (contract 07
+/// §3.10).
+#[unsafe(no_mangle)]
+pub extern "C" fn ravm_retire(len: i32) -> i32 {
+    takes(len, Runtime::retire)
+}
+
 /// The host is about to make a request (contract 09 §9.3).
 #[unsafe(no_mangle)]
 pub extern "C" fn ravm_begun(len: i32) -> i32 {

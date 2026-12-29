@@ -24,7 +24,7 @@ The aim is that **a host can be written from this document alone**, and that two
 | H7 | **The boundary has a number**, which the host asks for before anything else. A host and a module with different numbers do not run together | §1.2 |
 | H8 | **What leaves a shard is given only for transactions that are committed.** The module holds back what the open transaction did; a host cannot let it out by mistake | §5.5 |
 
-What is not here yet, and by which issue it comes: a shard that follows a release (M8, issue #216; an actor goes to another release by an instruction of its own, contract 05 §10.1, asked by a message, for which this boundary has no call beside `ravm_send`); a release as a shard is declared it is in §3.1, which raised the number of the boundary to 9. Host calls are contract 09, whose §9 defines what this boundary has for them, named in §3.9 here: the resources of a deployment and the start of an actor that is granted some, two imports that are not the store's (§4.4), and the requests of asynchronous calls with their results. They raised the number to 8. The times of requests count for `ravm_next_timer` (§3.3) with the timeouts of actors (contract 09 §5.4): a shard with an unanswered request and no actor that waits does not answer −1. Messages to and from other shards came with M7: their calls are contract 08 §10 and are named in §3.8 here, and they raised the number to 6. Each adds calls and raises the number of §1.2; none changes a call defined here but as this paragraph says.
+An actor goes to another release by an instruction of its own (contract 05 §10.1), asked by a message, for which this boundary has no call beside `ravm_send`. A module an actor waits for, and the releases and modules that are taken away from a shard, are §3.10, which raised the number of the boundary to 10; a release as a shard is declared it is in §3.1, which raised it to 9. Host calls are contract 09, whose §9 defines what this boundary has for them, named in §3.9 here: the resources of a deployment and the start of an actor that is granted some, two imports that are not the store's (§4.4), and the requests of asynchronous calls with their results. They raised the number to 8. The times of requests count for `ravm_next_timer` (§3.3) with the timeouts of actors (contract 09 §5.4): a shard with an unanswered request and no actor that waits does not answer −1. Messages to and from other shards came with M7: their calls are contract 08 §10 and are named in §3.8 here, and they raised the number to 6. Each adds calls and raises the number of §1.2; none changes a call defined here but as this paragraph says.
 
 ## 1. The module
 
@@ -36,7 +36,7 @@ All arguments and results of the functions are `i32` or `i64`. An `i32` that is 
 
 ### 1.2 The number of the boundary
 
-`ravm_abi() → i32` gives the number of this contract's boundary: **9**. A host calls it first and runs the module only if the number is the one the host was written for. The number is raised when a call is added, removed or changed; the host and the module of one build always agree, so a mismatch is a build that was put together wrongly, and is not something a deploy with two versions brings about (specification §11): each object has the module of its own version.
+`ravm_abi() → i32` gives the number of this contract's boundary: **10**. A host calls it first and runs the module only if the number is the one the host was written for. The number is raised when a call is added, removed or changed; the host and the module of one build always agree, so a mismatch is a build that was put together wrongly, and is not something a deploy with two versions brings about (specification §11): each object has the module of its own version.
 
 ## 2. How bytes cross
 
@@ -81,13 +81,13 @@ Inside the buffers, as in the other contracts: fixed integers are little-endian;
 
 Every export of §3.3 to §3.6, of §3.8 and of §3.9 but `ravm_resources` before `ravm_open` has succeeded is refused (`bad_state`).
 
-**Releases.** A shard has the **base release**, the number 0: the modules of the standard library and those `ravm_load` gave, one for a name. `ravm_release` declares a release of a number from 1: for each name at most one of its modules, and with them the modules of the standard library, which are of the runtime and of every release. The same modules under a number that is declared are that release again, in whatever order they are named; other modules under it, the number 0, an identity the instance neither holds nor has loaded, and two modules of one name are refused (`bad_release`), and so is a new release when the shard has 1,024. A refusal changes nothing. A release is not changed and not taken away.
+**Releases.** A shard has the **base release**, the number 0: the modules of the standard library and those `ravm_load` gave, one for a name. `ravm_release` declares a release of a number from 1: for each name at most one of its modules, and with them the modules of the standard library, which are of the runtime and of every release. The same modules under a number that is declared are that release again, in whatever order they are named; other modules under it, the number 0, an identity the instance neither holds nor has loaded, and two modules of one name are refused (`bad_release`), and so is a new release when the shard has 1,024. A refusal changes nothing. A release is not changed, and is taken away by `ravm_retire` alone, when no actor is of it (§3.10).
 
 An actor is bound to one release, by which its `CALL_EXT` and its `SPAWN*` find their modules (contract 05 §10): a child to that of its spawner, and an actor that `ravm_spawn` or `ravm_start` makes to the release of the **greatest number** that is declared then, or to the base release if none is. The function a spawn from outside names is looked up there. Declaring a release changes no actor that there is. The binding of a durable actor is stored with it (contract 06 §5.3), and the releases are not: the shard keeps none in its store. An actor of a release its shard was not declared in this life finds no module by a name (`undef`), though the modules its continuation names by their identities are there if they are held.
 
-`ravm_load` after `ravm_open` adds the module to the release of the shard that runs. A module is only added: what an actor runs does not change, and one of a name the release has is refused (`bad_module`), whatever its bytes. Its atoms that the shard's table does not hold are added to it and written with the next commit (contract 06 §5.2). Nothing in the shard waits for a module: a host gives a module before it gives what needs it, and a spawn of a function of a module that is not there is `undef`, as is a `CALL_EXT` to one (contract 05 §8.3). Which module a name means is a release's; an actor that goes from one release to another comes with the upgrade (specification §11).
+`ravm_load` after `ravm_open` adds the module to the release of the shard that runs. A module is only added: what an actor runs does not change, and one of a name the release has is refused (`bad_module`), whatever its bytes. Its atoms that the shard's table does not hold are added to it and written with the next commit (contract 06 §5.2). Nothing in the shard waits for a module by its name: a host gives a module before it gives what needs it, and a spawn of a function of a module that is not there is `undef`, as is a `CALL_EXT` to one (contract 05 §8.3). A closure names its module by its identity, and an actor may wait for that one (§3.10). Which module a name means is a release's; an actor that goes from one release to another comes with the upgrade (specification §11).
 
-A host loads, before every `ravm_open`, every module it gave the shard in an earlier life, holds every module it held, and declares every release it declared, under its number: a continuation names the modules it runs, and an actor whose module is not there exits with `undef` when it is loaded (contract 06 §9.3). The host keeps them so that each life has them, in the same store if it can, and writes there that it gave one before it gives the shard anything that needs it.
+A host loads, before every `ravm_open`, every module it gave the shard in an earlier life, holds every module it held, and declares every release it declared, under its number, but those `ravm_retire` said it took away (§3.10): a continuation names the modules it runs, and an actor whose module is not there exits with `undef` when it is loaded (contract 06 §9.3). The host keeps them so that each life has them, in the same store if it can, and writes there that it gave one before it gives the shard anything that needs it.
 
 `ravm_open` reads the store through the imports, and writes: the activation is a transaction (contract 06 §7.1), which is committed before the call returns. If it fails, nothing is activated and the instance is dropped (§6.4).
 
@@ -149,6 +149,7 @@ An input is part of the open transaction and is durable when that is committed: 
 | A batch was applied | `0x03`, `peer: u32`, `incarnation: uleb`, `number: uleb`: the answer to a batch of that shard (§3.8; contract 08 §6.5, §10.2) |
 | A request to make | `0x04`, and what contract 09 §9.3 says of it (§3.9) |
 | A request that is no longer wanted | `0x05`, `ref: u64` (contract 09 §9.3) |
+| A module an actor waits for | `0x06`, `identity: 32 bytes` (§3.10) |
 
 `how` is: 0 its function returned (`normal`); 1, 2, 3 an exception of class `error`, `exit`, `throw` that was not caught; 4 `heap_limit`; 5 `turn_limit`; 6 `mailbox_full`; 7 `name_conflict`; 8 an exit signal; 9 `system_limit`; 10 a defect of the runtime (an instruction it does not run, or a fault), which a host reports and does not hide; 11 `outbox_full` (contract 08 §8).
 
@@ -204,6 +205,20 @@ What a shard has for the host calls of its actors crosses in four exports and tw
 | `ravm_result(len: i32) → i32` | The result of a request, which is the one reply to the actor that asked |
 
 `ravm_start`, `ravm_begun` and `ravm_result` are inputs: they are part of the open transaction (§3.4), and a host follows them with `ravm_run` or `ravm_persist` (§6.2). A request is given by `ravm_take` when the turn that asked is committed, and again by the first `ravm_take` after the recovery of a later life, for as long as it is unanswered.
+
+### 3.10 Modules that are asked for, and releases that are taken away
+
+| Export | |
+|---|---|
+| `ravm_fetching(len: i32) → i32` | One byte: 1 if the host gives the modules the shard asks for, 0 if not, as it is after `ravm_open`. Nothing is given |
+| `ravm_absent(len: i32) → i32` | The identity of a module, 32 bytes: the host has none of it. Nothing is given |
+| `ravm_retire(len: i32) → i32` | `most: uleb`, the most rows of actors the shard may read. Gives `done: u8`, `count: uleb` and as many `number: u32`, `count: uleb` and as many `identity: 32 bytes` |
+
+All three are refused before `ravm_open` (`bad_state`), in every life: a host that gives modules says so after every opening.
+
+**A module that is asked for.** With a host that gives modules, an actor that calls a closure of a module the shard does not hold waits for it in its turn (contract 05 §10), and `ravm_take` gives the record `0x06` with the identity of the module: once for a module, however many actors wait for it. The record is no part of a transaction: it is given when no transaction is open, and what it says holds for the instance that gave it only. The host answers with `ravm_hold` of the module file of that identity, which it keeps with what it holds before every `ravm_open` from then on, since the actor may come to stand in the module (§3.1); or with `ravm_absent`. After either, the actors that waited are runnable, and a host follows it with `ravm_run`. An instance that is lost before the answer has asked nothing: the next life runs the turn of a durable actor again, from its last commit, and asks again; a volatile actor is lost with the instance, as any is. Without `ravm_fetching`, and for a module that was said to be absent, the call is `undef`, as it was before this number of the boundary.
+
+**What is taken away.** `ravm_retire` takes away the releases that no actor of the shard is bound to, but the one of the greatest number, and forgets, of the modules that no release names then, those that no actor stands in: in a frame of its stack in memory, or of its stored continuation. A release that is taken away is as one that was never declared: its number may be declared again. A module that is forgotten is not held: a closure of it that is called is asked for as above, and `ravm_hold` of its file makes it the module it was. The standard library and the modules `ravm_load` gave are of the base release, and stay. `done` is 0, with nothing changed and both lists empty, when the shard recovers or a commit is under way, and when it has more durable actors than `most`: the shard reads the `actor` row of each, and the first piece of its continuation when a module could be forgotten, and writes nothing. A host that is given a release or a module here stops holding and declaring it before the openings that follow; one that goes on does no harm, and the next `ravm_retire` says it again.
 
 ## 4. What the module imports
 
@@ -303,7 +318,6 @@ The host then drops the instance and everything it took from it that it has not 
 
 | | Comes with |
 |---|---|
-| An actor that waits for a module, and a release that is taken away | M8 (issue #216) |
 | The slices of a trace (`Record::Slice`), and reading an actor's state for introspection | M9 |
 
-Each is an addition: new exports, new records of `ravm_take` with tags above `0x05`, new writes of `commit` never. A host of version 1 that meets a record it does not know has met a module of another number, which §1.2 rules out.
+Each is an addition: new exports, new records of `ravm_take` with tags above `0x06`, new writes of `commit` never. A host of version 1 that meets a record it does not know has met a module of another number, which §1.2 rules out.
