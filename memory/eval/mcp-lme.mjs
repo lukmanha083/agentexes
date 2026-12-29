@@ -1,11 +1,14 @@
 // LongMemEval through MCP: does the tool search_memory, asked by the official
 // client with the question as it is, return what holds the answer? It is scored
-// on the text a model would be given. No model is asked, and nothing is paid.
+// on the text a model would be given. With `--ask yes` a model answers from that
+// text alone, and is judged: some $0.002 a question with Haiku, the key as for
+// answer.mjs. Without it nothing is paid.
 //
 // Set up as longmemeval.mjs says at its top, with `--var TOKEN_SECRET:...` too
 // (32 characters or more), then:
 //   node eval/mcp-lme.mjs --url http://127.0.0.1:8787 --data eval/data/longmemeval_s_cleaned.json --n 90 --out <file>
-// Some 25 seconds a question. A line that is not as it was said is counted, as the memory changed it.
+// Some 25 seconds a question. On Cloudflare fill several at once, and wait for
+// Vectorize before the first is asked: `--at-once 4 --settle 240`. A line that is not as it was said is counted, as the memory changed it.
 
 import { appendFileSync } from "node:fs";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
@@ -14,10 +17,21 @@ import { args, call, choose, flush, lines, time } from "./lme.mjs";
 if (!args.out || !args.url) throw new Error("--out and --url are needed");
 const { chosen, types } = choose(args.data, Number(args.n ?? 60));
 const done = new Set(lines(args.out).map((r) => r.id));
+const model = args.ask ? await import("./claude.mjs") : undefined;
+const small = { model: model?.SMALL, max_tokens: 6000 };
 const dayOf = (at) => new Date(at).toISOString().slice(0, 10);
 
-for (const q of chosen) {
-  if (done.has(q.question_id)) continue;
+/** Each of a list, so many at a time. One that fails is told, and is done by the next run. */
+async function each(list, most, run) {
+  const queue = [...list];
+  const kept = [];
+  await Promise.all(Array.from({ length: most }, async () => {
+    for (let q; (q = queue.shift()); ) await run(q).then((x) => kept.push(x), (e) => console.error(`${q.question_id ?? q.q.question_id}: ${e.message}`));
+  }));
+  return kept;
+}
+
+async function fill(q) {
   const tenant = `mcplme-${crypto.randomUUID()}-${q.question_id}`;
   await call(tenant, "defineOntology", { types: ["agent"], predicates: {} });
   const turnsOf = new Map(); // text -> [{ key, s, day }]
@@ -37,6 +51,11 @@ for (const q of chosen) {
   }
   await flush(tenant);
   const fillMs = performance.now() - began;
+  console.error(`filled ${q.question_id} in ${(fillMs / 1000).toFixed(0)} s`);
+  return { q, tenant, turnsOf, evidence, stored, fillMs };
+}
+
+async function measure({ q, tenant, turnsOf, evidence, stored, fillMs }) {
   const { token } = await call(tenant, "createToken", { name: "eval", actor: "bot", reads: "all", methods: ["context"] });
   const seen = {};
   for (const mode of ["auto", "legacy"]) {
@@ -69,16 +88,24 @@ for (const q of chosen) {
     ms: seen.auto.ms, msLegacy: seen.legacy.ms, sameByBoth: seen.auto.text === seen.legacy.text, versions: [seen.auto.version, seen.legacy.version],
     missed: [...wanted].filter((s) => !order.includes(s)).length, wanted: wanted.size, question: q.question,
   };
+  if (args.ask) {
+    const reply = await model.answer(q, text, undefined, small);
+    Object.assign(row, { said: reply.text, right: (await model.judge(q, reply.text, small)).correct });
+  }
   appendFileSync(args.out, `${JSON.stringify(row)}\n`);
-  console.error(`${lines(args.out).length} ${q.question_type} ${q.question_id}: all ${row.all}, turns ${row.turns}, shown ${row.shown}, unknown ${unknown}, ${(fillMs / 1000).toFixed(0)} s`);
+  console.error(`${lines(args.out).length} ${q.question_type} ${q.question_id}: all ${row.all}, turns ${row.turns}, shown ${row.shown}, unknown ${unknown}${args.ask ? `, right ${row.right}, $${model.spent.toFixed(3)} so far` : ""}`);
 }
+
+const filled = await each(chosen.filter((q) => !done.has(q.question_id)), Number(args["at-once"] ?? 1), fill);
+if (args.settle && filled.length > 0) await new Promise((go) => setTimeout(go, Number(args.settle) * 1000));
+await each(filled, 1, measure);
 
 const rows = lines(args.out);
 const mean = (l, f) => { const v = l.map(f).filter((x) => x !== null); return v.length ? v.reduce((a, b) => a + Number(b), 0) / v.length : NaN; };
-console.log("| type | n | R@5 | R@10 | any session | all sessions | answer turns | tokens |\n|---|---|---|---|---|---|---|---|");
+console.log("| type | n | R@5 | R@10 | any session | all sessions | answer turns | tokens | answered right |\n|---|---|---|---|---|---|---|---|---|");
 for (const t of ["all", ...types]) {
   const l = rows.filter((r) => t === "all" || r.type === t);
-  console.log(`| ${t} | ${l.length} | ${mean(l, (r) => r.r5).toFixed(3)} | ${mean(l, (r) => r.r10).toFixed(3)} | ${l.filter((r) => r.any).length} | ${l.filter((r) => r.all).length} | ${mean(l, (r) => r.turns).toFixed(3)} | ${mean(l, (r) => r.tokens).toFixed(0)} |`);
+  console.log(`| ${t} | ${l.length} | ${mean(l, (r) => r.r5).toFixed(3)} | ${mean(l, (r) => r.r10).toFixed(3)} | ${l.filter((r) => r.any).length} | ${l.filter((r) => r.all).length} | ${mean(l, (r) => r.turns).toFixed(3)} | ${mean(l, (r) => r.tokens).toFixed(0)} | ${args.ask ? l.filter((r) => r.right).length : "-"} |`);
 }
 const ms = rows.map((r) => r.ms).sort((a, b) => a - b);
 console.log(`search ms: median ${ms[ms.length >> 1].toFixed(0)}, p95 ${ms[Math.floor(ms.length * 0.95)].toFixed(0)}; the same by both versions: ${rows.filter((r) => r.sameByBoth).length} of ${rows.length}; lines not as they were said: ${rows.reduce((n, r) => n + r.unknown, 0)}`);
