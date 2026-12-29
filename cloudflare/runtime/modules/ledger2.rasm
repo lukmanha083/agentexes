@@ -10,7 +10,9 @@
 ; {upgrade, Release}, at which it goes to that release and is what the
 ; `ledger` of that release makes of its state (`changed/1`), or stays
 ; as it is when its shard has no such release; and `stop`, at which it
-; ends with {total, N}.
+; ends with {total, N}. A release that has no module `ledger` is none
+; to send one to: it ends there with `undef`, and a member of a chain
+; too, with those behind it left.
 ;
 ; Its state is {v2, N}, which `changed/1` makes of the total that the
 ; ledger of the first release has for its state.

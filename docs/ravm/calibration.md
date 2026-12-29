@@ -433,10 +433,10 @@ The limits of contract 08 §8 are confirmed by it and stay: a full channel is ca
 
 | | Under `wrangler dev`, the machine of §1 | On Cloudflare |
 |---|---|---|
-| 1,001 durable actors asked to go to a release, one after another, with a count of them behind | 0.30 to 0.49 s, 2,023 to 2,029 rows written | `platform.md` §36.2 |
-| The same count alone | 0.05 to 0.18 s | |
-| 10,001 actors | 2.4 s, 26,090 rows; the count alone 1.7 to 1.9 s | Not run |
-| A shard takes a release away, with a thousand durable actors | 120 to 167 ms | |
+| 1,001 durable actors asked to go to a release, one after another, with a count of them behind | 0.23 to 0.24 s, 2,016 rows written | `platform.md` §36.2 |
+| The same count alone | 0.06 s | |
+| 10,001 actors, beside clients that added | 2.4 s, 26,090 rows; the count alone 1.7 to 1.9 s | Not run |
+| A shard takes a release away, with a thousand durable actors | 62 to 65 ms | |
 
-- **An upgrade is a turn of the actor**, and costs what a durable turn costs (§11, §12): some 0.2 ms an actor here, most of it the commits, with two rows written. Ten thousand took ten times as long as a thousand, and the actors that were out of memory were loaded for it, which is most of the count alone.
+- **An upgrade is a turn of the actor**, and costs what a durable turn costs (§11, §12): some 0.2 ms an actor here, most of it the commits, with two rows written for each of a thousand and 2.6 for each of ten thousand. Ten thousand took ten times as long as a thousand, and the actors that were out of memory were loaded for it, which is most of the count alone.
 - **What a shard reads to take a release away** is a row or two of every durable actor (`platform.md` §35.4), so its time is the actors' count: bounded at 10,000 (`RETIRE_ROWS`), above which the shard does not look, and said so in 0.48 s.

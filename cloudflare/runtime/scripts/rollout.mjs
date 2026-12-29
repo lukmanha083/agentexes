@@ -23,15 +23,13 @@ export async function rollout() {
   const others = registry.modules.filter((identity) => identity !== first && identity !== second);
   const write = async (modules) => (await ask("/registry", JSON.stringify({ ...deployed, modules }))).registry.release;
   return {
-    /** The release of the deployment before this. */
-    was: registry.release,
     /** Writes the deployment with the ledger of the first release, or
      *  of the second: the number of that release. */
     first: () => write([...others, first]),
     second: () => write([...others, second]),
     /** Gives the shard at `door` a release, as the bootstrap does. */
     give: (door, release) => ask(`${door}/release`, JSON.stringify({ release })),
-    /** The deployment as it was. */
-    restore: () => write(deployed.modules),
+    /** The deployment as it was, without a ledger. */
+    restore: () => write(others),
   };
 }

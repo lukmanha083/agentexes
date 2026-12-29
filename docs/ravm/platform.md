@@ -1412,7 +1412,7 @@ In the preview of this change, a Worker on the platform, 2026-12-25, as a part o
 | `http.fetch` of the entrypoint | 49 | 1.2 | 4.6 |
 
 - **A request is one commit, and one that is made once is two**: the turn that takes a reply asks for the next, so its commit is that of the result too, and the mark of a request that is made once is a commit of its own before the service is asked. The fifth of a commit more is the start and the reading. The rows are those of the durable actor and of its request (`host_call`, contract 09 §7.2), written and deleted. Against `npx wrangler dev` on a laptop every kind but `d1.query` was 1.2 commits; the bucket's were more on the platform, where its calls take long enough for the alarm of two seconds to ring between them. What a ring commits was not looked into.
-- **An immediate call** (contract 09 §4.1) is made in the instruction and has no request, no commit and no row of its own. What one takes is measured since issue #217 by an actor that makes it many times in a row (`often/3` of `calls.rasm`), beside one that only loops as often, each timed by the script from its start until the shard rests, the least of three. Under `npx wrangler dev` (29 December 2026): a turn of the loop 1.0 µs; `clock.now` 0.20 to 0.24 µs more, of 200,000; `random.bytes` of 32 bytes 1.1 µs more; `log.write` of a line of 64 bytes 190 to 240 µs, of 5,000 and of 20,000, which is the console of `wrangler dev`. What the platform gave is §36.2.
+- **An immediate call** (contract 09 §4.1) is made in the instruction and has no request, no commit and no row of its own. What one takes is measured since issue #217 by an actor that makes it many times in a row (`often/3` of `calls.rasm`), beside one that only loops as often, each timed by the script from its start until the shard rests, the least of three. Under `npx wrangler dev` (29 December 2026): a turn of the loop 1.0 µs; `clock.now` 0.20 to 0.24 µs more, of 200,000; `random.bytes` of 32 bytes 1.1 µs more; `log.write` of a line of 64 bytes 190 to 240 µs, of 5,000 (and of 20,000 in a run by hand), which is the console of `wrangler dev`. What the platform gave is §36.2.
 - **The time is the service's.** On a laptop, where a service is a file, a request took 3 to 5 ms: that is what the object adds. On the platform a call of the bucket took 200 to 650 ms, of the database and of the entrypoint some 50 ms, each with the commits around it.
 
 ### 28.3 What is not there yet
@@ -1592,6 +1592,7 @@ What a run writes, counted under `wrangler dev` (every statement of `store.ts`, 
 | `containers` | 2,938 |
 | `sandbox` | 2,474 |
 | `pump`, `clients`, `clients-lose`, `keys`, `place`, `replay`, `names` | 6,345 together |
+| `clients-upgrade` (since issue #217, not in the sum below) | Not counted as these were: the chain's upgrade alone is some 2,000 (§36.2), and its 1,001 durable actors are started and stopped beside it |
 | All | 565,915 |
 
 - **The conformance run** is 510 cases, each in an object of its own that stores the library again: opening a shard writes 222 rows, and a case 674 on average.
@@ -1753,8 +1754,8 @@ The exit criteria of M8 (specification §15) are an upgrade under load without l
 2. lets the clients play; after a quarter of their steps it ends the objects of both shards, **writes the deployment with the second `ledger` in the place of the first**, and gives that release to one shard through the door, as a bootstrap that was broken off after its first shard would have: the other comes to it with a request of the gateway (§35);
 3. from then on sends every ledger `{upgrade, Release}` through the gateway and reads it, again every half second, until it says it is of the second module: a ledger whose shard has not come to the release stays as it is (`REBIND` raises, and it catches that);
 4. deploys the Worker meanwhile, where there is one to deploy, and ends both objects again, as `--lose` does;
-5. keeps the clients adding to the ledgers all the while, a step every quarter of a second each beside their scenarios, and lets them finish when every ledger has gone;
-6. then asks the chain to go to the release, by one message to its head that each member passes on before it goes, with a count behind it that the last member answers; and asks each shard what it takes away (`POST /shard/NAME/retire`).
+5. keeps the clients adding to the ledgers all the while, a step every quarter of a second each beside their scenarios, and lets them finish when every ledger has gone and the objects were ended;
+6. after the clients, asks the chain to go to the release, by one message to its head that each member passes on before it goes, with a count behind it that the last member answers; and asks each shard what it takes away (`POST /shard/NAME/retire`).
 
 What must hold, beside what holds of the clients without it (§21: a tally ends at the sum of what was added, no total is answered twice, and what one client sees comes in its order): **no client sees a ledger of the first module after it saw it of the second**; every ledger is of the second module at the end, with all that was added to it in either; every member of the chain went; and each shard takes the release before away, since nothing is of it.
 
@@ -1766,12 +1767,12 @@ What must hold, beside what holds of the clients without it (§21: a tally ends 
 
 Under `npx wrangler dev` (workerd on a laptop, 29 December 2026), three seeds:
 
-- **Everything held.** 480 steps of eight clients in 6.5 to 7.2 s, two to four of them not answered when the objects were ended and none wrong; each ledger at the sum of what was added to it, at most what was perhaps added more; 134 to 147 totals answered by the first module and 209 to 217 by the second, in that order for every client and every ledger.
-- **A shard was given a release of five modules, one of which it did not hold, in 98 to 117 ms**, and all ten ledgers were of the second module 1.0 to 1.3 s after the release was written, each asked once: the gateway of `wrangler dev` is one isolate, which reads the registry again after a write of its own. On Cloudflare the places it answers from each read it within 30 seconds (§35.3).
-- **The chain of 1,001 durable actors was started in 0.13 to 0.21 s and went to the release in 0.30 to 0.49 s**, the count behind the upgrade among it; a count alone took 0.05 to 0.18 s. It wrote 2,023 to 2,029 rows for that: two for an actor, its row with the release and its continuation.
-- **Each shard took the release before away**, in 73 to 167 ms, the longer for the shard of the chain, of each of which it reads a row or two.
+- **Everything held.** 480 steps of eight clients in 6.5 to 6.7 s, two to six of them not answered when the objects were ended and none wrong; each ledger at the sum of what was added to it, at most what was perhaps added more; 131 to 136 totals answered by the first module and 230 to 244 by the second, in that order for every client and every ledger.
+- **A shard was given a release of five modules, one of which it did not hold, in 108 to 152 ms**, and all ten ledgers were of the second module 1.0 to 1.1 s after the release was written, each asked once: the gateway of `wrangler dev` is one isolate, which reads the registry again after a write of its own. On Cloudflare the places it answers from each read it within 30 seconds (§35.3).
+- **The chain of 1,001 durable actors was started in 0.15 to 0.17 s and went to the release in 0.23 to 0.24 s**, after the clients, the count behind the upgrade among it; a count alone took 0.06 s. It wrote 2,016 rows for that: two for an actor, its row with the release and its continuation.
+- **Each shard took the release before away**, in 62 to 65 ms the shard of the chain and in 21 to 23 ms the other, of each of which it reads a row or two.
 - **The tape of the conformance run** (`upgrades`) was the same as the native run in all its calls.
-- **`--crowd=10000`, by hand**: 10,001 actors were started in 2.4 s, counted in 1.7 s, and went to the release in 2.4 s, the count among it, with 26,090 rows written. Their shard then has more durable actors than it reads the rows of (`RETIRE_ROWS`, §35.3): asked what it takes away, it answered that it had not looked, in 0.48 s, and kept its releases; the other shard took its own away.
+- **`--crowd=10000`, by hand, in a run that asked the chain while the clients still added**: 10,001 actors were started in 2.4 s, counted in 1.7 s, and went to the release in 2.4 s, the count among it, with 26,090 rows written. Their shard then has more durable actors than it reads the rows of (`RETIRE_ROWS`, §35.3): asked what it takes away, it answered that it had not looked, in 0.48 s, and kept its releases; the other shard took its own away.
 
 On Cloudflare: the figures of the preview of this pull request are added below when it has run.
 
@@ -1780,12 +1781,12 @@ On Cloudflare: the figures of the preview of this pull request are added below w
 | What | Where | On Cloudflare | Under `wrangler dev` |
 |---|---|---|---|
 | A shard that runs comes to a release of two modules | §35.2 | 544 ms | 14 to 20 ms |
-| A shard takes a release away, with a thousand durable actors | §36.2 | | 120 to 167 ms |
-| 1,001 durable actors go to a release | §36.2 | | 0.30 to 0.49 s, two rows each |
+| A shard takes a release away, with a thousand durable actors | §36.2 | | 62 to 65 ms |
+| 1,001 durable actors go to a release | §36.2 | | 0.23 to 0.24 s, two rows each |
 | A module that an actor waits for, from R2 | §35.4 | | 27 ms with the activation |
 | `clock.now`, `random.bytes` of 32 bytes, `log.write` of 64 | §28.2 | | 0.2 µs, 1.1 µs, 190 to 240 µs |
-| `r2.get`, `r2.put` of 1 KiB, `r2.delete` | §28.2 | 204, 653, 227 ms | 9 to 15 ms |
-| `d1.query`, `http.fetch` of an entrypoint | §28.2 | 54 ms, 49 ms | 10 to 12 ms |
+| `r2.get`, `r2.put` of 1 KiB, `r2.delete` | §28.2 | 204, 653, 227 ms | 9 to 15 ms in the run of this day, with the script's requests; 3 to 5 ms for the request alone |
+| `d1.query`, `http.fetch` of an entrypoint | §28.2 | 54 ms, 49 ms | 10 to 12 ms, as above |
 | `sandbox.exec`, `sandbox.read`, `sandbox.write` of 1 KiB | §30.2 | 53, 41, 92 ms | |
 | `container.request` of an instance that runs; with its start | §31.2 | 44 to 93 ms; 1.5 to 2.6 s | 5 to 9 ms |
 | A file of 100 MiB put into the store of a sandbox by a Container | §33.2 | 9.9 to 10.6 s | |

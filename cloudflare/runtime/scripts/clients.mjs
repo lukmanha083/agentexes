@@ -346,6 +346,7 @@ async function losses() {
   }
   if (noted.ended !== 2) wrong.push(`the object was ended ${noted.ended} times of 2`);
   if (upgrading !== null) noted.upgrade = await upgrading;
+  // The clients are let go when every ledger has gone.
   return noted;
 }
 
@@ -385,13 +386,12 @@ async function chained() {
 
 /** The release with the second ledger, rolled out: written, given to
  *  the first of the shards, and every ledger asked to go there until
- *  it says that it is of the second module. Then the chain, and what
- *  the shards take away. */
+ *  it says that it is of the second module. */
 async function upgraded(shards) {
   const began = performance.now();
   const since = () => Math.round(performance.now() - began);
   const to = await roll.second();
-  const noted = { releases: to - release, given_ms: null, ledgers_ms: {}, asked: 0 };
+  const noted = { to, releases: to - release, given_ms: null, ledgers_ms: {}, asked: 0 };
   // The release of a shard that is asked through the door, as the
   // bootstrap does; the others come to it with a request of the gateway.
   for (let tries = 0; tries < 5 && noted.given_ms === null; tries += 1) {
@@ -418,21 +418,37 @@ async function upgraded(shards) {
   }
   if (left.size > 0) wrong.push(`${[...left].join(", ")} did not go to the release in ${UPGRADE_MS / 1000} s`);
   noted.all_ms = since();
+  return noted;
+}
 
-  // The chain: every shard is of the release by now, or comes to it
-  // here; the count behind the upgrade is answered when the last
-  // member has gone.
+/** After the clients and the losses: the chain asked to go to the
+ *  release `to`, and what the shards take away then. */
+async function crowded(to) {
+  const noted = {};
   const home = await homes();
-  for (const shard of new Set([...shards, home(CHAIN)])) await ask(`${shard}/follow`, JSON.stringify({ release: to }), REQUEST_MS).catch(() => null);
+  const shards = new Set([...tallies.keys(), CHAIN].map(home));
+  /** A call of the door that an object which is still ending may fail. */
+  const door = async (path, body) => {
+    for (let tries = 0; tries < 5; tries += 1) {
+      const answer = await ask(path, body, REQUEST_MS).catch(() => null);
+      if (answer !== null) return answer;
+      await sleep(500);
+    }
+    return null;
+  };
+  // Every shard is of the release by now, or comes to it here; the
+  // count behind the upgrade is answered when the last member has gone.
+  for (const shard of shards) await door(`${shard}/follow`, JSON.stringify({ release: to }));
   const rows = async () => (await ask(`${home(CHAIN)}/watch`, undefined, REQUEST_MS).catch(() => null))?.written?.rows_written ?? null;
   const written = await rows();
   const rolling = performance.now();
   let went = await crowd("roll", to);
   const roll_ms = Math.round(performance.now() - rolling);
-  // A request that failed may have come through: the count says.
+  // A request that failed may have come through: the count says, and
+  // a chain of which none went is asked again.
   for (let tries = 0; tries < 10 && String(went) !== `0,${CROWD + 1}`; tries += 1) {
     await sleep(500);
-    went = await crowd("poll");
+    went = await crowd(String(went) === `${CROWD + 1},0` ? "roll" : "poll", ...(String(went) === `${CROWD + 1},0` ? [to] : []));
   }
   if (String(went) !== `0,${CROWD + 1}`) wrong.push(`the chain of ${CROWD + 1} went to the release as ${went}`);
   const after = await rows();
@@ -442,9 +458,9 @@ async function upgraded(shards) {
 
   // Nothing is of the release before: the shards take it away.
   noted.retired = [];
-  for (const shard of new Set([...shards, home(CHAIN)])) {
+  for (const shard of shards) {
     const asking = performance.now();
-    const retired = await ask(`${shard}/retire`, undefined, REQUEST_MS).catch(() => null);
+    const retired = await door(`${shard}/retire`);
     const ms = Math.round(performance.now() - asking);
     // But a shard with more durable actors than it reads the rows of
     // for this (`RETIRE_ROWS` of `shard.ts`), which keeps its releases.
@@ -487,6 +503,8 @@ try {
       .finally(() => (lost = true));
   }
   await playing;
+  // The chain after the clients, so that what it takes is its own.
+  if (upgrade && result.losses?.upgrade) Object.assign(result.losses.upgrade, await crowded(result.losses.upgrade.to).catch((error) => (wrong.push(`the chain failed: ${error.brief ?? error.message}`), {})));
   result.seconds = Math.round((Date.now() - began) / 100) / 10;
   Object.assign(result, counts);
   if (upgrade) result.answered_by = { first: answeredBy[0], second: answeredBy[1] };
@@ -523,7 +541,10 @@ try {
   if (upgrade) {
     // The chain ends member by member, and the deployment is written
     // as it was.
-    await call(`/gateway/${CHAIN}/send`, { message: { atom: "stop" } });
+    for (let tries = 0; tries < 40; tries += 1) {
+      if ((await call(`/gateway/${CHAIN}/send`, { message: { atom: "stop" } })).status === 404) break;
+      await sleep(100);
+    }
     if (roll !== null) await roll.restore().catch((error) => wrong.push(`the deployment was not written back: ${error.brief ?? error.name}`));
   }
 }
