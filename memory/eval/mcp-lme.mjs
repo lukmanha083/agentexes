@@ -71,8 +71,14 @@ async function measure({ q, tenant, turnsOf, evidence, stored, fillMs }) {
   const text = seen.auto.text;
   if (/vector search failed/.test(text)) throw new Error(`${q.question_id}: ${text.slice(-200)}`);
   let unknown = 0;
+  /** The turns a line is a part of, if it was cut; none if it may be of more than one text. */
+  const cut = (said) => {
+    const part = said.replace(/^\[…\] | \[…\]$/g, "");
+    const wholes = part === said ? [] : [...turnsOf].filter(([whole]) => whole.includes(part));
+    return wholes.length === 1 ? wholes[0][1] : [];
+  };
   const found = text.split("\n").filter((l) => l.startsWith('{"at"')).map((l) => {
-    const m = JSON.parse(l), all = turnsOf.get(m.text) ?? [];
+    const m = JSON.parse(l), all = turnsOf.get(m.text) ?? cut(m.text);
     const hit = all.find((t) => String(m.at).startsWith(t.day)) ?? all[0];
     if (hit === undefined) unknown++;
     return hit;

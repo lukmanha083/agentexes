@@ -1,6 +1,6 @@
 import { profile, type Profile } from "./profile";
 import { getRun, listRuns, type Run } from "./runs";
-import { compile, day, fuse, oneLine, pack, plain, tokens, type ContextItem, wordsOf } from "./search";
+import { compile, type ContextItem, day, excerpt, fuse, oneLine, pack, plain, tokens, wordsOf } from "./search";
 import { getSession, latest, messageTokens, quiet, saidBefore, type Message, type Said, type Session } from "./sessions";
 import { listSkills, readerOf, type Skill } from "./skills";
 import { elsewhere } from "./spaces";
@@ -25,6 +25,9 @@ const FEW = 5;
 /** Of these the most that are there for their meaning alone: something is always the nearest, also when nothing is near. */
 const NEAREST = 3;
 const MANY = 200;
+/** In a brief context: the messages that stay whole, and the letters that are left of another. */
+const WHOLE = 5;
+const CUT = 600;
 
 export interface ContextInput {
   actor: string;
@@ -42,6 +45,8 @@ export interface ContextInput {
   budget?: number;
   /** The share of each layer, against the others. 0 leaves it out. Default: recent 40, past 25, profile 10, facts 20, runs 10, skills 5. */
   shares?: Partial<Record<Layer, number>>;
+  /** For a search rather than a turn: `past` may take all that the others leave, and its long messages, but for the first few, are cut to the part nearest to the query. */
+  brief?: boolean;
 }
 
 /** That a summary should take the place of the first messages of a session. */
@@ -242,7 +247,7 @@ export function turnContext(sql: Sql, facts: Sql, c: ContextInput, near: Near, h
   const summary = session === null ? null : summaryLine(session);
   const summaryTokens = summary === null ? 0 : HEADING + tokens(summary);
   // What the others leave does not go to `past`: old messages can always be found to fill it.
-  const pastMost = Math.min(c.shares?.past === undefined ? PAST : Infinity, shareOf("past", budget, weights));
+  const pastMost = c.brief === true ? budget : Math.min(c.shares?.past === undefined ? PAST : Infinity, shareOf("past", budget, weights));
 
   /** What is known of the other, if there is anything and it fits. */
   const knownOf = (room: number) => {
@@ -250,7 +255,8 @@ export function turnContext(sql: Sql, facts: Sql, c: ContextInput, near: Near, h
     return p === null || p.tokens > room || p.facts.length + p.links.length + p.ended.length === 0 ? null : p;
   };
   const before = saidBefore(sql, c.actor, other, c.query, near.m, MANY);
-  const found = fuse([before.words, before.named], (m) => m.id);
+  const said = fuse([before.words, before.named], (m) => m.id);
+  const found = c.brief === true ? said.map((m, i) => (i < WHOLE ? m : { ...m, text: excerpt(m.text, c.query, CUT) })) : said;
   const open = (m: Said) => m.session === session?.id && m.n > covered;
 
   // Its own before that of others, where they stand alike. What all spaces know is said once, and a skill of its own hides the common one of that name.
