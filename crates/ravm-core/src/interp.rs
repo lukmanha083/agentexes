@@ -28,7 +28,7 @@ use core::cmp::Ordering;
 
 use ravm_format::instr::Opcode;
 use ravm_format::rtf::Context;
-use ravm_format::term::{Float, Id};
+use ravm_format::term::{Float, HASH_BYTES, Id};
 
 use crate::arena::{Arena, BuildError, View};
 use crate::atoms::{AtomTable, known};
@@ -48,7 +48,7 @@ use crate::word::Word;
 mod persist;
 
 pub use persist::{Persist, PersistError, Place, Restore, RestoreError, Restored};
-pub(crate) use persist::{Settle, SettleError};
+pub(crate) use persist::{Settle, SettleError, named};
 
 /// Words a frame is counted as, besides its slots and operand stack.
 const FRAME_WORDS: usize = 4;
@@ -156,6 +156,12 @@ pub enum Outcome {
     /// The memory limit was reached. Not an exception: no handler runs
     /// (contract 05 §1.4).
     HeapLimit,
+    /// The process is in front of the call of a closure whose module the
+    /// shard does not hold (contract 05 §10), which the process
+    /// names. It stays in front of the instruction, in its turn. Run it
+    /// again when the module is held or is said to be absent. Only from
+    /// a process run by a shard.
+    Wants,
     /// The next instruction is one this interpreter does not run yet. The
     /// process stays in front of it.
     Unsupported(Opcode),
@@ -190,6 +196,9 @@ enum Stop {
     Fault(&'static str),
     /// The budget ran out inside the instruction; its progress is kept.
     Paused,
+    /// A module is not held ([`Process::wants`]): the instruction has
+    /// done nothing, and runs again.
+    Wants,
 }
 
 /// Where to go after an instruction.
@@ -370,6 +379,8 @@ pub struct Process {
     waiting: Option<(Option<Id>, Timeout)>,
     scratch: Vec<Word>,
     finished: Option<Outcome>,
+    /// The identity of the module it waits for ([`Outcome::Wants`]).
+    wants: Option<Box<[u8; HASH_BYTES]>>,
     /// Where the current turn's terms begin. A collection leaves the words
     /// below it as they are.
     floor: usize,
@@ -405,6 +416,7 @@ impl Process {
             waiting: None,
             scratch: Vec::new(),
             finished: None,
+            wants: None,
             floor: 0,
             collection: None,
             collect_at: MIN_YOUNG_WORDS,
@@ -591,6 +603,28 @@ impl Process {
         }
     }
 
+    /// The identity of the module it waits for, in front of the call
+    /// of a closure of it (contract 05 §10).
+    pub(crate) fn wants(&self) -> Option<&[u8; HASH_BYTES]> {
+        self.wants.as_deref()
+    }
+
+    /// For a test: it waits for the module of `hash`.
+    #[cfg(test)]
+    pub(crate) fn wanting(&mut self, hash: [u8; HASH_BYTES]) {
+        self.wants = Some(Box::new(hash));
+    }
+
+    /// It waits for no module any more.
+    pub(crate) fn roused(&mut self) {
+        self.wants = None;
+    }
+
+    /// The modules its frames stand in, as the release has them.
+    pub(crate) fn standing(&self) -> impl Iterator<Item = usize> + '_ {
+        self.frames.iter().map(|frame| frame.module)
+    }
+
     /// Runs until the process finishes or `budget` is spent. `release` and
     /// `atoms` must be the same on every call.
     pub fn run(&mut self, release: &Release, atoms: &AtomTable, budget: &mut Budget) -> Outcome {
@@ -723,6 +757,7 @@ impl Process {
                     return Outcome::Yielded;
                 }
                 Err(Stop::Paused) => return Outcome::Paused,
+                Err(Stop::Wants) => return Outcome::Wants,
                 Err(Stop::Raise(class, reason)) => {
                     self.walk = None;
                     self.raising = Some((class, reason));
@@ -1365,9 +1400,19 @@ impl Process {
                 let View::Closure(closure) = self.arena.view(self.one()?) else {
                     return Err(error(known::BADFUN));
                 };
-                let target = release
-                    .by_hash(&closure.module())
-                    .ok_or(error(known::UNDEF))?;
+                let target = match release.by_hash(&closure.module()) {
+                    Some(target) => target,
+                    // An actor of a shard waits for a module its host
+                    // may have (contract 05 §10); one the host has not
+                    // is `undef`.
+                    None if turn.as_ref().is_some_and(|turn| turn.fetches)
+                        && !release.is_absent(&closure.module()) =>
+                    {
+                        self.wants = Some(Box::new(closure.module()));
+                        return Err(Stop::Wants);
+                    }
+                    None => return Err(error(known::UNDEF)),
+                };
                 let code = release
                     .module(target)
                     .and_then(|m| m.code(closure.function))

@@ -285,7 +285,8 @@ fn tell(shard: &mut Shard, out: &mut Vec<u8>) -> Result<(), HostError> {
             Record::Slice { .. }
             | Record::Applied { .. }
             | Record::Requested(_)
-            | Record::Unwanted { .. } => {}
+            | Record::Unwanted { .. }
+            | Record::Wanted { .. } => {}
         }
     }
     Ok(())

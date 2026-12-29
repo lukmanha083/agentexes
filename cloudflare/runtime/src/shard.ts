@@ -133,6 +133,9 @@ const APPLIED = 0x03;
  *  longer wanted (contract 09 §9.3). */
 const REQUESTED = 0x04;
 const UNWANTED = 0x05;
+/** The record of a module an actor waits for (contract 07 §3.10): its
+ *  identity. */
+const WANTED = 0x06;
 
 /** How long a call that carries a batch may take before it is given up
  *  and made again (contract 08 §11.1). */
@@ -328,7 +331,25 @@ const RELEASES = "h_releases";
 const HELD = 0;
 const DECLARED = 1;
 /** A row of `RELEASES`. */
-type Staged = { kind: number; bytes: Uint8Array };
+type Staged = { kind: number; bytes: Uint8Array; identity?: string };
+/** The most rows of actors a shard reads to find the releases none is
+ *  of (`ravm_retire`): with more, its releases stay. */
+const RETIRE_ROWS = 10_000;
+/** After how long a module an actor waits for is asked of the bucket
+ *  again, when the bucket fails: each time after twice as long, and
+ *  never after longer than the second. */
+const FETCH_AGAIN_MS = 1_000;
+const FETCH_SLOWEST_MS = 30_000;
+/** What `Shard.retire` says. */
+export interface Retired {
+  /** Whether the shard looked: one that is not open, is not settled or
+   *  has too many actors does not. */
+  done: boolean;
+  /** The releases that were taken away. */
+  releases: number[];
+  /** The modules that were forgotten, by their identities in hex. */
+  modules: string[];
+}
 /** The most modules a release names beside the standard library: all
  *  of them are in the memory of the instance that checks one. */
 export const RELEASE_MODULES = 64;
@@ -527,6 +548,19 @@ export class Shard extends DurableObject<Env> {
   /** Those of the modules it holds for a release, and the releases it
    *  was told, each the input of its call in hex. */
   #held = new Set<string>();
+  /** How many releases are being given the shard (`release`). */
+  #releasing = 0;
+  /** Where the rows of the modules that are held are in `RELEASES`, by
+   *  their identities. */
+  #rows = new Map<string, number>();
+  /** Whether the instance was told that its host gives modules. */
+  #fetches = false;
+  /** The modules actors wait for that are being fetched, by their
+   *  identities. */
+  #wanted = new Map<string, Promise<void>>();
+  /** For a test: the modules actors waited for, those the shard was
+   *  given and those there were none of, and what was taken away. */
+  readonly fetched = { wanted: 0, held: 0, absent: 0, releases: 0, modules: 0 };
   #told = new Set<string>();
   /** The release of the greatest number the instance was declared, the
    *  coming to one that is under way, and when one that failed is
@@ -629,11 +663,14 @@ export class Shard extends DurableObject<Env> {
       if ((name === "hold" || name === "release") && result >= 0) {
         const [seen, mark, kind] = name === "hold" ? [this.#held, hex(output), HELD] : [this.#told, hex(input), DECLARED];
         if (!seen.has(mark) && !(name === "hold" && this.#loaded.has(mark))) {
-          if (this.#opened) {
+          // A module that was forgotten with its row left has its row.
+          const kept = kind === HELD && this.#rows.has(mark);
+          if (!kept && this.#opened) {
             const sql = this.ctx.storage.sql;
             sql.exec(`CREATE TABLE IF NOT EXISTS ${RELEASES} (n INTEGER PRIMARY KEY, kind INTEGER NOT NULL, bytes BLOB NOT NULL)`);
             sql.exec(`INSERT INTO ${RELEASES} (n, kind, bytes) VALUES ((SELECT COALESCE(MAX(n), -1) + 1 FROM ${RELEASES}), ?1, ?2)`, kind, input);
-          } else this.#staged.push({ kind, bytes: input });
+            if (kind === HELD) this.#rows.set(mark, sql.exec<{ n: number }>(`SELECT MAX(n) AS n FROM ${RELEASES}`).one().n);
+          } else if (!kept) this.#staged.push(kind === HELD ? { kind, bytes: input, identity: mark } : { kind, bytes: input });
           seen.add(mark);
         }
         if (name === "release") this.#release = Math.max(this.#release, Number(uleb(input, 0)[0]));
@@ -644,6 +681,8 @@ export class Shard extends DurableObject<Env> {
       if (name === "resources" && result >= 0) this.#resources = input;
       if (name === "open" && result >= 0) {
         this.#opened = true;
+        // The rows `#keep` wrote, in their order.
+        for (const [n, { identity }] of this.#staged.entries()) if (identity !== undefined) this.#rows.set(identity, n);
         this.#base = runtime.memory_bytes();
         this.#equip(input, this.#resources, this.#binding);
       }
@@ -801,15 +840,17 @@ export class Shard extends DurableObject<Env> {
       // The releases, which an object of a release before them has no
       // table of.
       if (why === null && sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", RELEASES).toArray().length > 0) {
-        for (const { kind, bytes } of sql.exec<{ kind: number; bytes: ArrayBuffer }>(`SELECT kind, bytes FROM ${RELEASES} ORDER BY n`).toArray()) {
+        for (const { n, kind, bytes } of sql.exec<{ n: number; kind: number; bytes: ArrayBuffer }>(`SELECT n, kind, bytes FROM ${RELEASES} ORDER BY n`).toArray()) {
           const input = new Uint8Array(bytes);
           const [result, identity] = runtime.takes(kind === HELD ? "hold" : "release", input);
           if (result < 0) {
             why = `a ${kind === HELD ? "module of a release" : "release"} was refused: ${result}`;
             break;
           }
-          if (kind === HELD) this.#held.add(hex(identity));
-          else {
+          if (kind === HELD) {
+            this.#held.add(hex(identity));
+            this.#rows.set(hex(identity), n);
+          } else {
             this.#told.add(hex(input));
             this.#release = Math.max(this.#release, Number(uleb(input, 0)[0]));
           }
@@ -887,16 +928,23 @@ export class Shard extends DurableObject<Env> {
    *  release, is said with its result, and the shard is as it was but
    *  for the modules it holds. */
   async release(number: number, identities: string[], end?: "held" | "declared"): Promise<{ result: number; error?: string; identity?: string }> {
-    for (const identity of identities) {
-      const fetched = await this.module(identity, true);
-      if (fetched.result < 0) return { result: fetched.result, error: fetched.error ?? "refused", identity };
+    // Its modules are in no release until it is declared: nothing is
+    // taken away meanwhile (`retire`).
+    this.#releasing += 1;
+    try {
+      for (const identity of identities) {
+        const fetched = await this.module(identity, true);
+        if (fetched.result < 0) return { result: fetched.result, error: fetched.error ?? "refused", identity };
+      }
+      // For a test: the object is ended between the modules and the
+      // release, or after it, with what was written waited for.
+      if (end === "held") await this.#ended();
+      const { result } = await this.call("release", releasing(number, identities), 0);
+      if (end === "declared") await this.#ended();
+      return result === BAD_RELEASE ? { result, error: "bad_release" } : { result };
+    } finally {
+      this.#releasing -= 1;
     }
-    // For a test: the object is ended between the modules and the
-    // release, or after it, with what was written waited for.
-    if (end === "held") await this.#ended();
-    const { result } = await this.call("release", releasing(number, identities), 0);
-    if (end === "declared") await this.#ended();
-    return result === BAD_RELEASE ? { result, error: "bad_release" } : { result };
   }
 
   /** Ends the object for a test, with what it wrote kept. */
@@ -956,6 +1004,8 @@ export class Shard extends DurableObject<Env> {
       if (given.result < 0) throw new Failed(`the release ${number} was refused: ${given.result} ${given.error ?? ""} ${given.identity ?? ""}`);
       this.follows.came += 1;
       this.follows.why = null;
+      // What no actor needs any more goes when a release comes.
+      this.retire();
     } catch (error) {
       // The end of the object by a test is no release that failed.
       if (end !== undefined && this.#runtime === null) throw error;
@@ -964,6 +1014,112 @@ export class Shard extends DurableObject<Env> {
       this.follows.why = error instanceof Error ? error.message : String(error);
       console.error(`the shard did not come to the release ${number}: ${this.follows.why}`);
     }
+  }
+
+  /** Takes away the releases no actor of the shard is of, and the
+   *  modules that no release names then and no actor stands in
+   *  (specification §11): from the shard, and the releases from what
+   *  the object activates it with, so that the lives after this one
+   *  declare them no more. The bucket keeps every module: an actor that
+   *  calls a closure of one that was forgotten waits for it (`#fetch`).
+   *  The shard reads a row or two of every durable actor for it, and
+   *  does nothing if there are more than `RETIRE_ROWS`, or while a
+   *  release is being given.
+   *
+   *  The row of a module that was forgotten goes only with `rows`,
+   *  which a test asks for: a release of the runtime before this one,
+   *  which a rollback brings back, holds what the rows say and fetches
+   *  nothing, so an actor of it that calls a closure of a module whose
+   *  row went would find `undef` (specification §11: a rollback is
+   *  a deploy). Until a later deploy
+   *  turns it on, the lives after this one hold the module again, in
+   *  no release. */
+  retire(rows = false): Retired {
+    const none: Retired = { done: false, releases: [], modules: [] };
+    if (this.#releasing > 0) return none;
+    try {
+      this.#activate();
+    } catch {
+      return none;
+    }
+    const runtime = this.#opened ? this.#runtime : null;
+    if (runtime === null) return none;
+    let output: Uint8Array;
+    try {
+      const [result, gave] = runtime.takes("retire", new Uint8Array(ulebOf(BigInt(RETIRE_ROWS))));
+      // A store that failed under it has stopped the shard: the
+      // instance is dropped, as after any call (contract 07 §6.4).
+      if (result === STOPPED || runtime.store.failed !== null) this.#drop(runtime.store.failed ?? "the shard has stopped");
+      if (result < 0 || gave[0] !== 1) return none;
+      output = gave;
+    } catch (error) {
+      this.#drop(trapped(error));
+      return none;
+    }
+    const view = new DataView(output.buffer, output.byteOffset, output.byteLength);
+    const releases: number[] = [];
+    const modules: string[] = [];
+    let [count, at] = uleb(output, 1);
+    for (; count > 0n; count -= 1n, at += 4) releases.push(view.getUint32(at, true));
+    [count, at] = uleb(output, at);
+    for (; count > 0n; count -= 1n, at += 32) modules.push(hex(output.subarray(at, at + 32)));
+    const sql = this.ctx.storage.sql;
+    if (releases.length > 0) {
+      for (const { n, bytes } of sql.exec<{ n: number; bytes: ArrayBuffer }>(`SELECT n, bytes FROM ${RELEASES} WHERE kind = ?1`, DECLARED).toArray()) {
+        const input = new Uint8Array(bytes);
+        if (!releases.includes(Number(uleb(input, 0)[0]))) continue;
+        sql.exec(`DELETE FROM ${RELEASES} WHERE n = ?1`, n);
+        this.#told.delete(hex(input));
+      }
+    }
+    for (const identity of modules) {
+      const n = this.#rows.get(identity);
+      if (rows && n !== undefined) {
+        sql.exec(`DELETE FROM ${RELEASES} WHERE n = ?1`, n);
+        this.#rows.delete(identity);
+      }
+      this.#held.delete(identity);
+    }
+    this.fetched.releases += releases.length;
+    this.fetched.modules += modules.length;
+    return { done: true, releases, modules };
+  }
+
+  /** Answers the shard that waits for the module of `identity`
+   *  (contract 05 §10): the module of the bucket is held, and kept with
+   *  what the object activates the shard with, since an actor may come
+   *  to stand in it; or the shard is told that there is none, which
+   *  only a bucket that answers says: one that fails is asked again
+   *  until it does, and the actor waits. An instance that was lost
+   *  meanwhile is not answered: the next asks again. */
+  async #fetch(runtime: Runtime, identity: string): Promise<void> {
+    let bytes: Uint8Array | "absent" | "hash_mismatch" = "absent";
+    for (let tries = 1; ; tries += 1) {
+      try {
+        bytes = await within(this.#stored(identity), FOLLOW_MS);
+        break;
+      } catch (error) {
+        if (this.#runtime !== runtime) return;
+        if (tries === 1) console.error(`the module ${identity} could not be read, and is asked for again: ${error instanceof Error ? error.message : String(error)}`);
+        await scheduler.wait(Math.min(FETCH_AGAIN_MS * 2 ** Math.min(tries - 1, 16), FETCH_SLOWEST_MS));
+        if (this.#runtime !== runtime) return;
+      }
+    }
+    if (this.#runtime !== runtime) return;
+    let held = false;
+    if (typeof bytes !== "string") held = (await this.call("hold", bytes, 0)).result >= 0;
+    if (this.#runtime !== runtime) return;
+    try {
+      if (!held) runtime.takes("absent", unhex(identity));
+    } catch (error) {
+      this.#drop(trapped(error));
+      return;
+    }
+    this.fetched[held ? "held" : "absent"] += 1;
+    // It is answered: a module that is forgotten again before the pump
+    // runs (`retire`) is asked for again, and fetched again.
+    this.#wanted.delete(identity);
+    void this.#pump();
   }
 
   /** Before a request that names the release of the deployment: the
@@ -1128,9 +1284,13 @@ export class Shard extends DurableObject<Env> {
 
   /** What the alarm is to be armed for: the first timeout of the shard,
    *  `timer`, which is −1 for none, or the time a channel needs the
-   *  object by, whichever is first; null for neither. */
+   *  object by, whichever is first; null for neither. An actor that
+   *  waits for a module is in no queue of the shard, so an object that
+   *  ended while the module is fetched is brought back as one with a
+   *  request under way is. */
   #due(timer: number): number | null {
     let at = Math.min(timer < 0 ? Infinity : timer, this.#calling ?? Infinity);
+    if (this.#wanted.size > 0) at = Math.min(at, Date.now() + REQUEST_ALARM_MS);
     for (const guard of this.#guards.values()) at = Math.min(at, guard);
     return at === Infinity ? null : at;
   }
@@ -1360,6 +1520,7 @@ export class Shard extends DurableObject<Env> {
       this.#idle.length === 0 &&
       this.#asked.size === 0 &&
       this.#requests.size === 0 &&
+      this.#wanted.size === 0 &&
       this.#following === null &&
       this.#applied.length === 0 &&
       this.#answers.size === 0
@@ -1402,6 +1563,9 @@ export class Shard extends DurableObject<Env> {
       let result: number;
       let timer = -1;
       try {
+        // A shard the pump runs has a host that gives it the modules
+        // it asks for (contract 07 §3.10).
+        if (!this.#fetches) this.#fetches = runtime.takes("fetching", new Uint8Array([1]))[0] >= 0;
         runtime.advance(Date.now());
         result = runtime.run();
         this.slices += 1;
@@ -1456,7 +1620,7 @@ export class Shard extends DurableObject<Env> {
         // request waits for its actor, which may be for long: the alarm
         // stays armed for the shard's timers, and the idle pump after
         // the request has ended arms it for now.
-        if (this.#grown(runtime) && this.#asked.size === 0 && this.#requests.size === 0) {
+        if (this.#grown(runtime) && this.#asked.size === 0 && this.#requests.size === 0 && this.#wanted.size === 0) {
           this.#restart = true;
           await this.#arm(Date.now());
           return;
@@ -1501,6 +1665,21 @@ export class Shard extends DurableObject<Env> {
         waiters?.shift()?.resolve([incarnation, number]);
         if (waiters?.length === 0) this.#answers.delete(peer);
         for (const waiter of this.#applied.splice(0)) waiter.resolve();
+        continue;
+      }
+      if (records[at] === WANTED) {
+        // An actor waits for a module in its turn (contract 05 §10):
+        // it is fetched, once for all that wait for it.
+        const identity = hex(records.subarray(at + 1, at + 33));
+        at += 33;
+        this.fetched.wanted += 1;
+        if (!this.#wanted.has(identity)) {
+          const fetch: Promise<void> = this.#fetch(runtime, identity).finally(() => {
+            if (this.#wanted.get(identity) === fetch) this.#wanted.delete(identity);
+          });
+          this.#wanted.set(identity, fetch);
+          this.ctx.waitUntil(fetch);
+        }
         continue;
       }
       if (records[at] === UNWANTED) {
@@ -1699,6 +1878,9 @@ export class Shard extends DurableObject<Env> {
     this.#given = [];
     this.#staged = [];
     this.#held.clear();
+    this.#rows.clear();
+    this.#fetches = false;
+    this.#wanted.clear();
     this.#told.clear();
     this.#release = 0;
     this.#resources = null;
@@ -1932,6 +2114,7 @@ export class Shard extends DurableObject<Env> {
     reported: number | null;
     release: number;
     follows: { came: number; failed: number; why: string | null };
+    fetched: { wanted: number; held: number; absent: number; releases: number; modules: number };
     restart: boolean;
     carried: Carried;
     made: Made;
@@ -1953,6 +2136,7 @@ export class Shard extends DurableObject<Env> {
       reported: this.#reported ?? null,
       release: this.#release,
       follows: this.follows,
+      fetched: this.fetched,
       restart: this.#restart,
       carried: this.carried,
       made: this.made,
@@ -2233,6 +2417,7 @@ export class Shard extends DurableObject<Env> {
     this.#reported = undefined;
     this.#again = 0;
     Object.assign(this.follows, { came: 0, failed: 0, why: null });
+    Object.assign(this.fetched, { wanted: 0, held: 0, absent: 0, releases: 0, modules: 0 });
     this.#armed = null;
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
