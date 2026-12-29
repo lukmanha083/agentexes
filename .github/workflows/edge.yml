@@ -2,16 +2,16 @@
 # containers. Separate from ci.yml because the firmware is its own workspace
 # with its own toolchain (Espressif's Xtensa Rust and ESP-IDF), and runs only
 # when something under edge/ changes, or one of the crates the firmware
-# shares with the workspace (crates/edge-core and crates/edge-proto, which
+# shares with the workspace (crates/edge-core, edge-link and edge-proto, which
 # ci.yml tests).
 name: Edge
 
 on:
   push:
     branches: [main]
-    paths: ["Cargo.toml", "edge/**", "!edge/gateway/**", "crates/edge-core/**", "crates/edge-proto/**", ".gitmodules", ".github/workflows/edge.yml"]
+    paths: ["Cargo.toml", "edge/**", "!edge/gateway/**", "crates/edge-core/**", "crates/edge-link/**", "crates/edge-proto/**", ".gitmodules", ".github/workflows/edge.yml"]
   pull_request:
-    paths: ["Cargo.toml", "edge/**", "!edge/gateway/**", "crates/edge-core/**", "crates/edge-proto/**", ".gitmodules", ".github/workflows/edge.yml"]
+    paths: ["Cargo.toml", "edge/**", "!edge/gateway/**", "crates/edge-core/**", "crates/edge-link/**", "crates/edge-proto/**", ".gitmodules", ".github/workflows/edge.yml"]
 
 permissions:
   contents: read

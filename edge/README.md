@@ -61,6 +61,7 @@ edge/
   guests/blink/    a container that uses what its manifest grants: a pin it drives, a store that outlives it
   guests/env/      a container that provides a service, started when another looks for it
   guests/reader/   a container that uses services: the one of `env`, and those of the system manager
+  guests/climate/  a container that sends readings to the cloud, a batch each minute
   sdk/             the library for containers in Rust: host calls, events, messages, service frames
   third_party/     WAMR, a git submodule pinned at the tag WAMR-2.4.6
 crates/
@@ -85,6 +86,8 @@ espup install --targets esp32 --toolchain-version 1.100.0.0   # writes ~/export-
 In every shell that builds the firmware, load the toolchain's environment: `. ~/export-esp.sh` in bash or zsh. In fish, which cannot source that file, a function that reads it and sets the same variables does it. ESP-IDF itself (5.5) is downloaded into `~/.espressif` by the first build, which takes several minutes.
 
 Development Wi-Fi credentials and the pairing token go in `firmware/dev.local.toml`, which git ignores. Without an `ssid` the firmware runs with no network; without a `token` it does not start the development agent. They are compiled into the image, so a development image must not leave the bench. Provisioning and `edge pair` (C5 §8.1, `edgecfg`) replace this.
+
+For the link to the cloud (`docs/edge/device-link.md`) the same file has `gateway`, the address of a sync (`https://…/v1/link`), `gateway_key`, the server's public key (64 digits of hex), `device`, the device's id (32), and, for a certificate that is not a public one, `gateway_certificate`, the path of its PEM file. Without a `gateway` there is no link, and `publish` answers `NOT_SUPPORTED`. The public key of the device, to be registered with the gateway, is in the log at the start and in the agent's `/v1/info` as `link_key`.
 
 ```toml
 ssid = "network-name"

@@ -1,6 +1,6 @@
 # The cloud link on the device: the plan
 
-**Status:** a plan of 27 December 2026, whose §7 was decided the same day as proposed. The trial of §2 passed (§9); the rest is not built.
+**Status:** a plan of 27 December 2026, whose §7 was decided the same day as proposed. The trial of §2 passed (§9), and so did the part that runs on a computer (§10). The firmware is built (§11); the marks on the board are not measured yet.
 **Implements:** the device's side of what the gateway takes ([gateway.md](gateway.md)): contract C6 §2, §3 and §6.5 ([06-cloud-link.md](contracts/06-cloud-link.md)), and `publish` and `wall_ms` of C2 (§6.2, §6.11). The first part of Edge M5 on the board.
 
 ## 1. What it is
@@ -46,11 +46,11 @@ So the first step is **a trial on the board**, before anything else is written: 
 
 **Only telemetry is taken.** `publish` on any other topic answers `NOT_SUPPORTED`, and so does the flag for *must arrive*. The gateway acknowledges nothing behind a message it does not know, so one such message would hold up all others.
 
-**A sync** opens a connection, sends all that waits and closes it again, so that its RAM is free in between. It runs at boot, every 5 minutes, and when the queue is half full, never more often than every 20 s. After a failure it waits longer each time, up to 5 minutes.
+**A sync** opens a connection, sends all that waits and closes it again, so that its RAM is free in between. A request has at most some 8 KB of messages: the device holds it beside the queue and TLS. It runs at boot, every 5 minutes, and when the queue is half full, never more often than every 20 s. After a failure it waits longer each time, up to 5 minutes.
 
 **The numbers** `ctr` and `seq` never go back. Each is reserved in flash in blocks of 64, as C6 §2.2 has it for `ctr`: one write for 64, and a restart skips to the next block.
 
-**The time.** The first sync may be empty: its response brings `now_ms`. Until then `wall_ms` answers `NOT_SUPPORTED` and a container dates its readings by `monotonic_us`, as C6 §6.5.3 says. The time is believed only from a response that is signed and answers this very request. A clock that is set does not jump back under a container's batch: a batch that would repeat a time of the one before is the library's to refuse.
+**The time.** The first sync may be empty: its response brings `now_ms`. Until then `wall_ms` answers `NOT_SUPPORTED` and a container dates its readings by `monotonic_us`, as C6 §6.5.3 says. The time is believed only from a response that is signed and answers this very request. A clock that is set does not jump back under a container's batch: if it was set back, the library gives the rows of the next batch the times after the last one.
 
 **TLS.** The device checks the certificate against a list in its firmware. ESP-IDF does not look at the dates of a certificate unless it is told to, and it stays so: the device has no time before its first sync. What is stored and what is believed rests on the two signatures, not on TLS alone.
 
@@ -125,3 +125,20 @@ What it says for the rest:
 - **A container may start while 48 KB stay free, and that is too little now**: TLS, the task's stack of 12 KB and the messages want more than that together. With more than one container the limit has to be raised, which may cost the board its third small container. To be measured with the real link.
 - **The free heap fell by 5 KB in the first 30 requests and then stayed.** Probably connections that were closed and are remembered for two minutes, as a request was made every 3.7 s; that was not checked. Mark 5 is to be measured at the pace of a real link.
 - **Not tried**: a signed request to the gateway, a large response, a request while several containers run.
+
+## 10. The part that runs on a computer
+
+29 December 2026: `client.rs` and `pace.rs` of `crates/edge-link`. Marks 2 and 3 hold there:
+
+- **By tests** (`tests/client.rs`): 300 histories of 60 steps each, with requests and answers lost, requests that arrive twice, answers changed or of another request, and restarts before, between and after the steps of a sync. What was dropped is stored, once and in its order, and no number ever means two messages. A response with any one bit changed is refused.
+- **Against the real gateway** (`npm run device` in `edge/gateway/`), with real signatures: 400 syncs with 5,400 readings, 48 requests and 36 answers lost, 82 wrong answers, 36 restarts and 4 stops of the gateway. 5,371 readings are stored, each once and with its value; the other 29 were in memory only at a restart.
+
+A request is written in one buffer, which is first what is signed and then what is sent: a tree of values and an envelope around it would have taken the messages' bytes several times.
+
+## 11. The firmware
+
+29 December 2026: `link.rs`, `publish` and `wall_ms` of the firmware, `batch.rs` of the library and `edge/guests/climate`. The bytes of the library are held against the database's own decoder (`timeseries-cf/tests/sdk.rs`).
+
+The image has 1,460,768 bytes, of at most 1,490,000. On the board it starts, makes its key and waits longer after each failed sync. **Nothing else is measured there yet**: the Wi-Fi that the board knows was not in reach. For the marks, `npm run board` in `edge/gateway/` is a door for the board in front of the gateway, which loses requests and answers and gives wrong ones when told to, and compares every reading. It was tried with a device of the tests.
+
+Seen in passing: with three containers at the start, the least free heap was 43.5 KB before any TLS, which wants some 21. How much has to stay free for a container to be started is to be decided by mark 5.
