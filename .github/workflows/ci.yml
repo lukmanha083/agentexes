@@ -6,8 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      # On `main` only: the jobs it leaves out are the required checks
+      # of a pull request, which a run without them would show as passed.
       night:
-        description: The simulation alone, with the seeds of a night
+        description: The simulation alone, with the seeds of a night (on main)
         type: boolean
         default: false
   # Each night: the simulation alone, with many seeds.
@@ -20,7 +22,7 @@ permissions:
 # The event is part of the group: the nightly run is on `main` too, and it
 # and a push there must not cancel each other.
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ inputs.night && 'night-' || '' }}${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -32,7 +34,7 @@ env:
 jobs:
   lint:
     name: Format, Clippy, docs
-    if: github.event_name != 'schedule' && !inputs.night
+    if: github.event_name != 'schedule' && !(inputs.night && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -45,7 +47,7 @@ jobs:
 
   test:
     name: Tests (native)
-    if: github.event_name != 'schedule' && !inputs.night
+    if: github.event_name != 'schedule' && !(inputs.night && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -56,7 +58,7 @@ jobs:
 
   wasm:
     name: Build and tests (Wasm)
-    if: github.event_name != 'schedule' && !inputs.night
+    if: github.event_name != 'schedule' && !(inputs.night && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -76,7 +78,7 @@ jobs:
 
   deny:
     name: Dependency audit
-    if: github.event_name != 'schedule' && !inputs.night
+    if: github.event_name != 'schedule' && !(inputs.night && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -95,14 +97,15 @@ jobs:
     # A pull request has one part. A night has ten, side by side, each
     # with seeds of its own: the 100,000 of a night take an hour and a
     # half natively and two in Wasm, which one job did not end (#196).
-    name: ${{ (github.event_name == 'schedule' || inputs.night) && format('Simulation ({0})', matrix.part) || 'Simulation' }}
+    name: ${{ (github.event_name == 'schedule' || (inputs.night && github.ref == 'refs/heads/main')) && format('Simulation ({0})', matrix.part) || 'Simulation' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # A part of a night took 19 to 33 minutes when it was tried.
+    timeout-minutes: 60
     strategy:
       # A part that fails says its seed: the others go on.
       fail-fast: false
       matrix:
-        part: ${{ fromJSON((github.event_name == 'schedule' || inputs.night) && '[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]' || '[0]') }}
+        part: ${{ fromJSON((github.event_name == 'schedule' || (inputs.night && github.ref == 'refs/heads/main')) && '[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]' || '[0]') }}
     env:
       # A pull request replays the same 2,000 logs each time. A night
       # replays 100,000 that no earlier night has, 10,000 in each part.
@@ -111,11 +114,11 @@ jobs:
       # 25. A run of a night started by hand has the seeds of night 0.
       NIGHT: ${{ github.event_name == 'schedule' && github.run_number || '0' }}
       PART: ${{ matrix.part }}
-      SEEDS: ${{ (github.event_name == 'schedule' || inputs.night) && '10000' || '2000' }}
+      SEEDS: ${{ (github.event_name == 'schedule' || (inputs.night && github.ref == 'refs/heads/main')) && '10000' || '2000' }}
       # Through the boundary, where the module in Wasmtime is the slow
       # side: fewer at night, 20,000 in all.
       BOUNDARY_SEEDS: '2000'
-      EVERY: ${{ (github.event_name == 'schedule' || inputs.night) && '25' || '1' }}
+      EVERY: ${{ (github.event_name == 'schedule' || (inputs.night && github.ref == 'refs/heads/main')) && '25' || '1' }}
     steps:
       - uses: actions/checkout@v7
       - name: Install the pinned toolchain
