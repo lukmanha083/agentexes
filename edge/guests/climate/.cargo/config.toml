@@ -1,0 +1,15 @@
+[build]
+target = "wasm32-unknown-unknown"
+
+[target.wasm32-unknown-unknown]
+# One 64 KiB page in total, with 8 KiB of it as the shadow stack: the ESP32
+# without PSRAM cannot spare Rust's default 1 MiB stack + 16 pages.
+rustflags = [
+  "-C", "link-arg=--initial-memory=65536",
+  "-C", "link-arg=--max-memory=65536",
+  "-C", "link-arg=-zstack-size=8192",
+  # Exporting these lets WAMR shrink linear memory to what the module uses
+  # (WASM_ENABLE_SHRUNK_MEMORY) when the code never calls memory.grow.
+  "-C", "link-arg=--export=__heap_base",
+  "-C", "link-arg=--export=__data_end",
+]

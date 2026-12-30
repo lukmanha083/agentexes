@@ -34,6 +34,9 @@ struct Exports {
     resources: Takes,
     start: Takes,
     begun: Takes,
+    fetching: Takes,
+    absent: Takes,
+    retire: Takes,
     result: Takes,
     advance: TypedFunc<i64, i32>,
     run: Gives,
@@ -269,6 +272,9 @@ impl Module {
             resources: export!("ravm_resources"),
             start: export!("ravm_start"),
             begun: export!("ravm_begun"),
+            fetching: export!("ravm_fetching"),
+            absent: export!("ravm_absent"),
+            retire: export!("ravm_retire"),
             result: export!("ravm_result"),
             advance: export!("ravm_advance"),
             run: export!("ravm_run"),
@@ -401,6 +407,18 @@ impl Boundary for Instance {
 
     fn begun(&mut self, input: &[u8]) -> Result<Vec<u8>> {
         self.takes(|exports| &exports.begun, input)
+    }
+
+    fn fetching(&mut self, input: &[u8]) -> Result<Vec<u8>> {
+        self.takes(|exports| &exports.fetching, input)
+    }
+
+    fn absent(&mut self, input: &[u8]) -> Result<Vec<u8>> {
+        self.takes(|exports| &exports.absent, input)
+    }
+
+    fn retire(&mut self, input: &[u8]) -> Result<Vec<u8>> {
+        self.takes(|exports| &exports.retire, input)
     }
 
     fn result(&mut self, input: &[u8]) -> Result<Vec<u8>> {

@@ -38,7 +38,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 
-use ravm_cf::runtime::{APPLIED, BEGAN, ENDED, REQUESTED, Refusal, UNWANTED};
+use ravm_cf::runtime::{APPLIED, BEGAN, ENDED, REQUESTED, Refusal, UNWANTED, WANTED};
 use ravm_core::host::Resource;
 use ravm_core::shard::Config;
 use ravm_core::store::{MemoryStore, Store, TableRow};
@@ -310,6 +310,21 @@ impl Boundary for Taped {
         self.bytes("result", Some(input), result)
     }
 
+    fn fetching(&mut self, input: &[u8]) -> Result<Vec<u8>, Error> {
+        let result = self.inner.fetching(input);
+        self.bytes("fetching", Some(input), result)
+    }
+
+    fn absent(&mut self, input: &[u8]) -> Result<Vec<u8>, Error> {
+        let result = self.inner.absent(input);
+        self.bytes("absent", Some(input), result)
+    }
+
+    fn retire(&mut self, input: &[u8]) -> Result<Vec<u8>, Error> {
+        let result = self.inner.retire(input);
+        self.bytes("retire", Some(input), result)
+    }
+
     fn advance(&mut self, now: i64) -> Result<i32, Error> {
         let result = self.inner.advance(now);
         if let Ok(number) | Err(Error::Refused(number)) = &result {
@@ -516,10 +531,53 @@ func parent/0 export locals 0 stack 4
     POP
     TAIL_CALL asker/0
 end
+
+; Registers the name it is given, takes a closure and then a word, and
+; ends with what the closure gives.
+func holder/1 export locals 0 stack 2
+    LOAD_LOCAL 0
+    SELF
+    REGISTER
+    ATOM infinity
+    RECEIVE @never
+    STORE_LOCAL 0
+    ATOM infinity
+    RECEIVE @never
+    POP
+    LOAD_LOCAL 0
+    CALL_CLOSURE 0
+    RAISE exit
+never:
+    ATOM never
+    RAISE exit
+end
+
+; Sends a closure of the `lib` of its release to every name it is sent,
+; and ends at `stop`.
+func maker/0 export locals 1 stack 3
+loop:
+    ATOM infinity
+    RECEIVE @never
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    ATOM stop
+    EQ
+    JUMP_IF_TRUE @done
+    LOAD_LOCAL 0
+    CALL_EXT lib:make/0
+    SEND
+    JUMP @loop
+done:
+    ATOM stopped
+    RAISE exit
+never:
+    ATOM never
+    RAISE exit
+end
 ",
-    "module lib abi 1\nfunc which/0 export locals 0 stack 1\n    INT 1\n    RETURN\nend\n",
-    "module lib abi 1\nfunc which/0 export locals 0 stack 1\n    INT 2\n    RETURN\nend\n",
-    "module lib abi 1\nfunc which/0 export locals 0 stack 1\n    INT 0\n    RETURN\nend\n",
+    "module lib abi 1\nfunc which/0 export locals 0 stack 1\n    INT 1\n    RETURN\nend\nfunc make/0 export locals 0 stack 1\n    MAKE_CLOSURE which/0 0\n    RETURN\nend\n",
+    "module lib abi 1\nfunc which/0 export locals 0 stack 1\n    INT 2\n    RETURN\nend\nfunc make/0 export locals 0 stack 1\n    MAKE_CLOSURE which/0 0\n    RETURN\nend\n",
+    "module lib abi 1\nfunc which/0 export locals 0 stack 1\n    INT 0\n    RETURN\nend\nfunc make/0 export locals 0 stack 1\n    MAKE_CLOSURE which/0 0\n    RETURN\nend\n",
 ];
 
 /// What [`releases`] was answered: the codes of what was refused, and
@@ -530,6 +588,13 @@ end
 pub struct Released {
     pub refused: Vec<i32>,
     pub lives: [Vec<Option<Vec<u8>>>; 2],
+    /// What the actors that called a closure of a module the shard did
+    /// not hold ended with: the two whose module the host gave, and the
+    /// one whose module it had not.
+    pub waited: [Option<Vec<u8>>; 3],
+    /// What `ravm_retire` gave: with a shard that may read no row, with
+    /// one that may, and after the module was held again.
+    pub retired: [Vec<u8>; 3],
 }
 
 /// A shard with actors of two releases side by side (specification
@@ -594,6 +659,13 @@ pub fn releases(side: Side<'_>, store: &MemoryStore) -> Released {
     assert_eq!(instance.release(&releasing(1, &[&app, &first])), Ok(vec![]));
     assert_eq!(instance.open(&opening(1, 0, &[])), Ok(vec![1, 0]));
     let old = family(&mut *instance);
+    // An actor of the release 1 that makes closures of its `lib`, for
+    // the next life.
+    let output = instance
+        .spawn(&spawning_as("app", "maker", &[], true))
+        .expect("spawns");
+    let maker = u64::from_le_bytes(output.try_into().expect("a serial"));
+    rest(&mut *instance);
     // The second `lib` is held by the shard that runs, in no release:
     // a module of its name is there, and `ravm_load` refuses it.
     refused.push(refusal(instance.load(two)));
@@ -643,7 +715,86 @@ pub fn releases(side: Side<'_>, store: &MemoryStore) -> Released {
     // A root actor of this life is of the release 2.
     let last = family(&mut *instance);
     lives[1].push(asked(&mut *instance, last[0]));
-    Released { refused, lives }
+
+    // Three actors of the release 2 are each sent a closure of the `lib`
+    // of the release 1, by the last actor of that release, which ends.
+    let atom = |name: &str| Term::atom(name).expect("an atom");
+    // A host gives the atoms a module has.
+    let names = ["holder", "maker", "asker"];
+    let holders: Vec<u64> = names
+        .iter()
+        .map(|name| {
+            let output = instance
+                .spawn(&spawning_as("app", "holder", &[atom(name)], true))
+                .expect("spawns");
+            rest(&mut *instance);
+            u64::from_le_bytes(output.try_into().expect("a serial"))
+        })
+        .collect();
+    for name in names.iter().chain(&["stop"]) {
+        assert_eq!(instance.send(&sending(maker, &atom(name))), Ok(vec![]));
+        rest(&mut *instance);
+    }
+    assert_eq!(instance.fetching(&[1]), Ok(vec![]));
+    refused.push(refusal(instance.fetching(&[2])));
+    refused.push(refusal(instance.absent(&[0; 31])));
+    // No actor is of the release 1 any more, and none stands in its
+    // `lib`: both go, unless the shard may not read its rows for it.
+    let most = |rows: u64| {
+        let mut input = Vec::new();
+        write_uleb(&mut input, rows);
+        input
+    };
+    let unread = instance.retire(&most(0)).expect("is answered");
+    let read = instance.retire(&most(1000)).expect("is answered");
+    // An actor that calls a closure of a module the shard does not hold
+    // waits for it in its turn (contract 05 §10): the host is told
+    // which, once, and gives it.
+    let mut ended: BTreeMap<u64, Option<Vec<u8>>> = BTreeMap::new();
+    // Tells `holder` to go on, if there is one, and gives what the host
+    // is asked for until the shard has nothing to do.
+    let mut go = |instance: &mut dyn Boundary, holder: Option<u64>| {
+        if let Some(holder) = holder {
+            assert_eq!(instance.send(&sending(holder, &atom("which"))), Ok(vec![]));
+        }
+        let mut wanted = Vec::new();
+        for record in rest(instance) {
+            match record {
+                News::Wanted { hash } => wanted.push(hash.to_vec()),
+                News::Ended { serial, reason, .. } => {
+                    ended.insert(serial, reason);
+                }
+                _ => {}
+            }
+        }
+        wanted
+    };
+    assert_eq!(
+        go(&mut *instance, Some(holders[0])),
+        std::slice::from_ref(&first)
+    );
+    assert!(
+        go(&mut *instance, Some(holders[1])).is_empty(),
+        "the host was told"
+    );
+    assert_eq!(instance.hold(one), Ok(first.clone()));
+    assert!(go(&mut *instance, None).is_empty());
+    // The module is forgotten again, asked for again, and the host has
+    // it no more.
+    let again = instance.retire(&most(1000)).expect("is answered");
+    assert_eq!(
+        go(&mut *instance, Some(holders[2])),
+        std::slice::from_ref(&first)
+    );
+    assert_eq!(instance.absent(&first), Ok(vec![]));
+    assert!(go(&mut *instance, None).is_empty());
+    let waited = [0, 1, 2].map(|holder| ended.get(&holders[holder]).cloned().flatten());
+    Released {
+        refused,
+        lives,
+        waited,
+        retired: [unread, read, again],
+    }
 }
 
 /// The input of `ravm_resources` (contract 09 §9.1): the resources in
@@ -753,6 +904,8 @@ pub enum News {
     },
     /// A request that is no longer wanted.
     Unwanted { reference: u64 },
+    /// A module an actor waits for (contract 07 §3.10): its identity.
+    Wanted { hash: [u8; 32] },
 }
 
 /// The records of an output of `ravm_take`.
@@ -812,6 +965,9 @@ pub fn news(output: &[u8]) -> Vec<News> {
             }
             UNWANTED => all.push(News::Unwanted {
                 reference: number(&mut input),
+            }),
+            WANTED => all.push(News::Wanted {
+                hash: input.array().expect("an identity"),
             }),
             other => panic!("no record begins with {other}"),
         }
@@ -1110,6 +1266,7 @@ impl<'a> Replay<'a> {
                     self.asked.insert(reference, class).is_none(),
                     "the request {reference} was given twice"
                 ),
+                News::Wanted { .. } => panic!("no host of a replay gives a module"),
                 News::Unwanted { reference } => {
                     assert!(
                         self.asked.remove(&reference).is_some(),

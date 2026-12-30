@@ -252,7 +252,11 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn head(out: &mut Vec<u8>, major: u8, argument: u64) {
+/// Writes the head of an item in its shortest form: its major type and its
+/// argument, which for bytes and text is their length and for arrays and
+/// maps the number of their entries. For who writes an item larger than
+/// what should be copied.
+pub fn head(out: &mut Vec<u8>, major: u8, argument: u64) {
     let major = major << 5;
     match argument {
         0..=23 => out.push(major | argument as u8),

@@ -12,9 +12,15 @@
 //   release still, and the shard has both.
 // - A shard that a host is to open is given its releases before the
 //   opening.
+// - A release no actor is of is taken away from a shard, and its
+//   module that no other release names with it: also from what the
+//   object activates the shard with. An actor that then calls a closure
+//   of that module waits for it in its turn, the object fetches it from
+//   the bucket, and the actor goes on (contract 05 §10), in the next
+//   life of the object too.
 //
 // Each run registers two releases, which stay in the registry: nothing
-// takes a release away.
+// takes a release away from there.
 //
 //   RUNTIME_URL=… RUNTIME_TOKEN=… npm run releases -- [--save[=AS]]
 import { createHash, randomBytes } from "node:crypto";
@@ -81,6 +87,7 @@ const expect = (holds, what) => holds || wrong.push(what);
 
 const running = named("releases");
 const later = named("releases-before");
+const retiring = named("releases-retired");
 try {
   // The modules, and the releases of them.
   for (const file of files) {
@@ -169,8 +176,50 @@ try {
   const root_after = await ended(later, inputs.which);
   expect(root_after === TWO, "in its next life too");
   result.before_open = { root, root_after };
+
+  // A lender of the first release sends two holders of the second a
+  // closure of its `lib`, and ends: no actor is of the first release
+  // then, and none stands in its `lib`.
+  const spawned = async (shard, input, what) => {
+    const started = await ask(`${shard}/give/spawn`, bytes(input));
+    expect(started.result >= 0, `${what} is started`);
+    await ask(`${shard}/settle`);
+  };
+  expect((await ask(`${retiring}/call/open`, bytes(inputs.open))).result >= 0, "a third shard opens");
+  expect((await release(retiring, first.release)).result === 0, "and is given the first release");
+  await spawned(retiring, inputs.lend, "a lender of the first release");
+  expect((await release(retiring, second.release)).result === 0, "and the second");
+  for (const input of inputs.hold) await spawned(retiring, input, "a holder of the second release");
+  const early_retire = await ask(`${retiring}/retire`);
+  expect(early_retire.done === true && early_retire.releases.length === 0 && early_retire.modules.length === 0, "a release an actor is of stays");
+  for (const input of inputs.nudge) expect((await ended(retiring, input)) === inputs.sent, "the lender is told");
+  await ask(`${retiring}/settle`);
+  // With the row of the module, which a shard that comes to a release
+  // by itself leaves for a release of the runtime before this one.
+  const retired = await ask(`${retiring}/retire?rows=1`);
+  expect(retired.done === true && retired.releases.length === 1 && retired.releases[0] === first.release, "the release no actor is of is taken away");
+  expect(retired.modules.length === 1 && retired.modules[0] === one, "and its module that no release names is forgotten");
+  // The next life is activated without them, and a holder that calls
+  // the closure waits for the module, which the object fetches.
+  await ask(`${retiring}/end`);
+  const [, , holder, other] = Object.keys(inputs.ask);
+  const began_wait = performance.now();
+  const fetched = await ended(retiring, inputs.ask[holder]);
+  const wait_ms = Math.round(performance.now() - began_wait);
+  expect(fetched === ONE, "an actor that calls a closure of a forgotten module waits for it and goes on");
+  const watched = await ask(`${retiring}/watch`);
+  expect(watched.fetched.wanted === 1 && watched.fetched.held === 1 && watched.fetched.absent === 0, "the object fetched it once");
+  expect(watched.release === second.release, "and the shard is of the second release");
+  // No actor stands in it: it goes again, and is fetched again.
+  const again_retired = await ask(`${retiring}/retire?rows=1`);
+  expect(again_retired.done === true && again_retired.releases.length === 0 && again_retired.modules[0] === one, "the module is forgotten again");
+  const again_fetched = await ended(retiring, inputs.ask[other]);
+  expect(again_fetched === ONE, "and waited for again");
+  const root_of_two = await ended(retiring, inputs.which);
+  expect(root_of_two === TWO, "a new root actor is of the second release");
+  result.retired = { early: early_retire, retired, fetched: watched.fetched, wait_ms, again: again_retired.modules.length };
 } finally {
-  for (const shard of [running, later]) {
+  for (const shard of [running, later, retiring]) {
     try {
       await ask(`${shard}/clear`);
     } catch (error) {

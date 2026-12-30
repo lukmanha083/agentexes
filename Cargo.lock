@@ -466,6 +466,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "curve25519-dalek"
+version = "5.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c9d0676e79dd3ef3a892be92b0f85c903a7a26b8ddd51f6af3eee884bfcdb57"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.2",
+ "curve25519-dalek-derive",
+ "digest 0.11.3",
+ "fiat-crypto",
+ "rustc_version",
+ "subtle",
+]
+
+[[package]]
+name = "curve25519-dalek-derive"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f46882e17999c6cc590af592290432be3bce0428cb0d5f8b6715e4dc7b383eb3"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -486,8 +512,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "ed25519"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29fcf32e6c73d1079f83ab4d782de2d81620346a5f38c6237a86a22f8368980a"
+dependencies = [
+ "signature",
+]
+
+[[package]]
+name = "ed25519-dalek"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ebaa1a2bf1290ab3bfe5a7b771d050ebffab2711c19a81691c683a5144a25de"
+dependencies = [
+ "curve25519-dalek",
+ "ed25519",
+ "sha2 0.11.3",
+ "subtle",
+]
+
+[[package]]
 name = "edge-cli"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "edge-core",
  "edge-proto",
@@ -495,28 +542,29 @@ dependencies = [
 
 [[package]]
 name = "edge-core"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "sha2 0.11.3",
 ]
 
 [[package]]
 name = "edge-link"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
+ "ed25519-dalek",
  "edge-core",
 ]
 
 [[package]]
 name = "edge-link-cf"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "edge-link",
 ]
 
 [[package]]
 name = "edge-proto"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "sha2 0.11.3",
 ]
@@ -566,6 +614,12 @@ name = "fallible-streaming-iterator"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
+
+[[package]]
+name = "fiat-crypto"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
 name = "find-msvc-tools"
@@ -1028,7 +1082,7 @@ dependencies = [
 
 [[package]]
 name = "ravm-cf"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "ravm-core",
  "ravm-format",
@@ -1037,7 +1091,7 @@ dependencies = [
 
 [[package]]
 name = "ravm-core"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "criterion",
  "proptest",
@@ -1048,7 +1102,7 @@ dependencies = [
 
 [[package]]
 name = "ravm-format"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "proptest",
  "sha2 0.11.3",
@@ -1057,7 +1111,7 @@ dependencies = [
 
 [[package]]
 name = "ravm-host"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "criterion",
  "getrandom",
@@ -1069,7 +1123,7 @@ dependencies = [
 
 [[package]]
 name = "ravm-std"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "ravm-core",
  "ravm-format",
@@ -1077,7 +1131,7 @@ dependencies = [
 
 [[package]]
 name = "ravm-wasmtime"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "ravm-cf",
  "ravm-core",
@@ -1176,6 +1230,15 @@ name = "rustc-hash"
 version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
+
+[[package]]
+name = "rustc_version"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
+dependencies = [
+ "semver",
+]
 
 [[package]]
 name = "rustix"
@@ -1287,6 +1350,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
+name = "signature"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "28d567dcbaf0049cb8ac2608a76cd95ff9e4412e1899d389ee400918ca7537f5"
+
+[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1306,6 +1375,12 @@ name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
+
+[[package]]
+name = "subtle"
+version = "2.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "syn"

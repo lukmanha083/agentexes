@@ -169,6 +169,8 @@ impl Vm {
                 Outcome::Unsupported(opcode) => Res::Unsupported(opcode),
                 // Only a process that a shard runs reaches a receive.
                 Outcome::Receive { .. } => Res::Fault("a receive outside a shard"),
+                // Nor waits for a module.
+                Outcome::Wants => Res::Fault("a wait for a module outside a shard"),
                 Outcome::Fault(what) => Res::Fault(what),
             };
             return (

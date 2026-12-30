@@ -180,6 +180,7 @@ impl World<'_> {
                     Record::Applied { peer, mark } => {
                         sequence.extend([4, u64::from(peer), mark.0, mark.1]);
                     }
+                    Record::Wanted { .. } => panic!("no host of this target gives a module"),
                     // What the host is asked (contract 09 §3.4), and
                     // what it need not do any more.
                     Record::Requested(request) => {

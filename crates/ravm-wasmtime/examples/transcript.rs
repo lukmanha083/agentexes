@@ -557,6 +557,66 @@ fn releases() {
         assert_eq!(ended(&mut shard, input), answers[of]);
     }
 
+    // A module that is forgotten and waited for (contract 05 §10): a
+    // lender of the first release sends two holders of the second a
+    // closure of its `lib` and ends, the release and the module are
+    // taken away, and a holder that is asked waits for the module,
+    // which the host holds again.
+    let lend = spawning_as("versions", "lend", &[atom("old")], true);
+    let holders = ["new", "new_child"];
+    let hold = holders.map(|name| spawning_as("versions", "hold", &[atom(name)], true));
+    let nudge = ["new", "new_child", "stop"]
+        .map(|word| spawning("versions", "nudge", &[atom("old"), atom(word)]));
+    let sent = encode_document(&atom("sent"), Context::Storage, usize::MAX).expect("encodes");
+    let mut shard = Native::new(Box::new(MemoryStore::new()));
+    shard.open(&opening(1, 0, &[])).expect("opens");
+    for file in &files {
+        shard.hold(file).expect("is held");
+    }
+    release(&mut shard, 1, 1);
+    shard.spawn(&lend).expect("spawns");
+    rest(&mut shard);
+    release(&mut shard, 2, 2);
+    for input in &hold {
+        shard.spawn(input).expect("spawns");
+        rest(&mut shard);
+    }
+    for input in &nudge {
+        assert_eq!(ended(&mut shard, input), sent);
+    }
+    shard.fetching(&[1]).expect("is taken");
+    let mut most = Vec::new();
+    ravm_format::wire::write_uleb(&mut most, 1000);
+    for holder in 0..2 {
+        // The release 1, the first time, and its `lib` both times.
+        let retired = shard.retire(&most).expect("is answered");
+        let head: &[u8] = if holder == 0 {
+            &[1, 1, 1, 0, 0, 0, 1]
+        } else {
+            &[1, 0, 1]
+        };
+        assert_eq!(retired, [head, &held[1]].concat());
+        let output = shard.spawn(&ask[2 + holder]).expect("spawns");
+        let asker = u64::from_le_bytes(output.try_into().expect("a serial"));
+        rest(&mut shard);
+        let wanted = news(&shard.take().expect("gives"));
+        assert!(
+            wanted
+                .iter()
+                .any(|record| matches!(record, News::Wanted { hash } if hash[..] == held[1][..])),
+            "the holder waits for the module"
+        );
+        shard.hold(&files[1]).expect("is held");
+        rest(&mut shard);
+        let answered = news(&shard.take().expect("gives"))
+            .into_iter()
+            .find_map(|record| match record {
+                News::Ended { serial, reason, .. } if serial == asker => reason,
+                _ => None,
+            });
+        assert_eq!(answered.as_ref(), Some(&answers[0]));
+    }
+
     let quoted = |all: &[Vec<u8>]| {
         all.iter()
             .map(|bytes| format!(r#""{}""#, hex(bytes)))
@@ -570,13 +630,17 @@ fn releases() {
         .collect::<Vec<_>>()
         .join(", ");
     println!(
-        r#"{{"modules": [{}], "open": "{}", "family": {{"old": "{}", "new": "{}"}}, "ask": {{{asks}}}, "which": "{}", "answers": [{}]}}"#,
+        r#"{{"modules": [{}], "open": "{}", "family": {{"old": "{}", "new": "{}"}}, "ask": {{{asks}}}, "which": "{}", "answers": [{}], "lend": "{}", "hold": [{}], "nudge": [{}], "sent": "{}"}}"#,
         quoted(&files),
         hex(&opening(1, 0, &[])),
         hex(&family("old")),
         hex(&family("new")),
         hex(&which),
         quoted(&answers),
+        hex(&lend),
+        quoted(&hold),
+        quoted(&nudge),
+        hex(&sent),
     );
 }
 
@@ -836,8 +900,9 @@ fn idle_actors() -> Vec<String> {
 /// Wasm answered. A step `load` names its module by its place among
 /// the files. A case that did not end as its line says is no tape for
 /// another host, and ends this. After them the examples of durable
-/// actors of `ravm-host`, each a tape of the lives of one shard, and
-/// one of a shard with actors of two releases.
+/// actors of `ravm-host`, each a tape of the lives of one shard, one of
+/// a shard with actors of two releases, and one of an actor that goes
+/// from one to the other.
 fn conformance() {
     let mut files: Vec<String> = Vec::new();
     let mut suites = Vec::new();
@@ -914,10 +979,19 @@ fn conformance() {
     // (specification §11).
     let releases = Tape::default();
     common::releases(Side::Taped(&releases), &MemoryStore::new());
+    // An actor that goes to a release by a message, between the steps
+    // it counts (specification §11; the log of `sim::upgrades`).
+    let upgrades = Tape::default();
+    common::run(
+        Side::Taped(&upgrades),
+        &sim::upgrades(),
+        &MemoryStore::new(),
+    );
     let examples = [
         ("durable_counter", counter()),
         ("idle_actors", idle_actors()),
         ("releases", releases.steps()),
+        ("upgrades", upgrades.steps()),
     ]
     .map(|(name, steps)| {
         format!(

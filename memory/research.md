@@ -1575,3 +1575,73 @@ The same 1,000 facts, but in groups that are named in `also`, and none in the co
 - **To go beyond**, in this order: a space that keeps the common skills for some seconds, as it does the rules, so that a turn need not ask the common memory if there are no facts in it; and Vectorize for a group that is large.
 
 In all the runs wrote some 52,000 rows, 5 cents. Not tried: Vectorize itself, which adds its own time to a turn; facts that differ in length; and more than a minute or two of load.
+
+## 28. The search over MCP on LongMemEval, and a word that was taken for a password
+
+*29 December 2026. `eval/mcp-lme.mjs`, at home, `bge-small`, no model asked. 90 questions, 15 of each type, each history written as sessions; the question as it is goes to `search_memory`, by the official client.*
+
+| | R@5 | R@10 | A session of the answer in the first 5, 10 | All sessions of the answer | Turns of the answer |
+|---|---|---|---|---|---|
+| All 90 | 0.967 | 0.981 | 89, 90 | 87 | 0.888 |
+| Several sessions | 0.906 | 0.906 | 15, 15 | 13 | 0.709 |
+| Preference | 0.933 | 1.000 | 14, 15 | 15 | 0.689 |
+
+A search took 34 ms in the middle, 49 for 5 in 100, and gave some 4,780 tokens. Both versions of MCP gave the same text for all 90.
+
+- **The sessions are found; not all their turns are.** Counts over several sessions and preferences are the weak ones, as in §9.
+- **Nine questions were given a line that was not as it had been said.** The two that were looked into had the same cause: `withoutSecrets` took "basic" and any word of 8 letters after it for a login, so "a basic template" was kept as "a basic [removed]", for good. Of the 189,515 different messages of the set it did so 1,174 times.
+- **Now what follows "Basic" must be a login**: `user:password` in base64, or anything at all in a field named so, as `Authorization:`. Two are left in the set, both "Basic Overnight Oats", which can be read as one. That is left so: a password kept is worse than a word lost.
+- The table is from before this was mended. In the two looked into, the changed line was in no session of the answer.
+
+### 28.1 On Cloudflare, and answered
+
+*The same day and questions, on a Worker with Workers AI (`bge-base-en-v1.5`) and Vectorize. Haiku 5.5 answered from what `search_memory` gave and from nothing else, and Haiku judged (`--ask yes`), $0.09.*
+
+| | R@5 | R@10 | All sessions of the answer | Turns of the answer | Answered right |
+|---|---|---|---|---|---|
+| All 90 | 0.964 | 0.979 | 86 | 0.889 | **70** |
+| Knowledge update | 1.000 | 1.000 | 15 | 1.000 | 15 |
+| Assistant's words | 1.000 | 1.000 | 15 | 1.000 | 15 |
+| User's words | 1.000 | 1.000 | 15 | 1.000 | 14 |
+| Time | 0.922 | 0.944 | 13 | 0.916 | 13 |
+| Several sessions | 0.928 | 0.928 | 13 | 0.731 | 8 |
+| Preference | 0.933 | 1.000 | 15 | 0.689 | 5 |
+
+- **It finds as much as at home.** A search takes 695 ms in the middle and 1,020 for 5 in 100, from a laptop, against 34 and 49.
+- **17 of the 20 wrong are sums over several sessions, 7, and preferences, 10**, and 15 of those had all the sessions: what is missing is a turn, or the use of it. Of the 20, 8 had every turn of the answer.
+- Three questions failed as the connection was lost, and were done again.
+- **All other features** (`eval/features.mjs`, 87 checks by 52 of the 54 methods; `extract` and `settle` are left to `events.mjs` and `entities.mjs`): all is well, at home and there.
+
+## 29. More messages in a search, and all 500 questions answered over MCP
+
+*29 December 2026. `eval/cc-lme.mjs`: Claude Code (`claude -p`, Haiku 5.5) with the memory connected over MCP and no other tool. It searches by itself, as often as it likes; Haiku judges. At home, `bge-small`, on the limits of a plan, with no API key. All 500 questions of LongMemEval-S, the 30 without an answer among them.*
+
+**What was wrong.** For the 90 questions of §28, every turn of an answer was among the 200 messages that the search ranks, but some 20 were shown: long replies of the assistant took the room. A trial over the ranked lists, without a model, gave the part of the answer's turns that is shown:
+
+| | Tokens | Messages | Several sessions | Preference | Time |
+|---|---|---|---|---|---|
+| Whole messages, as before | 4,800 | 20 | 0.69 | 0.69 | 0.93 |
+| Whole messages | 8,000 | 31 | 0.84 | 0.76 | 0.96 |
+| The assistant's cut to 600 letters | 4,800 | 37 | 0.87 | 0.84 | 0.96 |
+| The assistant's cut to 600 letters | 8,000 | 60 | 0.90 | 1.00 | 0.99 |
+
+**What was changed.** `search_memory` asks for a `brief` context: `past` may take what the others leave, the first five messages are whole, and any other is cut to the 600 letters nearest to the query. That is a little other than in the trial, where only the messages of the assistant were cut, the first five too. Its description now says to look for what the user likes before advising, and to search in several ways before counting.
+
+| | n | Before | After |
+|---|---|---|---|
+| **All** | 500 | 427, 85.4% | **441, 88.2%** |
+| Assistant's words | 56 | 98.2% | 100% |
+| User's words | 64 | 93.8% | 98.4% |
+| Knowledge update | 72 | 93.1% | 94.4% |
+| Time | 127 | 87.4% | 89.0% |
+| Several sessions | 121 | 76.0% | 80.2% |
+| Preference | 30 | 56.7% | 70.0% |
+| No answer there | 30 | 83.3% | 76.7% |
+| Not looked at while it was changed | 410 | 354, 86.3% | 364, 88.8% |
+
+- **Probably better, and not proven.** 33 were gained and 19 lost: chance alone does as much 7 times in 100 (sign test, two-sided). Over the 410 alone, 26 and 16: 16 in 100. The wording and the cutting were not measured apart.
+- **It costs more**: 29,700 tokens of input a question, all rounds together, against 18,600. Both search some two times.
+- **Where nothing is known it was right two times less**, of 30: too few to tell. At least three of the seven wrong look like errors of the judge.
+- **The judge errs, both ways**, as in §9; some 30 verdicts were looked at. For this run it was told that it does not see what the user said, so that a true detail is not taken for an invented one. That moved the answers of the version before, over the 90, from 73 to 76. Both versions were judged by the same rule, but **these numbers do not stand beside those of §28.1**, nor beside those of other memories, which had other models, judges and rules.
+- **Since then `excerpt` knows more forms of a word**, as "studies" for "study", which the index had found and the cut had passed over. That changes 0.9% of the cuts over these questions, and one of the 53 long turns that hold an answer; the 500 were not asked again.
+- The 90 were first asked while the store was being filled, and some searches ran out of time. A run now stops at a search that failed; the numbers above are from after that.

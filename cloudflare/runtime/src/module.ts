@@ -1,7 +1,7 @@
 import { Store } from "./store";
 
 /** The number of the boundary this host is written for (contract 07 §1.2). */
-export const ABI = 9;
+export const ABI = 10;
 
 /** A result that ends the life of an instance: an operation of the store
  *  failed (contract 07 §3.7). */
@@ -22,7 +22,7 @@ export const BAD_MODULE = -9;
 export const BAD_RELEASE = -13;
 
 /** The exports that take the bytes of the input buffer and give bytes. */
-export const TAKES = ["load", "hold", "release", "resources", "open", "spawn", "start", "send", "whereis", "acked", "deliver", "begun", "result"] as const;
+export const TAKES = ["load", "hold", "release", "resources", "open", "spawn", "start", "send", "whereis", "acked", "deliver", "begun", "result", "fetching", "absent", "retire"] as const;
 /** The exports that take nothing and give bytes. */
 export const GIVES = ["status", "take", "channels", "check_store"] as const;
 /** The exports that give a number. */

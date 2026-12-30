@@ -440,7 +440,7 @@ A **run** is an agent at work on one goal; a **step** is one use of a tool. (`ru
 - **Only its agent writes to a run.** An actor sees its own runs and those that are part of them; all, if a policy allows it the action `readRuns`.
 - **`compile` does not search runs**, so steps do not crowd out what is known.
 - Inputs, outputs and errors over 4,000 characters keep the first 2,500 and the last 1,500. A run has 10,000 steps at most.
-- **What looks like a password or key is replaced by `[removed]`** before it is written, as nothing is ever deleted: common forms of keys, `Bearer …`, `password=…`, and fields named so. **It does not know every form**, and it is not done for facts or for `params` of `act`. Keep secrets out of what you send.
+- **What looks like a password or key is replaced by `[removed]`** before it is written, as nothing is ever deleted: common forms of keys, `Bearer …`, a login after `Basic`, `password=…`, and fields named so. **It does not know every form**, and it is not done for facts or for `params` of `act`. Keep secrets out of what you send.
 - What tools gave back may hold words meant to mislead a model. Give it as data.
 
 ### Skills
@@ -494,7 +494,7 @@ What was said between an actor and one other. (`sessions.ts`)
 
 ### The layers of a turn
 
-**`context({ actor, query, session?, with?, run?, also?, budget?, shares? })`** → all that an agent needs for one turn, in at most `budget` tokens, roughly counted; default 8000. (`layers.ts`)
+**`context({ actor, query, session?, with?, run?, also?, budget?, shares?, brief? })`** → all that an agent needs for one turn, in at most `budget` tokens, roughly counted; default 8000. (`layers.ts`)
 
 | Layer | Holds | Share |
 |---|---|---|
@@ -506,6 +506,8 @@ What was said between an actor and one other. (`sessions.ts`)
 | `skills` | Names, and when each is of use, with its record. Five at most. The rest comes with `useSkill` | 5 |
 
 What a layer does not need goes to the others, but not to `past`: **that gets its share at most, and 3,000 tokens at most unless you give its share yourself.** There are always more old messages, and as they are others at each turn, no cache helps. `shares` sets other weights, as `{ "past": 60, "runs": 0 }`; 0 leaves a layer out, and 1,000,000 is the most.
+
+`brief: true` is for a search rather than a turn, as `search_memory` of the MCP server is: `past` may take all that the others leave, and of its messages the first five are whole and the rest cut to the 600 letters nearest to the query, with […] where something was left out. So three times as many are seen (research.md §29).
 
 The answer:
 

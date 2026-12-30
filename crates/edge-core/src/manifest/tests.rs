@@ -849,3 +849,21 @@ fn grants_are_what_the_capabilities_say() {
     )];
     assert_eq!(rule(bad), 2);
 }
+
+#[test]
+fn a_topic_is_published_on_as_the_grants_have_it() {
+    use crate::grants::Grants;
+    let cloud = |topics: &[&str]| {
+        let topics = topics.iter().map(|topic| Value::text(topic)).collect();
+        Value::map([
+            ("cap", Value::text("cloud")),
+            ("publish", Value::Array(topics)),
+        ])
+    };
+    let caps = Value::Array(vec![cloud(&["telemetry/+"]), cloud(&["alarm/#"])]);
+    let grants = Grants::of(&read([("capabilities", caps)]));
+    assert!(grants.publishes("telemetry/env") && grants.publishes("alarm/door/1"));
+    assert!(!grants.publishes("telemetry") && !grants.publishes("telemetry/env/1"));
+    assert!(!grants.publishes("status"));
+    assert!(!Grants::of(&read([])).publishes("telemetry/env"));
+}

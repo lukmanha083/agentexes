@@ -1190,6 +1190,74 @@ fn a_release_is_declared_before_the_opening_and_into_the_shard_that_runs() {
     ends(&mut runtime, 3);
 }
 
+/// The calls for a module that is asked for and for what is taken away
+/// (contract 07 §3.10) are refused before the opening and for what is
+/// not their input, and a release no actor is of goes, with the module
+/// that no release names then.
+#[test]
+fn a_release_no_actor_is_of_is_taken_away_and_its_calls_are_refused_before_the_opening() {
+    let host = Fake::default();
+    let mut runtime = Runtime::new(host.clone());
+    let (asks, one, two) = (module(ASKS), lib(1), lib(2));
+    for refused in [
+        runtime.fetching(&[1]),
+        runtime.absent(&[0; 32]),
+        runtime.retire(&[0]),
+    ] {
+        assert_eq!(refused, Err(Refusal::BadState));
+    }
+    runtime.load(asks.as_bytes()).expect("loads");
+    runtime.hold(one.as_bytes()).expect("is held");
+    runtime.hold(two.as_bytes()).expect("is held");
+    assert_eq!(runtime.release(&releasing(1, &[&asks, &one])), Ok(vec![]));
+    runtime.open(&opening(1, 0, &[])).expect("opens");
+    for input in [&[][..], &[2], &[1, 1]] {
+        assert_eq!(runtime.fetching(input), Err(Refusal::BadInput));
+    }
+    for input in [&[0; 31][..], &[0; 33]] {
+        assert_eq!(runtime.absent(input), Err(Refusal::BadInput));
+    }
+    for input in [&[][..], &[1, 1], &[0x80]] {
+        assert_eq!(runtime.retire(input), Err(Refusal::BadInput));
+    }
+    assert_eq!(runtime.fetching(&[1]), Ok(vec![]));
+    assert_eq!(runtime.fetching(&[0]), Ok(vec![]));
+    assert_eq!(runtime.absent(&[0; 32]), Ok(vec![]));
+    // The release 1 is the one new root actors are of: it stays, and
+    // the module that no release names goes.
+    let gone = |releases: &[u32], module: &Module| {
+        let mut output = vec![1, u8::try_from(releases.len()).expect("few")];
+        for number in releases {
+            output.extend(number.to_le_bytes());
+        }
+        output.push(1);
+        output.extend(module.hash());
+        output
+    };
+    assert_eq!(runtime.retire(&[10]), Ok(gone(&[], &two)));
+    assert_eq!(runtime.retire(&[10]), Ok(vec![1, 0, 0]));
+    // A module that was forgotten is none a release can name, until it
+    // is held again.
+    assert_eq!(
+        runtime.release(&releasing(2, &[&asks, &two])),
+        Err(Refusal::BadRelease)
+    );
+    assert_eq!(runtime.hold(two.as_bytes()), Ok(two.hash().to_vec()));
+    assert_eq!(runtime.release(&releasing(2, &[&asks, &two])), Ok(vec![]));
+    // No actor is of the release 1.
+    assert_eq!(runtime.retire(&[10]), Ok(gone(&[1], &one)));
+    let serial = spawn(&mut runtime, "asks", "ask", &[]);
+    rest(&mut runtime);
+    assert_eq!(
+        news(&mut runtime).last(),
+        Some(&News::Ended {
+            serial,
+            how: 2,
+            reason: Some(Term::Integer(2)),
+        })
+    );
+}
+
 #[test]
 fn an_actor_whose_module_is_not_loaded_ends_with_undef() {
     let host = Fake::default();
