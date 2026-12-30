@@ -19,7 +19,10 @@
 //                 scenario from a seed, and what they saw held against
 //                 each other; then again with the shard lost meanwhile:
 //                 its object ended and, with RUNTIME_WORKER, the Worker
-//                 deployed anew in the middle
+//                 deployed anew in the middle; and once more with a
+//                 release rolled out meanwhile, every ledger asked to go
+//                 to it, and a chain of a thousand durable actors after
+//                 them (the exit criterion of M8)
 //   names         a name started through the gateway is on the shard of
 //                 its slot and found there; one registered in another
 //                 shard is not found from outside
@@ -71,7 +74,7 @@
 // Every part is run, also after one that failed. With --save the result
 // is kept as results/remote.json, and those of the conformance run, of
 // the clients and of the losses as results/conformance.json,
-// clients.json, clients-lose.json, plans.json, names.json, place.json, channels.json, channels-deploy.json, hosts.json, releases.json, follow.json, keys.json, sandbox.json, containers.json, sandbox-real.json, handover.json and losses.json. The clients need the
+// clients.json, clients-lose.json, clients-upgrade.json, plans.json, names.json, place.json, channels.json, channels-deploy.json, hosts.json, releases.json, follow.json, keys.json, sandbox.json, containers.json, sandbox-real.json, handover.json and losses.json. The clients need the
 // deployment's shard open with its modules (`npm run bootstrap`).
 import { spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
@@ -102,6 +105,7 @@ const PARTS = [
   ["pump", ["pump.mjs", "lost"]],
   ["clients", ["clients.mjs", ...(save ? ["--save"] : [])]],
   ["clients-lose", ["clients.mjs", "--lose", ...(save ? ["--save"] : [])]],
+  ["clients-upgrade", ["clients.mjs", "--upgrade", ...(save ? ["--save"] : [])]],
   ["names", ["names.mjs", ...(save ? ["--save"] : [])]],
   ["place", ["place.mjs", ...(save ? ["--save"] : [])]],
   ["channels", ["channels.mjs", ...(save ? ["--save"] : [])]],

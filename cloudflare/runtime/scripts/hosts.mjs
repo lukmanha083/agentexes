@@ -17,7 +17,10 @@
 //   again and answered; the second is made if it was not begun, and
 //   answered `interrupted` if it was, and its statement ran once at most.
 // - More requests at once than the object makes at once: all answered.
-// - What a host call takes by the clock, by its function.
+// - What a host call takes by the clock, by its function; and an
+//   immediate one (the clock, random bytes, a line of the log), which
+//   is made in the instruction: many in a row beside a loop that makes
+//   none.
 //
 //   RUNTIME_URL=… RUNTIME_TOKEN=… npm run hosts -- [--save[=AS]]
 import { decode, encode } from "../src/terms.ts";
@@ -93,12 +96,37 @@ const wrong = [];
 const expect = (holds, what) => holds || wrong.push(what);
 const result = await about();
 
-/** A shard of this run, opened with the resources. */
-async function opened(of) {
+/** The resources of the immediate calls (contract 09 §4.1), which need
+ *  nothing behind them, and their kinds: in the order of their names,
+ *  as a shard takes them. */
+const IMMEDIATE = [
+  ["dice", 2],
+  ["lines", 3],
+  ["time", 1],
+];
+const immediate = Uint8Array.from([...uleb(IMMEDIATE.length), ...IMMEDIATE.flatMap(([name, kind]) => [...text(name), kind, 0, 0, ...text(""), 0])]);
+/** The input of `ravm_start` for a volatile actor `name` that makes
+ *  the immediate call of `resource` `times` times (`often/3`). */
+const often = (name, kind, resource, times) =>
+  Uint8Array.from([
+    ...text("calls"),
+    ...text("often"),
+    2,
+    0,
+    2,
+    ...sized(encode(atom(name))),
+    ...sized(encode({ tuple: [kind, utf8(resource), times] })),
+    ...uleb(IMMEDIATE.length),
+    ...IMMEDIATE.flatMap(([name]) => text(name)),
+  ]);
+
+/** A shard of this run, opened with the resources, or with `given`
+ *  in their place. */
+async function opened(of, declared = resources) {
   const shard = named(of);
   await ask(`${shard}/call/load`, bytes(module));
   await ask(`${shard}/bind`, JSON.stringify(bound));
-  const given = await ask(`${shard}/call/resources`, resources);
+  const given = await ask(`${shard}/call/resources`, declared);
   const answer = await ask(`${shard}/call/open`, open);
   expect(given.result === 0 && answer.result >= 0, `${of}: the shard opens with its resources`);
   return shard;
@@ -311,6 +339,42 @@ try {
     const ms = Date.now() - began;
     const after = (await ask(`${timed}/watch`)).written;
     result.each[kind] = { ms: Math.round(ms / 2) / 10, commits: Math.round((after.commits - before.commits) / 2) / 10, rows_written: Math.round((after.rows_written - before.rows_written) / 2) / 10 };
+  }
+
+  // An immediate call is made in the instruction, with no request and
+  // no commit of its own: an actor that makes one many times in a row,
+  // beside one that only loops as often. By the clock of this script,
+  // from the start until the shard rests, the least of three.
+  const quick = await opened("hosts-quick", immediate);
+  shards.push(quick);
+  const MANY = 200_000;
+  const LINES = 5_000;
+  const loop = async (at, kind, resource, times) => {
+    let least = Infinity;
+    for (let round = 0; round < 3; round += 1) {
+      const name = names[at];
+      const began = performance.now();
+      const started = await ask(`${quick}/give/start`, often(name, kind, resource, times));
+      await ask(`${quick}/settle`);
+      least = Math.min(least, performance.now() - began);
+      expect(started.result >= 0, `an actor that makes ${times} immediate calls is started: ${JSON.stringify(started)}`);
+      const [done] = await replies(quick, name);
+      expect(done?.atom === "done", `and makes them all: ${JSON.stringify(done)}`);
+    }
+    return least;
+  };
+  const bare = { [MANY]: await loop(0, 0, "time", MANY), [LINES]: await loop(1, 0, "time", LINES) };
+  result.immediate = { loop_ns: Math.round((bare[MANY] * 1e6) / MANY) };
+  for (const [at, [kind, resource, times, as]] of [
+    [1, "time", MANY, "clock.now"],
+    [2, "dice", MANY, "random.bytes"],
+    [3, "lines", LINES, "log.write"],
+  ].entries()) {
+    const ms = await loop(at + 2, kind, resource, times);
+    // What the call adds to a turn of the loop, in nanoseconds: the
+    // difference of two times that each hold a request or two of this
+    // script, so no less than some thousand of them can be told.
+    result.immediate[as] = { calls: times, ms: Math.round(ms), ns_each: Math.round(((ms - bare[times]) * 1e6) / times) };
   }
 } finally {
   for (const shard of shards) await ask(`${shard}/clear`).catch(() => undefined);

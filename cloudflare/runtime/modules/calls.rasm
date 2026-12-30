@@ -13,6 +13,8 @@ module calls abi 1
 ; The names an actor may be given from outside: a request holds no atom
 ; that the shard does not know (contract 02 §5).
 const [h0, h1, h2, h3, h4, h5, h6, h7]
+; A line of 64 bytes, for the log.
+const <<48,49,50,51,52,53,54,55,56,57,97,98,99,100,101,102,48,49,50,51,52,53,54,55,56,57,97,98,99,100,101,102,48,49,50,51,52,53,54,55,56,57,97,98,99,100,101,102,48,49,50,51,52,53,54,55,56,57,97,98,99,100,101,102>>
 
 ; Takes the capabilities, the name and the steps.
 func start/3 export locals 0 stack 3
@@ -110,6 +112,77 @@ none:
     ATOM none
     STORE_LOCAL 4
     JUMP @next
+end
+
+; Takes the capabilities, the name and {Function, Resource, N}: makes
+; an immediate call (contract 09 §4.1) N times in a row, `clock.now`
+; (1), `random.bytes` of 32 bytes (2) or `log.write` of a line of 64
+; (3), or with another number none, which is the loop alone; then it
+; says `[done]` to who asks, and ends. For what such a call takes (`scripts/hosts.mjs`).
+func often/3 export locals 2 stack 4
+    LOAD_LOCAL 1
+    SELF
+    REGISTER
+    LOAD_LOCAL 0
+    LOAD_LOCAL 2
+    GET_ELEMENT 1
+    MAP_GET @none
+    STORE_LOCAL 3               ; the capability
+    LOAD_LOCAL 2
+    GET_ELEMENT 2
+    STORE_LOCAL 4               ; how many are left
+again:
+    LOAD_LOCAL 4
+    INT 0
+    EQ
+    JUMP_IF_TRUE @done
+    LOAD_LOCAL 4
+    INT 1
+    SUB
+    STORE_LOCAL 4
+    LOAD_LOCAL 3
+    LOAD_LOCAL 2
+    GET_ELEMENT 0
+    SWITCH_INT 1 @clock, 2 @random, 3 @log, _ @bare
+clock:
+    HOST_CALL clock.now 1
+    POP
+    JUMP @again
+random:
+    INT 32
+    HOST_CALL random.bytes 2
+    POP
+    JUMP @again
+log:
+    ATOM info
+    CONST 1
+    HOST_CALL log.write 3
+    POP
+    JUMP @again
+bare:
+    POP
+    JUMP @again
+; Says `[done]` to the first that asks, as `serve/1` would, and ends,
+; so that its name is free.
+done:
+    ATOM infinity
+    RECEIVE @done
+    STORE_LOCAL 3
+    LOAD_LOCAL 3
+    TEST_ARITY 2 @done
+    LOAD_LOCAL 3
+    GET_ELEMENT 1
+    ATOM replies
+    ATOM done
+    NIL
+    CONS
+    MAKE_TUPLE 2
+    SEND
+    ATOM done
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
 end
 
 ; Every step is answered: says the replies to whoever asks.
