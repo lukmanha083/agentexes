@@ -441,7 +441,7 @@ dependencies = [
 
 [[package]]
 name = "edge-core"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "sha2",
 ]
@@ -463,14 +463,14 @@ dependencies = [
 
 [[package]]
 name = "edge-link"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "edge-core",
 ]
 
 [[package]]
 name = "edge-proto"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "sha2",
 ]
