@@ -408,6 +408,16 @@ export function sessionsQuery(v: unknown): void {
   optional(q.limit, limit);
 }
 
+export function mentionsInput(v: unknown): void {
+  const q = object(v, "a request for mentions");
+  text(q.actor, "an actor");
+  const about = list(q.about, "about");
+  if (about.length === 0 || about.length > 30) throw bad("about is 1 to 30 wordings");
+  about.forEach((a) => text(a, "a wording", 1000));
+  optional(q.with, (w) => text(w, "with"));
+  optional(q.budget, (b) => count(b, "budget", 1_000_000));
+}
+
 export function contextInput(v: unknown, layers: readonly string[]): void {
   const c = object(v, "a request for a context");
   text(c.actor, "an actor");

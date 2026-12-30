@@ -6,7 +6,7 @@ import { OFFER_ALL, fromCommon, isSkillId, type Skill, type ProposeSkill, type R
 import { from, LAYERS, type ContextInput, type Near, type Offer, type ToCompact, type TurnContext } from "./layers";
 import { migrate, UNFIT } from "./schema";
 import { COMMON, commonId, hasTables, opens, refused, shardName, type BaseEntry, type Place, type SpacesQuery } from "./spaces";
-import type { AddMessages, SessionQuery, SessionsQuery, Summarize, ToSummarize } from "./sessions";
+import type { AddMessages, Mentions, MentionsInput, SessionQuery, SessionsQuery, Summarize, ToSummarize } from "./sessions";
 import { METHODS, type Method } from "./client";
 import type { ClaimQuery } from "./claims";
 import type { EraseInput, ErasureInput } from "./erase";
@@ -53,12 +53,12 @@ const DECIDES = new Set<string>(["decide", "settle", "revokeApproval", "judgeRun
 /** The methods by which an agent keeps the trace of its own work, and what it learns. */
 const TRACES = new Set<string>(["startRun", "addStep", "endRun", "proposeSkill", "useSkill", "addMessages", "toSummarize", "summarize"]);
 /** The methods that take the actor. */
-const ACTS = new Set<string>(["act", "checkAction", "extract", "context", ...DECIDES, ...TRACES]);
+const ACTS = new Set<string>(["act", "checkAction", "extract", "context", "mentions", ...DECIDES, ...TRACES]);
 /** The methods that read at once, from the memory as the reader may see it. */
 const READS = new Set<string>(["recall", "history", "claims", "resolve", "graph", "entity", "profile", "habits", "explain", "jobs", "duplicates", "patterns"]);
 
 /** The methods that change nothing of what waits for a person. That may end with time, so it is told after these too, but not each time. */
-const STILL = new Set<string>([...READS, "head", "checkAction", "compile", "context", "approvals", "run", "runs", "session", "sessions", "toCompact", "toSummarize", "skills", "flushIndex", "erasure", "erasures", "desk"]);
+const STILL = new Set<string>([...READS, "head", "checkAction", "compile", "context", "mentions", "approvals", "run", "runs", "session", "sessions", "toCompact", "toSummarize", "skills", "flushIndex", "erasure", "erasures", "desk"]);
 
 const TELL = 60_000;
 
@@ -656,6 +656,25 @@ export class Shard extends DurableObject<Env> {
     return answer;
   }
 
+  /** All that was said of something, by date. Each wording is searched for by itself; if the vector index fails, by words alone, and it says so. */
+  async mentions(input: MentionsInput): Promise<Result<Mentions>> {
+    const checked = attempt(() => valid.mentionsInput(input));
+    if (!checked.ok) return checked;
+    let near: string[][] = [];
+    const notes: string[] = [];
+    try {
+      const wordings = await this.embed(input.about);
+      near = await within(INDEX_TIMEOUT, () => Promise.all(wordings.map((w) => this.vectors.query(w, 1000, "m"))));
+      notes.push(...new Set(near.flatMap((ids) => this.cutShort("messages", ids))));
+    } catch (e) {
+      notes.push(`vector search failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    return attempt(() => {
+      const found = this.memory.mentions(input, near);
+      return { ...found, notes: [...found.notes, ...notes] };
+    });
+  }
+
   /** What another memory of the tenant has for the turn. That it does not answer is said, and does not stop the turn. */
   private async offered(space: string, input: ContextInput, query: number[] | null, reader?: string): Promise<{ offer: Offer; notes: string[] }> {
     const { tenant } = this.place!;
@@ -833,6 +852,8 @@ export class Shard extends DurableObject<Env> {
     if (method === "run") return attempt(() => this.memory.runOf(arg as RunQuery, actor));
     if (method === "runs") return attempt(() => this.memory.runsOf(arg as RunsQuery | undefined, actor));
     if (method === "context") return this.contextFor(arg as ContextInput, actor);
+    // It looks only through the sessions of the actor.
+    if (method === "mentions") return this.mentions(arg as MentionsInput);
     if (method === "session") return attempt(() => this.memory.sessionOf(arg as SessionQuery, actor));
     if (method === "sessions") return attempt(() => this.memory.sessionsOf(arg as SessionsQuery | undefined, actor));
     if (method === "toCompact") return attempt(() => this.memory.toCompactOf(arg as ToCompact | undefined, actor));

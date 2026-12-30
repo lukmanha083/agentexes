@@ -250,6 +250,9 @@ await feature("Sessions, long talks, layers, search", async () => {
   const turn = (more) => call("context", { actor: "bot", session: "new", query: "Who gets the green lamp?", ...more });
   check("context brings up what was said with one", (await turn({ with: "c1" })).text.includes("Okafor"));
   check("and never with another", !JSON.stringify(await turn({ with: "c2" })).includes("Okafor"));
+  const lamps = (who) => call("mentions", { actor: "bot", about: ["lamp", "Okafor"], with: who });
+  check("mentions lists what was said with one", (await lamps("c1")).text.includes("Okafor"));
+  check("and not with another", !(await lamps("c2")).text.includes("Okafor"));
   const whole = JSON.stringify(await turn({ with: "c1", query: "Fix the login" }));
   check("context has the skill", whole.includes("fix-login"), whole);
   for (let i = 0; i < 20; i++) await say("long", `Message ${i}: ${"we talk about the garden and the fence. ".repeat(20)}`);

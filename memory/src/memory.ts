@@ -3,7 +3,7 @@ import { addStep, endRun, getRun, judgeable, judged, listRuns, RESULTS, rowOf, s
 import { countProposed, getSkill, listSkills, proposeSkill, readerOf, reviewable, reviewed, SKILL_STATES, skillFor, skillsOf, usable, useSkill, type ProposeSkill, type ReviewSkill, type Skill, type SkillsQuery, type UseSkill } from "./skills";
 import { LAYERS, offer, toCompact, turnContext, type Compactable, type ContextInput, type Near, type Offer, type ToCompact, type TurnContext } from "./layers";
 import { addToBase, baseHead, baseSince, countUse, deletingSpace, forgetSpace, isShared, listSpaces, openSpace, placeOf, reported, setReported, setShared, settleIn, shareable, usedCommon, waitsIn, type BaseEntry, type Place, type SpaceInfo, type SpacesQuery } from "./spaces";
-import { addMessages, getSession, listSessions, messagesOf, summarize, toSummarize, type AddMessages, type Message, type Session, type SessionQuery, type SessionsQuery, type Summarize, type SummaryPart, type ToSummarize } from "./sessions";
+import { addMessages, getSession, listSessions, mentions, messagesOf, summarize, toSummarize, type AddMessages, type Mentions, type MentionsInput, type Message, type Session, type SessionQuery, type SessionsQuery, type Summarize, type SummaryPart, type ToSummarize } from "./sessions";
 import { claim, claims, claimsOf, confirmClaim, countReview, makeClaim, rejectClaim, toReview, type Claim, type ClaimInput, type ClaimQuery } from "./claims";
 import { wordsFor, type Words } from "./desk";
 import { recordEvent } from "./events";
@@ -1049,6 +1049,11 @@ export class Memory {
     valid.sessionsQuery(q);
     const actor = q.actor ?? reader;
     return actor !== undefined && !this.mayHear(actor, reader) ? [] : listSessions(this.sql, { ...this.withNow(q), actor });
+  }
+
+  /** What was said of something, in all sessions of the actor with one other. */
+  mentions(q: MentionsInput, near: string[][]): Mentions {
+    return mentions(this.sql, this.withNow(q), near);
   }
 
   /** Whom a session is with, by the id of now. */

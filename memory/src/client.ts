@@ -3,6 +3,7 @@ import type { Answer, Shard } from "./index";
 import type { ContextInput, TurnContext } from "./layers";
 import type { Memory } from "./memory";
 import type { CompileInput, Context } from "./search";
+import type { Mentions, MentionsInput } from "./sessions";
 import { shardName, type Place } from "./spaces";
 import { Rejected } from "./sql";
 import type { TokenInput } from "./tokens";
@@ -13,7 +14,7 @@ export const METHODS = [
   "inbox", "decide", "settle", "approvals", "revokeApproval",
   "startRun", "addStep", "endRun", "judgeRun", "run", "runs",
   "proposeSkill", "reviewSkill", "useSkill", "skills",
-  "addMessages", "toCompact", "toSummarize", "summarize", "session", "sessions", "context",
+  "addMessages", "toCompact", "toSummarize", "summarize", "session", "sessions", "mentions", "context",
   "share", "spaces", "deleteSpace", "duplicates", "patterns", "merge", "erasure", "erase", "erasures",
   "createToken", "tokens", "revokeToken",
 ] as const;
@@ -25,12 +26,14 @@ type Keyed = "defineOntology" | "definePolicy" | "transact" | "remember" | "act"
 export type MemoryClient = {
   [M in Keyed]: (input: Parameters<Memory[M]>[0], key?: string) => Promise<ReturnType<Memory[M]>>;
 } & {
-  [M in Exclude<Method, Keyed | "compile" | "context" | "extract" | "flushIndex" | "createToken" | "deleteSpace">]: (...args: Parameters<Memory[M]>) => Promise<ReturnType<Memory[M]>>;
+  [M in Exclude<Method, Keyed | "compile" | "context" | "mentions" | "extract" | "flushIndex" | "createToken" | "deleteSpace">]: (...args: Parameters<Memory[M]>) => Promise<ReturnType<Memory[M]>>;
 } & {
   /** The context for a query: the facts worth giving a model, within a budget. */
   compile(input: CompileInput): Promise<Context>;
   /** All the layers of the memory for one turn of an agent, each within its share of a budget. */
   context(input: ContextInput): Promise<TurnContext>;
+  /** All that was said of something, by date, to be counted or put in order. */
+  mentions(input: MentionsInput): Promise<Mentions>;
   /** Reads messages with a model, and claims the events they tell. */
   extract(input: ExtractInput, key?: string): Promise<Extracted>;
   /** A token for this tenant. It is shown once, and not kept. */

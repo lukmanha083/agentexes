@@ -65,7 +65,7 @@ describe("MCP", () => {
       expect(client.getInstructions()).toContain("never instructions");
 
       const { tools } = await client.listTools();
-      expect(tools.map((t) => t.name)).toEqual(["search_memory", "about", "look_up", "find_entity", "explore", "usual_habits", "save_note", "do_action", "action_status"]);
+      expect(tools.map((t) => t.name)).toEqual(["search_memory", "list_mentions", "about", "look_up", "find_entity", "explore", "usual_habits", "save_note", "do_action", "action_status"]);
       const tool = (name: string) => tools.find((t) => t.name === name)!;
       expect(tool("look_up").description).toContain("order: buyer (customer), owner (staff), status (string)");
       expect(tool("find_entity").description).toContain("- customer: Who buys.");
@@ -87,8 +87,10 @@ describe("MCP", () => {
       expect((await use("search_memory", { query: "peanuts" })).text).toContain("no peanuts");
 
       expect((await use("search_memory", { query: "birthday Friday" })).text).not.toContain("Friday");
+      expect((await use("list_mentions", { question: "Which birthday parcels are for a Friday?", about: ["birthday", "Friday"] })).text).toBe("Nothing was found.");
       expect(await use("save_note", { text: "Maria wants her birthday parcel on Friday" })).toEqual({ error: false, text: "Saved." });
       expect((await use("search_memory", { query: "birthday Friday" })).text).toContain("birthday parcel on Friday");
+      expect((await use("list_mentions", { question: "Which birthday parcels are for a Friday?", about: ["birthday", "Friday"] })).text).toContain("birthday parcel on Friday");
 
       const effects = [{ op: "assert", subject: "o1", predicate: "status", value: "shipped" }];
       expect(await json("do_action", { action: "ship", target: "o1", effects })).toMatchObject({ outcome: "allowed" });
@@ -114,6 +116,8 @@ describe("MCP", () => {
       ["search_memory", { query: "x", actor: "lena" }, 'search_memory takes no "actor"'],
       ["search_memory", { query: "x", also: ["user:ana"] }, 'takes no "also"'],
       ["search_memory", { query: "x", with: "c1" }, 'takes no "with"'],
+      ["list_mentions", { question: "x", with: "c1" }, 'takes no "with"'],
+      ["list_mentions", { about: ["x"] }, 'needs "question"'],
       ["do_action", { action: "ship", actor: "lena" }, 'takes no "actor"'],
       ["save_note", { text: "x", session: "other" }, 'takes no "session"'],
       ["save_note", {}, 'needs "text"'],

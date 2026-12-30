@@ -1,5 +1,5 @@
 import { withoutSecrets } from "./runs";
-import { matching, toIndex, tokens } from "./search";
+import { day, excerpt, fuse, matching, toIndex, tokens } from "./search";
 import { Rejected, type Sql } from "./sql";
 
 // What was said: sessions and their messages, the short memory of an agent
@@ -84,6 +84,28 @@ export interface SessionsQuery {
   actor?: string;
   with?: string;
   limit?: number;
+}
+
+/** All that was said of something, to be counted or put in order. */
+export interface MentionsInput {
+  actor: string;
+  /** What it is about, in all the words it may have been said in. Each is searched for by itself. */
+  about: string[];
+  /** With whom. Without it, what was said with nobody named. */
+  with?: string;
+  /** The most tokens of the list. Default: 8000. */
+  budget?: number;
+}
+
+export interface Mentions {
+  /** What was found, by date, a line for each message under its session. */
+  text: string;
+  said: Said[];
+  tokens: number;
+  /** Found too, but further off, and left out for the budget. */
+  omitted: number;
+  /** What went wrong, and that a wording matched more messages than are looked at. */
+  notes: string[];
 }
 
 interface SessionRow {
@@ -224,17 +246,59 @@ export const quiet = (sql: Sql, actor: string | undefined, since: number, until:
 
 export type Said = Message & { id: string; session: string };
 
-/** What an actor's messages with one other say of a query: by words, and those of `ids`. With nobody named, those of sessions with nobody named. */
-export function saidBefore(sql: Sql, actor: string, other: string | null, query: string, ids: string[], limit: number): { words: Said[]; named: Said[] } {
+/** Not a reply to what was said right before it: what someone tells, or a note. */
+const TOLD = " AND NOT (m.role = 'assistant' AND EXISTS (SELECT 1 FROM messages b WHERE b.session = m.session AND b.n = m.n - 1 AND b.role = 'user'))";
+
+/** What an actor's messages with one other say of a query: by words, and those of `ids`. With nobody named, those of sessions with nobody named. `told`: without the replies. */
+export function saidBefore(sql: Sql, actor: string, other: string | null, query: string, ids: string[], limit: number, told = false): { words: Said[]; named: Said[] } {
   const FROM = `SELECT 'm' || m.row AS id, s.id AS session, m.n, m.at, m.role, m.sender AS "from", m.text FROM messages m JOIN sessions s ON s.row = m.session`;
+  const only = told ? TOLD : "";
   const match = matching(query);
   const words = match === null ? [] : sql.all<Said>(
-    `${FROM} JOIN message_text t ON t.rowid = m.row WHERE t.message_text MATCH ? AND s.actor = ? AND s.other IS ? ORDER BY bm25(message_text), m.row DESC LIMIT ?`,
+    `${FROM} JOIN message_text t ON t.rowid = m.row WHERE t.message_text MATCH ? AND s.actor = ? AND s.other IS ?${only} ORDER BY bm25(message_text), m.row DESC LIMIT ?`,
     match, actor, other, limit,
   );
   const found = new Map(
-    sql.all<Said>(`${FROM} WHERE m.row IN (SELECT value FROM json_each(?)) AND s.actor = ? AND s.other IS ?`, JSON.stringify(ids.map((id) => Number(id.slice(1)))), actor, other)
+    sql.all<Said>(`${FROM} WHERE m.row IN (SELECT value FROM json_each(?)) AND s.actor = ? AND s.other IS ?${only}`, JSON.stringify(ids.map((id) => Number(id.slice(1)))), actor, other)
       .map((m) => [m.id, m]),
   );
   return { words, named: ids.flatMap((id) => found.get(id) ?? []) };
+}
+
+/** The most messages that one wording puts forward, and the letters that are left of a long one. */
+const MANY = 200;
+const CUT = 600;
+
+/** What was said of something in all sessions, by date. `near`: for each wording, what the vector index named. */
+export function mentions(sql: Sql, q: MentionsInput, near: string[][]): Mentions {
+  let more = false;
+  const found = fuse(q.about.flatMap((about, i) => {
+    const { words, named } = saidBefore(sql, q.actor, q.with ?? null, about, near[i] ?? [], MANY, true);
+    more ||= words.length === MANY || named.length > MANY;
+    return [words, named.slice(0, MANY)];
+  }), (m) => m.id);
+  const wording = q.about.join(" ");
+  const heading = (m: Said) => `# ${day(m.at)}, session ${JSON.stringify(m.session)}`;
+  const line = (m: Said) => JSON.stringify({ from: m.from ?? m.role, text: m.text });
+  const budget = q.budget ?? 8000;
+  const said: Said[] = [];
+  const headings = new Set<string>();
+  let spent = 0;
+  for (const whole of found) {
+    const m = { ...whole, text: excerpt(whole.text, wording, CUT) };
+    const h = heading(m);
+    const cost = tokens(`${line(m)}\n`) + (headings.has(h) ? 0 : tokens(`${h}\n`));
+    if (spent + cost > budget) break;
+    spent += cost;
+    headings.add(h);
+    said.push(m);
+  }
+  // By date, and what has one heading together, so that each heading is there once, as it was counted.
+  const first = new Map<string, number>();
+  for (const m of said) first.set(heading(m), Math.min(first.get(heading(m)) ?? Infinity, m.at));
+  const row = (m: Said) => Number(m.id.slice(1));
+  said.sort((a, b) => first.get(heading(a))! - first.get(heading(b))! || (heading(a) < heading(b) ? -1 : heading(a) > heading(b) ? 1 : 0) || a.at - b.at || row(a) - row(b));
+  const text = said.flatMap((m, i) => (i > 0 && heading(said[i - 1]) === heading(m) ? [line(m)] : [heading(m), line(m)])).join("\n");
+  const notes = more ? [`a wording matched more than ${MANY} messages, of which the ${MANY} nearest were looked at: the list may not be complete`] : [];
+  return { text, said, tokens: spent, omitted: found.length - said.length, notes };
 }
