@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { setTimeout as pause } from "node:timers/promises";
 
 const { RUNTIME_URL, RUNTIME_TOKEN } = process.env;
 if (!RUNTIME_URL || !RUNTIME_TOKEN) {
@@ -43,7 +44,10 @@ export async function reach(to, init) {
       if (tries < 3 && UNSENT.has(code)) {
         // Said, so that a time a script measures is not read without it.
         console.error(`no connection (${code}), try ${tries} of 3`);
-        await new Promise((done) => setTimeout(done, 500 * tries));
+        // No longer than the caller waits: its signal ends the pause too.
+        await pause(500 * tries, undefined, { signal: init?.signal }).catch(() => {
+          throw init.signal.reason;
+        });
         continue;
       }
       // The code alone: what else the cause says may name the address.

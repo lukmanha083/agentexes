@@ -378,7 +378,8 @@ async function losses() {
       // Every object is the new one.
       noted.new_version = now !== null && now.every((version, at) => version !== before[at]);
       if (noted.new_version) noted.new_version_ms = Date.now() - from;
-      if (noted.new_version || Date.now() - from > NEW_VERSION_MS) break;
+      // No end is begun that would be after the time.
+      if (noted.new_version || Date.now() - from + 1_000 > NEW_VERSION_MS) break;
       await sleep(1_000);
       if (now !== null && (await end("end again"))) noted.ended_again += 1;
     }
