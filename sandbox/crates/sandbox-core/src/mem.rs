@@ -9,6 +9,7 @@
 //! Page protections are not enforced: a mapped page can be read, written and
 //! executed. A guest can therefore damage only itself.
 
+use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
@@ -63,7 +64,7 @@ impl Caches {
     /// as many as may be.
     fn make(&self) -> Rc<CodeCache> {
         let code = Rc::new(CodeCache {
-            slots: [const { Cell::new(0) }; PAGE_SIZE as usize / 2],
+            slots: Box::new([const { Cell::new(0) }; PAGE_SIZE as usize / 2]),
         });
         let mut kept = self.kept.borrow_mut();
         kept.push_back(code.clone());
@@ -123,8 +124,10 @@ impl PageBudget {
 /// first run: one slot for each even address, zero while not decoded. What a
 /// slot holds is the interpreter's business.
 pub struct CodeCache {
-    /// The slots.
-    pub slots: [Cell<u64>; PAGE_SIZE as usize / 2],
+    /// The slots, in a room of their own: a page that still knows of a
+    /// form that is no longer kept holds the room of this struct, and
+    /// must not hold theirs.
+    pub slots: Box<[Cell<u64>; PAGE_SIZE as usize / 2]>,
 }
 
 /// One page of guest memory.

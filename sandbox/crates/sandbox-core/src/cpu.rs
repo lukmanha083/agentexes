@@ -85,6 +85,7 @@ impl Cpu {
                 Ok(c) => c,
                 Err(f) => break Trap::Fault(f),
             };
+            let slots = &*code.slots;
             let base = self.pc & !0xfff;
             let code_pn = base >> 12;
             // A memory access of a fast instruction: a fault ends the run.
@@ -105,7 +106,7 @@ impl Cpu {
                 if off >= 4096 || off & 1 != 0 {
                     continue 'outer;
                 }
-                let slot = &code.slots[(off >> 1) as usize & 2047];
+                let slot = &slots[(off >> 1) as usize & 2047];
                 let mut raw = slot.get();
                 if raw == 0 {
                     raw = decode(mem!(mem.page_rc(pc)).bytes(), off as usize);

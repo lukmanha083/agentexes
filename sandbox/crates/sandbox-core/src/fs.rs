@@ -632,6 +632,13 @@ impl Fs {
         {
             return Err(Errno::ENOSPC);
         }
+        // And the content is made first, so that one there is no room for
+        // leaves the file that is there as it was.
+        let mut content = Vec::new();
+        content
+            .try_reserve_exact(data.len())
+            .map_err(|_| Errno::ENOSPC)?;
+        content.extend_from_slice(data);
         // The parents, one after another, so that links in them are followed.
         let last = path.iter().rposition(|&b| b == b'/').unwrap_or(0);
         for end in (1..=last).filter(|&i| path[i] == b'/') {
@@ -642,17 +649,21 @@ impl Fs {
         }
         let r = self.resolve(b"/", path, true)?;
         if let Some(ino) = r.ino {
-            self.truncate(ino, 0, now)?;
-            self.write_at(ino, 0, data, now)?;
+            let old = self.file(ino)?.len() as u64;
+            let node = self.inode_mut(ino)?;
+            node.kind = Kind::File(content);
+            node.mtime = now;
+            node.ctime = now;
             if let Some(mode) = mode {
-                self.inode_mut(ino)?.mode = mode & 0o7777;
+                node.mode = mode & 0o7777;
             }
+            self.bytes = self.bytes.saturating_sub(old) + data.len() as u64;
             return Ok(ino);
         }
         self.create(
             r.parent,
             &r.name,
-            Kind::File(data.to_vec()),
+            Kind::File(content),
             mode.unwrap_or(0o644),
             now,
         )
@@ -1055,6 +1066,11 @@ mod tests {
         assert_eq!(
             fs.put_file(b"/real/a/b/f", b"12345678901", None, 9).err(),
             Some(Errno::ENOSPC)
+        );
+        assert_eq!(fs.read_file(b"/real/a/b/f").expect("read"), b"1234567890");
+        assert_eq!(
+            (fs.inode(ino).expect("inode").mtime, fs.used_bytes()),
+            (8, 10)
         );
         assert_eq!(
             fs.put_file(b"/other/g", b"1", None, 9).err(),
