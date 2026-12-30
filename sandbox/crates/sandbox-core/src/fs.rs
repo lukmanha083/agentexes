@@ -135,6 +135,10 @@ pub struct Resolved {
     pub ino: Option<Ino>,
     /// The absolute path without `.`, `..` or symbolic links.
     pub path: Vec<u8>,
+    /// Whether the last component of the path that was asked for was a
+    /// symbolic link that was followed: `parent` and `name` are then those
+    /// of what it leads to, not of the link.
+    pub link: bool,
 }
 
 /// The file system of one sandbox.
@@ -241,6 +245,8 @@ impl Fs {
 
         let mut stack: Vec<(Vec<u8>, Ino)> = Vec::new();
         let mut links = 0;
+        // Whether the last component of the path was a link, followed.
+        let mut link = false;
         while let Some(name) = todo.pop_front() {
             let cur = stack.last().map_or(ROOT, |e| e.1);
             let entries = self.dir(cur)?;
@@ -268,6 +274,7 @@ impl Fs {
                         name,
                         ino: None,
                         path,
+                        link,
                     });
                 }
                 return Err(Errno::ENOENT);
@@ -279,6 +286,8 @@ impl Fs {
                 if links > MAX_LINKS {
                     return Err(Errno::ELOOP);
                 }
+                // The last of the path, or of a last link's own target.
+                link |= todo.is_empty();
                 if target.starts_with(b"/") {
                     stack.clear();
                 }
@@ -302,6 +311,7 @@ impl Fs {
             name,
             ino: Some(ino),
             path,
+            link,
         })
     }
 
@@ -656,6 +666,9 @@ impl Fs {
         }
         let r = self.resolve(b"/", path, false)?;
         let ino = r.ino.ok_or(Errno::ENOENT)?;
+        if r.link {
+            return Err(Errno::ENOTDIR);
+        }
         if r.name.is_empty() || ends_in_dots(path) {
             return Err(Errno::EINVAL);
         }
@@ -952,6 +965,20 @@ mod tests {
         // above another.
         assert_eq!(fs.remove_path(b"/d/e/.", 1), Err(Errno::EINVAL));
         assert_eq!(fs.remove_path(b"/d/e/..", 1), Err(Errno::EINVAL));
+        // Nor is what a link leads to removed by the link's name: `l/`
+        // is the directory, and no entry of the one the link is in.
+        fs.symlink(b"/l", b"d/e").expect("symlink");
+        fs.symlink(b"/ll", b"l").expect("symlink");
+        assert_eq!(fs.remove_path(b"/l/", 1), Err(Errno::ENOTDIR));
+        assert_eq!(fs.remove_path(b"/ll/", 1), Err(Errno::ENOTDIR));
+        assert!(
+            fs.resolve(b"/", b"/d/e", true)
+                .expect("there")
+                .ino
+                .is_some()
+        );
+        assert!(!fs.resolve(b"/", b"/l/x", false).expect("resolve").link);
+        assert_eq!(fs.remove_path(b"/ll", 1), Ok(()));
         assert_eq!(fs.remove_path(b"/d/./e/", 1), Ok(()));
         let r = fs.resolve(b"/d", b"./../d/./.", true).expect("resolve");
         assert_eq!(r.path, b"/d");

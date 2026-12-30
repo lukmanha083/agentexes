@@ -50,8 +50,9 @@ pub struct Limits {
     /// Guest memory, in 4 KiB pages, over all processes.
     pub memory_pages: usize,
     /// Pages whose decoded instructions are kept, over all processes: 16 KiB
-    /// each, beside `memory_pages`. A page beyond them is decoded as it is
-    /// run, which is slower and changes nothing else.
+    /// each, beside `memory_pages`. With more pages run than that, those
+    /// run longest ago are decoded anew when the run comes to them again,
+    /// which is slower and changes nothing else.
     pub code_pages: usize,
     /// Processes alive at once.
     pub processes: usize,
@@ -658,6 +659,8 @@ impl Sandbox {
         self.procs.clear();
         self.host_queue.clear();
         self.fs.close_all();
+        // No process is left to run what was decoded.
+        self.budget.forget_code();
         ExecResult {
             status,
             stdout: core::mem::take(&mut self.stdout),

@@ -579,8 +579,9 @@ fn a_name_of_a_directory_itself_removes_nothing() {
     let out = sh("echo x > f; mkdir -p d/e; \
          unlink f/. 2>/dev/null; echo $?; cat f; \
          rmdir d/e/. 2>/dev/null; echo $?; rmdir d/e/.. 2>/dev/null; echo $?; \
-         mv d/e/. g 2>/dev/null; echo $?; ls -d d/e; rmdir d/./e/; echo $?");
-    assert_eq!(out, "1\nx\n1\n1\n1\nd/e\n0\n");
+         mv d/e/. g 2>/dev/null; echo $?; ln -s d/e l; rmdir l/ 2>/dev/null; echo $?; \
+         ls -d d/e; rmdir d/./e/; echo $?; rm l; ls");
+    assert_eq!(out, "1\nx\n1\n1\n1\n1\nd/e\n0\nd\nf\n");
 }
 
 #[test]
