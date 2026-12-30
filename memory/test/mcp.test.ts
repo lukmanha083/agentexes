@@ -91,6 +91,9 @@ describe("MCP", () => {
       expect(await use("save_note", { text: "Maria wants her birthday parcel on Friday" })).toEqual({ error: false, text: "Saved." });
       expect((await use("search_memory", { query: "birthday Friday" })).text).toContain("birthday parcel on Friday");
       expect((await use("list_mentions", { question: "Which birthday parcels are for a Friday?", about: ["birthday", "Friday"] })).text).toContain("birthday parcel on Friday");
+      // What a model sends that is not as it was told is put right, not refused.
+      for (const about of ["birthday, , Friday", ["", " birthday ", 5], Array(40).fill("Friday"), ["x".repeat(2000)]])
+        expect((await use("list_mentions", { question: `Which birthday parcels are for a Friday? ${" ".repeat(1200)}`, about })).text).toContain("birthday parcel on Friday");
 
       const effects = [{ op: "assert", subject: "o1", predicate: "status", value: "shipped" }];
       expect(await json("do_action", { action: "ship", target: "o1", effects })).toMatchObject({ outcome: "allowed" });

@@ -1701,3 +1701,8 @@ A search took 34 ms in the middle, 49 for 5 in 100, and gave some 4,780 tokens. 
 - **Sonnet 5.5 on the 127 of time**: 122, against 118 by Haiku, with 19,500 tokens in.
 - As in §29, these numbers do not stand beside those of other memories.
 
+**Two trials after it, neither kept** (31 December):
+
+- **A sentence after a search, to say so when the question takes for given what was never mentioned**: 448 right of 500, from 454. Where no answer is there, 27 of 30, from 23; but 93 of 121 over several sessions, from 102, and 21 of 30 preferences, from 23. The model then also said "not mentioned" where a part had to be worked out: "I couldn't find a length for your Hawaii trip".
+- **Does `list_mentions` harm the questions of time?** Where Haiku used it, 39 of 46 were right, against 79 of 81 where it did not. With the tool taken away, 115 of 127, against 118 with it, and the same 39 of those 46: it is the harder questions that it is used for.
+

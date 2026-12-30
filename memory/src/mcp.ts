@@ -124,9 +124,10 @@ export const TOOLS: Tool[] = [
     // A model may say more than it is told it may, or all in one string, and that is no reason to refuse it.
     arg: (a, p) => {
       let about: unknown[] = [];
-      if (typeof a.about === "string") about = a.about.split(",").filter((x) => x.trim() !== "");
+      if (typeof a.about === "string") about = a.about.split(",");
       else if (Array.isArray(a.about)) about = a.about;
-      return { about: [a.question, ...about].slice(0, 30), ...(p.with !== undefined && { with: p.with }) };
+      const wordings = [a.question, ...about].filter((x): x is string => typeof x === "string" && x.trim() !== "").map((x) => x.trim().slice(0, 1000));
+      return { about: wordings.slice(0, 30), ...(p.with !== undefined && { with: p.with }) };
     },
     tell: (m) => (m.text === "" ? ["Nothing was found.", ...m.notes] : [m.text, ...(m.omitted > 0 ? [`The ${m.omitted} messages that are least like the question are not shown.`] : []), ...m.notes, COUNTING]).join("\n\n"),
   },
