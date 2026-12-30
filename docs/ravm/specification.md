@@ -4,7 +4,7 @@
 
 **Document version:** 0.3
 **Date:** 14 December 2026
-**Status:** Design baseline, recommendations accepted on 14 December 2026. The contracts (M0) are merged, the bytecode toolchain (M1) is released as `ravm-v0.1.0`, the sequential VM (M2) as `ravm-v0.2.0`, actors and the scheduler (M3) as `ravm-v0.3.0`, the standard library (M4) as `ravm-v0.4.0`, persistence (M5) as `ravm-v0.5.0`, Wasm and the Durable Object (M6) as `ravm-v0.6.0`, and distribution (M7) as `ravm-v0.7.0`. M6a, platform validation, came before M6: the twelve facts of §18 are measured and written back here. M8 is next (§15).
+**Status:** Design baseline, recommendations accepted on 14 December 2026. The contracts (M0) are merged, the bytecode toolchain (M1) is released as `ravm-v0.1.0`, the sequential VM (M2) as `ravm-v0.2.0`, actors and the scheduler (M3) as `ravm-v0.3.0`, the standard library (M4) as `ravm-v0.4.0`, persistence (M5) as `ravm-v0.5.0`, Wasm and the Durable Object (M6) as `ravm-v0.6.0`, distribution (M7) as `ravm-v0.7.0`, and code loading and host calls (M8) as `ravm-v0.8.0`. M6a, platform validation, came before M6: the twelve facts of §18 are measured and written back here. M9 is next (§15).
 **Companion:** `../engineering_setup.md` (tooling, dependencies, CI/CD).
 **Supersedes:** the VM-related sections (4–8, 11.4, 17) of `rustactor_detailed_project_specification_v0.1.md`. The Cloudflare responsibility split (Workers / DO / D1 / R2) from v0.1 still stands.
 
@@ -922,7 +922,7 @@ Written in RAVM bytecode, shipped as modules: in RASM at first, and in the sourc
 
 Native first. Nothing touches Cloudflare until M6. Each milestone ends with tests that stay in CI permanently.
 
-**Current position:** S0, M0, M1, M2, M3, M4, M5, M6 and M7 are complete. M0's documents are in `contracts/` (tag `ravm-m0`); M1 is released as `ravm-v0.1.0`, M2 as `ravm-v0.2.0`, M3 as `ravm-v0.3.0`, M4 as `ravm-v0.4.0`, M5 as `ravm-v0.5.0`, M6 as `ravm-v0.6.0` and M7 as `ravm-v0.7.0`. M6a is complete: it released no code, and its results are in §18. M8 is next.
+**Current position:** S0, M0, M1, M2, M3, M4, M5, M6, M7 and M8 are complete. M0's documents are in `contracts/` (tag `ravm-m0`); M1 is released as `ravm-v0.1.0`, M2 as `ravm-v0.2.0`, M3 as `ravm-v0.3.0`, M4 as `ravm-v0.4.0`, M5 as `ravm-v0.5.0`, M6 as `ravm-v0.6.0`, M7 as `ravm-v0.7.0` and M8 as `ravm-v0.8.0`. M6a is complete: it released no code, and its results are in §18. M9 is next.
 
 | # | Milestone | Deliverables | Exit criteria |
 |---|---|---|---|
