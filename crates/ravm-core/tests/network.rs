@@ -8,6 +8,9 @@ mod net;
 mod sim;
 
 use net::{Plan, Tally};
+use ravm_core::shard::{Config, Priority, Progress, Shard};
+use ravm_core::store::{MemoryStore, rows};
+use ravm_format::term::{Id, Term};
 
 /// Seeds of each kind of plan.
 const SEEDS: u64 = 60;
@@ -72,6 +75,50 @@ fn the_plans_lose_repeat_and_delay_and_their_actors_are_asked() {
         ("shot", tied.shot),
     ] {
         assert!(count > 15, "tied: {name} {count}");
+    }
+}
+
+/// The hunters that link and monitor in steps do each step in a turn of
+/// its own, so that a plan cuts a batch and loses a shard between them:
+/// the records for the prey's shard are committed one after the other.
+/// A `YIELD` between the steps ends no turn (contract 05 §2.1), and the
+/// plans held as much with the three in one commit (issue #205).
+#[test]
+fn a_step_of_a_hunter_that_links_twice_is_a_turn() {
+    for function in ["fickle", "peeker"] {
+        let store = MemoryStore::new();
+        let (atoms, release) = sim::world_of(1, net::TIED);
+        // A slice of the shard is one of the actor.
+        let config = Config {
+            shard_slice: 1,
+            ..Config::default()
+        };
+        let stored = Box::new(store.clone());
+        let mut shard = Shard::open(1, config, atoms, release, stored).expect("opens");
+        let module = shard.atoms().lookup("w").expect("module atom");
+        let entry = shard.atoms().lookup(function).expect("function atom");
+        let prey = Term::Pid(Id::new(2, 1).expect("a serial"));
+        shard
+            .spawn_durable(module, entry, &[prey], Priority::Normal, true)
+            .expect("spawns");
+        // How many records the store has for the other shard, after each
+        // slice.
+        let mut held = Vec::new();
+        loop {
+            let progress = shard.run();
+            let records = store
+                .rows()
+                .iter()
+                .filter(|(table, _, _)| table == rows::OUTBOX)
+                .count();
+            if records > 0 && held.last() != Some(&records) {
+                held.push(records);
+            }
+            if progress != Progress::More {
+                break;
+            }
+        }
+        assert_eq!(held, [1, 2, 3], "{function}");
     }
 }
 

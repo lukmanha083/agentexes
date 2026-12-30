@@ -1312,7 +1312,7 @@ The exit criterion of M7 (specification §15) is two-shard and many-shard tests 
 
 The clients of §21 use tallies on two shards since §25, by the slots of their names, and the losses of `clients -- --lose` end both objects.
 
-A `feed` of `far.rasm` and of the simulation's world sent its numbers in one turn until this: `YIELD` does not end a turn (contract 05 §2.1), and both said it did. Each now ends its turn at a receive that waits for nothing, so that a batch is cut between the commits of one sender, and a loss between them.
+A `feed` of `far.rasm` and of the simulation's world sent its numbers in one turn until this: `YIELD` does not end a turn (contract 05 §2.1), and both said it did. Each now ends its turn at a receive that waits for nothing, so that a batch is cut between the commits of one sender, and a loss between them. The two actors of the simulation's tied world that link, unlink and link again, and that monitor, take the monitor away and monitor again (`fickle` and `peeker` of `tests/common/net.rs`), did their three steps in one commit for the same reason until issue #205. A receive would take a message they are to count, so each step ends its turn at a receive that waits for nothing on a reference of the actor's own, which no message has: a plan can now cut a batch between the link and the unlink, and lose a shard there (`tests/network.rs` holds that each step is a commit).
 
 ### 27.1 How to run it
 
