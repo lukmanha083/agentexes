@@ -107,6 +107,7 @@ pub extern "C" fn sb_init(
         fs.set_quota(fs_bytes);
         let limits = Limits {
             memory_pages: memory_pages as usize,
+            code_pages: sandbox_core::CODE_PAGES,
             processes: processes as usize,
             output_bytes: output_bytes as usize,
         };

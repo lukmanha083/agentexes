@@ -5,6 +5,8 @@
 //! NaN an operation produces is the canonical one, so results are the same on
 //! every host.
 
+use core::num::FpCategory;
+
 use crate::mem::{AddressSpace, Fault};
 
 /// Why the interpreter stopped.
@@ -174,15 +176,30 @@ impl Cpu {
                     k::FLD => self.f[rd] = u64::from_le_bytes(mem!(mem.read(a.wrapping_add(imm)))),
                     kind @ k::SB..=k::FSD => {
                         let addr = a.wrapping_add(imm);
-                        match kind {
-                            k::SB => mem!(mem.write(addr, (b as u8).to_le_bytes())),
-                            k::SH => mem!(mem.write(addr, (b as u16).to_le_bytes())),
-                            k::SW => mem!(mem.write(addr, (b as u32).to_le_bytes())),
-                            k::SD => mem!(mem.write(addr, b.to_le_bytes())),
-                            _ => mem!(mem.write(addr, self.f[rs2].to_le_bytes())),
-                        }
+                        let width = match kind {
+                            k::SB => {
+                                mem!(mem.write(addr, (b as u8).to_le_bytes()));
+                                1
+                            }
+                            k::SH => {
+                                mem!(mem.write(addr, (b as u16).to_le_bytes()));
+                                2
+                            }
+                            k::SW => {
+                                mem!(mem.write(addr, (b as u32).to_le_bytes()));
+                                4
+                            }
+                            k::SD => {
+                                mem!(mem.write(addr, b.to_le_bytes()));
+                                8
+                            }
+                            _ => {
+                                mem!(mem.write(addr, self.f[rs2].to_le_bytes()));
+                                8
+                            }
+                        };
                         self.pc = next;
-                        if addr >> 12 == code_pn {
+                        if wrote_code(addr, width, code_pn) {
                             continue 'outer;
                         }
                         continue;
@@ -289,7 +306,7 @@ impl Cpu {
     ) -> Result<(), Stop> {
         mem.write(addr, val)?;
         self.pc = next;
-        if addr >> 12 == code_pn {
+        if wrote_code(addr, N as u64, code_pn) {
             Err(Stop::Reload)
         } else {
             Ok(())
@@ -814,10 +831,23 @@ impl Cpu {
                 let v = match (f3, double) {
                     (0, true) => self.f[rs1],
                     (0, false) => i64::from(self.f[rs1] as u32 as i32) as u64,
-                    (1, true) => classify(self.fd(rs1), self.f[rs1] & (1 << 51) != 0),
+                    (1, true) => {
+                        let d = self.fd(rs1);
+                        classify(
+                            d.is_sign_negative(),
+                            d.classify(),
+                            self.f[rs1] & (1 << 51) != 0,
+                        )
+                    }
+                    // By the single value itself: the smallest of them are
+                    // subnormal as singles and normal as doubles.
                     (1, false) => {
                         let s = self.fs(rs1);
-                        classify(f64::from(s), s.to_bits() & (1 << 22) != 0)
+                        classify(
+                            s.is_sign_negative(),
+                            s.classify(),
+                            s.to_bits() & (1 << 22) != 0,
+                        )
                     }
                     _ => return false,
                 };
@@ -862,20 +892,26 @@ fn round(v: f64, rm: u32) -> f64 {
     }
 }
 
-fn classify(v: f64, quiet: bool) -> u64 {
-    let neg = v.is_sign_negative();
-    let bit = if v.is_nan() {
-        if quiet { 9 } else { 8 }
-    } else if v.is_infinite() {
-        if neg { 0 } else { 7 }
-    } else if v == 0.0 {
-        if neg { 3 } else { 4 }
-    } else if v.is_subnormal() {
-        if neg { 2 } else { 5 }
-    } else if neg {
-        1
-    } else {
-        6
+/// Whether a store of `width` bytes (8 at most, so two pages at most) at
+/// `addr` wrote to the page `code_pn`, whose instructions are being run.
+#[inline]
+fn wrote_code(addr: u64, width: u64, code_pn: u64) -> bool {
+    addr >> 12 == code_pn || addr.wrapping_add(width - 1) >> 12 == code_pn
+}
+
+/// What `fclass` gives for a value of the sign `neg` and the kind `class`.
+fn classify(neg: bool, class: FpCategory, quiet: bool) -> u64 {
+    let bit = match (class, neg) {
+        (FpCategory::Nan, _) if quiet => 9,
+        (FpCategory::Nan, _) => 8,
+        (FpCategory::Infinite, true) => 0,
+        (FpCategory::Infinite, false) => 7,
+        (FpCategory::Zero, true) => 3,
+        (FpCategory::Zero, false) => 4,
+        (FpCategory::Subnormal, true) => 2,
+        (FpCategory::Subnormal, false) => 5,
+        (FpCategory::Normal, true) => 1,
+        (FpCategory::Normal, false) => 6,
     };
     1 << bit
 }
@@ -1227,7 +1263,64 @@ fn decode(d: &[u8; 4096], off: usize) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::expand;
+    use super::{Cpu, Trap, expand};
+    use crate::mem::{AddressSpace, PageBudget};
+
+    #[test]
+    fn a_store_from_the_page_before_is_seen_by_the_page_that_runs() {
+        const Q: u64 = 0x11000;
+        let mut mem = AddressSpace::new(PageBudget::new(16, 16));
+        mem.map(Q - 0x1000, 0x2000).expect("map");
+        // addi a0,a0,1; sd t1,-4(t0); jal x0,-8
+        for (i, insn) in [0x0015_0513u32, 0xfe62_be23, 0xff9f_f06f]
+            .into_iter()
+            .enumerate()
+        {
+            mem.write(Q + 4 * i as u64, insn.to_le_bytes())
+                .expect("write");
+        }
+        let mut cpu = Cpu::new();
+        cpu.pc = Q;
+        cpu.x[5] = Q;
+        // The upper half, which lands on the first instruction: ecall.
+        cpu.x[6] = 0x0000_0073_0000_0013;
+        let (n, trap) = cpu.run(&mut mem, 100);
+        assert!(matches!(trap, Trap::Ecall), "{trap:?}");
+        // The three, and the new one: the old one is not run again.
+        assert_eq!((n, cpu.x[10], cpu.pc), (4, 1, Q));
+    }
+
+    #[test]
+    fn a_single_is_classified_as_a_single() {
+        let mut mem = AddressSpace::new(PageBudget::new(16, 16));
+        mem.map(0x10000, 0x1000).expect("map");
+        // fclass.s a0,fa0; ecall
+        mem.write(0x10000, 0xe005_1553u32.to_le_bytes())
+            .expect("write");
+        mem.write(0x10004, 0x0000_0073u32.to_le_bytes())
+            .expect("write");
+        let cases: &[(u32, u64)] = &[
+            (0xff80_0000, 1 << 0), // -inf
+            (0xbf80_0000, 1 << 1), // -1
+            (0x8000_0001, 1 << 2), // the smallest below 0
+            (0x8000_0000, 1 << 3), // -0
+            (0x0000_0000, 1 << 4), // 0
+            (0x0000_0001, 1 << 5), // the smallest above 0
+            (0x007f_ffff, 1 << 5), // the greatest that is not normal
+            (0x0080_0000, 1 << 6), // the smallest that is
+            (0x7f80_0000, 1 << 7), // inf
+            (0x7f80_0001, 1 << 8), // a signalling NaN
+            (0x7fc0_0000, 1 << 9), // a quiet NaN
+        ];
+        for &(bits, want) in cases {
+            let mut cpu = Cpu::new();
+            cpu.pc = 0x10000;
+            cpu.f[10] = 0xffff_ffff_0000_0000 | u64::from(bits);
+            let (_, trap) = cpu.run(&mut mem, 10);
+            assert!(matches!(trap, Trap::Ecall), "{trap:?}");
+            assert_eq!(cpu.x[10], want, "{bits:#010x}");
+        }
+    }
 
     // Pairs of (compressed, expanded) taken from an assembler's output.
     #[test]

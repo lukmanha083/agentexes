@@ -49,6 +49,10 @@ const SA_RESETHAND: u64 = 0x8000_0000;
 pub struct Limits {
     /// Guest memory, in 4 KiB pages, over all processes.
     pub memory_pages: usize,
+    /// Pages whose decoded instructions are kept, over all processes: 16 KiB
+    /// each, beside `memory_pages`. A page beyond them is decoded as it is
+    /// run, which is slower and changes nothing else.
+    pub code_pages: usize,
     /// Processes alive at once.
     pub processes: usize,
     /// Bytes kept of standard output, and of standard error.
@@ -59,11 +63,17 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             memory_pages: 16 * 1024,
+            code_pages: CODE_PAGES,
             processes: 64,
             output_bytes: 1 << 20,
         }
     }
 }
+
+/// The pages whose decoded instructions a sandbox keeps unless it is told
+/// otherwise: 16 MiB of them. Python with a dozen modules of its library
+/// has run 500 pages, a commit of `git` 400 (specification §7, item 2).
+pub const CODE_PAGES: usize = 1024;
 
 /// A command to run.
 #[derive(Debug, Clone, Default)]
@@ -348,7 +358,7 @@ pub struct Sandbox {
 impl Sandbox {
     /// A sandbox over `fs`.
     pub fn new(fs: Fs, limits: Limits) -> Self {
-        let budget = PageBudget::new(limits.memory_pages);
+        let budget = PageBudget::new(limits.memory_pages, limits.code_pages);
         Self {
             fs,
             limits,
@@ -854,6 +864,9 @@ impl Sandbox {
         pid: i64,
         sig: u32,
     ) -> Result<(), Errno> {
+        if sig > 64 {
+            return Err(Errno::EINVAL);
+        }
         let bit = if sig == 0 { 0 } else { 1u64 << (sig - 1) };
         let group = match pid {
             0 => Some(me.pgid),

@@ -37,16 +37,36 @@ pub struct PageBudget {
     used: Rc<Cell<usize>>,
     peak: Rc<Cell<usize>>,
     limit: usize,
+    caches: Caches,
+}
+
+/// The count of the decoded forms of pages (`CodeCache`) that pages keep,
+/// and its ceiling. One is four times the page it is of, so they are
+/// bounded apart from the pages: a page over the ceiling is decoded as it
+/// is run and its decoded form not kept, which costs time and nothing else.
+#[derive(Clone, Debug)]
+struct Caches {
+    kept: Rc<Cell<usize>>,
+    limit: usize,
 }
 
 impl PageBudget {
-    /// A budget of `limit` pages.
-    pub fn new(limit: usize) -> Self {
+    /// A budget of `limit` pages, of which `code` keep their decoded form.
+    pub fn new(limit: usize, code: usize) -> Self {
         Self {
             used: Rc::new(Cell::new(0)),
             peak: Rc::new(Cell::new(0)),
             limit,
+            caches: Caches {
+                kept: Rc::new(Cell::new(0)),
+                limit: code,
+            },
         }
+    }
+
+    /// Decoded forms of pages that are kept now.
+    pub fn code_kept(&self) -> usize {
+        self.caches.kept.get()
     }
 
     /// Pages alive now.
@@ -75,6 +95,25 @@ impl PageBudget {
 pub struct CodeCache {
     /// The slots.
     pub slots: [Cell<u64>; PAGE_SIZE as usize / 2],
+    /// The count it is in, if a page keeps it.
+    kept: Option<Rc<Cell<usize>>>,
+}
+
+impl CodeCache {
+    fn new(kept: Option<Rc<Cell<usize>>>) -> Rc<Self> {
+        Rc::new(Self {
+            slots: [const { Cell::new(0) }; PAGE_SIZE as usize / 2],
+            kept,
+        })
+    }
+}
+
+impl Drop for CodeCache {
+    fn drop(&mut self) {
+        if let Some(kept) = &self.kept {
+            kept.set(kept.get().saturating_sub(1));
+        }
+    }
 }
 
 /// One page of guest memory.
@@ -84,6 +123,7 @@ pub struct Page {
     code: OnceCell<Rc<CodeCache>>,
     used: Rc<Cell<usize>>,
     peak: Rc<Cell<usize>>,
+    caches: Caches,
 }
 
 impl Page {
@@ -93,6 +133,7 @@ impl Page {
             code: OnceCell::new(),
             used: budget.used.clone(),
             peak: budget.peak.clone(),
+            caches: budget.caches.clone(),
         };
         page.count();
         page
@@ -113,12 +154,17 @@ impl Page {
 
     /// The decoded instructions of the page.
     pub fn code(&self) -> Rc<CodeCache> {
+        if let Some(code) = self.code.get() {
+            return code.clone();
+        }
+        let Caches { kept, limit } = &self.caches;
+        if kept.get() >= *limit {
+            // Not kept: decoded again when the page is next come to.
+            return CodeCache::new(None);
+        }
+        kept.set(kept.get() + 1);
         self.code
-            .get_or_init(|| {
-                Rc::new(CodeCache {
-                    slots: [const { Cell::new(0) }; PAGE_SIZE as usize / 2],
-                })
-            })
+            .get_or_init(|| CodeCache::new(Some(kept.clone())))
             .clone()
     }
 
@@ -139,6 +185,7 @@ impl Clone for Page {
             code: self.code.clone(),
             used: self.used.clone(),
             peak: self.peak.clone(),
+            caches: self.caches.clone(),
         };
         page.count();
         page
@@ -204,8 +251,10 @@ impl AddressSpace {
     /// Maps `[start, start + len)`, replacing what was there. Both are rounded
     /// to pages. The new pages read as zero.
     pub fn map(&mut self, start: u64, len: u64) -> Result<(), Fault> {
-        let start = page_down(start);
+        // The end is that of the bytes asked for, not of as many from the
+        // start of the first page: `map(0x1fff, 2)` is two pages.
         let end = page_up(start.saturating_add(len));
+        let start = page_down(start);
         if end > ADDR_LIMIT || start >= end {
             return Err(Fault::Unmapped(start));
         }
@@ -216,8 +265,8 @@ impl AddressSpace {
 
     /// Unmaps `[start, start + len)` and frees its pages.
     pub fn unmap(&mut self, start: u64, len: u64) {
-        let start = page_down(start);
         let end = page_up(start.saturating_add(len)).min(ADDR_LIMIT);
+        let start = page_down(start);
         if start >= end {
             return;
         }
@@ -447,5 +496,56 @@ impl AddressSpace {
     /// Writes a little-endian `u32`.
     pub fn write_u32(&mut self, addr: u64, val: u32) -> Result<(), Fault> {
         self.write(addr, val.to_le_bytes())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_range_covers_every_page_its_bytes_are_in() {
+        let mut mem = AddressSpace::new(PageBudget::new(64, 64));
+        // Two bytes over the end of a page are two pages.
+        mem.map(0x1fff, 2).expect("map");
+        assert!(mem.is_mapped(0x1000) && mem.is_mapped(0x2fff));
+        assert!(!mem.is_mapped(0x3000) && !mem.is_mapped(0xfff));
+        mem.write(0x1fff, [1u8, 2]).expect("write");
+        mem.map(0x4000, 0x3000).expect("map");
+        mem.unmap(0x4fff, 2);
+        assert!(!mem.is_mapped(0x4000) && !mem.is_mapped(0x5fff));
+        assert!(mem.is_mapped(0x6000));
+        assert_eq!(mem.map(0x1000, 0), Err(Fault::Unmapped(0x1000)));
+        assert!(mem.map(ADDR_LIMIT - 1, 2).is_err());
+    }
+
+    #[test]
+    fn decoded_pages_are_kept_to_their_number() {
+        let budget = PageBudget::new(64, 2);
+        let mut mem = AddressSpace::new(budget.clone());
+        mem.map(0x1000, 0x4000).expect("map");
+        let a = mem.code_at(0x1000).expect("code");
+        let b = mem.code_at(0x2000).expect("code");
+        assert_eq!(budget.code_kept(), 2);
+        // Kept: the same again. Over the number: one of its own each time.
+        assert!(Rc::ptr_eq(&a, &mem.code_at(0x1000).expect("code")));
+        let c = mem.code_at(0x3000).expect("code");
+        assert!(!Rc::ptr_eq(&c, &mem.code_at(0x3000).expect("code")));
+        assert_eq!(budget.code_kept(), 2);
+        // A page that is written to, or unmapped, gives its place back
+        // once nothing runs it.
+        drop((a, b, c));
+        mem.write(0x1000, [0u8; 4]).expect("write");
+        assert_eq!(budget.code_kept(), 1);
+        let c = mem.code_at(0x3000).expect("code");
+        assert!(Rc::ptr_eq(&c, &mem.code_at(0x3000).expect("code")));
+        // A copy of the memory shares what was decoded, and counts it once.
+        let copy = mem.clone();
+        assert_eq!(budget.code_kept(), 2);
+        drop(c);
+        mem.unmap(0x1000, 0x4000);
+        assert_eq!(budget.code_kept(), 2);
+        drop(copy);
+        assert_eq!(budget.code_kept(), 0);
     }
 }

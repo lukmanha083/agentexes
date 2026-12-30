@@ -12,7 +12,7 @@ use core::cell::RefCell;
 use core::ops::Bound;
 
 use crate::elf::{MMAP_BASE, MMAP_END, STACK_SIZE};
-use crate::fs::{Dev, Errno, Ino, Kind, Resolved};
+use crate::fs::{Dev, Errno, Ino, Kind, Resolved, ends_in_dots};
 use crate::kernel::{
     FdEntry, FileKind, FileRef, HostCall, HostState, NS_PER_INSN, OpenFile, PIPE_CAP, Pipe,
     Process, Program, SIGKILL, SIGPIPE, SIGSTOP, Sandbox, SigAction, State, Sys,
@@ -282,7 +282,8 @@ impl Sandbox {
                 let path = path_arg(p, a[1])?;
                 let r = self.resolve_at(p, a[0], &path, false)?;
                 r.ino.ok_or(Errno::ENOENT)?;
-                if r.name.is_empty() {
+                // `d/.` and `d/..` name a directory, and no entry of one.
+                if r.name.is_empty() || ends_in_dots(&path) {
                     return Err(Errno::EINVAL.into());
                 }
                 if a[2] & AT_REMOVEDIR != 0 {
@@ -451,13 +452,26 @@ impl Sandbox {
                     cloexec,
                     0,
                 )?;
+                // A call that fails leaves no descriptor: an end of a pipe
+                // that nobody knows of would keep the other from its end.
                 let w = p.add_fd(
                     new_file(FileKind::PipeWrite(pipe), status | O_WRONLY, Vec::new()),
                     cloexec,
                     0,
-                )?;
-                p.mem.write_u32(a[0], r as u32)?;
-                p.mem.write_u32(a[0] + 4, w as u32)?;
+                );
+                let told = w.map_err(E::from).and_then(|w| {
+                    p.mem.write_u32(a[0], r as u32)?;
+                    p.mem.write_u32(a[0].wrapping_add(4), w as u32)?;
+                    Ok(w)
+                });
+                if let Err(e) = told {
+                    for fd in [Some(r), w.ok()].into_iter().flatten() {
+                        if let Some(entry) = p.fds.get_mut(fd as usize).and_then(Option::take) {
+                            self.release(entry.file);
+                        }
+                    }
+                    return Err(e);
+                }
                 Ok(0)
             }
             61 => self.getdents(p, a),
@@ -862,7 +876,11 @@ impl Sandbox {
                 let from = self.resolve_at(p, a[0], &old, false)?;
                 let to = self.resolve_at(p, a[2], &new, false)?;
                 let ino = from.ino.ok_or(Errno::ENOENT)?;
-                if from.name.is_empty() || to.name.is_empty() {
+                if from.name.is_empty()
+                    || to.name.is_empty()
+                    || ends_in_dots(&old)
+                    || ends_in_dots(&new)
+                {
                     return Err(Errno::EINVAL.into());
                 }
                 if a[4] & 1 != 0 && to.ino.is_some() {
@@ -1616,14 +1634,22 @@ impl Sandbox {
                 mut buf,
             }) => {
                 while read && buf.len() < HOST_STDIN_MAX {
-                    let Ok(file) = p.file(0) else { break };
-                    match self.file_read(&file, 1 << 16, None) {
+                    // Only the end of the input ends it. A descriptor that
+                    // does not block has no more yet, which is waited for
+                    // as on one that blocks; and an input that cannot be
+                    // read is no input that ended: the command fails, as a
+                    // program whose `read` failed, and is given none of it.
+                    let got = match p.file(0) {
+                        Ok(file) => self.file_read(&file, 1 << 16, None),
+                        Err(e) => Err(e.into()),
+                    };
+                    match got {
                         Ok(data) if data.is_empty() => break,
                         Ok(data) => {
                             buf.extend_from_slice(&data);
                             progress = true;
                         }
-                        Err(E::Block) => {
+                        Err(E::Block | E::Errno(Errno::EAGAIN)) => {
                             p.host = Some(HostState::Stdin {
                                 name,
                                 argv,
@@ -1632,7 +1658,14 @@ impl Sandbox {
                             });
                             return progress;
                         }
-                        Err(_) => break,
+                        Err(_) => {
+                            p.host = Some(HostState::Writing {
+                                out: alloc::collections::VecDeque::new(),
+                                err: b"read error\n".iter().copied().collect(),
+                                code: 1,
+                            });
+                            return true;
+                        }
                     }
                 }
                 self.host_queue.push_back(HostCall {
@@ -1656,17 +1689,19 @@ impl Sandbox {
                     let queue = if fd == 1 { &mut out } else { &mut err };
                     let mut failed = None;
                     while !queue.is_empty() {
-                        let Ok(file) = p.file(fd) else {
-                            queue.clear();
-                            break;
-                        };
                         let chunk: Vec<u8> = queue.iter().take(4096).copied().collect();
-                        match self.file_write(p, &file, &chunk, None) {
+                        let wrote = match p.file(fd) {
+                            Ok(file) => self.file_write(p, &file, &chunk, None),
+                            Err(e) => Err(e.into()),
+                        };
+                        match wrote {
                             Ok(n) => {
                                 queue.drain(..n);
                                 progress = true;
                             }
-                            Err(E::Block) => break,
+                            // A descriptor that does not block has no room
+                            // yet: waited for, as on one that blocks.
+                            Err(E::Block | E::Errno(Errno::EAGAIN)) => break,
                             Err(e) => {
                                 queue.clear();
                                 failed = Some(e);
@@ -1675,18 +1710,21 @@ impl Sandbox {
                     }
                     // Output that could not be written is not lost without a
                     // word: the command fails as a program would whose
-                    // `write` failed, and says why. A reader that went away
-                    // (a closed pipe) is no failure to report.
-                    if fd == 1
-                        && let Some(E::Errno(e)) = failed
+                    // `write` failed, and says why where it can, which is
+                    // for its output and not for the words themselves. A
+                    // reader that went away (a closed pipe) is no failure
+                    // to report; a descriptor that is closed is one.
+                    if let Some(E::Errno(e)) = failed
                         && e != Errno::EPIPE
                     {
-                        let why: &[u8] = if e == Errno::ENOSPC {
-                            b"write error: No space left on device\n"
-                        } else {
-                            b"write error\n"
-                        };
-                        err.extend(why.iter().copied());
+                        if fd == 1 {
+                            let why: &[u8] = if e == Errno::ENOSPC {
+                                b"write error: No space left on device\n"
+                            } else {
+                                b"write error\n"
+                            };
+                            err.extend(why.iter().copied());
+                        }
                         if code == 0 {
                             code = 1;
                         }

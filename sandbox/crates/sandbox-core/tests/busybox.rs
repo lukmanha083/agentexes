@@ -513,7 +513,8 @@ fn a_host_command_whose_output_does_not_fit_fails_and_says_so() {
         .exec_with(
             &request(
                 "fetch > /tmp/big; echo \"code $?\"; wc -c < /tmp/big; \
-                 fetch | head -c 5 | wc -c; echo \"pipe $?\"; fetch > /dev/full; echo \"full $?\"",
+                 { fetch; echo \"pipe $?\" >&2; } | head -c 5 | wc -c; \
+                 fetch > /dev/full; echo \"full $?\"",
             ),
             |_| (vec![b'x'; 300_000], Vec::new(), 0),
         )
@@ -522,10 +523,81 @@ fn a_host_command_whose_output_does_not_fit_fails_and_says_so() {
     let err = String::from_utf8_lossy(&r.stderr);
     // What fitted is there (output is written 4096 bytes at a time), the
     // command failed, and a reader that closed its pipe is not a failure.
-    assert_eq!(out, "code 1\n98304\n5\npipe 0\nfull 1\n", "{err}");
+    assert_eq!(out, "code 1\n98304\n5\nfull 1\n", "{err}");
+    assert!(err.contains("pipe 0\n"), "{err}");
     assert_eq!(
         err.matches("write error: No space left on device").count(),
         2,
         "{err}"
     );
+}
+
+#[test]
+fn a_host_command_with_a_closed_descriptor_fails() {
+    let mut sb = sandbox();
+    sb.add_host_command("fetch", false).expect("add");
+    sb.add_host_command("count", true).expect("add");
+    let mut calls = Vec::new();
+    let r = sb
+        .exec_with(
+            &request(
+                "fetch >&-; echo \"out $?\"; fetch 2>&-; echo \"err $?\"; \
+                 fetch 2>/dev/full; echo \"full $?\"; count <&-; echo \"in $?\"; \
+                 count < /work; echo \"dir $?\"; echo abc | count; echo \"whole $?\"",
+            ),
+            |call| {
+                calls.push((call.name.clone(), call.stdin.clone()));
+                (b"o\n".to_vec(), b"e\n".to_vec(), 0)
+            },
+        )
+        .expect("start");
+    let out = String::from_utf8_lossy(&r.stdout);
+    let err = String::from_utf8_lossy(&r.stderr);
+    // Output that has nowhere to go is a failure, on either descriptor,
+    // and an input that cannot be read is not an input that ended: the
+    // host is not asked.
+    assert_eq!(
+        out, "out 1\no\nerr 1\no\nfull 1\nin 1\ndir 1\no\nwhole 0\n",
+        "{err}"
+    );
+    assert_eq!(err.matches("write error\n").count(), 1, "{err}");
+    assert_eq!(err.matches("read error\n").count(), 2, "{err}");
+    let calls: Vec<(&str, &[u8])> = calls.iter().map(|(n, i)| (&n[..], &i[..])).collect();
+    assert_eq!(
+        calls,
+        [
+            ("fetch", &b""[..]),
+            ("fetch", b""),
+            ("fetch", b""),
+            ("count", b"abc\n")
+        ]
+    );
+}
+
+#[test]
+fn a_name_of_a_directory_itself_removes_nothing() {
+    let out = sh("echo x > f; mkdir -p d/e; \
+         unlink f/. 2>/dev/null; echo $?; cat f; \
+         rmdir d/e/. 2>/dev/null; echo $?; rmdir d/e/.. 2>/dev/null; echo $?; \
+         mv d/e/. g 2>/dev/null; echo $?; ls -d d/e; rmdir d/./e/; echo $?");
+    assert_eq!(out, "1\nx\n1\n1\n1\nd/e\n0\n");
+}
+
+#[test]
+fn decoding_pages_anew_changes_time_only() {
+    let cmd = "seq 1 3000 | awk '{ s += $1 * 1.5 } END { print s }' | sed s/5/five/; \
+               ls -l /bin | sort -k9 | wc -l; echo done";
+    let whole = run(&mut sandbox(), cmd);
+    assert_eq!(whole.status, ExitStatus::Exited(0));
+    for code_pages in [0, 1, 7] {
+        let limits = Limits {
+            code_pages,
+            ..Limits::default()
+        };
+        let r = run(&mut sandbox_with(limits, 64 << 20), cmd);
+        assert_eq!(r.status, whole.status, "{code_pages}");
+        assert_eq!(r.stdout, whole.stdout, "{code_pages}");
+        assert_eq!(r.instructions, whole.instructions, "{code_pages}");
+        assert_eq!(r.peak_memory, whole.peak_memory, "{code_pages}");
+    }
 }
