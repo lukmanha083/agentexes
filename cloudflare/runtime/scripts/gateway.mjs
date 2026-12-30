@@ -11,7 +11,7 @@
 // is stopped first.
 //
 //   RUNTIME_URL=… RUNTIME_TOKEN=… npm run gateway -- [--save[=AS]]
-import { about, bytes, homes, keep, saving, transcript } from "./door.mjs";
+import { about, bytes, homes, keep, reach, saving, transcript } from "./door.mjs";
 
 const as = saving(process.argv.slice(2), "gateway");
 const inputs = transcript("memory");
@@ -21,7 +21,7 @@ const SHARD = (await homes())("counter");
 
 /** One request to the gateway or the door: its status and its answer. */
 async function call(path, json) {
-  const response = await fetch(new URL(path, url), {
+  const response = await reach(new URL(path, url), {
     method: "POST",
     headers: { Authorization: `Bearer ${process.env.RUNTIME_TOKEN}`, "Content-Type": "application/json" },
     body: typeof json === "string" ? json : JSON.stringify(json),
@@ -34,7 +34,7 @@ const count = (reason) => reason?.tuple?.[1];
 
 /** One call of the door with raw bytes, as the door takes them: its answer. */
 async function raw(path, body) {
-  const response = await fetch(new URL(path, url), {
+  const response = await reach(new URL(path, url), {
     method: "POST",
     headers: { Authorization: `Bearer ${process.env.RUNTIME_TOKEN}` },
     body,

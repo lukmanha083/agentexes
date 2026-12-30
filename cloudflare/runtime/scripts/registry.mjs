@@ -23,7 +23,7 @@
 // bootstrap`, which a release runs): this run opens nothing.
 import { readFileSync } from "node:fs";
 
-import { about, ask, keep, saving, slotOf, spread } from "./door.mjs";
+import { about, ask, keep, reach, saving, slotOf, spread } from "./door.mjs";
 
 const as = saving(process.argv.slice(2), "registry");
 const move = process.argv.slice(2).includes("--move");
@@ -44,7 +44,7 @@ const expect = (holds, what) => holds || wrong.push(what);
 
 /** A write to the registry: its status, and what it answered. */
 async function write(wanted) {
-  const response = await fetch(new URL("/registry", url), {
+  const response = await reach(new URL("/registry", url), {
     method: "POST",
     headers: { Authorization: `Bearer ${process.env.RUNTIME_TOKEN}` },
     body: JSON.stringify(wanted),
@@ -56,7 +56,7 @@ async function write(wanted) {
 /** The object the gateway asks for `name`: a message to a name nobody
  *  holds is answered by the shard of its slot with `no_actor`. */
 async function chosen(name) {
-  const response = await fetch(new URL(`/gateway/${name}/send`, url), {
+  const response = await reach(new URL(`/gateway/${name}/send`, url), {
     method: "POST",
     headers: { Authorization: `Bearer ${process.env.RUNTIME_TOKEN}` },
     body: JSON.stringify({ message: { atom: "ok" } }),
