@@ -16,7 +16,7 @@
 // `modules/tally.rasm` on different shards (`npm run bootstrap`), and uses
 // the two the clients leave alone, `c8` and `c9`. The tally in the wrong
 // shard is volatile, and is ended with its object's memory.
-import { about, ask, homes, keep, saving } from "./door.mjs";
+import { about, ask, homes, keep, reach, saving } from "./door.mjs";
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -30,7 +30,7 @@ const expect = (holds, what) => holds || wrong.push(what);
 /** One request to the gateway: its status, its answer, and the object
  *  the slot table chose. */
 async function gateway(path, json) {
-  const response = await fetch(new URL(`/gateway/${path}`, url), {
+  const response = await reach(new URL(`/gateway/${path}`, url), {
     method: "POST",
     headers: { Authorization: `Bearer ${process.env.RUNTIME_TOKEN}` },
     body: JSON.stringify(json),

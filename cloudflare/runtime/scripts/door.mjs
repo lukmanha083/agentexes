@@ -25,11 +25,39 @@ export function transcript(...words) {
   );
 }
 
+/** What `fetch` fails with when no connection was made: nothing reached
+ *  the Worker, so the request may be made again. One that was sent and
+ *  lost its answer (a connection that was reset) may have been taken,
+ *  and is not made twice. */
+const UNSENT = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH", "UND_ERR_CONNECT_TIMEOUT"]);
+
+/** `fetch`, made again twice when no connection was made: a runner
+ *  loses one now and then. A part of the suite failed with `fetch
+ *  failed`, which does not say by what: an error says its code now. */
+export async function reach(to, init) {
+  for (let tries = 1; ; tries += 1) {
+    try {
+      return await fetch(to, init);
+    } catch (error) {
+      const code = error.cause?.code ?? error.cause?.cause?.code;
+      if (tries < 3 && UNSENT.has(code)) {
+        // Said, so that a time a script measures is not read without it.
+        console.error(`no connection (${code}), try ${tries} of 3`);
+        await new Promise((done) => setTimeout(done, 500 * tries));
+        continue;
+      }
+      // The code alone: what else the cause says may name the address.
+      if (code !== undefined && error.name === "TypeError") error.message = `${error.message} (${code})`;
+      throw error;
+    }
+  }
+}
+
 /** One request to the door: the answer, or an error that says what it
  *  answered instead. `body` is bytes, or text that is JSON; `within` is
  *  how long it may take, in milliseconds. */
 export async function ask(path, body, within = 300_000) {
-  const response = await fetch(new URL(path, RUNTIME_URL), {
+  const response = await reach(new URL(path, RUNTIME_URL), {
     // What a deployment is, and what its registry has, are read.
     method: path === "/" || ((path === "/registry" || path === "/releases") && body === undefined) ? "GET" : "POST",
     headers: { Authorization: `Bearer ${RUNTIME_TOKEN}` },
