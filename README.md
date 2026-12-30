@@ -1,7 +1,5 @@
 # agentexes
 
-An open-source platform for running long-lived, supervised software agents on Cloudflare, built in layers. Everything lives in this one repository.
-
 | Component | What it is | Status |
 |---|---|---|
 | **RAVM** — Rust Actor Virtual Machine | A bytecode VM for lightweight, immutable, supervised actors, inspired by the Erlang BEAM; runs inside Cloudflare Durable Objects | Code loading and host calls released as `ravm-v0.8.0` (milestone RAVM M8): a program reaches what is outside its shard by host calls, each through a capability (fetch, R2, D1, a sandbox, a Container), a shard runs the actors of several releases side by side, and an actor goes to another release while it is sent to, without a message lost; hardening comes next (M9) |
