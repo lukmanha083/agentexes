@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      night:
+        description: The simulation alone, with the seeds of a night
+        type: boolean
+        default: false
   # Each night: the simulation alone, with many seeds.
   schedule:
     - cron: "47 3 * * *"
@@ -27,7 +32,7 @@ env:
 jobs:
   lint:
     name: Format, Clippy, docs
-    if: github.event_name != 'schedule'
+    if: github.event_name != 'schedule' && !inputs.night
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -40,7 +45,7 @@ jobs:
 
   test:
     name: Tests (native)
-    if: github.event_name != 'schedule'
+    if: github.event_name != 'schedule' && !inputs.night
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -51,7 +56,7 @@ jobs:
 
   wasm:
     name: Build and tests (Wasm)
-    if: github.event_name != 'schedule'
+    if: github.event_name != 'schedule' && !inputs.night
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -71,7 +76,7 @@ jobs:
 
   deny:
     name: Dependency audit
-    if: github.event_name != 'schedule'
+    if: github.event_name != 'schedule' && !inputs.night
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -87,20 +92,30 @@ jobs:
   # every event and every slice, also the shards that go on after one was
   # lost: at faults of the log, and after every commit of a run.
   simulation:
-    name: Simulation
+    # A pull request has one part. A night has ten, side by side, each
+    # with seeds of its own: the 100,000 of a night take an hour and a
+    # half natively and two in Wasm, which one job did not end (#196).
+    name: ${{ (github.event_name == 'schedule' || inputs.night) && format('Simulation ({0})', matrix.part) || 'Simulation' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      # A part that fails says its seed: the others go on.
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON((github.event_name == 'schedule' || inputs.night) && '[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]' || '[0]') }}
     env:
       # A pull request replays the same 2,000 logs each time. A night
-      # replays 100,000 that no earlier night has. Losing the shard after
-      # every commit of a log takes most of the time: a pull request does
-      # it for every seed, a night for one in 25.
+      # replays 100,000 that no earlier night has, 10,000 in each part.
+      # Losing the shard after every commit of a log takes most of the
+      # time: a pull request does it for every seed, a night for one in
+      # 25. A run of a night started by hand has the seeds of night 0.
       NIGHT: ${{ github.event_name == 'schedule' && github.run_number || '0' }}
-      SEEDS: ${{ github.event_name == 'schedule' && '100000' || '2000' }}
+      PART: ${{ matrix.part }}
+      SEEDS: ${{ (github.event_name == 'schedule' || inputs.night) && '10000' || '2000' }}
       # Through the boundary, where the module in Wasmtime is the slow
-      # side: fewer at night.
-      BOUNDARY_SEEDS: ${{ github.event_name == 'schedule' && '20000' || '2000' }}
-      EVERY: ${{ github.event_name == 'schedule' && '25' || '1' }}
+      # side: fewer at night, 20,000 in all.
+      BOUNDARY_SEEDS: '2000'
+      EVERY: ${{ (github.event_name == 'schedule' || inputs.night) && '25' || '1' }}
     steps:
       - uses: actions/checkout@v7
       - name: Install the pinned toolchain
@@ -112,11 +127,11 @@ jobs:
       - name: Replay the logs natively
         run: |
           cargo run --release --locked -p ravm-core --example simulate -- \
-            "$((NIGHT * 100000))" "$SEEDS" "$EVERY" > native.txt
+            "$((NIGHT * 100000 + PART * 10000))" "$SEEDS" "$EVERY" > native.txt
       - name: Replay the logs in Wasm
         run: |
           cargo run --release --locked -p ravm-core --example simulate \
-            --target wasm32-wasip1 -- "$((NIGHT * 100000))" "$SEEDS" "$EVERY" > wasm.txt
+            --target wasm32-wasip1 -- "$((NIGHT * 100000 + PART * 10000))" "$SEEDS" "$EVERY" > wasm.txt
       - name: The commit sequences are the same
         run: cmp native.txt wasm.txt
       # The fault-injection suite over supervision trees (specification
@@ -124,11 +139,11 @@ jobs:
       - name: Inject faults into supervision trees natively
         run: |
           cargo run --release --locked -p ravm-std --example supervise -- \
-            "$((NIGHT * 100000))" "$SEEDS" > trees-native.txt
+            "$((NIGHT * 100000 + PART * 10000))" "$SEEDS" > trees-native.txt
       - name: Inject faults into supervision trees in Wasm
         run: |
           cargo run --release --locked -p ravm-std --example supervise \
-            --target wasm32-wasip1 -- "$((NIGHT * 100000))" "$SEEDS" > trees-wasm.txt
+            --target wasm32-wasip1 -- "$((NIGHT * 100000 + PART * 10000))" "$SEEDS" > trees-wasm.txt
       - name: The commit sequences of the trees are the same
         run: cmp trees-native.txt trees-wasm.txt
       # Through the boundary of contract 07 (specification §12.4): the
@@ -142,19 +157,19 @@ jobs:
       - name: Replay the logs through the boundary, without Wasm
         run: |
           cargo run --release --locked -p ravm-wasmtime --example boundary -- \
-            native "$((NIGHT * 100000))" "$BOUNDARY_SEEDS" "$EVERY" > boundary-native.txt
+            native "$((NIGHT * 100000 + PART * 10000))" "$BOUNDARY_SEEDS" "$EVERY" > boundary-native.txt
       - name: Replay the logs through the module in Wasmtime
         run: |
           cargo run --release --locked -p ravm-wasmtime --example boundary -- \
             target/wasm32-unknown-unknown/wasm-release/ravm_cf.wasm \
-            "$((NIGHT * 100000))" "$BOUNDARY_SEEDS" "$EVERY" > boundary-wasm.txt
+            "$((NIGHT * 100000 + PART * 10000))" "$BOUNDARY_SEEDS" "$EVERY" > boundary-wasm.txt
       - name: The commit sequences through the boundary are the same
         run: cmp boundary-native.txt boundary-wasm.txt
       - name: Upload what was replayed
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: simulation
+          name: simulation-${{ matrix.part }}
           path: |
             native.txt
             wasm.txt
