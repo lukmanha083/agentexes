@@ -80,6 +80,14 @@ const STEPS = 60;
 const SHARED = ["s0", "s1"];
 /** How long a request may take: one that takes longer has failed. */
 const REQUEST_MS = 30_000;
+/** How long after a loss a request may still fail by it: the object is
+ *  built again and its shard recovers in that time. */
+const LOSS_MS = 10_000;
+/** How long the objects have to be the new version, from the end after
+ *  the deploy: a deploy is not everywhere at once (platform.md §9.2). */
+const NEW_VERSION_MS = 60_000;
+/** How many requests the platform may fail by itself, at no loss. */
+const STRAY = 4;
 
 const url = new URL(process.env.RUNTIME_URL);
 /** The Worker that `--lose` deploys: the one that is asked, or the run
@@ -207,6 +215,11 @@ const answeredBy = [0, 0];
 let roll = null;
 let release = null;
 let done = 0;
+/** With `--lose`: each loss, from when to when it was brought about, and
+ *  the requests that did not come through, from when they were made to
+ *  when that was known. */
+const marks = [];
+const missed = [];
 /** Until the losses are over, a client keeps its last quarter back. */
 let lost = !lose;
 
@@ -220,8 +233,10 @@ async function play(client) {
     const seen = mine.get(step.to) ?? mine.set(step.to, { last: 0, since: 0, added: 0, maybe: 0, version: 1 }).get(step.to);
     const of = tallies.get(step.to);
     const adds = step.does === "read" ? 0 : step.k;
+    const from = Date.now();
     const came = await tally(step.to, step.does, step.k);
     counts.requests += 1;
+    if (came.refused || came.failed) missed.push({ from, to: Date.now() });
     if (!beside) counts[came.sent || came.total !== undefined ? "steps_through" : "steps_not"] += 1;
     if (came.said !== undefined) wrong.push(`${where}: answered ${came.said}`);
     else if (came.refused) counts.refused += 1;
@@ -289,7 +304,7 @@ async function play(client) {
  *  of the steps, the deploy if there is a Worker to deploy, and the
  *  object ended again, which brings the new version. */
 async function losses() {
-  const noted = { ended: 0, deployed: false, new_version: false };
+  const noted = { ended: 0, ended_again: 0, deployed: false, new_version: false, new_version_ms: null };
   const all = CLIENTS * STEPS;
   /** A call of the door for the losses, tried three times. */
   const door = async (path) => {
@@ -303,7 +318,15 @@ async function losses() {
   // lost, and the first says which version it is.
   const home = await homes();
   const shards = [...new Set([...tallies.keys()].map(home))].sort();
-  const end = async () => (await Promise.all(shards.map((shard) => door(`${shard}/end`)))).every((answer) => "ended" in answer);
+  const end = async (what = "end") => {
+    const mark = { what, from: Date.now() };
+    marks.push(mark);
+    try {
+      return (await Promise.all(shards.map((shard) => door(`${shard}/end`)))).every((answer) => "ended" in answer);
+    } finally {
+      mark.to = Date.now();
+    }
+  };
   /** The versions of the objects, in their order as one text; null
    *  when one does not say. */
   const versions = async () => {
@@ -320,11 +343,14 @@ async function losses() {
   const before = await versions();
   if (worker) {
     const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+    const mark = { what: "deploy", from: Date.now(), to: Infinity };
+    marks.push(mark);
     const code = await new Promise((closed) => {
       spawn("npx", ["wrangler", "deploy", "--name", worker, ...CONFIG, "--containers-rollout=none"], { cwd: root, stdio: ["ignore", "ignore", "inherit"], timeout: 180_000 })
         .on("error", () => closed(1))
         .on("close", closed);
     });
+    mark.to = Date.now();
     noted.deployed = code === 0;
     if (!noted.deployed) wrong.push("the deploy failed");
   }
@@ -332,14 +358,17 @@ async function losses() {
   if (noted.deployed) {
     // The object that was ended is built again as the new version. A
     // deploy is not everywhere at once (platform.md §9.2): an object
-    // that came back as the old one is ended again.
-    for (let tries = 0; before !== null && tries < 40 && !noted.new_version; tries += 1) {
+    // that came back as the old one is ended again, a second later, so
+    // that the clients are answered between two ends.
+    const from = Date.now();
+    while (before !== null) {
       const now = await versions();
       // Every object is the new one.
       noted.new_version = now !== null && now.every((version, at) => version !== before[at]);
-      if (noted.new_version) break;
-      await sleep(250);
-      if (now !== null) await end();
+      if (noted.new_version) noted.new_version_ms = Date.now() - from;
+      if (noted.new_version || Date.now() - from > NEW_VERSION_MS) break;
+      await sleep(1_000);
+      if (now !== null && (await end("end again"))) noted.ended_again += 1;
     }
     if (before === null) wrong.push("the object did not say its version before the deploy");
     else if (!noted.new_version) wrong.push("the object is not the new version after the deploy");
@@ -538,12 +567,35 @@ try {
       wrong.push(`${name} is at ${total}, and ${of.added} was added to it${of.maybe > 0 ? `, perhaps ${of.maybe} more` : ""}`);
     }
   }
-  // A loss may take with it the requests that are under way, and no
-  // more: two of each client's steps, and six of its reads meanwhile.
-  const beside_not = counts.failed + counts.refused - counts.steps_not;
-  // Without a loss the platform may still fail a request or two.
-  if (counts.steps_not > (lose ? CLIENTS * 2 : 4)) wrong.push(`${counts.steps_not} steps did not come through`);
-  if (beside_not > CLIENTS * 6) wrong.push(`${beside_not} reads beside the steps did not come through`);
+  // A request that did not come through is of a loss that began before
+  // it was known and ended at most `LOSS_MS` before it was made: a loss
+  // takes the requests that are under way, and those of the time its
+  // object needs to be there again, however many the clients make in
+  // it. Of the last such end, or else of the deploy, which goes on
+  // between the two ends. Without a loss the platform may still fail a
+  // request or two.
+  const within = (miss) => (mark) => mark.from <= miss.to && miss.from <= mark.to + LOSS_MS;
+  const by = (miss) => marks.findLast((mark) => mark.what !== "deploy" && within(miss)(mark)) ?? marks.find(within(miss));
+  if (result.losses) {
+    result.losses.at = marks.map((mark) => {
+      const mine = missed.filter((miss) => by(miss) === mark);
+      return {
+        what: mark.what,
+        at_ms: mark.from - began,
+        took_ms: mark.to - mark.from,
+        not_through: mine.length,
+        // From the loss to the last request that failed by it.
+        away_ms: mine.length > 0 ? Math.max(...mine.map((miss) => miss.to)) - mark.from : 0,
+      };
+    });
+  }
+  const stray = missed.filter((miss) => by(miss) === undefined).length;
+  result.stray = stray;
+  if (stray > STRAY) wrong.push(`${stray} requests did not come through at no loss`);
+  // Of the steps of the scenarios an end takes those under way, one of
+  // each client: a shard that stays away after it takes more.
+  const ends = marks.filter((mark) => mark.what !== "deploy").length;
+  if (lose && counts.steps_not > CLIENTS * ends) wrong.push(`${counts.steps_not} steps did not come through, at ${ends} ends`);
 } catch (error) {
   wrong.push(`the run failed: ${error.brief ?? error.message}`);
 } finally {
