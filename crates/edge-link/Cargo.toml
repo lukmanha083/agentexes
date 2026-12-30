@@ -12,3 +12,6 @@ workspace = true
 
 [dependencies]
 edge-core.workspace = true
+
+[dev-dependencies]
+ed25519-dalek.workspace = true

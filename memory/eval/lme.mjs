@@ -11,7 +11,7 @@ for (const [i, a] of process.argv.entries()) {
   const next = process.argv[i + 1];
   args[name] = value ?? (next === undefined || next.startsWith("--") ? true : next);
 }
-const URL_ = args.url ?? "http://127.0.0.1:8787";
+export const URL_ = args.url ?? "http://127.0.0.1:8787";
 const TOKEN = process.env.CLOUD_ADMIN_TOKEN ?? "eval";
 
 export async function call(tenant, method, body, actor) {
@@ -56,7 +56,7 @@ export async function fillOnce(tenant, fill, begun = async () => (await call(ten
   await markFilled(tenant);
   return true;
 }
-async function markFilled(tenant) {
+export async function markFilled(tenant) {
   // A space has the types of its tenant.
   if (!tenant.includes("/s/")) await call(tenant, "defineOntology", { types: ["eval"] });
   if (!(await isFilled(tenant))) await call(tenant, "transact", [{ op: "entity", id: FILLED, type: "eval" }]);

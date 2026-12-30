@@ -1,6 +1,6 @@
 //! What a container may call: the host API of contract C2, as far as the
 //! firmware has it (`edge:core@1`, `edge:time@1`, `edge:log@1`,
-//! `edge:random@1`, `edge:kv@1`, `edge:gpio@1`, `edge:ipc@1`). Each returns a status:
+//! `edge:random@1`, `edge:kv@1`, `edge:gpio@1`, `edge:ipc@1`, `edge:cloud@1`). Each returns a status:
 //! zero or more for success, the negated error code otherwise. A call
 //! outside what the container's manifest grants is refused and counted
 //! (C2 §5.2).
@@ -20,7 +20,7 @@ use esp_idf_svc::sys::{self, wamr as w};
 
 use crate::container::Context;
 use crate::pins::{self, Drive};
-use crate::{ipc, kv, lock, logbuf, manager};
+use crate::{ipc, kv, link, lock, logbuf, manager};
 
 /// `(major << 16) | minor` of the runtime ABI.
 const ABI: i32 = 1 << 16;
@@ -54,7 +54,7 @@ pub fn register() -> bool {
     // In a signature `i` is an i32 and `I` an i64. A pointer is passed as
     // the number it is and checked here (`guest_bytes`): WAMR's own check,
     // `*~`, would trap the guest, where C2 §2.3 has the call fail.
-    let modules: [(&CStr, Vec<w::NativeSymbol>); 7] = [
+    let modules: [(&CStr, Vec<w::NativeSymbol>); 8] = [
         (
             c"edge:core@1",
             vec![
@@ -114,6 +114,14 @@ pub fn register() -> bool {
                 native(c"get", gpio_get as *mut c_void, c"(i)i"),
                 native(c"watch", gpio_watch as *mut c_void, c"(ii)i"),
             ],
+        ),
+        (
+            c"edge:cloud@1",
+            vec![native(
+                c"publish",
+                cloud_publish as *mut c_void,
+                c"(iiiii)i",
+            )],
         ),
     ];
     let count: usize = modules.iter().map(|(_, natives)| natives.len()).sum();
@@ -439,10 +447,43 @@ extern "C" fn info(env: w::wasm_exec_env_t, buf: u32, cap: u32, need: u32) -> i3
     give(env, &about.encode(), buf, cap, need)
 }
 
-/// `wall_ms(out)`: the time of day, which this firmware does not learn yet.
-extern "C" fn wall_ms(env: w::wasm_exec_env_t, _out: u32) -> i32 {
+/// `wall_ms(out)`: the time of day, once the link has brought it.
+extern "C" fn wall_ms(env: w::wasm_exec_env_t, out: u32) -> i32 {
     let _returning = Returning(env);
-    Errno::NotSupported.status()
+    let ms = link::wall_ms().ok_or(Errno::NotSupported);
+    status(ms.and_then(|ms| put(env, out, &ms.to_le_bytes()).map(|()| 0)))
+}
+
+/// `publish(topic, topic_len, buf, len, flags)`: queues a message for the
+/// cloud (C2 §6.11). None is kept in flash yet, so one that must arrive is
+/// not supported.
+extern "C" fn cloud_publish(
+    env: w::wasm_exec_env_t,
+    topic: u32,
+    topic_len: u32,
+    buf: u32,
+    len: u32,
+    flags: u32,
+) -> i32 {
+    let _returning = Returning(env);
+    // SAFETY: env is the caller's.
+    let context = unsafe { context(env) };
+    let topic = match taken(env, topic, topic_len, edge_link::TOPIC).map(String::from_utf8) {
+        Ok(Ok(topic)) => topic,
+        Ok(Err(_)) => return Errno::InvalidArgument.status(),
+        Err(errno) => return errno.status(),
+    };
+    if !context.start.grants.publishes(&topic) {
+        return denied(env);
+    }
+    match flags {
+        0 => {}
+        1 => return Errno::NotSupported.status(),
+        _ => return Errno::InvalidArgument.status(),
+    }
+    let most = context.start.member.message_bytes;
+    let payload = taken(env, buf, len, most);
+    status(payload.and_then(|payload| link::publish(&topic, &payload).map(|()| 0)))
 }
 
 /// `fill(ptr, len)`: bytes of the hardware's random number generator.

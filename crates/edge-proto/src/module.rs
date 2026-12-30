@@ -3,7 +3,7 @@
 
 /// The functions a container may import (contract C2 §6), as far as the
 /// firmware has them: import module and name.
-pub const HOST_API: [(&str, &str); 29] = [
+pub const HOST_API: [(&str, &str); 30] = [
     ("edge:core@1", "abi"),
     ("edge:core@1", "poll"),
     ("edge:core@1", "exit"),
@@ -33,6 +33,7 @@ pub const HOST_API: [(&str, &str); 29] = [
     ("edge:gpio@1", "set"),
     ("edge:gpio@1", "get"),
     ("edge:gpio@1", "watch"),
+    ("edge:cloud@1", "publish"),
 ];
 
 /// The capabilities `module` imports a function of (C2 §5.1): for each of

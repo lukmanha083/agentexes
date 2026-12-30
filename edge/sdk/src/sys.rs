@@ -53,3 +53,8 @@ extern "C" {
     ) -> i32;
     pub fn watch(pid: u32) -> i32;
 }
+
+#[link(wasm_import_module = "edge:cloud@1")]
+extern "C" {
+    pub fn publish(topic: *const u8, topic_len: u32, buf: *const u8, len: u32, flags: u32) -> i32;
+}

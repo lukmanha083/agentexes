@@ -1,8 +1,10 @@
 import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { LAYERS, share } from "../src/layers";
+import { excerpt } from "../src/search";
 import { client, spaceClient } from "../src/client";
 import { KEPT } from "../src/memory";
+import { withoutSecrets } from "../src/runs";
 import { issue, verify } from "../src/tokens";
 import { vectorize } from "../src/vectors";
 
@@ -2204,6 +2206,26 @@ describe("the trace of an agent at work", () => {
     expect((await s.run({ id: "r2" }))!.trace[0].output).toBe(plain);
   });
 
+  it("takes out a login after Basic, and leaves the word basic alone", () => {
+    const login = btoa("maria:hunter22"); // bWFyaWE6aHVudGVyMjI=
+    for (const text of [
+      `Authorization: Basic ${login}`, `curl -H "authorization: basic ${login}"`, `{"Authorization":"Basic ${login}"}`, `{\\"Authorization\\": \\"Basic ${login}\\"}`,
+      `Proxy-Authorization: Basic ${login}`, `token=Basic ${login}`, `it sent Basic ${login}, and was refused`, `it sent Basic ${login.slice(0, -3)}`,
+      `it sent Basic ${btoa("maria:\u00ff\u00fe?hunter").replace(/\+/g, "-").replace(/\//g, "_")}`,
+    ]) {
+      expect(withoutSecrets(text), text).toContain("[removed]");
+      expect(withoutSecrets(text), text).not.toMatch(/bWFyaWE/);
+      expect(withoutSecrets(withoutSecrets(text)), text).toBe(withoutSecrets(text));
+    }
+    // What a named field holds is taken out, whatever it is.
+    expect(withoutSecrets("Authorization: Basic abc")).toBe("Authorization: Basic [removed]");
+    expect(withoutSecrets("Authorization: Bearer abc")).toBe("Authorization: Bearer [removed]");
+    for (const text of [
+      "Here's a basic template to get you started", "Learn some basic Japanese phrases", "BASIC EQUIPMENT.", "basic note-taking and basic JavaScript/HTML",
+      "Basic\nknowledge of basic self-defense", "a basic understanding", "basic snake_case_names", "basic 12345678",
+    ]) expect(withoutSecrets(text)).toBe(text);
+  });
+
   it("keeps apart what the agent says came of it and what another found", async () => {
     const { s, start } = await works();
     const run = await start("Fix the login");
@@ -2664,6 +2686,33 @@ describe("the layers of a turn", () => {
     expect(wide).toBeGreaterThan(2700);
     expect(wide).toBeLessThanOrEqual(3000);
     expect(await past({ budget: 50_000, shares: { past: 25 } })).toBeGreaterThan(4000);
+  });
+
+  it("shows more messages in a brief context, the long ones cut to what is near the query", async () => {
+    const { context, say } = await desk();
+    const filler = "it rained and we stayed inside for the day. ".repeat(60);
+    for (let i = 0; i < 20; i++) await say("long", [`${filler}My bike number ${i} was repaired. ${filler}`]);
+    const ask = { budget: 8000, shares: { recent: 0, profile: 0, past: 60 } };
+    const whole = await context("bike repairs", ask), brief = await context("bike repairs", { ...ask, brief: true });
+    expect(whole.past.length).toBeLessThan(5);
+    expect(brief.past.length).toBeGreaterThan(whole.past.length * 2);
+    expect(brief.tokens.all).toBeLessThanOrEqual(8000);
+    for (const m of brief.past) expect(m.text).toMatch(/My bike number \d+ was repaired/);
+    await expect(context("bike", { brief: 1 })).rejects.toThrow(/brief is true or false/);
+  });
+
+  it("cuts a text to the part that holds the most of what is asked", () => {
+    expect(excerpt("a short bike text", "bike", 600)).toBe("a short bike text");
+    const text = `The bike is blue. ${"x ".repeat(500)}The bikes were repaired in Bandung. ${"y ".repeat(500)}`;
+    const cut = excerpt(text, "where was the bike repaired?", 200);
+    expect(cut).toMatch(/^\[…\] .*bikes were repaired in Bandung.* \[…\]$/);
+    expect(cut.length).toBeLessThanOrEqual(210);
+    // A word in another form, as the index finds it.
+    for (const [asked, said] of [["study", "studies"], ["studying", "studied"], ["plan", "planned"], ["running", "run"], ["party", "parties"]])
+      expect(excerpt(`${"x ".repeat(500)}${said} ${"y ".repeat(500)}`, asked, 200)).toContain(said);
+    // With none of the words in it, its beginning; and one word without an end is cut too.
+    expect(excerpt(text, "tea", 200)).toMatch(/^The bike is blue/);
+    expect(excerpt("z".repeat(1000), "tea", 200).length).toBeLessThanOrEqual(210);
   });
 
   it("says when to compact, before a message falls out, and seldom", async () => {

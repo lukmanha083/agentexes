@@ -3,7 +3,7 @@
 //! each call.
 
 use crate::cbor::Value;
-use crate::manifest::Manifest;
+use crate::manifest::{Manifest, covers};
 
 /// The capabilities every container has, which a manifest does not list.
 pub const ALWAYS: [&str; 5] = ["core", "time", "log", "random", "ipc"];
@@ -45,6 +45,8 @@ pub struct Grants {
     kv_bytes: u64,
     /// Each `gpio` grant: its pins, and the set of their modes.
     pins: Vec<(Vec<u8>, u8)>,
+    /// The patterns of the topics it may publish on.
+    publish: Vec<String>,
 }
 
 impl Grants {
@@ -94,6 +96,16 @@ impl Grants {
                     };
                     grants.pins.push((pins.collect(), modes));
                 }
+                "cloud" => {
+                    if let Some(Value::Array(topics)) = capability.param("publish") {
+                        grants
+                            .publish
+                            .extend(topics.iter().filter_map(|topic| match topic {
+                                Value::Text(topic) => Some(topic.clone()),
+                                _ => None,
+                            }));
+                    }
+                }
                 _ => {}
             }
         }
@@ -119,6 +131,11 @@ impl Grants {
     /// Bytes its key-value store may hold.
     pub fn kv_bytes(&self) -> u64 {
         self.kv_bytes
+    }
+
+    /// Whether it may publish on `topic`.
+    pub fn publishes(&self, topic: &str) -> bool {
+        self.publish.iter().any(|pattern| covers(pattern, topic))
     }
 
     /// Whether it may use `pin` in `mode`.

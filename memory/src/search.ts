@@ -67,10 +67,35 @@ const STOP = new Set(
     "whom why will with would you your").split(" "),
 );
 
+const WORD = /[\p{L}\p{N}]+/gu;
+/** The words of a query that say something, each once. */
+const wordsIn = (query: string): string[] => [...new Set(query.toLowerCase().match(WORD) ?? [])].filter((w) => !STOP.has(w));
+/** Nearly as the index does it: "bikes" and "bike" are one, "studies" and "study", "planned" and "plan". */
+const stem = (word: string): string => (word.replace(/(?:ing|ed|es|s|e)$/, "") || word).replace(/([^aeiouylsz])\1$/, "$1").replace(/y$/, "i");
+
 /** The words of a query as FTS5 takes them, each an alternative; null if it has none that say anything. */
 export function matching(query: string): string | null {
-  const words = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])].filter((w) => !STOP.has(w));
+  const words = wordsIn(query);
   return words.length === 0 ? null : words.map((w) => `"${w}"`).join(" OR ");
+}
+
+/** The part of a long text, of so many letters, that holds the most of the words of a query, with a mark where it was cut. */
+export function excerpt(text: string, query: string, most: number): string {
+  if (text.length <= most) return text;
+  const wanted = new Set(wordsIn(query).map(stem));
+  const hits = [...text.matchAll(WORD)].map((m) => ({ at: m.index, word: stem(m[0].toLowerCase()) })).filter((h) => wanted.has(h.word));
+  let best = 0, start = 0;
+  hits.forEach(({ at }, i) => {
+    const near = new Set<string>();
+    for (let j = i; j < hits.length && hits[j].at < at + most / 2; j++) near.add(hits[j].word);
+    if (near.size > best) [best, start] = [near.size, at];
+  });
+  // What stands before the first word is as near to it as what comes after.
+  start = Math.max(0, Math.min(start - Math.floor(most / 4), text.length - most));
+  const from = start === 0 ? 0 : start + Math.max(0, text.slice(start, start + 40).search(/\s/));
+  const end = from + most;
+  const to = end >= text.length ? text.length : Math.max(end - 40, text.lastIndexOf(" ", end));
+  return `${from === 0 ? "" : "[…] "}${text.slice(from, to).trim()}${to === text.length ? "" : " […]"}`;
 }
 
 /** The facts whose text matches the words of a query, the best first. */
