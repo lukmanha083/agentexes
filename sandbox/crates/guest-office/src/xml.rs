@@ -116,7 +116,7 @@ fn scan(data: &[u8], handler: &mut dyn Handler) -> Result<usize, Error> {
                 return Ok(used);
             };
             joined.extend_from_slice(&data[at..open]);
-            if held == 9 {
+            if mark == b"]]>" {
                 literal(&data[open + held..open + held + len], &mut joined);
             }
             at = open + held + len + 3;

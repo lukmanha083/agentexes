@@ -1559,8 +1559,10 @@ fn run(args: &[String]) -> Result<(), Error> {
             ("xl/workbook.xml", &b"sheet"[..], &b"sheetId"[..]),
             ("xl/_rels/workbook.xml.rels", b"Relationship", b"Id"),
         ] {
-            let part = find(&members, file).map(|m| m.bytes(LIMIT)).transpose()?;
-            let part = part.unwrap_or_default();
+            let part = find(&members, file)
+                .map(|m| m.bytes(LIMIT))
+                .transpose()?
+                .unwrap_or_default();
             let mut at = 0;
             while let Some(tag) = next_tag(&part, at) {
                 at = tag.to;
