@@ -669,10 +669,7 @@ export class Shard extends DurableObject<Env> {
     } catch (e) {
       notes.push(`vector search failed: ${e instanceof Error ? e.message : String(e)}`);
     }
-    return attempt(() => {
-      const found = this.memory.mentions(input, near);
-      return { ...found, notes: [...found.notes, ...notes] };
-    });
+    return attempt(() => ({ ...this.memory.mentions(input, near), notes }));
   }
 
   /** What another memory of the tenant has for the turn. That it does not answer is said, and does not stop the turn. */

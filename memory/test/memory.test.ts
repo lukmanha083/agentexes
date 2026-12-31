@@ -2734,8 +2734,8 @@ describe("the layers of a turn", () => {
     // More than are looked at: it says that the list may not be complete.
     await s.addMessages({ actor: "bot", session: "many", messages: Array.from({ length: 100 }, (_, i) => ({ role: "user" as const, text: `Pancake number ${i} was good.` })) });
     await s.addMessages({ actor: "bot", session: "many", messages: Array.from({ length: 100 }, (_, i) => ({ role: "user" as const, text: `Pancake number ${i + 100} was better.` })) });
-    expect((await s.mentions({ actor: "bot", about: ["pancake"], budget: 100_000 })).notes).toEqual([expect.stringContaining("may not be complete")]);
-    expect(day.notes).toEqual([]);
+    expect(await s.mentions({ actor: "bot", about: ["pancake"], budget: 100_000 })).toMatchObject({ more: true, notes: [] });
+    expect(day.more).toBe(false);
     for (const wrong of [[], Array(31).fill("x"), "bread", [5]]) await expect(s.mentions({ actor: "bot", about: wrong as never })).rejects.toThrow(/about|wording/);
   });
 

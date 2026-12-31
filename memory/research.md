@@ -1696,13 +1696,26 @@ A search took 34 ms in the middle, 49 for 5 in 100, and gave some 4,780 tokens. 
 | Assistant's words | 56 | 55 | 55 |
 | No answer there | 30 | 23 | 23 |
 
-- **22 gained and 8 lost**: chance alone does as much 2 times in 100 (sign test, two-sided). Input, all rounds: 26,700 tokens a question, from 29,700.
+- **22 gained and 8 lost** in this run; chance alone does as much 2 times in 100 (sign test, two-sided). **But a second run of the same code was right 447 times**, with 14 answers gained and 21 lost against the first: one run tells the total to some five answers either way, and the 454 is the better of two. Input, all rounds: 26,700 and 28,200 tokens a question, from 29,700.
 - **The wordings were chosen by the questions of several sessions and of preferences.** The other 349 went from 323 to 329.
 - **Sonnet 5.5 on the 127 of time**: 122, against 118 by Haiku, with 19,500 tokens in.
 - As in §29, these numbers do not stand beside those of other memories.
 
-**Two trials after it, neither kept** (31 December):
+**All 500 again, after the review** (31 December). The same store, each line one run:
 
-- **A sentence after a search, to say so when the question takes for given what was never mentioned**: 448 right of 500, from 454. Where no answer is there, 27 of 30, from 23; but 93 of 121 over several sessions, from 102, and 21 of 30 preferences, from 23. The model then also said "not mentioned" where a part had to be worked out: "I couldn't find a length for your Hawaii trip".
+| | Right of 500 | Several sessions | Preference | No answer there |
+|---|---|---|---|---|
+| §29, judged again | 440 | 97 | 20 | 23 |
+| With both changes | 454, 447 | 102, 99 | 23, 22 | 23, 22 |
+| That, and a note in the list that a wording matched more than 200 messages, so that "the list may not be complete" | 441 | 95 | 19 | 21 |
+| That without the note, as it is now | 446 | 99 | 22 | 21 |
+
+- **The note is not said to the model**: `more` says it to the caller. It was there for most lists of a long history, and the answers with it were the fewest and cost 28,600 tokens; by one run that is not shown, and it is not worth the doubt.
+- **What can be said**: with the changes some 449 of 500 are right, 90 in 100, from 440 in the one run before them. That is some two errors of the difference of such runs, so the gain as a whole is likely and not shown; the part of it over several sessions is in every run (99 to 102 without the note, from 97 and 95).
+- **A change that moves less than ten answers of 500 needs more than one run to be seen.**
+
+**Two trials, neither kept** (31 December; both ran with the note above, so they are held against the 441):
+
+- **A sentence after a search, to say so when the question takes for given what was never mentioned**: 448 right of 500. Where no answer is there, 27 of 30, more than in any other run (21 to 23); over several sessions 93 of 121, fewer than in any other (95 to 102). The total is within what two runs of one version differ by, so it is not kept and not refuted. The model then also said "not mentioned" where a part had to be worked out: "I couldn't find a length for your Hawaii trip".
 - **Does `list_mentions` harm the questions of time?** Where Haiku used it, 39 of 46 were right, against 79 of 81 where it did not. With the tool taken away, 115 of 127, against 118 with it, and the same 39 of those 46: it is the harder questions that it is used for.
 

@@ -104,7 +104,8 @@ export interface Mentions {
   tokens: number;
   /** Found too, but further off, and left out for the budget. */
   omitted: number;
-  /** What went wrong, and that a wording matched more messages than are looked at. */
+  /** A wording matched more messages than are looked at, so the list may not be complete. */
+  more: boolean;
   notes: string[];
 }
 
@@ -270,7 +271,7 @@ const MANY = 200;
 const CUT = 600;
 
 /** What was said of something in all sessions, by date. `near`: for each wording, what the vector index named. */
-export function mentions(sql: Sql, q: MentionsInput, near: string[][]): Mentions {
+export function mentions(sql: Sql, q: MentionsInput, near: string[][]): Omit<Mentions, "notes"> {
   let more = false;
   const found = fuse(q.about.flatMap((about, i) => {
     const { words, named } = saidBefore(sql, q.actor, q.with ?? null, about, near[i] ?? [], MANY, true);
@@ -299,6 +300,5 @@ export function mentions(sql: Sql, q: MentionsInput, near: string[][]): Mentions
   const row = (m: Said) => Number(m.id.slice(1));
   said.sort((a, b) => first.get(heading(a))! - first.get(heading(b))! || (heading(a) < heading(b) ? -1 : heading(a) > heading(b) ? 1 : 0) || a.at - b.at || row(a) - row(b));
   const text = said.flatMap((m, i) => (i > 0 && heading(said[i - 1]) === heading(m) ? [line(m)] : [heading(m), line(m)])).join("\n");
-  const notes = more ? [`a wording matched more than ${MANY} messages, of which the ${MANY} nearest were looked at: the list may not be complete`] : [];
-  return { text, said, tokens: spent, omitted: found.length - said.length, notes };
+  return { text, said, tokens: spent, omitted: found.length - said.length, more };
 }

@@ -1052,7 +1052,7 @@ export class Memory {
   }
 
   /** What was said of something, in all sessions of the actor with one other. */
-  mentions(q: MentionsInput, near: string[][]): Mentions {
+  mentions(q: MentionsInput, near: string[][]): Omit<Mentions, "notes"> {
     return mentions(this.sql, this.withNow(q), near);
   }
 
