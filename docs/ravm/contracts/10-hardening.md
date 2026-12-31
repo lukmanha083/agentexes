@@ -7,7 +7,7 @@
 
 Until M9 a namespace is bounded shard by shard: each has its limits (05 §3.5, 08 §8, 09 §6) and refuses at its budget (specification §7.6). Nothing bounds a namespace as a whole, a shard says of its load only that it is full, a program cannot ask what an actor is doing, a failure is found from rows and answers alone, and how a release of the runtime turns on what the release before it cannot read is left open (08 §9, specification §11). This document fixes the five, before they are built.
 
-Three of them were named as left out by the contracts before: the slices of a trace and reading what an actor is (07 §7), introspection as a host function (09 §12), and how a release learns that no shard of the release before it is left (08 §12). Each is an addition. No call, record, row or batch that is defined before this contract changes, but as §8 says.
+Three of them were named as left out by the contracts before: the slices of a trace and reading what an actor is (07 §7), introspection as a host function (09 §12), and how a release learns that no shard of the release before it is left (08 §12). Each is an addition. No call, record, row or batch that is defined before this contract changes, with one exception that §8 states: `ravm_result` takes two results for a request that was not begun.
 
 The issues of M9 that build it are named where they begin. Nothing of it is built yet.
 
@@ -20,7 +20,7 @@ They are binding like the rest of the contract. Values marked **Proposed** stand
 | # | Choice | Section |
 |---|---|---|
 | G1 | **A quota is of a namespace or of a key, is declared by the deployment, and is held outside the shards.** A shard cannot count what a namespace of many shards uses, and its own limits stay what they are | §2 |
-| G2 | **A quota may be passed by a stated amount, and never by more.** Callers at once are counted in several places, each of which holds a share of the quota; what the shares allow together beyond it is the bound the contract gives | §2.3 |
+| G2 | **A rate is never passed; an amount is a check at a start.** Callers at once are counted in several places, each of which holds a share of what is left of a rate, and the shares are together never more than the quota. An amount is held against what the shards last said, which may be old: it stops new groups, and bounds nothing that runs | §2.1, §2.3 |
 | G3 | **A request over a quota is answered as such**, `429` and `quota`, apart from a shard that is full or overloaded. A caller can tell "you asked too much" from "the namespace has too much to do" | §2.4 |
 | G4 | **A shard says its load in numbers, and its host says what is too much**, as with its fill (07 §3.5). The numbers are the same in every run of the same inputs | §3.1 |
 | G5 | **Overload refuses what comes from outside, and nothing that was promised.** A start, a message and a request through the gateway are refused; a batch of another shard, the result of a request, a timeout and what the deployment itself asks are not | §3.3 |
@@ -59,13 +59,13 @@ A deployment declares quotas for its namespace and for single keys (09 §8). One
 
 | Quota | Of | Counts | Kind |
 |---|---|---|---|
-| `requests` | A key, and the namespace | Every request to the gateway that carries the key, whatever its answer, but one that was refused for this quota | Rate, a minute |
-| `starts` | A key, and the namespace | Starts of root actors that a shard took (`start` with and without a name) | Rate, a minute |
+| `requests` | A key, and the namespace | Every request to the gateway that carries a key and is within its rights (09 §8), whatever a shard then answers | Rate, a minute |
+| `starts` | A key, and the namespace | Starts of root actors that a shard is asked for (`start` with and without a name), whatever it answers. A placement that asks several shards is one | Rate, a minute |
 | `actors` | The namespace | The actors that are alive in its shards, as they last said (specification §10.6) | Amount |
 | `stored` | The namespace | The bytes its shards store, as they last said | Amount |
-| `calls.http`, `calls.r2`, `calls.d1`, `calls.sandbox`, `calls.container` | The namespace | The requests of asynchronous host calls of that kind that a host began to make (09 §9.4, step 2), whatever came of them | Rate, a day |
+| `calls.http`, `calls.r2`, `calls.d1`, `calls.sandbox`, `calls.container` | The namespace | The requests of asynchronous host calls of that kind that a host is about to act on (09 §9.4, steps 3 and 4), whatever comes of them. A request that a later life is given again (09 §9.3) is counted again | Rate, a day |
 
-- A request is counted against its key and against the namespace, and refused if either is used up.
+- A request is counted against its key first and then against the namespace, and refused if either is used up. One that its key refuses is not counted against the namespace; one that the namespace refuses stays counted against its key. A start is a request too, and is counted as both.
 - An amount is read from what the shards reported, so it is as old as a report is (specification §10.6). It is held at a start only: a namespace over `actors` or `stored` takes no new root actor, and its actors go on, spawn and store as their shards let them. What bounds a shard is the shard's (specification §7.6).
 - A quota of host calls counts requests, not what they cost: a deployment that must bound cost declares the resource narrowly (09 §2.1) and the quota of its kind.
 - Immediate host calls are not counted: they reach nothing that is billed by the call.
@@ -81,12 +81,14 @@ A shard knows nothing of quotas. It is given no quota, counts none and raises no
 
 ### 2.3 How exact a count is
 
-A rate is counted by one counter of the namespace, which every place that holds the quota asks for a **share**: a number of uses it may give out without asking again, in the window that is running. A share is at most a sixteenth of the quota and at least 1. **Proposed.**
+A rate is counted by one counter of the namespace. A place that holds the quota asks the counter for every use, or holds a **share**: a number of uses it may give out without asking again. **Proposed:**
 
-- What was given out in shares and not used when the window ends is lost with the window.
-- So a rate is never passed: the shares of a window are together at most the quota.
-- A counter that cannot be reached gives no share. The gateway then refuses with `503` `no_quota` and `Retry-After: 1`, as it does without its registry; a host of a shard answers its request `{error, unavailable}`. Neither lets a use through uncounted.
-- An amount is held against a report, and may be passed by what the shards took since they reported: for `actors`, at most the starts of one window of `starts` and what those actors spawn.
+- A share is at most a sixteenth of what is left of the window when it is asked for, and at least 1 while that much is left; of a quota of 0, and of a window that is used up, there is none.
+- A share is given for at most 10 seconds and never beyond its window. What is not used of it by then is the counter's again, whether the holder gave it back or was lost.
+- So a rate is never passed: what the counter has given out and not got back is at most the quota. And a caller is refused for a quota only when the counter has nothing left, not because another place holds what it does not use for longer than those seconds.
+- Who holds a share is the host's to choose with its platform, and is written where the host is described: a place that lives for one request asks for each use.
+- A counter that cannot be reached gives no share. The gateway then refuses with `503` `no_quota` and `Retry-After: 1`, as it does without its registry; a host of a shard answers its request `{error, unavailable}` (09 §3.4), for the class Once before `ravm_begun` as for `quota` (§8). Neither lets a use through uncounted.
+- An amount is held against what the shards last said, and a shard says its fill when it has changed by a step, not at intervals (specification §10.6). So an amount has no bound on how far it is passed: the actors a namespace has may spawn, and a shard whose fill is led by another of its shares may gain actors without a report. A deployment that needs a bound on actors has it in the `max_actors` of its shards and their number.
 
 A counter loses nothing a caller was answered for: a share is stored before it is given. Its window is by its own clock, and two windows that follow each other may together let through twice the quota within one minute across their border; a quota is a bound of a window, not of any minute.
 
@@ -94,11 +96,11 @@ A counter loses nothing a caller was answered for: a share is stored before it i
 
 | Where | Answer |
 |---|---|
-| The gateway, a rate | `429`, with `Retry-After`: the seconds to the end of the window, at least 1. Body `{"error": "quota", "quota": NAME, "of": "key" or "namespace"}` |
+| The gateway, a rate | `429`, with `Retry-After`: the seconds to the end of the window, at least 1 and at most 10 while shares are out, since one may come back. Body `{"error": "quota", "quota": NAME, "of": "key" or "namespace"}` |
 | The gateway, an amount | `429` without `Retry-After`. Body as above: waiting does not help, an actor must end or the quota be raised |
-| A host call | The one reply of the request (09 §3.4): `{host_reply, Ref, {error, quota}}`. The request was not made, also of the class Once: the host does not call `ravm_begun` for it |
+| A host call | The one reply of the request (09 §3.4): `{host_reply, Ref, {error, quota}}`. The host did not make it in this life. For the class Once that is "not made": the host answers before `ravm_begun`, which `ravm_result` takes for this reason (§8). For the classes Again and Keyed an earlier life may have made it (09 §5.2), as with any of their results |
 
-`quota` is a reason like `unavailable` (09 §11): a program that asks again at once is refused again until the window ends, and is charged for each call as for any.
+`quota` is a reason like `unavailable` (09 §3.4): a program that asks again at once is refused again until the window ends, and is charged for each call as for any.
 
 A refusal for a quota is counted, by quota and by key, and can be read by the key with `admin`. It is not written to the log of a program.
 
@@ -116,18 +118,17 @@ Built by issue #278.
 
 ### 3.1 What a shard says
 
-`ravm_load() → i32` gives, in the output buffer: `runnable: uleb`, `since: i64`, `messages: uleb`, `requests: uleb`, `refused: uleb`, `dropped_full: uleb`, `dropped_bad: uleb`. It changes nothing and reads no row.
+`ravm_busy() → i32` gives, in the output buffer: `runnable: uleb`, `since: i64`, `requests: uleb`, `refused: uleb`, `dropped_full: uleb`, `dropped_bad: uleb`. It changes nothing and reads no row.
 
 | Field | |
 |---|---|
 | `runnable` | The actors that are runnable now |
 | `since` | The time, as the shard was told it (05 §3.4), since which the actor that has been runnable longest without a slice has been so; −1 when none is runnable |
-| `messages` | The messages in the mailboxes of the actors that are runnable |
 | `requests` | The requests of host calls that are unanswered (09 §6) |
 | `refused` | Inputs from outside refused with `system_limit` or `mailbox_full` since the shard was opened (07 §3.7) |
 | `dropped_full`, `dropped_bad` | The messages of other shards dropped since the shard was opened: at a full mailbox or budget, and because they did not decode (08 §6.3; they are the two counts of `ravm_channels`) |
 
-Every field follows from the inputs the shard was given and the times it was told, and not from what it keeps in memory: a durable actor that waits is not runnable whether it is loaded or not. So two runs of one log say the same load at every step (specification §9.7).
+Every field follows from the inputs the shard was given and the times it was told, and not from what it keeps in memory: a durable actor that waits is not runnable whether it is loaded or not, and one that is runnable is counted whether it is loaded or not. What waits in mailboxes is not said: after a recovery the shard has not read the mailboxes of the actors it has to run (06 §7), and a count of them would differ with that. So two runs of one log say the same load at every step (specification §9.7).
 
 The counts since the opening begin at 0 in every life. A host that wants them over lives adds them up itself.
 
@@ -150,7 +151,8 @@ While a shard is overloaded:
 
 | | |
 |---|---|
-| A `start`, a `send` and a `request` through the gateway, by a name or an address (specification §10.7) | Refused: `503`, `Retry-After: 1`, `overloaded`. Nothing of it reaches the shard |
+| A `start`, a `send` and a `request` through the gateway, by a name or an address (specification §10.7), whatever the key | Refused: `503`, `Retry-After: 1`, `overloaded`. It makes no row in the shard |
+| An inspection through the gateway (§4.5) | Refused in the same way, but for the key with `admin`: an operator looks at a shard that is overloaded |
 | A placement (`start` without a name) | The shard takes none, as from its mark of fill (specification §10.6); the gateway asks the next |
 | A batch of another shard, and an answer to one (08 §10) | Taken. What bounds a sender is its channel (08 §8) |
 | The result of a request, and `ravm_begun` (09 §9.3) | Taken |
@@ -162,8 +164,8 @@ So an overloaded shard is relieved of new work from outside and of nothing else.
 
 ### 3.4 How the gateway knows
 
-- A shard's host says whether the shard is overloaded with every answer it gives the gateway, and with the report of its fill (specification §10.6).
-- The gateway holds what it was last told for at most `overload_trust`, **1,000 ms, Proposed**, and refuses without asking the shard while it holds "overloaded". After that it asks again: the next request goes to the shard, which refuses it itself if it is still overloaded.
+- A shard's host says whether the shard is overloaded with every answer it gives the gateway, and nowhere else: not with the report of its fill, which is written when the fill changes and may be old (specification §10.6).
+- The gateway holds what an answer told it for at most `overload_trust`, **1,000 ms, Proposed**, from when the answer came, and refuses without asking the shard while it holds "overloaded". After that it asks again: the next request goes to the shard, which refuses it itself if it is still overloaded.
 - So a shard that was overloaded and is not any more takes requests again within `overload_trust`, with no call of its own; and one that sleeps is not woken to say that it is well.
 - The shard's host refuses by the marks of §3.2 whatever the gateway knew, as a shard holds a placement against its mark of fill itself.
 
@@ -196,19 +198,19 @@ An actor asks about itself with its own Pid. No function lists the actors of a s
 
 | Key | Value |
 |---|---|
-| `status` | `running` (the actor that asks), `runnable`, or `waiting` |
+| `status` | `running` for the actor that asks; `runnable` for one that is in a run queue; `waiting` for every other: one in a receive, and one that waits for a module in its turn (05 §10) |
 | `priority` | `max`, `high` or `normal` |
 | `durable` | `true` or `false` |
 | `release` | The number of the release it is bound to (specification §11) |
 | `mailbox` | The messages in its mailbox |
 | `mailbox_bytes` | Their bytes, as the limit counts them (05 §3.5) |
-| `words` | The words of its terms and frames that are in use, as its limit counts them (`actor_words`) |
+| `words` | The words of its terms and frames that are in use now, as its limit counts them (`actor_words`) |
 | `links`, `monitors` | How many it has, with actors of any shard |
-| `names` | A list of the names it holds, in the order of terms |
+| `name` | The name it holds, an atom, or `undefined` (05 §6: an actor has one at most) |
 | `requests` | Its unanswered requests (09 §6) |
 | `trap_exit` | `true` or `false` |
 
-- The values are those of the last commit of that actor, and for the actor that asks those of the instruction: what its turn did so far counts for itself and for no other (05 §2).
+- The values are those of the last commit of that actor, since what a turn does to its mailbox, its links and its name is held back until it commits (05 §2). Two are as the actor is now: `status`, and `words`, which grow and shrink within a turn and are of an actor whose turn was cut by its slice what it holds there. Both follow from the inputs of the shard and their order, as every schedule does (specification §9.7). For the actor that asks, all are as of its instruction.
 - **Nothing depends on what is in memory.** A durable actor that waits is answered the same whether the shard holds it or reads it for the call. The shard loads it if it must, as a message to it would (06 §8), and one whose stored form cannot be read ends by that (06 §9.3) and is answered `undefined`.
 - **No content.** Not a message, not a term of the actor, not the function it stands in, not a capability. An actor that is to tell its state is asked by a message, which it may answer or not.
 - The result is not part of the committed state (05 §9): a turn that runs again asks again. It follows from the shard and its log of inputs alone, so a replay gives the same, and a deterministic host records nothing for it, as for `clock.now`.
@@ -219,13 +221,13 @@ An actor asks about itself with its own Pid. No function lists the actors of a s
 
 ### 4.4 Charges and limits
 
-`inspect.shard` is charged as an immediate call (09 §6): 4. `inspect.actor` is charged 4, and 1 for every 16 names besides. Reading an actor from the store for it is charged to nobody and spends nothing of a slice, as every load (06 §8.3, P11): a charge for it would differ with what is in memory. The amounts are set with the code and written into specification §9.3.
+`inspect.shard` is charged as an immediate call (09 §6): 4. `inspect.actor` is charged the same. Reading an actor from the store for it is charged to nobody and spends nothing of a slice, as every load (06 §8.3, P11): a charge for it would differ with what is in memory. The amounts are set with the code and written into specification §9.3.
 
-A load for introspection counts for `max_loaded` as any (06 §8): an actor that looks at many actors that wait brings them into memory one by one, and the shard drops them again by its rule.
+A load for introspection counts for `max_loaded` as any (07 §3.2, 06 §8): an actor that looks at many actors that wait brings them into memory one by one, as one that sends to them does, and the shard drops them again by its rule, at the latest when the slice of the actor that asked ends.
 
 ### 4.5 From outside
 
-`ravm_inspect(len: i32) → i32` takes `serial: u64` and gives, for 0, the fields of §4.3, and for the serial of an actor the fields of §4.2, each in the order of its table, a count as `uleb`, an atom of a fixed set as `u8` in the order it is named, a name as `text`. It is refused with `noproc` when no such actor is alive. It is no input: it opens no transaction and writes nothing, but for an actor it had to load and that could not be read, as `ravm_spawn` with `about` (07 §3.4).
+`ravm_inspect(len: i32) → i32` takes `serial: u64` and gives, for 0, the fields of §4.3, and for the serial of an actor the fields of §4.2, each in the order of its table, a count as `uleb`, an atom of a fixed set as `u8` in the order it is named, a name as `text`. It is refused with `noproc` when no such actor is alive, and while the shard recovers as an input is (07 §3.7). It is no input and writes nothing, with one exception, that of `ravm_spawn` with `about` (07 §3.4): an actor it had to load and that could not be read ends by that. The call then answers `noproc` and leaves a transaction open, so a host follows every `noproc` of it with `ravm_run` or `ravm_persist`, as after an input (07 §6.2).
 
 The gateway gives it as `POST /gateway/NAME/inspect` and `POST /gateway/SHARD.SERIAL/inspect`, with an empty body, and the shard's as `POST /gateway/inspect` with `{"shard": n}`. They are held against the key (09 §8):
 
@@ -255,16 +257,16 @@ Built by issue #280.
 | The time | `0x01`, `now: i64` | The shard is told a later time (05 §3.4), before the next record |
 | A slice | `0x02`, `serial: u64`, `reductions: uleb`, `beyond: uleb` | An actor ran for a slice: what it spent of it, and what its last instruction cost beyond it |
 | A turn | `0x03`, `serial: u64`, `turn: uleb`, `outcome: u8`, `reductions: uleb` | A turn ended. `outcome` is 0 committed, 1 aborted, 2 the actor ended with it |
-| A message sent | `0x04`, `from: u64`, `shard: u32`, `to: u64`, `bytes: uleb` | The effect of a `SEND` is applied at the commit of its turn (05 §2.4). `shard` is that of the receiver, this one's for a local send |
-| A message taken | `0x05`, `serial: u64`, `bytes: uleb` | An actor takes a message from its mailbox. A message does not say who sent it (05 §3), and a trace does not add that |
-| A message of another shard that arrived | `0x06`, `shard: u32`, `from: u64`, `to: u64`, `bytes: uleb`, `how: u8` | A record of a batch is applied (08 §6): `how` is 0 delivered, 1 dropped |
+| A message sent | `0x04`, `from: u64`, `shard: u32`, `to: u64`, `bytes: uleb` | The effect of a `SEND` is applied at the commit of its turn (05 §2.3). `shard` is that of the receiver, this one's for a local send |
+| A message taken | `0x05`, `serial: u64`, `bytes: uleb` | An actor takes a message from its mailbox. A message does not say who sent it, and a trace does not add that |
+| A message of another shard that arrived | `0x06`, `shard: u32`, `to: u64`, `bytes: uleb`, `how: u8` | A record of the kind `message` of a batch of that shard is applied (08 §3, §6): `how` is 0 delivered, 1 dropped. A record of a channel does not say who sent a message, so neither does this |
 | A host call | `0x07`, `serial: u64`, `function: u8`, `ref: u64` | A `HOST_CALL` passed its checks: `function` as in 09 §9.3, `ref` 0 for an immediate call |
 | A reply | `0x08`, `serial: u64`, `ref: u64`, `ok: u8` | The reply of a request is delivered (09 §3.4): `ok` is 1 for `{ok, _}` |
 | An exit | `0x09`, `serial: u64`, `how: u8` | An actor ended, `how` as in 07 §3.6 |
 
 - **No content** (G9): no term of a message, an argument, a result or a reason. Sizes and identities only.
 - A record is made when the thing happens, for turns that abort too. So a trace says what did not commit, which `ravm_take` never does (07 H8): a host keeps the two apart, and lets a trace out to an operator alone.
-- The records of the messages of two shards are joined by their order: a channel applies its records in the order they were sent (08 §6), so the n-th `0x04` of one shard to another is the n-th `0x06` there from it, among those of actors that are traced in both. Within a shard a message sent is joined to the one taken by its receiver and the order of its mailbox.
+- The records of the messages of two shards are joined by their order: a channel applies its records in the order they were sent (08 §6), so the n-th `0x04` of a shard S to an actor of a shard R is the n-th `0x06` of R from S to that actor. That holds for traces of both shards that cover the same messages: every sender of S and that receiver of R traced, both from before the first of them, and nothing `lost` in either. Otherwise the two are joined by their sizes and times, which is a guess. Within a shard nothing joins a message sent to one taken: signals and messages from outside enter a mailbox without a record, and a receive by a reference takes out of order.
 - A tag above `0x09` is of a later version of this contract; a host that meets one it does not know drops the rest of that call's records.
 
 ### 5.3 What it costs and what it may not change
@@ -301,8 +303,10 @@ A build has, for each thing that crosses between builds:
 A **level** is a whole number from 1. Level 1 is what the release `ravm-v0.8.0` writes: the formats 1 to 4 of the store, each by use, the version 1 of a continuation, and the batch `0x01` with RTF `0x01`.
 
 - A change after M8 to anything of §6.1 that a build before it cannot read is a new level, the next number, and is written into the table of levels of this section with the release that brings it. A change that a build before it reads (a new row it passes over, a new field a reader skips by its length) is no new level.
-- A build says the levels it can run at: `ravm_levels() → i32` gives `oldest: uleb` and `newest: uleb`, before `ravm_open` and after it. `oldest` is at most the level of the release before it, so that every build can run where the one before it ran.
-- A shard is opened at a level: the parameter `level` of its configuration (§8). One outside what the build runs at is refused (`bad_input`). Without the parameter a shard is opened at the `oldest` of its build.
+- A build says the levels it can run at: `ravm_levels() → i32` gives `oldest: uleb` and `newest: uleb`, before `ravm_open` and after it. `oldest` is at most the `newest` of the release before it, so the two have a level in common. A deployment that is below the `oldest` of a build is raised first, under the build before (§6.3), or the deploy is refused (§6.4).
+- A shard is opened at a level: the parameter `level` of its configuration (§8). One outside what the build runs at is refused (`bad_input`), and so is one below a level whose forms the store holds: a shard does not go back. Without the parameter a shard is opened at the `oldest` of its build, which is so refused for a store of a later level: a host that forgets the level finds out at once and loses nothing.
+- The level is the deployment's as it is at each opening. It is not among the parameters a shard keeps from its first opening (specification §10.7): its host gives it anew every time.
+- A new version of a continuation always comes with a new format of the store, in the same level. A build that cannot read the version then refuses the store whole (06 §9.2), and never takes an actor of it for one whose rows are broken (06 §9.3).
 - At a level a build writes nothing of a later one, whatever it could. A feature that needs a later level is refused where it would write: an instruction raises `system_limit`, a call of the boundary is `bad_state`. What exactly is refused is said with each level.
 - A store that holds a form of a level is of that level for good: its `format` does not go back (06 §5.1).
 
@@ -314,7 +318,7 @@ The level of a deployment is in its registry, and is 1 until it is raised.
 2. The deployment waits until no shard runs the build before: every shard that has said its build since the deploy says the new one, a deploy in shares has ended, and the deploy is older than the time a platform keeps an object of the build before, **15 minutes, Proposed** for Durable Objects (five were measured, specification §11). A shard that sleeps runs nothing, and wakes with the build that is deployed then.
 3. The deployment **keeps** the build: from here a rollback to the build before is not made. Until here it is a deploy like any, and loses nothing.
 4. The level is raised in the registry, by the key with `admin`. The registry refuses a level that is not the next, and one that a shard which reported cannot run at.
-5. Every shard comes to the level as it comes to a release (specification §11): it is told the level with every request of the gateway and every batch, and one that is opened at a lesser level ends its instance when it is settled and is opened again at the new one. Nothing of a shard is rewritten for it: the new forms are written as the rows that need them are next written.
+5. Every shard learns of the level as it learns of a release (specification §11): it is told with every request of the gateway and every batch. It does not come to it as to a release, on the instance that runs: a shard that is opened at a lesser level ends its instance when it is settled and is opened again at the new one. **That costs the shard its memory and its volatile actors, as a deploy does** (specification §11), a second time after the deploy that brought the build; a shard that sleeps pays nothing, and wakes at the new level. Nothing of a shard is rewritten for it: the new forms are written as the rows that need them are next written.
 
 A shard says its build, the level it is opened at and its `oldest` and `newest` with the report of its fill.
 
@@ -330,6 +334,7 @@ Between two shards of one deployment at different levels, during step 5, nothing
 
 - At every step, with shards ended in the middle of it, every shard reads what any other wrote, and no answer that was given is lost.
 - A deployment that never raises its level can be rolled back to any build that runs at it.
+- Raising a level loses what a deploy loses and no more: the memory of every shard that runs, once.
 - The first level after 1 is brought by a release of M9 or later, and is rehearsed before it is kept (issue #282).
 
 ---
@@ -348,7 +353,7 @@ What contract 07 gets for this contract, each with the issue that builds it; the
 
 | Export | | Section |
 |---|---|---|
-| `ravm_load() → i32` | What the shard says of its load. Changes nothing | §3.1 |
+| `ravm_busy() → i32` | What the shard says of its load. Changes nothing. (`ravm_load` is the call that gives a shard a module, 07 §3.1) | §3.1 |
 | `ravm_inspect(len: i32) → i32` | What an actor, or the shard, is | §4.5 |
 | `ravm_tracing(len: i32) → i32` | Turns the trace on and off, after `ravm_open` in every life | §5.1 |
 | `ravm_trace() → i32` | The records of the trace since the last call | §5.2 |
@@ -361,6 +366,8 @@ What contract 07 gets for this contract, each with the issue that builds it; the
 
 The kind `inspect` is 9 in `ravm_resources` (09 §9.1), with `rights` 0 and `keyed` 0 and an empty scope; a list that says otherwise is `bad_input`. The functions `inspect.actor` and `inspect.shard` are 14 and 15 in the order of 09 §11. Neither needs an import: what they give is the shard's own.
 
+**One call that is defined before changes.** `ravm_result` (09 §9.3) refuses a result for a request of the class Once that is not begun, as `bad_input`. With this contract it takes two: `{error, quota}` and `{error, unavailable}`, each of which says that the host did not make the request (§2.3, §2.4). Every other result for such a request is refused as before.
+
 No record is added to `ravm_take`. The slices of a trace, which 07 §7 named as records of it, are records of `ravm_trace`: they are of turns that did not commit too, which `ravm_take` does not give (07 H8).
 
 ---
@@ -372,8 +379,8 @@ No record is added to `ravm_take`. The slices of a trace, which 07 §7 named as 
 | Contract 05 §11 | The atoms of §10 here, with the code |
 | Contract 07 §3, §3.2, §7 | The exports and the parameters of §8, each with its code; §7 points here |
 | Contract 08 §9, §12 | How a release learns that none of the release before is left: §6.3 here |
-| Contract 09 §2.1, §4, §8, §11, §12 | The kind `inspect` and its two functions; the right `inspect` of a key; the reason `quota`; §12 points here |
-| Specification §7.6, §10.5, §10.7, §11, §12.1, §13 | Overload beside the budget; the answers `429` `quota` and `503` `no_quota`; the route `inspect`; levels in place of "the upgrade procedure (M9) says how"; what §12.1 names and is now fixed; quotas as built |
+| Contract 09 §2.1, §4, §8, §9.3, §11, §12 | The kind `inspect` and its two functions; the right `inspect` of a key; the reason `quota`; the two results `ravm_result` takes for a request of the class Once that is not begun (§8); §12 points here |
+| Specification §7.6, §10.5, §10.7, §11, §12.1, §13 | Overload beside the budget; the level as a parameter that is given at every opening; the answers `429` `quota` and `503` `no_quota`; the route `inspect`; levels in place of "the upgrade procedure (M9) says how"; what §12.1 names and is now fixed; quotas as built |
 
 The pointers are changed with this document. What needs code to be true is changed with the code.
 
@@ -387,7 +394,7 @@ Pre-registered in every shard with the code of this contract (05 §11):
 |---|---|
 | Functions, after those of 09 §11 | `inspect.actor`, `inspect.shard` |
 | Reasons | `quota` |
-| Keys | `status`, `priority`, `durable`, `release`, `mailbox`, `mailbox_bytes`, `words`, `links`, `monitors`, `names`, `requests`, `trap_exit`, `shard`, `actors`, `max_actors`, `admitted`, `shard_bytes`, `runnable` |
+| Keys | `status`, `priority`, `durable`, `release`, `mailbox`, `mailbox_bytes`, `words`, `links`, `monitors`, `name`, `requests`, `trap_exit`, `shard`, `actors`, `max_actors`, `admitted`, `shard_bytes`, `runnable` |
 | Values | `running`, `runnable`, `waiting`, `max`, `high`, `normal`, `true`, `false`, `undefined` |
 
 Some of these are pre-registered already (`status`, `priority`, `durable`, `high`, `normal` and others): the code adds those that are not, after the atoms it has.
