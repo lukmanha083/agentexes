@@ -419,6 +419,8 @@ fn rewrite(
                     })
                     .unwrap_or(next_row);
                 next_row = row + 1;
+                // Rows come in their order: a range that ended is asked no more.
+                filled.retain(|range| !range.above(row));
                 next_col = 0;
                 if let Some(edits) = edits.as_deref_mut() {
                     out.extend_from_slice(&part[done..tag.from]);
@@ -601,6 +603,13 @@ fn rewrite(
             _ => {}
         }
         hand_on(archive, &mut out);
+    }
+    // No tag was found, and yet one begins: a comment or a quoted value
+    // without an end, behind which the rest of the sheet was not read.
+    if part[at..].contains(&b'<') {
+        return Err(Error::new(
+            "the XML of the sheet ends inside a tag, a comment or a quoted value; nothing was written",
+        ));
     }
     out.extend_from_slice(&part[done..]);
     if let Some(buffer) = archive.buffer() {

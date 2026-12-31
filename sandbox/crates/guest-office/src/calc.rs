@@ -1088,7 +1088,7 @@ impl<'a> Book<'a> {
         match self.eval(&formula.node, &at) {
             // A formula that gives an empty cell gives 0.
             Ok(Value::Empty) => Ok(Value::Number(0.0)),
-            Ok(Value::Text(text)) if text.len() > 32_767 && text.chars().count() > 32_767 => {
+            Ok(Value::Text(text)) if crate::functions::too_long(&text) => {
                 Ok(Value::Fault(Fault::Value))
             }
             Ok(Value::Number(n)) if !n.is_finite() => Ok(Value::Fault(Fault::Num)),

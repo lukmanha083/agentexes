@@ -272,9 +272,10 @@ fn finite(n: f64) -> Outcome<Value> {
     }
 }
 
-/// Whether a text is longer than a cell or a formula may hold.
-fn too_long(text: &str) -> bool {
-    text.len() > 32_767 && text.chars().count() > 32_767
+/// Whether a text is longer than a cell or a formula may hold: Excel counts
+/// as `LEN` does, a character beyond the first 65,536 as two.
+pub(crate) fn too_long(text: &str) -> bool {
+    text.len() > 32_767 && text.encode_utf16().count() > 32_767
 }
 
 /// A text a function gives. What Excel does with one of more than 32,767
@@ -1804,7 +1805,7 @@ impl Book<'_> {
                 takes(2, 2)?;
                 let (part, times) = (txt(0)?, count_of(num(1)?)?);
                 // The limit is one of characters, not of bytes.
-                if part.chars().count().saturating_mul(times) > 32_767 {
+                if part.encode_utf16().count().saturating_mul(times) > 32_767 {
                     return Err(Fault::Value.into());
                 }
                 text(part.repeat(times))

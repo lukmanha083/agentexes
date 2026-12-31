@@ -300,7 +300,9 @@ pub fn adorn(
                 let (_, place) = unused(&members, "xl/drawings/drawing{}.xml", 1);
                 let id = format!("rId{}", free(&had));
                 let prefix = String::from_utf8_lossy(&seen.prefix);
-                link = format!("<{prefix}drawing xmlns:r=\"{RELATIONSHIPS}\" r:id=\"{id}\"/>");
+                // Not the sheet's own prefix for the relationship's.
+                let r = if prefix == "r:" { "rel" } else { "r" };
+                link = format!("<{prefix}drawing xmlns:{r}=\"{RELATIONSHIPS}\" {r}:id=\"{id}\"/>");
                 let target = format!("/{place}");
                 let added = format!(
                     "<Relationship Id=\"{id}\" Type=\"{RELATIONSHIPS}/drawing\" Target=\"{target}\"/>"

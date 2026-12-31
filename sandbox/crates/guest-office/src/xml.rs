@@ -54,6 +54,18 @@ impl Scanner {
         Ok(())
     }
 
+    /// The document is at its end: what is left over is text after the last
+    /// tag, or the document was cut short or has a comment, a section or a
+    /// quoted value without an end, and what followed it was not read.
+    pub fn end(&self) -> Result<(), Error> {
+        if self.pending.contains(&b'<') {
+            return Err(Error::new(
+                "the XML of the file ends inside a tag, a comment or a quoted value",
+            ));
+        }
+        Ok(())
+    }
+
     fn bounded(&self) -> Result<(), Error> {
         if self.pending.len() > 64 << 20 {
             return Err(Error::new("a tag or a text of more than 64 MiB"));
@@ -387,6 +399,24 @@ pub fn children_at(xml: &[u8], at: usize) -> Vec<(&[u8], (usize, usize))> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_document_that_ends_inside_a_tag_is_no_document() {
+        for (document, whole) in [
+            ("<a><b/></a>\n", true),
+            ("<a><!-- no end > <b/></a>", false),
+            ("<a><b x='></b></a>", false),
+            ("<a><b", false),
+        ] {
+            let mut scanner = Scanner::default();
+            assert!(
+                scanner
+                    .feed(document.as_bytes(), &mut Said::default())
+                    .is_ok()
+            );
+            assert_eq!(scanner.end().is_ok(), whole, "{document}");
+        }
+    }
 
     /// What a scanner said, as one line of text.
     #[derive(Default)]
