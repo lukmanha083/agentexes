@@ -9,10 +9,11 @@
 //! Page protections are not enforced: a mapped page can be read, written and
 //! executed. A guest can therefore damage only itself.
 
-use alloc::collections::BTreeMap;
-use alloc::rc::Rc;
+use alloc::boxed::Box;
+use alloc::collections::{BTreeMap, VecDeque};
+use alloc::rc::{Rc, Weak};
 use alloc::vec::Vec;
-use core::cell::{Cell, OnceCell};
+use core::cell::{Cell, RefCell};
 
 /// Size of a page in bytes.
 pub const PAGE_SIZE: u64 = 4096;
@@ -37,16 +38,66 @@ pub struct PageBudget {
     used: Rc<Cell<usize>>,
     peak: Rc<Cell<usize>>,
     limit: usize,
+    caches: Caches,
+}
+
+/// The decoded forms of pages (`CodeCache`) that a sandbox keeps, and how
+/// many it may. One is four times the page it is of, so they are bounded
+/// apart from the pages: they are held here, the oldest first, and a page
+/// knows its own only as long as it is. When there is one too many the
+/// oldest goes, and its page is decoded anew when the run next comes to
+/// it, which costs time and nothing else.
+#[derive(Clone)]
+struct Caches {
+    kept: Rc<RefCell<VecDeque<Rc<CodeCache>>>>,
+    limit: usize,
+}
+
+impl core::fmt::Debug for Caches {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "Caches({} of {})", self.kept.borrow().len(), self.limit)
+    }
+}
+
+impl Caches {
+    /// A new decoded form, kept in the place of the oldest if there are
+    /// as many as may be.
+    fn make(&self) -> Rc<CodeCache> {
+        let code = Rc::new(CodeCache {
+            slots: Box::new([const { Cell::new(0) }; PAGE_SIZE as usize / 2]),
+        });
+        let mut kept = self.kept.borrow_mut();
+        kept.push_back(code.clone());
+        while kept.len() > self.limit {
+            kept.pop_front();
+        }
+        code
+    }
 }
 
 impl PageBudget {
-    /// A budget of `limit` pages.
-    pub fn new(limit: usize) -> Self {
+    /// A budget of `limit` pages, of which `code` keep their decoded form.
+    pub fn new(limit: usize, code: usize) -> Self {
         Self {
             used: Rc::new(Cell::new(0)),
             peak: Rc::new(Cell::new(0)),
             limit,
+            caches: Caches {
+                kept: Rc::new(RefCell::new(VecDeque::new())),
+                limit: code,
+            },
         }
+    }
+
+    /// Decoded forms of pages that are kept now.
+    pub fn code_kept(&self) -> usize {
+        self.caches.kept.borrow().len()
+    }
+
+    /// Lets go of every decoded form: the pages they were of are gone or
+    /// are decoded anew.
+    pub fn forget_code(&self) {
+        self.caches.kept.borrow_mut().clear();
     }
 
     /// Pages alive now.
@@ -73,26 +124,31 @@ impl PageBudget {
 /// first run: one slot for each even address, zero while not decoded. What a
 /// slot holds is the interpreter's business.
 pub struct CodeCache {
-    /// The slots.
-    pub slots: [Cell<u64>; PAGE_SIZE as usize / 2],
+    /// The slots, in a room of their own: a page that still knows of a
+    /// form that is no longer kept holds the room of this struct, and
+    /// must not hold theirs.
+    pub slots: Box<[Cell<u64>; PAGE_SIZE as usize / 2]>,
 }
 
 /// One page of guest memory.
 pub struct Page {
     data: [u8; PAGE_SIZE as usize],
-    /// Dropped whenever the page is written to.
-    code: OnceCell<Rc<CodeCache>>,
+    /// Forgotten whenever the page is written to, and gone when the
+    /// sandbox no longer keeps it (`Caches`).
+    code: RefCell<Weak<CodeCache>>,
     used: Rc<Cell<usize>>,
     peak: Rc<Cell<usize>>,
+    caches: Caches,
 }
 
 impl Page {
     fn new(budget: &PageBudget) -> Self {
         let page = Self {
             data: [0; PAGE_SIZE as usize],
-            code: OnceCell::new(),
+            code: RefCell::new(Weak::new()),
             used: budget.used.clone(),
             peak: budget.peak.clone(),
+            caches: budget.caches.clone(),
         };
         page.count();
         page
@@ -113,21 +169,18 @@ impl Page {
 
     /// The decoded instructions of the page.
     pub fn code(&self) -> Rc<CodeCache> {
-        self.code
-            .get_or_init(|| {
-                Rc::new(CodeCache {
-                    slots: [const { Cell::new(0) }; PAGE_SIZE as usize / 2],
-                })
-            })
-            .clone()
+        if let Some(code) = self.code.borrow().upgrade() {
+            return code;
+        }
+        let code = self.caches.make();
+        *self.code.borrow_mut() = Rc::downgrade(&code);
+        code
     }
 
     /// The bytes of the page, to change them.
     #[inline]
     fn bytes_mut(&mut self) -> &mut [u8; PAGE_SIZE as usize] {
-        if self.code.get().is_some() {
-            self.code = OnceCell::new();
-        }
+        *self.code.get_mut() = Weak::new();
         &mut self.data
     }
 }
@@ -139,6 +192,7 @@ impl Clone for Page {
             code: self.code.clone(),
             used: self.used.clone(),
             peak: self.peak.clone(),
+            caches: self.caches.clone(),
         };
         page.count();
         page
@@ -204,9 +258,11 @@ impl AddressSpace {
     /// Maps `[start, start + len)`, replacing what was there. Both are rounded
     /// to pages. The new pages read as zero.
     pub fn map(&mut self, start: u64, len: u64) -> Result<(), Fault> {
-        let start = page_down(start);
+        // The end is that of the bytes asked for, not of as many from the
+        // start of the first page: `map(0x1fff, 2)` is two pages.
         let end = page_up(start.saturating_add(len));
-        if end > ADDR_LIMIT || start >= end {
+        let start = page_down(start);
+        if end > ADDR_LIMIT || start >= end || len == 0 {
             return Err(Fault::Unmapped(start));
         }
         self.unmap(start, end - start);
@@ -216,9 +272,9 @@ impl AddressSpace {
 
     /// Unmaps `[start, start + len)` and frees its pages.
     pub fn unmap(&mut self, start: u64, len: u64) {
-        let start = page_down(start);
         let end = page_up(start.saturating_add(len)).min(ADDR_LIMIT);
-        if start >= end {
+        let start = page_down(start);
+        if start >= end || len == 0 {
             return;
         }
         let hit: Vec<(u64, u64)> = self
@@ -447,5 +503,74 @@ impl AddressSpace {
     /// Writes a little-endian `u32`.
     pub fn write_u32(&mut self, addr: u64, val: u32) -> Result<(), Fault> {
         self.write(addr, val.to_le_bytes())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_range_covers_every_page_its_bytes_are_in() {
+        let mut mem = AddressSpace::new(PageBudget::new(64, 64));
+        // Two bytes over the end of a page are two pages.
+        mem.map(0x1fff, 2).expect("map");
+        assert!(mem.is_mapped(0x1000) && mem.is_mapped(0x2fff));
+        assert!(!mem.is_mapped(0x3000) && !mem.is_mapped(0xfff));
+        mem.write(0x1fff, [1u8, 2]).expect("write");
+        mem.map(0x4000, 0x3000).expect("map");
+        mem.unmap(0x4fff, 2);
+        assert!(!mem.is_mapped(0x4000) && !mem.is_mapped(0x5fff));
+        assert!(mem.is_mapped(0x6000));
+        // No bytes are no page, wherever they are not.
+        assert_eq!(mem.map(0x1000, 0), Err(Fault::Unmapped(0x1000)));
+        assert_eq!(mem.map(0x6fff, 0), Err(Fault::Unmapped(0x6000)));
+        mem.unmap(0x6fff, 0);
+        assert!(mem.is_mapped(0x6000));
+        assert!(mem.map(ADDR_LIMIT - 1, 2).is_err());
+    }
+
+    #[test]
+    fn decoded_pages_are_kept_to_their_number() {
+        let budget = PageBudget::new(64, 2);
+        let mut mem = AddressSpace::new(budget.clone());
+        mem.map(0x1000, 0x4000).expect("map");
+        let a = mem.code_at(0x1000).expect("code");
+        let b = mem.code_at(0x2000).expect("code");
+        assert_eq!(budget.code_kept(), 2);
+        // Kept: the same again.
+        assert!(Rc::ptr_eq(&a, &mem.code_at(0x1000).expect("code")));
+        // One more, and the oldest is kept no longer: its page has it as
+        // long as it runs, and another afterwards.
+        let c = mem.code_at(0x3000).expect("code");
+        assert_eq!(budget.code_kept(), 2);
+        assert!(Rc::ptr_eq(&a, &mem.code_at(0x1000).expect("code")));
+        assert!(Rc::ptr_eq(&b, &mem.code_at(0x2000).expect("code")));
+        assert!(Rc::ptr_eq(&c, &mem.code_at(0x3000).expect("code")));
+        a.slots[0].set(7);
+        drop(a);
+        let a = mem.code_at(0x1000).expect("code");
+        assert_eq!(a.slots[0].get(), 0);
+        assert_eq!(budget.code_kept(), 2);
+        // A page that is written to is decoded anew.
+        c.slots[0].set(7);
+        drop(c);
+        mem.write(0x3000, [0u8; 4]).expect("write");
+        assert_eq!(mem.code_at(0x3000).expect("code").slots[0].get(), 0);
+        // A copy of the memory shares what was decoded.
+        let mut copy = mem.clone();
+        assert!(Rc::ptr_eq(
+            &mem.code_at(0x3000).expect("code"),
+            &copy.code_at(0x3000).expect("code")
+        ));
+        assert_eq!(budget.code_kept(), 2);
+        // Never more, with no page at all to keep one for.
+        drop((a, b));
+        let none = PageBudget::new(64, 0);
+        let mut mem = AddressSpace::new(none.clone());
+        mem.map(0x1000, 0x1000).expect("map");
+        let a = mem.code_at(0x1000).expect("code");
+        assert!(Rc::ptr_eq(&a, &mem.code_at(0x1000).expect("code")));
+        assert_eq!(none.code_kept(), 0);
     }
 }

@@ -12,7 +12,7 @@ use core::cell::RefCell;
 use core::ops::Bound;
 
 use crate::elf::{MMAP_BASE, MMAP_END, STACK_SIZE};
-use crate::fs::{Dev, Errno, Ino, Kind, Resolved};
+use crate::fs::{Dev, Errno, Ino, Kind, Resolved, ends_in_dots};
 use crate::kernel::{
     FdEntry, FileKind, FileRef, HostCall, HostState, NS_PER_INSN, OpenFile, PIPE_CAP, Pipe,
     Process, Program, SIGKILL, SIGPIPE, SIGSTOP, Sandbox, SigAction, State, Sys,
@@ -282,7 +282,13 @@ impl Sandbox {
                 let path = path_arg(p, a[1])?;
                 let r = self.resolve_at(p, a[0], &path, false)?;
                 r.ino.ok_or(Errno::ENOENT)?;
-                if r.name.is_empty() {
+                // A link with `/` after it is what it leads to, which has
+                // no entry here; `d/.` and `d/..` name a directory, and no
+                // entry of one.
+                if r.link {
+                    return Err(Errno::ENOTDIR.into());
+                }
+                if r.name.is_empty() || ends_in_dots(&path) {
                     return Err(Errno::EINVAL.into());
                 }
                 if a[2] & AT_REMOVEDIR != 0 {
@@ -451,13 +457,26 @@ impl Sandbox {
                     cloexec,
                     0,
                 )?;
+                // A call that fails leaves no descriptor: an end of a pipe
+                // that nobody knows of would keep the other from its end.
                 let w = p.add_fd(
                     new_file(FileKind::PipeWrite(pipe), status | O_WRONLY, Vec::new()),
                     cloexec,
                     0,
-                )?;
-                p.mem.write_u32(a[0], r as u32)?;
-                p.mem.write_u32(a[0] + 4, w as u32)?;
+                );
+                let told = w.map_err(E::from).and_then(|w| {
+                    p.mem.write_u32(a[0], r as u32)?;
+                    p.mem.write_u32(a[0].wrapping_add(4), w as u32)?;
+                    Ok(w)
+                });
+                if let Err(e) = told {
+                    for fd in [Some(r), w.ok()].into_iter().flatten() {
+                        if let Some(entry) = p.fds.get_mut(fd as usize).and_then(Option::take) {
+                            self.release(entry.file);
+                        }
+                    }
+                    return Err(e);
+                }
                 Ok(0)
             }
             61 => self.getdents(p, a),
@@ -862,7 +881,14 @@ impl Sandbox {
                 let from = self.resolve_at(p, a[0], &old, false)?;
                 let to = self.resolve_at(p, a[2], &new, false)?;
                 let ino = from.ino.ok_or(Errno::ENOENT)?;
-                if from.name.is_empty() || to.name.is_empty() {
+                if from.link || to.link {
+                    return Err(Errno::ENOTDIR.into());
+                }
+                if from.name.is_empty()
+                    || to.name.is_empty()
+                    || ends_in_dots(&old)
+                    || ends_in_dots(&new)
+                {
                     return Err(Errno::EINVAL.into());
                 }
                 if a[4] & 1 != 0 && to.ino.is_some() {
@@ -1616,14 +1642,22 @@ impl Sandbox {
                 mut buf,
             }) => {
                 while read && buf.len() < HOST_STDIN_MAX {
-                    let Ok(file) = p.file(0) else { break };
-                    match self.file_read(&file, 1 << 16, None) {
+                    // Only the end of the input ends it. A descriptor that
+                    // does not block has no more yet, which is waited for
+                    // as on one that blocks; and an input that cannot be
+                    // read is no input that ended: the command fails, as a
+                    // program whose `read` failed, and is given none of it.
+                    let got = match p.file(0) {
+                        Ok(file) => self.file_read(&file, 1 << 16, None),
+                        Err(e) => Err(e.into()),
+                    };
+                    match got {
                         Ok(data) if data.is_empty() => break,
                         Ok(data) => {
                             buf.extend_from_slice(&data);
                             progress = true;
                         }
-                        Err(E::Block) => {
+                        Err(E::Block | E::Errno(Errno::EAGAIN)) => {
                             p.host = Some(HostState::Stdin {
                                 name,
                                 argv,
@@ -1632,7 +1666,14 @@ impl Sandbox {
                             });
                             return progress;
                         }
-                        Err(_) => break,
+                        Err(_) => {
+                            p.host = Some(HostState::Writing {
+                                out: alloc::collections::VecDeque::new(),
+                                err: b"read error\n".iter().copied().collect(),
+                                code: 1,
+                            });
+                            return true;
+                        }
                     }
                 }
                 self.host_queue.push_back(HostCall {
@@ -1656,17 +1697,19 @@ impl Sandbox {
                     let queue = if fd == 1 { &mut out } else { &mut err };
                     let mut failed = None;
                     while !queue.is_empty() {
-                        let Ok(file) = p.file(fd) else {
-                            queue.clear();
-                            break;
-                        };
                         let chunk: Vec<u8> = queue.iter().take(4096).copied().collect();
-                        match self.file_write(p, &file, &chunk, None) {
+                        let wrote = match p.file(fd) {
+                            Ok(file) => self.file_write(p, &file, &chunk, None),
+                            Err(e) => Err(e.into()),
+                        };
+                        match wrote {
                             Ok(n) => {
                                 queue.drain(..n);
                                 progress = true;
                             }
-                            Err(E::Block) => break,
+                            // A descriptor that does not block has no room
+                            // yet: waited for, as on one that blocks.
+                            Err(E::Block | E::Errno(Errno::EAGAIN)) => break,
                             Err(e) => {
                                 queue.clear();
                                 failed = Some(e);
@@ -1675,18 +1718,21 @@ impl Sandbox {
                     }
                     // Output that could not be written is not lost without a
                     // word: the command fails as a program would whose
-                    // `write` failed, and says why. A reader that went away
-                    // (a closed pipe) is no failure to report.
-                    if fd == 1
-                        && let Some(E::Errno(e)) = failed
+                    // `write` failed, and says why where it can, which is
+                    // for its output and not for the words themselves. A
+                    // reader that went away (a closed pipe) is no failure
+                    // to report; a descriptor that is closed is one.
+                    if let Some(E::Errno(e)) = failed
                         && e != Errno::EPIPE
                     {
-                        let why: &[u8] = if e == Errno::ENOSPC {
-                            b"write error: No space left on device\n"
-                        } else {
-                            b"write error\n"
-                        };
-                        err.extend(why.iter().copied());
+                        if fd == 1 {
+                            let why: &[u8] = if e == Errno::ENOSPC {
+                                b"write error: No space left on device\n"
+                            } else {
+                                b"write error\n"
+                            };
+                            err.extend(why.iter().copied());
+                        }
                         if code == 0 {
                             code = 1;
                         }
@@ -1738,5 +1784,203 @@ impl Sandbox {
             None if a[2] & 1 != 0 => Ok(0),
             None => Err(E::Block),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::collections::VecDeque;
+    use alloc::string::String;
+    use alloc::vec;
+
+    use super::*;
+    use crate::fs::Fs;
+    use crate::kernel::{Limits, MAX_FDS, PIPE_CAP, Pipe, SigAction, State};
+
+    /// A sandbox with one process, which has memory at 0x10000 (a page)
+    /// and no descriptors.
+    fn process() -> (Sandbox, Process) {
+        let sb = Sandbox::new(Fs::new(1 << 20), Limits::default());
+        let image = sb.empty_image();
+        let mut p = Process {
+            pid: 1,
+            ppid: 0,
+            pgid: 1,
+            cpu: image.cpu,
+            mem: image.mem,
+            fds: Vec::new(),
+            cwd: b"/".to_vec(),
+            umask: 0o022,
+            exe: Vec::new(),
+            state: State::Running,
+            deadline: None,
+            actions: [SigAction::default(); 64],
+            sigmask: 0,
+            pending: 0,
+            saved: Vec::new(),
+            suspend_mask: None,
+            brk_start: 0,
+            brk: 0,
+            host: None,
+        };
+        p.mem.map(0x10000, 0x1000).expect("map");
+        (sb, p)
+    }
+
+    fn errno(r: R) -> Option<Errno> {
+        match r {
+            Err(E::Errno(e)) => Some(e),
+            _ => None,
+        }
+    }
+
+    fn open(p: &Process) -> usize {
+        p.fds.iter().flatten().count()
+    }
+
+    /// A pipe with one end open each, and its two files.
+    fn pipe(flags: u32) -> (Rc<RefCell<Pipe>>, FileRef, FileRef) {
+        let pipe = Rc::new(RefCell::new(Pipe {
+            buf: VecDeque::new(),
+            readers: 1,
+            writers: 1,
+            ino: 0,
+        }));
+        let r = new_file(FileKind::PipeRead(pipe.clone()), flags, Vec::new());
+        let w = new_file(
+            FileKind::PipeWrite(pipe.clone()),
+            flags | O_WRONLY,
+            Vec::new(),
+        );
+        (pipe, r, w)
+    }
+
+    #[test]
+    fn a_pipe_that_cannot_be_made_leaves_no_descriptor() {
+        let (mut sb, mut p) = process();
+        // One free descriptor: the second end has none.
+        for _ in 0..MAX_FDS - 1 {
+            let null = new_file(FileKind::Dev(Dev::Null), 0, Vec::new());
+            p.add_fd(null, false, 0).expect("add");
+        }
+        let made = sb.next_pipe;
+        assert_eq!(
+            errno(sb.dispatch(&mut p, 59, [0x10000, 0, 0, 0, 0, 0])),
+            Some(Errno::EMFILE)
+        );
+        assert_eq!(open(&p), MAX_FDS - 1);
+        // Room for both, and nowhere to say them: all of the address, and
+        // its second half.
+        p.fds[7] = None;
+        for addr in [0x20000, 0x10ffc] {
+            assert_eq!(
+                errno(sb.dispatch(&mut p, 59, [addr, 0, 0, 0, 0, 0])),
+                Some(Errno::EFAULT),
+                "{addr:#x}"
+            );
+            assert_eq!(open(&p), MAX_FDS - 2, "{addr:#x}");
+            assert!(p.fds[7].is_none() && p.fds[MAX_FDS - 1].is_none());
+        }
+        // The pipes that were not made have no end left open.
+        assert_eq!(sb.next_pipe, made + 3);
+        assert!(matches!(
+            sb.dispatch(&mut p, 59, [0x10000, 0, 0, 0, 0, 0]),
+            Ok(0)
+        ));
+        assert_eq!(open(&p), MAX_FDS);
+        assert_eq!(p.mem.read_u32(0x10000), Ok(7));
+        assert_eq!(p.mem.read_u32(0x10004), Ok(MAX_FDS as u32 - 1));
+        let file = p.file(7).expect("file");
+        let FileKind::PipeRead(made) = &file.borrow().kind else {
+            panic!("no pipe");
+        };
+        assert_eq!((made.borrow().readers, made.borrow().writers), (1, 1));
+    }
+
+    #[test]
+    fn a_signal_above_the_last_is_refused() {
+        let (mut sb, mut p) = process();
+        // kill, tkill and tgkill, of the process itself.
+        for (nr, a) in [(129, [1, 65, 0]), (130, [1, 65, 0]), (131, [1, 1, 65])] {
+            for sig in [65, 66, 128, u64::from(u32::MAX)] {
+                let a = a.map(|v| if v == 65 { sig } else { v });
+                assert_eq!(
+                    errno(sb.dispatch(&mut p, nr, [a[0], a[1], a[2], 0, 0, 0])),
+                    Some(Errno::EINVAL),
+                    "{nr} {sig}"
+                );
+            }
+        }
+        assert_eq!(p.pending, 0);
+        // The last signal is one, and 0 asks only whether the process is.
+        assert!(matches!(
+            sb.dispatch(&mut p, 129, [1, 0, 0, 0, 0, 0]),
+            Ok(0)
+        ));
+        assert_eq!(p.pending, 0);
+        assert!(matches!(
+            sb.dispatch(&mut p, 129, [1, 64, 0, 0, 0, 0]),
+            Ok(0)
+        ));
+        assert_eq!(p.pending, 1 << 63);
+    }
+
+    #[test]
+    fn a_host_command_waits_for_input_that_does_not_block() {
+        let (mut sb, mut p) = process();
+        let (pipe, r, _w) = pipe(O_NONBLOCK);
+        p.add_fd(r, false, 0).expect("add");
+        p.host = Some(HostState::Stdin {
+            name: String::from("count"),
+            argv: vec![String::from("count")],
+            read: true,
+            buf: Vec::new(),
+        });
+        // What is there is read, and with a writer left it is not all.
+        pipe.borrow_mut().buf.extend(b"abc");
+        assert!(sb.host_turn(&mut p));
+        assert!(!sb.host_turn(&mut p));
+        assert!(sb.host_queue.is_empty());
+        assert!(matches!(&p.host, Some(HostState::Stdin { buf, .. }) if buf == b"abc"));
+        pipe.borrow_mut().buf.extend(b"def");
+        assert!(sb.host_turn(&mut p));
+        assert!(sb.host_queue.is_empty());
+        // The end of the input is the writer gone.
+        pipe.borrow_mut().writers = 0;
+        assert!(sb.host_turn(&mut p));
+        assert!(matches!(p.host, Some(HostState::Calling)));
+        let call = sb.host_queue.pop_front().expect("call");
+        assert_eq!(
+            (call.name.as_str(), &call.stdin[..]),
+            ("count", &b"abcdef"[..])
+        );
+    }
+
+    #[test]
+    fn a_host_command_waits_for_room_that_does_not_block() {
+        let (mut sb, mut p) = process();
+        let (_, r, _) = pipe(0);
+        let (pipe, _r, w) = pipe(O_NONBLOCK);
+        p.add_fd(r, false, 0).expect("add");
+        p.add_fd(w, false, 0).expect("add");
+        // A full pipe: nothing of the output is dropped while it is.
+        pipe.borrow_mut().buf.extend(vec![0u8; PIPE_CAP]);
+        p.host = Some(HostState::Writing {
+            out: (0..10_000u32).map(|i| i as u8).collect(),
+            err: VecDeque::new(),
+            code: 0,
+        });
+        assert!(!sb.host_turn(&mut p));
+        assert!(matches!(
+            &p.host,
+            Some(HostState::Writing { out, code: 0, .. }) if out.len() == 10_000
+        ));
+        assert_eq!(p.state, State::Running);
+        pipe.borrow_mut().buf.clear();
+        assert!(sb.host_turn(&mut p));
+        assert_eq!(p.state, State::Zombie(0));
+        let wrote: Vec<u8> = pipe.borrow().buf.iter().copied().collect();
+        let want: Vec<u8> = (0..10_000u32).map(|i| i as u8).collect();
+        assert_eq!(wrote, want);
     }
 }

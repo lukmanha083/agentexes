@@ -16,7 +16,7 @@ fn main() {
         .get(2)
         .and_then(|s| s.parse().ok())
         .unwrap_or(200_000_000);
-    let mut mem = AddressSpace::new(PageBudget::new(4096));
+    let mut mem = AddressSpace::new(PageBudget::new(4096, 4096));
     mem.map(0x10000, 0x10000).expect("map");
     mem.map(0x10_0000, 0x10_0000).expect("map");
     mem.write_bytes(0x10000, &code).expect("write");

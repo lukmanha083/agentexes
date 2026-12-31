@@ -97,13 +97,18 @@ impl Fs {
     }
 
     /// Adds an inode that no directory names yet.
-    fn adopt(&mut self, node: Inode) -> Ino {
+    fn adopt(&mut self, node: Inode) -> Result<Ino, Errno> {
+        // As `create`: no number twice, and none of an inode that is there.
         let ino = self.next;
-        self.next += 1;
+        let next = ino.checked_add(1).ok_or(Errno::ENOSPC)?;
+        if self.nodes.contains_key(&ino) {
+            return Err(Errno::ENOSPC);
+        }
+        self.next = next;
         self.bytes += node.size_of_content();
         self.nodes.insert(ino, node);
         self.dirty.insert(ino);
-        ino
+        Ok(ino)
     }
 
     /// The directory in `self` for the last of `stack`, made if it is not
@@ -117,7 +122,7 @@ impl Fs {
                 None => {
                     self.remove_tree(parent, &frame.name)?;
                     let like = changed.inode(frame.from)?;
-                    let ino = self.adopt(carry(Kind::Dir(BTreeMap::new()), 2, like));
+                    let ino = self.adopt(carry(Kind::Dir(BTreeMap::new()), 2, like))?;
                     self.dir_mut(parent)?.insert(frame.name.clone(), ino);
                     self.inode_mut(parent)?.nlink += 1;
                     frame.to = Some(ino);
@@ -154,6 +159,16 @@ impl Fs {
         let mut copied: BTreeMap<Ino, Ino> = BTreeMap::new();
         let mut seen: BTreeSet<Ino> = BTreeSet::new();
         seen.insert(ROOT);
+        // The root is a directory like the others: a mode or an owner
+        // the sandbox gave it is kept, and what it left is the image's.
+        if let (Some(was), Some(now)) = (old.nodes.get(&ROOT), changed.nodes.get(&ROOT))
+            && !same_meta(was, now)
+        {
+            paths += 1;
+            let meta = (now.mode, now.uid, now.gid, now.mtime, now.ctime);
+            let n = self.inode_mut(ROOT)?;
+            (n.mode, n.uid, n.gid, n.mtime, n.ctime) = meta;
+        }
         let mut stack = alloc::vec![Frame {
             old: Some(ROOT),
             from: ROOT,
@@ -229,7 +244,7 @@ impl Fs {
                 } else {
                     core::mem::replace(&mut source.kind, Kind::Symlink(Vec::new()))
                 };
-                let target = self.adopt(carry(kind, 1, source));
+                let target = self.adopt(carry(kind, 1, source))?;
                 copied.insert(ino, target);
                 target
             };
@@ -538,6 +553,35 @@ mod tests {
         let mut same = old.clone();
         same.rebase(&old, sandbox).expect("rebase");
         assert_eq!(listing(&same), want);
+    }
+
+    #[test]
+    fn the_root_keeps_what_the_sandbox_made_of_it() {
+        let old = old_image();
+        // Not changed: the new image's.
+        let mut new = new_image();
+        new.inode_mut(ROOT).expect("root").mode = 0o711;
+        assert_eq!(new.rebase(&old, old.clone()), Ok(0));
+        assert_eq!(new.inode(ROOT).expect("root").mode, 0o711);
+        // Changed: the sandbox's.
+        let mut sandbox = old.clone();
+        let root = sandbox.inode_mut(ROOT).expect("root");
+        (root.mode, root.uid, root.gid) = (0o700, 7, 8);
+        let mut new = new_image();
+        assert_eq!(new.rebase(&old, sandbox), Ok(1));
+        let root = new.inode(ROOT).expect("root");
+        assert_eq!((root.mode, root.uid, root.gid), (0o700, 7, 8));
+    }
+
+    #[test]
+    fn an_image_at_the_last_inode_number_takes_no_more() {
+        let old = old_image();
+        let mut sandbox = old.clone();
+        sandbox.write_file(b"/work/f", b"f", 0o644).expect("write");
+        let mut new = new_image();
+        let root = new.encode_inode(ROOT).expect("root");
+        new.import_inode(u64::MAX, &root).expect("import");
+        assert_eq!(new.rebase(&old, sandbox).err(), Some(Errno::ENOSPC));
     }
 
     #[test]

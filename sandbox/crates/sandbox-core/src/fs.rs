@@ -31,6 +31,8 @@ impl Errno {
     pub const EINVAL: Errno = Errno(22);
     pub const EMFILE: Errno = Errno(24);
     pub const ENOTTY: Errno = Errno(25);
+    /// File too large.
+    pub const EFBIG: Errno = Errno(27);
     pub const ENOSPC: Errno = Errno(28);
     pub const ESPIPE: Errno = Errno(29);
     pub const EPIPE: Errno = Errno(32);
@@ -133,6 +135,10 @@ pub struct Resolved {
     pub ino: Option<Ino>,
     /// The absolute path without `.`, `..` or symbolic links.
     pub path: Vec<u8>,
+    /// Whether the last component of the path that was asked for was a
+    /// symbolic link that was followed: `parent` and `name` are then those
+    /// of what it leads to, not of the link.
+    pub link: bool,
 }
 
 /// The file system of one sandbox.
@@ -228,10 +234,7 @@ impl Fs {
         let must_be_dir = path.ends_with(b"/");
         let mut todo: VecDeque<Vec<u8>> = VecDeque::new();
         let push = |todo: &mut VecDeque<Vec<u8>>, p: &[u8]| {
-            for c in p
-                .split(|&b| b == b'/')
-                .filter(|c| !c.is_empty() && *c != b".")
-            {
+            for c in p.split(|&b| b == b'/').filter(|c| !c.is_empty()) {
                 todo.push_back(c.to_vec());
             }
         };
@@ -242,9 +245,16 @@ impl Fs {
 
         let mut stack: Vec<(Vec<u8>, Ino)> = Vec::new();
         let mut links = 0;
+        // Whether the last component of the path was a link, followed.
+        let mut link = false;
         while let Some(name) = todo.pop_front() {
             let cur = stack.last().map_or(ROOT, |e| e.1);
             let entries = self.dir(cur)?;
+            // `.` names the directory itself, and only a directory: `/f/.`
+            // of a file is no name for the file.
+            if name == b"." {
+                continue;
+            }
             if name == b".." {
                 stack.pop();
                 continue;
@@ -264,6 +274,7 @@ impl Fs {
                         name,
                         ino: None,
                         path,
+                        link,
                     });
                 }
                 return Err(Errno::ENOENT);
@@ -275,6 +286,8 @@ impl Fs {
                 if links > MAX_LINKS {
                     return Err(Errno::ELOOP);
                 }
+                // The last of the path, or of a last link's own target.
+                link |= todo.is_empty();
                 if target.starts_with(b"/") {
                     stack.clear();
                 }
@@ -298,6 +311,7 @@ impl Fs {
             name,
             ino: Some(ino),
             path,
+            link,
         })
     }
 
@@ -318,11 +332,17 @@ impl Fs {
             Kind::File(d) => d.len() as u64,
             _ => 0,
         };
-        if self.bytes + size > self.quota {
+        if self.bytes.saturating_add(size) > self.quota {
             return Err(Errno::ENOSPC);
         }
+        // A stored image may have brought the numbers to their end: no
+        // number is given twice, and none of an inode that is there.
         let ino = self.next;
-        self.next += 1;
+        let next = ino.checked_add(1).ok_or(Errno::ENOSPC)?;
+        if self.nodes.contains_key(&ino) {
+            return Err(Errno::ENOSPC);
+        }
+        self.next = next;
         let is_dir = matches!(kind, Kind::Dir(_));
         let mut node = new_inode(kind, mode & 0o7777, now);
         if is_dir {
@@ -448,15 +468,22 @@ impl Fs {
         let cur = self.file(ino)?.len() as u64;
         let end = off.checked_add(data.len() as u64).ok_or(Errno::EINVAL)?;
         let grow = end.saturating_sub(cur);
-        if self.bytes + grow > self.quota {
+        if self.bytes.saturating_add(grow) > self.quota {
             return Err(Errno::ENOSPC);
         }
+        let (off, end) = (
+            usize::try_from(off).map_err(|_| Errno::EFBIG)?,
+            usize::try_from(end).map_err(|_| Errno::EFBIG)?,
+        );
         let node = self.inode_mut(ino)?;
         if let Kind::File(content) = &mut node.kind {
-            if end > cur {
-                content.resize(end as usize, 0);
+            if end > content.len() {
+                content
+                    .try_reserve(end - content.len())
+                    .map_err(|_| Errno::ENOSPC)?;
+                content.resize(end, 0);
             }
-            content[off as usize..end as usize].copy_from_slice(data);
+            content[off..end].copy_from_slice(data);
         }
         node.mtime = now;
         node.ctime = now;
@@ -467,17 +494,21 @@ impl Fs {
     /// Sets the length of a file.
     pub fn truncate(&mut self, ino: Ino, len: u64, now: u64) -> Result<(), Errno> {
         let cur = self.file(ino)?.len() as u64;
-        if len > cur && self.bytes + (len - cur) > self.quota {
+        if len > cur && self.bytes.saturating_add(len - cur) > self.quota {
             return Err(Errno::ENOSPC);
         }
+        let size = usize::try_from(len).map_err(|_| Errno::EFBIG)?;
         let node = self.inode_mut(ino)?;
         if let Kind::File(content) = &mut node.kind {
-            content.resize(len as usize, 0);
+            content
+                .try_reserve(size.saturating_sub(content.len()))
+                .map_err(|_| Errno::ENOSPC)?;
+            content.resize(size, 0);
             content.shrink_to_fit();
         }
         node.mtime = now;
         node.ctime = now;
-        self.bytes = (self.bytes + len).saturating_sub(cur);
+        self.bytes = self.bytes.saturating_add(len).saturating_sub(cur);
         Ok(())
     }
 
@@ -593,9 +624,21 @@ impl Fs {
             Ok(Resolved { ino: Some(ino), .. }) => self.file(ino)?.len() as u64,
             _ => 0,
         };
-        if self.bytes.saturating_sub(old) + data.len() as u64 > self.quota {
+        if self
+            .bytes
+            .saturating_sub(old)
+            .saturating_add(data.len() as u64)
+            > self.quota
+        {
             return Err(Errno::ENOSPC);
         }
+        // And the content is made first, so that one there is no room for
+        // leaves the file that is there as it was.
+        let mut content = Vec::new();
+        content
+            .try_reserve_exact(data.len())
+            .map_err(|_| Errno::ENOSPC)?;
+        content.extend_from_slice(data);
         // The parents, one after another, so that links in them are followed.
         let last = path.iter().rposition(|&b| b == b'/').unwrap_or(0);
         for end in (1..=last).filter(|&i| path[i] == b'/') {
@@ -606,17 +649,21 @@ impl Fs {
         }
         let r = self.resolve(b"/", path, true)?;
         if let Some(ino) = r.ino {
-            self.truncate(ino, 0, now)?;
-            self.write_at(ino, 0, data, now)?;
+            let old = self.file(ino)?.len() as u64;
+            let node = self.inode_mut(ino)?;
+            node.kind = Kind::File(content);
+            node.mtime = now;
+            node.ctime = now;
             if let Some(mode) = mode {
-                self.inode_mut(ino)?.mode = mode & 0o7777;
+                node.mode = mode & 0o7777;
             }
+            self.bytes = self.bytes.saturating_sub(old) + data.len() as u64;
             return Ok(ino);
         }
         self.create(
             r.parent,
             &r.name,
-            Kind::File(data.to_vec()),
+            Kind::File(content),
             mode.unwrap_or(0o644),
             now,
         )
@@ -630,7 +677,10 @@ impl Fs {
         }
         let r = self.resolve(b"/", path, false)?;
         let ino = r.ino.ok_or(Errno::ENOENT)?;
-        if r.name.is_empty() {
+        if r.link {
+            return Err(Errno::ENOTDIR);
+        }
+        if r.name.is_empty() || ends_in_dots(path) {
             return Err(Errno::EINVAL);
         }
         if self.inode(ino)?.is_dir() {
@@ -724,7 +774,9 @@ impl Fs {
             self.bytes = self.bytes.saturating_sub(old.size_of_content());
         }
         self.bytes += self.nodes.get(&ino).map_or(0, Inode::size_of_content);
-        self.next = self.next.max(ino + 1);
+        // The greatest number has none after it: the next create is
+        // refused (`create`), and no number is given twice.
+        self.next = self.next.max(ino.saturating_add(1));
         Some(())
     }
 
@@ -828,6 +880,15 @@ fn new_inode(kind: Kind, mode: u32, now: u64) -> Inode {
     }
 }
 
+/// Whether the last component of `path` is `.` or `..`: a path that
+/// names a directory by itself or by one below it, and no entry that
+/// could be removed or moved (`rmdir("d/.")` is `EINVAL` in Linux).
+pub fn ends_in_dots(path: &[u8]) -> bool {
+    path.split(|&b| b == b'/')
+        .rfind(|c| !c.is_empty())
+        .is_some_and(|last| last == b"." || last == b"..")
+}
+
 fn check_name(name: &[u8]) -> Result<(), Errno> {
     if name.is_empty() || name == b"." || name == b".." || name.contains(&b'/') {
         return Err(Errno::EINVAL);
@@ -897,6 +958,87 @@ mod tests {
     }
 
     #[test]
+    fn a_file_is_no_directory_to_walk_through() {
+        let mut fs = Fs::new(1 << 20);
+        fs.mkdir_p(b"/d/e", 0o755).expect("mkdir");
+        fs.write_file(b"/f", b"hi", 0o644).expect("write");
+        // `.` and `..` are entries of a directory only.
+        for path in [&b"/f/."[..], b"/f/./", b"/f/..", b"/f/../d"] {
+            assert_eq!(
+                fs.resolve(b"/", path, true).err(),
+                Some(Errno::ENOTDIR),
+                "{path:?}"
+            );
+        }
+        assert_eq!(fs.remove_path(b"/f/.", 1), Err(Errno::ENOTDIR));
+        assert_eq!(fs.read_file(b"/f").expect("still there"), b"hi");
+        // A directory is not removed by a name of itself, or of the one
+        // above another.
+        assert_eq!(fs.remove_path(b"/d/e/.", 1), Err(Errno::EINVAL));
+        assert_eq!(fs.remove_path(b"/d/e/..", 1), Err(Errno::EINVAL));
+        // Nor is what a link leads to removed by the link's name: `l/`
+        // is the directory, and no entry of the one the link is in.
+        fs.symlink(b"/l", b"d/e").expect("symlink");
+        fs.symlink(b"/ll", b"l").expect("symlink");
+        assert_eq!(fs.remove_path(b"/l/", 1), Err(Errno::ENOTDIR));
+        assert_eq!(fs.remove_path(b"/ll/", 1), Err(Errno::ENOTDIR));
+        assert!(
+            fs.resolve(b"/", b"/d/e", true)
+                .expect("there")
+                .ino
+                .is_some()
+        );
+        assert!(!fs.resolve(b"/", b"/l/x", false).expect("resolve").link);
+        assert_eq!(fs.remove_path(b"/ll", 1), Ok(()));
+        assert_eq!(fs.remove_path(b"/d/./e/", 1), Ok(()));
+        let r = fs.resolve(b"/d", b"./../d/./.", true).expect("resolve");
+        assert_eq!(r.path, b"/d");
+    }
+
+    #[test]
+    fn the_last_inode_number_is_no_room_for_more() {
+        let mut fs = Fs::new(1 << 20);
+        fs.write_file(b"/f", b"hi", 0o644).expect("write");
+        let f = fs.resolve(b"/", b"/f", true).expect("resolve");
+        let bytes = fs.encode_inode(f.ino.expect("there")).expect("encode");
+        // A stored inode may have any number.
+        fs.import_inode(u64::MAX - 1, &bytes).expect("import");
+        let root = fs.encode_inode(ROOT).expect("root");
+        for name in [&b"a"[..], b"b", b"c"] {
+            assert_eq!(
+                fs.create(ROOT, name, Kind::File(Vec::new()), 0o644, 1),
+                Err(Errno::ENOSPC)
+            );
+        }
+        assert_eq!(fs.encode_inode(ROOT).expect("root"), root);
+        fs.import_inode(u64::MAX, &bytes).expect("import");
+        assert_eq!(
+            fs.create(ROOT, b"a", Kind::File(Vec::new()), 0o644, 1),
+            Err(Errno::ENOSPC)
+        );
+        assert_eq!(fs.encode_inode(ROOT).expect("root"), root);
+    }
+
+    #[test]
+    fn a_length_beyond_every_quota_is_refused_and_changes_nothing() {
+        let mut fs = Fs::new(1 << 20);
+        fs.write_file(b"/a", b"a", 0o644).expect("write");
+        fs.write_file(b"/b", b"b", 0o644).expect("write");
+        let a = fs.resolve(b"/", b"/a", true).expect("resolve").ino;
+        let a = a.expect("there");
+        let used = fs.used_bytes();
+        assert_eq!(fs.truncate(a, u64::MAX, 1), Err(Errno::ENOSPC));
+        assert_eq!(fs.write_at(a, u64::MAX - 1, b"x", 1), Err(Errno::ENOSPC));
+        assert_eq!(fs.write_at(a, u64::MAX, b"x", 1), Err(Errno::EINVAL));
+        // Nor with a quota that would allow it: there is no such memory.
+        fs.set_quota(u64::MAX);
+        assert!(fs.truncate(a, u64::MAX, 1).is_err());
+        assert!(fs.write_at(a, u64::MAX - 1, b"x", 1).is_err());
+        assert_eq!(fs.file(a).expect("file"), b"a");
+        assert_eq!(fs.used_bytes(), used);
+    }
+
+    #[test]
     fn a_host_puts_and_removes_files() {
         let mut fs = Fs::new(10);
         fs.mkdir_p(b"/real", 0o755).expect("mkdir");
@@ -924,6 +1066,11 @@ mod tests {
         assert_eq!(
             fs.put_file(b"/real/a/b/f", b"12345678901", None, 9).err(),
             Some(Errno::ENOSPC)
+        );
+        assert_eq!(fs.read_file(b"/real/a/b/f").expect("read"), b"1234567890");
+        assert_eq!(
+            (fs.inode(ino).expect("inode").mtime, fs.used_bytes()),
+            (8, 10)
         );
         assert_eq!(
             fs.put_file(b"/other/g", b"1", None, 9).err(),
