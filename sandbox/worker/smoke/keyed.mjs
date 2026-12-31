@@ -11,6 +11,7 @@
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { removed, removedAfter } from "./cleanup.mjs";
 
 const base = process.argv[2];
 if (!base) {
@@ -67,6 +68,7 @@ try {
   const bad = await exec("true", "a key");
   assert.equal(bad.http, 400);
   console.log("ok: a key is answered with what came of its first command, which ran once");
-} finally {
-  await fetch(`${base}/${box}`, { method: "DELETE", headers: { authorization: `Bearer ${secret}` } });
+} catch (error) {
+  await removedAfter(error, base, box, { authorization: `Bearer ${secret}` });
 }
+await removed(base, box, { authorization: `Bearer ${secret}` });

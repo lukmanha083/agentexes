@@ -27,7 +27,7 @@ This contract adds those to the two programs. It adds no new program and no new 
 5. **A table of contents** stands where a line `[[toc]]` is: the headings to the third level with their pages. The pages are not known to the program (§4): the list is a field Word fills when the document is opened or the field is updated, and it holds the headings without pages until then.
 6. **A header and a footer**: `--header TEXT` and `--footer TEXT` on the command line; `{page}` and `{pages}` in either are the page's number and the number of pages. `--page-numbers` stays, and is `--footer '{page}'` in the middle.
 7. **The page**: `--landscape`, `--paper a4` or `letter` (A4 without it), `--margins 2.5cm`.
-8. In `md2pptx` a picture and a chart are written the same way and take the body of their slide, beside or under its text; `size=` is not said there. A slide **may** hold one picture or one chart, and still one table.
+8. In `md2pptx` a picture and a chart are written the same way and take the body of their slide, beside or under its text; `size=` is not said there. A slide **may** hold up to four pictures and charts, and still one table.
 
 ## 3. What is in the file
 
