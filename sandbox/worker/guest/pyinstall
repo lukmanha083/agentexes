@@ -11,7 +11,8 @@
 #
 # What is installed is in $R: for a package, the list of its files as its
 # wheel named them, and beside it, in $R/.done, the packages it requires,
-# written last, so that a package without it was not installed to its end.
+# written last (never empty: a line at least), so that a package without it
+# was not installed to its end.
 D=/root/.local/lib/python3.12/site-packages
 R=$D/.pyinstall
 T=/tmp/pyinstall.$$
@@ -23,7 +24,8 @@ tops() { sed 's,/.*,,' "$R/$1" | sort -u; }
 version() { sed -n 's,^[^/]*-\([^-/]*\)\.dist-info/.*,\1,p' "$R/$1" | head -1; }
 # A name that is no file of a package: one that leaves the directory, or
 # one of this script's own records. Asked of a wheel's names, and again of
-# a record before anything is removed by it: a record is not trusted.
+# a record before anything is removed by it (`unpack_undo` has the same
+# names): a record is not trusted.
 outside() { grep -e '^/' -e '^\.\./' -e '/\.\./' -e '/\.\.$' -e '^\.\.$' -e '^\./' -e '^\.pyinstall/' -e '^\.pyinstall$' "$@"; }
 # Removes the files a list names, with what Python compiled of them, and
 # the directories that are then empty. Only those files: two packages may
@@ -35,11 +37,19 @@ unpack_undo() {
     cd "$D" || exit 1
     # Not grep -f: with no other package its list is empty, and the guest's
     # grep then lets no line through.
-    awk -v others="$2" 'BEGIN { while ((getline l < others) > 0) theirs[l] = 1 } !($0 in theirs)' "$1" | outside -v > "$T/own" || exit 1
+    # A list with nothing of its own is nothing to remove, and no failure:
+    # so awk alone, whose end says whether the list was written.
+    awk -v others="$2" 'BEGIN { while ((getline l < others) > 0) theirs[l] = 1 }
+      $0 in theirs { next }
+      /^\// || /^\.\.\// || /\/\.\.\// || /\/\.\.$/ || /^\.\.$/ || /^\.\// || /^\.pyinstall(\/|$)/ { next }
+      { print }' "$1" > "$T/own" || exit 1
     tr '\n' '\0' < "$T/own" | xargs -0 rm -f -- 2>/dev/null
     sed -n 's,\.py$,,p' "$T/own" | while IFS= read -r p; do
-      case "$p" in */*) d=${p%/*}; b=${p##*/} ;; *) d=.; b=$p ;; esac
-      rm -f -- "$d/__pycache__/$b".*.pyc
+      case "$p" in */*) pre=${p%/*}/; b=${p##*/} ;; *) pre=; b=$p ;; esac
+      # Not one that another package's list names.
+      for c in "${pre}__pycache__/$b".*.pyc; do
+        [ -e "$c" ] && ! grep -Fxq -- "$c" "$2" && rm -f -- "./$c"
+      done
     done
     sed -n 's,/[^/]*$,,p' "$T/own" | awk '{ for (;;) { print; if (!sub("/[^/]*$", "")) break } }' | sort -ru |
       while IFS= read -r d; do
@@ -49,6 +59,30 @@ unpack_undo() {
     rm -f "$T/own"
     exit 0
   )
+}
+# Prints the first member of an archive that is a link, and ends with 1 for
+# one; with 2 for a file whose list of members is not understood. The guest's
+# unzip makes a link and then writes the members after it through it, so a
+# link is found before anything is unpacked: in the list at the archive's
+# end, where a member's kind stands. With Python's builtins alone (-S, no
+# zipfile), which is some millions of instructions.
+link_in() {
+  python3 -I -S -c '
+import sys
+d = open(sys.argv[1], "rb").read()
+e = d.rfind(b"PK\5\6")
+if e < 0: sys.exit(2)
+num = lambda at, size: int.from_bytes(d[at:at + size], "little")
+count, at = num(e + 10, 2), num(e + 16, 4)
+if count == 0xFFFF or at == 0xFFFFFFFF: sys.exit(2)
+for _ in range(count):
+    if d[at:at + 4] != b"PK\1\2": sys.exit(2)
+    name = d[at + 46:at + 46 + num(at + 28, 2)]
+    if (num(at + 38, 4) >> 16) & 0o170000 == 0o120000:
+        print(name.decode("utf-8", "replace"))
+        sys.exit(1)
+    at += 46 + len(name) + num(at + 30, 2) + num(at + 32, 2)
+' "$1"
 }
 # The files of every installed package but $1, one a line, into $T/others.
 others() {
@@ -112,12 +146,12 @@ while [ -n "$todo" ]; do
   n=$(norm "$name")
   # Not any version for one that is asked for, also when the name came
   # before in this run. The versions are compared as they are written.
-  if [ "$name" != "$spec" ] && [ -e "$R/$n" ] && [ -e "$R/.done/$n" ] && [ "$(version "$n")" != "${spec#*==}" ]; then
+  if [ "$name" != "$spec" ] && [ -e "$R/$n" ] && [ -s "$R/.done/$n" ] && [ "$(version "$n")" != "${spec#*==}" ]; then
     fail "$name $(version "$n") is installed, and ${spec#*==} is asked for: remove it first (pyinstall --remove $name)"
   fi
   case "$seen" in *" $n "*) continue ;; esac
   seen="$seen$n "
-  if [ -e "$R/$n" ] && [ -e "$R/.done/$n" ]; then
+  if [ -e "$R/$n" ] && [ -s "$R/.done/$n" ]; then
     # Installed: what it requires is looked at again, for a run before this
     # one may have ended at one of them.
     todo="$todo $(cat "$R/.done/$n")"
@@ -155,6 +189,13 @@ while [ -n "$todo" ]; do
   [ -s "$T/names" ] || fail "$file: not an archive"
   if grep -q '\.so$' "$T/names"; then fail "$file holds compiled parts"; fi
   if outside -q "$T/names"; then fail "$file names files outside its package"; fi
+  # A wheel has no links.
+  links=$(link_in "$T/whl")
+  case $? in
+    0) ;;
+    1) fail "$file holds a link ($links): nothing was installed for it" ;;
+    *) fail "$file: its list of files was not understood: nothing was installed for it" ;;
+  esac
   # Nor is a file behind a link: a directory of its names that is a link
   # here leads elsewhere.
   sed -n 's,/[^/]*$,,p' "$T/names" | awk '{ for (;;) { print; if (!sub("/[^/]*$", "")) break } }' | sort -u > "$T/dirs"
@@ -178,7 +219,7 @@ while [ -n "$todo" ]; do
     unpack_undo "$R/$n" "$T/others" && rm -f "$R/$n"
     fail "$file: no room, or not an archive: $(tail -1 "$T/err")"
   fi
-  # A wheel has no links: one that made some is not kept.
+  # And should one be there all the same, it is not kept.
   links=$(while IFS= read -r p; do [ -L "$D/$p" ] && echo "$p"; done < "$T/names" | head -1)
   if [ -n "$links" ]; then
     rm -f "$T/whl"

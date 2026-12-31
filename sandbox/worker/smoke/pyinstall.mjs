@@ -93,7 +93,7 @@ if (/not an allowed host|allows no hosts/.test(probe.stderr)) {
 
   await check("two packages with files in one directory: removing one leaves the other's", async () => {
     const r = await exec(
-      "pyinstall jaraco.context jaraco.functools >/dev/null && pyinstall --compile >/dev/null && pyinstall --remove jaraco.context && " +
+      "pyinstall jaraco.context jaraco.functools >/dev/null && pyinstall --compile jaraco.context jaraco.functools >/dev/null && pyinstall --remove jaraco.context && " +
         "python3 -c 'import jaraco.functools; print(3)'; python3 -c 'import jaraco.context' 2>&1 | tail -1; " +
         "ls /root/.local/lib/python3.12/site-packages/jaraco; pyinstall --remove jaraco.functools more-itertools backports.tarfile 2>&1; " +
         "ls -d /root/.local/lib/python3.12/site-packages/jaraco 2>&1 | grep -c 'No such'",
@@ -132,6 +132,14 @@ wheel("spaced", {"my pkg/a b.py": "x = 1", "-dash/x.py": "y = 2", **info})
 wheel("record", {".pyinstall/evil": "../../../../../work/victim", "record/__init__.py": ""})
 wheel("climbs", {"climbs/../../../../../../work/victim": "gone"})
 wheel("linked", {"linked/__init__.py": ""}, ("lnk", "/work"))
+# A link, and a file under its name: nothing may be written through it.
+with zipfile.ZipFile("under-1.0-py3-none-any.whl", "w") as z:
+    info = zipfile.ZipInfo("lnk2")
+    info.create_system = 3
+    info.external_attr = (stat.S_IFLNK | 0o777) << 16
+    z.writestr(info, ".pyinstall")
+    z.writestr("lnk2/six", "planted")
+    z.writestr("lnk2/.done/six", "planted")
 PY
 cat > /tmp/bin/pypi <<'SH'
 #!/bin/sh
@@ -147,7 +155,11 @@ before=$(ls -A $S | wc -l)
 pyinstall spaced > /dev/null; echo $?
 python3 -c 'import sys; sys.path.insert(0, "'$S'/my pkg"); import importlib; print(importlib.import_module("a b").x)'
 pyinstall --remove spaced; same $before
+cp -a $S/.pyinstall /tmp/records
 for w in record linked; do pyinstall $w 2>&1 | sed 's/.*whl //'; done; same $before
+# The guest's unzip would write through this one's link: it is refused before.
+pyinstall under 2>&1 | sed 's/.*whl //'
+diff -r /tmp/records $S/.pyinstall && find $S -type l | wc -l; same $before; rm -rf /tmp/records
 # The guest's unzip takes the way out off such a name: it is a file of the package.
 pyinstall climbs > /dev/null 2>&1; echo $?; pyinstall --remove climbs; same $before
 ls $S/.pyinstall | grep -c -e spaced -e record -e linked -e climbs; cat /work/victim; ls /work | wc -l
@@ -156,7 +168,7 @@ rm -rf /tmp/w /tmp/bin /work/victim`,
     assert.equal(
       r.stdout,
       "0\n1\nremoved spaced\nclean\nnames files outside its package\nholds a link (lnk): nothing was installed for it\nclean\n" +
-        "0\nremoved climbs\nclean\n0\nkeep\n1\n",
+        "holds a link (lnk2): nothing was installed for it\n0\nclean\n0\nremoved climbs\nclean\n0\nkeep\n1\n",
       JSON.stringify(r),
     );
     assert.equal(r.stderr, "", JSON.stringify(r));
