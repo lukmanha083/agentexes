@@ -122,9 +122,11 @@ export class Store {
   // one, as the larger of the two, so that a put whose writer was lost
   // does not stand in the way of the same put again. Returns the function
   // that ends the put.
-  async admit(sandbox, name, bytes) {
+  // `under`: the put is under way already and is counted without the look.
+  async admit(sandbox, name, bytes, under = false) {
     key(sandbox, name);
     return gateOf(key(sandbox, FOLDER)).admit(name, bytes, async (pending) => {
+      if (under) return;
       const { objects, used } = await this.usage(sandbox);
       const old = objects.find((o) => o.name === name);
       const names = new Set([...objects.map((o) => o.name), ...pending.map((p) => p.name)]);

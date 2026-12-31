@@ -218,17 +218,40 @@ function transfersOf(env, own = false) {
 function gateFor(env, kind) {
   if (!env.PUTS) return undefined;
   return async (sandbox, name, bytes) => {
-    const puts = env.PUTS.get(env.PUTS.idFromName(sandbox));
-    const answer = await puts.admit(kind, sandbox, name, bytes);
+    // A new stub each time: one that failed stays broken.
+    const puts = () => env.PUTS.get(env.PUTS.idFromName(sandbox));
+    const answer = await puts().admit(kind, sandbox, name, bytes);
     if (answer.error) throw new CheckpointError(answer.error.code, answer.error.message);
-    const held = puts.hold(answer.token).catch(() => {});
+    let token = answer.token;
+    let over = false;
+    // The call that lasts with the put. If it ends before the put, the
+    // object was lost, and what it counted with it, while the put goes on:
+    // the put is then counted again by the object that follows, without
+    // being asked whether it fits, since it is under way.
+    const held = (async () => {
+      for (let lost = 0; lost < 4; lost++) {
+        try {
+          if ((await puts().hold(token)) === true) return;
+        } catch {
+          // Lost.
+        }
+        if (over) return;
+        await scheduler.wait(200 * lost);
+        try {
+          token = (await puts().admit(kind, sandbox, name, bytes, true)).token ?? token;
+        } catch {
+          // Not yet there: the next round asks again.
+        }
+      }
+    })();
     // A put that takes long says that it is still under way, or it would
     // count no longer after `HELD_MS` and another be admitted beside it.
-    const beat = setInterval(() => void puts.again(answer.token).catch(() => {}), HELD_MS / 3);
+    const beat = setInterval(() => void puts().again(token).catch(() => {}), HELD_MS / 3);
     return async () => {
+      over = true;
       clearInterval(beat);
       try {
-        await puts.release(answer.token);
+        await puts().release(token);
         await held;
       } catch {
         // The object was lost, and its gate with it, or the call did not
@@ -328,18 +351,21 @@ export class Puts extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.held = new Map();
-    this.last = 0;
   }
 
-  // Admits a put: `{token}`, or `{error}` for one that is refused.
-  async admit(kind, sandbox, name, bytes) {
+  // Admits a put: `{token}`, or `{error}` for one that is refused. `under`:
+  // the put is under way already, admitted by an object before this one
+  // that was lost, and is counted without being asked whether it fits.
+  // A token is of this object's life alone: one of a life before it names
+  // nothing here.
+  async admit(kind, sandbox, name, bytes, under = false) {
     const files = kind === "store" ? storeOf(this.env, true) : transfersOf(this.env, true);
     try {
       if (!files) throw new CheckpointError("not_available", "this deployment has no bucket");
-      const ended = await files.admit(sandbox, name, bytes);
+      const ended = await files.admit(sandbox, name, bytes, under);
       const now = Date.now();
       for (const [token, put] of this.held) if (put.until <= now) this.release(token);
-      const token = ++this.last;
+      const token = crypto.randomUUID();
       let end;
       const lasts = new Promise((resolve) => (end = resolve));
       this.held.set(token, { ended, end, lasts, until: now + HELD_MS });
@@ -358,9 +384,10 @@ export class Puts extends DurableObject {
     put.ended.again();
   }
 
-  // Lasts as long as the put of `token`.
+  // Lasts as long as the put of `token`, and is true at its end; false at
+  // once for a token this object does not know.
   hold(token) {
-    return this.held.get(token)?.lasts;
+    return this.held.get(token)?.lasts ?? false;
   }
 
   // The put of `token` has ended.
@@ -369,7 +396,7 @@ export class Puts extends DurableObject {
     if (!put) return;
     this.held.delete(token);
     put.ended();
-    put.end();
+    put.end(true);
   }
 }
 

@@ -194,6 +194,12 @@ test("puts at the same time are admitted one after another", async () => {
   await store.admit("box", "c", 8);
   await store.put("box", "c", bytes("01234567"), 8);
   await rejects(store.put("box", "d", bytes("x"), 1), "store_full");
+  // A put that is under way already, of an object that lost count of it,
+  // is counted without being asked, and stands in the way of the next.
+  const box3 = await store.admit("box3", "big", 20, true);
+  await rejects(store.put("box3", "a", bytes("x"), 1), "store_full");
+  box3();
+  await store.put("box3", "a", bytes("x"), 1);
   // Another sandbox does not wait for this one's bound.
   await store.put("box2", "a", twelve, 12);
 });

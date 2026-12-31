@@ -107,9 +107,11 @@ export class Transfers {
   // Admits a put as `name`, or throws: the number is held against the
   // transfers the bucket has and those on their way there, one put after
   // another (gate.js). Returns the function that ends the put.
-  async admit(sandbox, name, bytes) {
+  // `under`: the put is under way already and is counted without the look.
+  async admit(sandbox, name, bytes, under = false) {
     key(sandbox, name);
     return gateOf(key(sandbox, FOLDER)).admit(name, bytes, async (pending) => {
+      if (under) return;
       const names = new Set([...(await this.list(sandbox)).map((t) => t.name), ...pending.map((p) => p.name)]);
       if (!names.has(name) && names.size >= MAX_TRANSFERS) {
         throw new TransferError(

@@ -724,7 +724,8 @@ async function visit(browser, url, steps, want, what) {
     await browser.meter.add(Math.max(0, browser.now() - started));
   }
   try {
-    pageAddress(browser, done.page.url);
+    // Where the page was when its content was taken, and where it is after.
+    for (const address of [done.from ?? done.page.url, done.page.url]) pageAddress(browser, address);
   } catch {
     throw new ToolError("host_not_allowed", `${what} led to a host the browser may not open`);
   }
@@ -852,7 +853,9 @@ async function act(cdp, sleep, clock, url, steps, want) {
       await sleep(Math.min(step.ms ?? 1000, 5000));
     }
   }
-  const page = await evaluate(IN_PAGE.page).catch(() => ({ url, title: "", text: "" }));
+  // Where the page is before anything of it is taken, and again after it
+  // (below): what is returned is of a page between the two.
+  const before = await evaluate(IN_PAGE.page).catch(() => ({ url, title: "", text: "" }));
   let picture;
   if (want.picture && !failed) {
     if (want.fullPage) {
@@ -883,7 +886,8 @@ async function act(cdp, sleep, clock, url, steps, want) {
     picture = fromBase64(shot.data);
   }
   const html = want.html && !failed ? String(await evaluate(IN_PAGE.html)) : undefined;
-  return { failed, page, picture, html };
+  const page = want.picture || want.html ? await evaluate(IN_PAGE.page).catch(() => before) : before;
+  return { failed, page: { ...before, url: page.url }, from: before.url, picture, html };
 }
 
 const STEP = {

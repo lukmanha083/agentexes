@@ -213,7 +213,7 @@ const HTML = "<html><body><h1>Example</h1></body></html>";
 // its requests is answered, in milliseconds after it was opened.
 function withBrowser(
   page,
-  { hosts = ["example.com", "*.wiki.example"], budgetMs = 10_000, lands, opens = true, picture = PNG, loads = 0, requests = [] } = {},
+  { hosts = ["example.com", "*.wiki.example"], budgetMs = 10_000, lands, leaves, opens = true, picture = PNG, loads = 0, requests = [] } = {},
 ) {
   const db = new DatabaseSync(":memory:");
   const world = { asked: [], sent: [], usedMs: 0, time: 1_800_000_000_000, closed: 0, url: null, opened: null };
@@ -231,12 +231,13 @@ function withBrowser(
       return opens ? {} : { errorText: "net::ERR_BLOCKED_BY_CLIENT" };
     }
     if (method === "Page.getLayoutMetrics") return { cssContentSize: { width: 800, height: 30_000 } };
-    if (method === "Page.captureScreenshot") return { data: Buffer.from(picture).toString("base64") };
+    if (method === "Page.captureScreenshot") return (world.url = leaves ?? world.url), { data: Buffer.from(picture).toString("base64") };
     if (method !== "Runtime.evaluate") return {};
     const script = params.expression;
     if (script === "document.readyState") return value(world.time - world.opened >= loads ? "complete" : "loading");
     if (script.includes("location.href")) return value({ url: world.url, title: "Example", text: "Example" });
-    if (script.includes("outerHTML")) return value(HTML);
+    // `leaves`: the page goes there while its content is taken.
+    if (script.includes("outerHTML")) return (world.url = leaves ?? world.url), value(HTML);
     return assert.fail(`not a script of the tools: ${script}`);
   };
   world.tools = new Tools({
@@ -338,6 +339,12 @@ test("the browser opens only the hosts on the list", async () => {
   await rejects(moved.call("browser_screenshot", { url: "https://example.com/" }), "host_not_allowed");
   assert.equal(moved.asked.length, 0);
   assert.deepEqual([moved.closed, moved.usedMs], [2, 2 * OPENED]);
+  // Nor one that went there while it was read: the address is asked before
+  // the content is taken and after.
+  const during = withBrowser(() => timed("secret", 5), { leaves: "https://evil.example/later" });
+  await rejects(during.call("browser_fetch", { url: "https://example.com/" }), "host_not_allowed");
+  await rejects(during.call("browser_screenshot", { url: "https://example.com/" }), "host_not_allowed");
+  assert.equal(during.asked.length, 0);
   // One that stayed on the list is, under the address it came to.
   const on = withBrowser(() => timed("moved", 5), { lands: "https://sub.wiki.example/there" });
   assert.equal((await on.call("browser_fetch", { url: "https://example.com/" })).body.url, "https://sub.wiki.example/there");
