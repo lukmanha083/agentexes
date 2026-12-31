@@ -725,7 +725,7 @@ What a link and a monitor with an actor of another shard do at each end, record 
 - Outbox depth per peer shard is limited, in records and in bytes (`max_outbox_messages`, `max_outbox_bytes`; contract 08 §8); a turn whose sends would exceed it is aborted in the same way, with `outbox_full`. A link, a monitor and what an exit tells are never refused, as an exit signal is not by a mailbox. The records a channel holds in memory only count for the shard's budget (§7.6).
 - A message from another shard that arrives at a full mailbox is dropped and counted; its sender's turn committed earlier and cannot be failed. Exit signals, monitor messages and host replies are never refused.
 - A shard whose budget is full refuses spawns, messages and requests from outside with `system_limit`, and a `SEND` or a `SPAWN` that would pass it raises `system_limit` (§7.6).
-- The gateway Worker refuses external requests when the shard reports overload.
+- The gateway Worker refuses external requests when the shard reports overload. What a shard says of its load, when it is overloaded and what is then refused and what never is, is fixed in `contracts/10-hardening.md` §3 (M9), and not built yet.
 
 ### 10.6 Growing a namespace
 
@@ -814,8 +814,8 @@ Runtime upgrades (a new RAVM build) are different: continuations must be readabl
 
 M6a found how a deploy reaches the shards (§18, fact 10). The Worker is new within seconds. A Durable Object that is busy stays the old version for about five minutes and is then replaced whole, in another isolate; one that was idle, or that ends itself, has the new version at once. Its event that is running fails at its next write, and what was committed is kept; an event that does not write may go on beside the new object for a while, and cannot write. A deploy can also give two versions each a share, and each object then has one of them for as long as the shares stand. So:
 
-- **Two releases of the runtime run at the same time after every deploy**: a gateway of either with a shard of either, and shards of both that send to each other. A release reads what the release before it stores, and what it sends through a shard channel (§10.2); and it sends nothing the release before it cannot read until no shard of that release is left. How a release is told that is part of the upgrade procedure (M9); the version in a channel's messages is part of M7 (contract 08 §9).
-- **A rollback is a deploy too.** A release that stores what the one before it cannot read cannot be rolled back once a shard has committed with it; so a release stores nothing new until it is kept, and a new stored form is turned on by a later deploy. The upgrade procedure (M9) says how.
+- **Two releases of the runtime run at the same time after every deploy**: a gateway of either with a shard of either, and shards of both that send to each other. A release reads what the release before it stores, and what it sends through a shard channel (§10.2); and it sends nothing the release before it cannot read until no shard of that release is left. How a release is told that is fixed in contract 10 §6 (M9): the deployment has a level, raised when no shard runs a build that cannot read it; the version in a channel's messages is part of M7 (contract 08 §9).
+- **A rollback is a deploy too.** A release that stores what the one before it cannot read cannot be rolled back once a shard has committed with it; so a release stores nothing new until it is kept, and a new stored form is turned on by a later deploy. Contract 10 §6 (M9) says how: a build reads every form up to its newest and writes those of the level its deployment is at, and no build is deployed that cannot run at that level.
 - **A shard is not upgraded in the middle of anything.** The store has one version of the runtime at a time, and the new one begins as any shard does after a loss of memory, with a recovery (§8.4).
 - **A deploy costs every shard its memory**, and its volatile actors with it. A shard need not wait five minutes for its new version: it gets it when it ends itself (§7.6).
 
@@ -832,7 +832,7 @@ M6a found how a deploy reaches the shards (§18, fact 10). The Worker is new wit
 
 No host call blocks the scheduler.
 
-The host ABI of M8 (`contracts/09-host-calls.md` §4) has of these: time, random bytes and the log; fetch, R2, D1, a sandbox and a Container. Introspection comes with M9, and a model is reached through fetch until it needs a kind of its own.
+The host ABI of M8 (`contracts/09-host-calls.md` §4) has of these: time, random bytes and the log; fetch, R2, D1, a sandbox and a Container. Introspection comes with M9 (`contracts/10-hardening.md` §4), and a model is reached through fetch until it needs a kind of its own.
 
 ### 12.2 Capabilities
 
@@ -883,7 +883,7 @@ Rules that M6a's results set for the adapter of M6 (`platform.md` has the measur
 | Malformed or hostile module | Validation (§5.7); runtime checks stay on; fuzzing |
 | Reading another actor's memory | Arena offsets; no cross-arena terms |
 | Forging identity | PIDs, references and capabilities are not constructible from data |
-| Resource exhaustion | Reductions, turn ceiling, arena limit, mailbox limit, spawn limit, per-tenant quotas |
+| Resource exhaustion | Reductions, turn ceiling, arena limit, mailbox limit, spawn limit, per-tenant quotas (of a namespace and of a key, held outside the shards: `contracts/10-hardening.md` §2, M9) |
 | Hostile message | RTF decode limits; decode is charged |
 | Escaping to the platform | Host calls only, each capability-checked |
 | Cross-tenant access | One tenant per shard namespace; tenants never share a shard (D11) |
@@ -937,7 +937,7 @@ Native first. Nothing touches Cloudflare until M6. Each milestone ends with test
 | **M6** | Wasm and Durable Object | `wasm32` build; Wasmtime host; DO adapter; pump; alarm timers; gateway Worker; module loading from R2 | Conformance suite identical on native, Wasmtime and DO; forced eviction recovery; **measured** bytes per actor, actors per shard, messages per second, cost per million turns |
 | **M7** | Distribution | Shard channels; remote send, link, monitor; routing; backpressure; D1 registry | Two-shard and many-shard tests with injected RPC failures and duplicates; ordering and exactly-once application hold |
 | **M8** | Code loading and host calls | Releases; upgrade with `code_change`; asynchronous host calls (fetch, R2, D1, Containers); capabilities | Upgrade under load without losing a message; a Container-backed call survives shard eviction |
-| **M9** | Hardening | Quotas; overload behaviour; introspection and tracing; isolate recycling; security review; runtime upgrade procedure | Documented limits; chaos suite repeatable; upgrade and rollback rehearsed |
+| **M9** | Hardening | Quotas; overload behaviour; introspection and tracing; isolate recycling; security review; runtime upgrade procedure. What crosses a boundary of these is fixed first, in `contracts/10-hardening.md` | Documented limits; chaos suite repeatable; upgrade and rollback rehearsed |
 
 The first demonstrable product (a durable workflow engine) can start on top of M8.
 
