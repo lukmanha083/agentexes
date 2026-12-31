@@ -15,12 +15,12 @@ A guest program is an unmodified RISC-V 64 Linux binary (ELF). `cpu.rs` interpre
 | File | Lines | Holds |
 |---|---|---|
 | `crates/sandbox-core/src/lib.rs` | 20 | Module list and public re-exports |
-| `…/cpu.rs` | 1250 | `Cpu`, `Trap`, the run loop, `decode`, `expand` (compressed instructions), floating point |
-| `…/mem.rs` | 450 | `AddressSpace`, `Page`, `PageBudget`, `CodeCache`, `Fault` |
-| `…/elf.rs` | 240 | `build`: loads a program and its dynamic loader, builds the stack; the address layout constants |
-| `…/fs.rs` | 830 | `Fs`, `Inode`, `Kind`, `Errno`, path resolution, quota, change tracking, snapshot |
-| `…/kernel.rs` | 930 | `Sandbox`, `Process`, `Limits`, `ExecRequest`, `ExecResult`, `Step`, scheduler, signals, host command API |
-| `…/sys.rs` | 1710 | `Sandbox::syscall` and `dispatch`: every system call; `file_read`, `file_write`, `host_turn` |
+| `…/cpu.rs` | 1340 | `Cpu`, `Trap`, the run loop, `decode`, `expand` (compressed instructions), floating point |
+| `…/mem.rs` | 580 | `AddressSpace`, `Page`, `PageBudget`, `CodeCache`, `Fault` |
+| `…/elf.rs` | 280 | `build`: loads a program and its dynamic loader, builds the stack; the address layout constants |
+| `…/fs.rs` | 1130 | `Fs`, `Inode`, `Kind`, `Errno`, path resolution, quota, change tracking, snapshot |
+| `…/kernel.rs` | 960 | `Sandbox`, `Process`, `Limits`, `ExecRequest`, `ExecResult`, `Step`, scheduler, signals, host command API |
+| `…/sys.rs` | 1990 | `Sandbox::syscall` and `dispatch`: every system call; `file_read`, `file_write`, `host_turn` |
 | `…/image.rs` | 80 | `skeleton`, `with_busybox`, `default_env`: the file system a sandbox starts with |
 | `…/tests/busybox.rs` | 400 | The integration suite: shell commands on a real BusyBox |
 | `…/examples/calibrate.rs` | 35 | Times the interpreter alone on a flat binary (`examples/calibrate/*.S`) |
@@ -88,13 +88,13 @@ Breaking one of these gives a wrong result without a failing build.
 4. **On `Trap::Ecall` and on a fault, `pc` still points at the instruction.** The kernel adds 4 after a system call returns (`apply`). This is what lets a blocked call be tried again, and a restarted call (`SA_RESTART`) run again after the handler.
 5. **The running process is not in `Sandbox::procs`.** `step` removes it, runs `turn`, and puts it back. Code that looks through `procs` (for `kill`, `wait4`, `exit`) never finds the caller there and must treat it separately; see `send_signal`.
 6. **An open file is closed through `Sandbox::release`**, never by just dropping the `FileRef`. `release` acts when the reference count is 1: it lowers a pipe's reader or writer count, or the inode's open count. Reader and writer counts are per open file description, so `fork` and `dup` do not change them.
-7. **A write to a page drops its decoded instructions.** All writes go through `Page::bytes_mut`. The run loop additionally leaves the page when a store hits the page it is executing (`code_pn`).
+7. **A write to a page drops its decoded instructions.** All writes go through `Page::bytes_mut`. The run loop additionally leaves the page when a store hits the page it is executing (`code_pn`), with its first byte or its last (`wrote_code`): a store that begins on the page before reaches it too.
 8. **A present page is inside a mapped region.** `unmap` drops pages; `fault_in` checks the region only when the page is missing. Keep `regions` and the page table in step.
 9. **The scheduler's order does not depend on how `step` is sliced.** `cursor` remembers the last process that ran. The test `stepping_gives_the_same_result_as_running` checks instruction counts are equal for any budget.
 
 ## 5. The interpreter
 
-`Cpu::run(mem, budget)` returns `(instructions run, Trap)`. It works one code page at a time: `AddressSpace::code_at(pc)` gives the page's `CodeCache`, 2048 slots of `u64`, one per even address. A slot is 0 until `decode` fills it:
+`Cpu::run(mem, budget)` returns `(instructions run, Trap)`. It works one code page at a time: `AddressSpace::code_at(pc)` gives the page's `CodeCache`, 2048 slots of `u64`, one per even address, 16 KiB. A sandbox keeps `Limits::code_pages` of them (1,024 by default, `CODE_PAGES`), counted by its `PageBudget` over all processes; the budget holds them, the oldest first, and a page knows its own only while it is held (`Caches`, a `Weak` in the `Page`): with one too many the oldest goes and its page is decoded anew when the run next comes to it, which costs time and changes neither the output nor the instruction count (the test `decoding_pages_anew_changes_time_only`). The end of a command lets go of all of them. A slot is 0 until `decode` fills it:
 
 ```
 bits  0..32   immediate (sign-extended when used)

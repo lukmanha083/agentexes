@@ -188,31 +188,49 @@ func watcher/1 export locals 1 stack 1
     TAIL_CALL count/1
 end
 
-; Traps exits; links with Prey, unlinks and links again, in one turn (a
-; yield ends none: the three are one commit); and counts.
-func fickle/1 export locals 1 stack 1
+; Traps exits; links with Prey, unlinks and links again, each in a turn
+; of its own; and counts. A yield ends no turn, and a receive would take
+; a message that is to be counted: so it waits for nothing on a
+; reference of its own, which no message has.
+func fickle/1 export locals 1 stack 2
     ATOM true
     SET_TRAP_EXIT
     LOAD_LOCAL 0
     LINK
-    YIELD
+    MAKE_REF
+    INT 0
+    RECEIVE_REF @linked
+    POP
+linked:
     LOAD_LOCAL 0
     UNLINK
-    YIELD
+    MAKE_REF
+    INT 0
+    RECEIVE_REF @unlinked
+    POP
+unlinked:
     LOAD_LOCAL 0
     LINK
     INT 0
     TAIL_CALL count/1
 end
 
-; Monitors Prey, takes the monitor away and monitors again, in one turn
-; as above; and counts.
-func peeker/1 export locals 1 stack 1
+; Monitors Prey, takes the monitor away and monitors again, each in a
+; turn of its own as above; and counts.
+func peeker/1 export locals 1 stack 3
     LOAD_LOCAL 0
     MONITOR
-    YIELD
+    MAKE_REF
+    INT 0
+    RECEIVE_REF @watched
+    POP
+watched:
     DEMONITOR
-    YIELD
+    MAKE_REF
+    INT 0
+    RECEIVE_REF @blind
+    POP
+blind:
     LOAD_LOCAL 0
     MONITOR
     POP

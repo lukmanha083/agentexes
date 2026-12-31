@@ -18,8 +18,8 @@
 // With `--lose` the shard is lost while they run: its object is ended, a
 // deploy of the Worker as it is is made in the middle (with
 // RUNTIME_WORKER, the name of the Worker, and the credentials of a
-// release), and the object is ended again, so that it comes back as the
-// new version. The same must hold.
+// release), and the object is ended again, which mostly brings it back
+// as the new version; the run says whether it did. The same must hold.
 //
 // With `--upgrade` a release is rolled out meanwhile too (specification
 // §11, docs/ravm/platform.md §36; the exit criterion of M8): the
@@ -83,9 +83,13 @@ const REQUEST_MS = 30_000;
 /** How long after a loss a request may still fail by it: the object is
  *  built again and its shard recovers in that time. */
 const LOSS_MS = 10_000;
-/** How long the objects have to be the new version, from the end after
- *  the deploy: a deploy is not everywhere at once (platform.md §9.2). */
-const NEW_VERSION_MS = 60_000;
+/** How long the objects are waited for to be the new version, from the
+ *  end after the deploy. An end mostly brings it at once, and now and
+ *  then not for more than a minute (platform.md §9.2, §21.2): a busy
+ *  object may keep the old one for five. So the run says whether they
+ *  were, and holds nothing of it: the replacement by a deploy is what
+ *  `losses.mjs` waits for and holds. */
+const NEW_VERSION_MS = 15_000;
 /** How many requests the platform may fail by itself, at no loss: those
  *  that are under way when it takes an object, one of each client. */
 const STRAY = CLIENTS;
@@ -130,7 +134,9 @@ function scenario(client) {
 }
 
 /** One request to the gateway: its status and its answer, or `failed`
- *  if the Worker gave none. */
+ *  if the Worker gave none. Not made again when no connection was made
+ *  (`reach` of `door.mjs`): a request that fails is held against the
+ *  losses by when it was made. */
 async function call(path, json, within = REQUEST_MS) {
   try {
     const response = await fetch(new URL(path, url), {
@@ -303,7 +309,7 @@ async function play(client) {
 
 /** The losses, while the clients play: the object ended after a quarter
  *  of the steps, the deploy if there is a Worker to deploy, and the
- *  object ended again, which brings the new version. */
+ *  object ended again, which mostly brings the new version. */
 async function losses() {
   const noted = { ended: 0, ended_again: 0, deployed: false, new_version: false, new_version_ms: null };
   const all = CLIENTS * STEPS;
@@ -361,10 +367,10 @@ async function losses() {
   }
   if (await end()) noted.ended += 1;
   if (noted.deployed) {
-    // The object that was ended is built again as the new version. A
-    // deploy is not everywhere at once (platform.md §9.2): an object
-    // that came back as the old one is ended again, a second later, so
-    // that the clients are answered between two ends.
+    // The object that was ended is mostly built again as the new
+    // version (platform.md §9.2): one that came back as the old one is
+    // ended again, a second later, so that the clients are answered
+    // between two ends, and after `NEW_VERSION_MS` left as it is.
     const from = Date.now();
     let now = null;
     while (before !== null) {
@@ -372,13 +378,13 @@ async function losses() {
       // Every object is the new one.
       noted.new_version = now !== null && now.every((version, at) => version !== before[at]);
       if (noted.new_version) noted.new_version_ms = Date.now() - from;
-      if (noted.new_version || Date.now() - from > NEW_VERSION_MS) break;
+      // No end is begun that would be after the time.
+      if (noted.new_version || Date.now() - from + 1_000 > NEW_VERSION_MS) break;
       await sleep(1_000);
       if (now !== null && (await end("end again"))) noted.ended_again += 1;
     }
     if (before === null) wrong.push("the object did not say its version before the deploy");
     else if (now === null) wrong.push("the object did not say its version after the deploy");
-    else if (!noted.new_version) wrong.push("the object is not the new version after the deploy");
   }
   if (noted.ended !== 2) wrong.push(`the object was ended ${noted.ended} times of 2`);
   if (upgrading !== null) noted.upgrade = await upgrading;
@@ -600,8 +606,8 @@ try {
   result.stray = stray;
   if (stray > STRAY) wrong.push(`${stray} requests did not come through at no loss`);
   // Of the steps of the scenarios an end takes those under way, one of
-  // each client: a shard that stays away after it takes more. An end
-  // for the new version is made when the steps wait for the losses.
+  // each client: a shard that stays away after it takes more. The ends
+  // for the new version are made when the steps wait for the losses.
   if (lose && counts.steps_not > CLIENTS * 2) wrong.push(`${counts.steps_not} steps did not come through`);
 } catch (error) {
   wrong.push(`the run failed: ${error.brief ?? error.message}`);

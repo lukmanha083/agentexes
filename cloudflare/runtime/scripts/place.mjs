@@ -23,7 +23,7 @@
 // durable, since an object that is left idle loses what is in its
 // memory only; they are stopped at its end, and one that is not ends by
 // itself after two minutes.
-import { about, ask, keep, saving } from "./door.mjs";
+import { about, ask, keep, reach, saving } from "./door.mjs";
 
 const as = saving(process.argv.slice(2), "place");
 const url = new URL(process.env.RUNTIME_URL);
@@ -43,7 +43,7 @@ const expect = (holds, what) => holds || wrong.push(what);
 /** One request to the gateway: its status, its answer, and the object
  *  that was asked. */
 async function gateway(path, json) {
-  const response = await fetch(new URL(`/gateway/${path}`, url), {
+  const response = await reach(new URL(`/gateway/${path}`, url), {
     method: "POST",
     headers: { Authorization: `Bearer ${process.env.RUNTIME_TOKEN}` },
     body: JSON.stringify(json),

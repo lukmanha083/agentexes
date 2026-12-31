@@ -27,7 +27,7 @@
 //   RUNTIME_URL=… RUNTIME_TOKEN=… npm run keys -- [--save[=AS]]
 import { createHash, randomBytes } from "node:crypto";
 
-import { about, ask, homes, keep, saving } from "./door.mjs";
+import { about, ask, homes, keep, reach, saving } from "./door.mjs";
 
 const as = saving(process.argv.slice(2), "keys");
 const url = new URL(process.env.RUNTIME_URL);
@@ -38,7 +38,7 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 /** One request with the secret `secret` as its bearer token, or without
  *  one: its status and its answer. */
 async function call(secret, path, json, method = "POST") {
-  const response = await fetch(new URL(path, url), {
+  const response = await reach(new URL(path, url), {
     method,
     headers: { ...(secret === null ? {} : { Authorization: `Bearer ${secret}` }), "Content-Type": "application/json" },
     ...(method === "GET" ? {} : { body: JSON.stringify(json ?? {}) }),

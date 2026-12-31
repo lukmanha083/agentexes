@@ -19,11 +19,22 @@ fn main() {
     let stats = take_flag(&mut args, "--stats");
     let pipe_stdin = take_flag(&mut args, "--stdin");
     let mut overlays = Vec::new();
+    let mut usage = false;
     while let Some(i) = args.iter().position(|a| a == "--overlay") {
         args.remove(i);
-        overlays.push(args.remove(i));
+        if i < args.len() {
+            overlays.push(args.remove(i));
+        } else {
+            usage = true;
+        }
     }
-    if args.len() != 2 && !(args.len() == 3 && args[1] == "--image") {
+    // Either `<busybox> <command>` or `<busybox> --image <file>`.
+    let well_formed = match args.as_slice() {
+        [_, command] => command != "--image",
+        [_, flag, _] => flag == "--image",
+        _ => false,
+    };
+    if usage || !well_formed {
         eprintln!(
             "usage: sandbox-cli <busybox> [--trace] [--stats] [--stdin] [--overlay <dir>]... <command>"
         );
@@ -35,9 +46,9 @@ fn main() {
     for dir in &overlays {
         overlay(&mut fs, std::path::Path::new(dir), "");
     }
-    if let Some(i) = args.iter().position(|a| a == "--image") {
+    if args.len() == 3 {
         // Write the image instead of running a command in it.
-        std::fs::write(&args[i + 1], fs.snapshot()).expect("cannot write the image");
+        std::fs::write(&args[2], fs.snapshot()).expect("cannot write the image");
         return;
     }
     let mut sandbox = Sandbox::new(fs, Limits::default());

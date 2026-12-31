@@ -16,9 +16,9 @@ Works, measured on 16 and 17 December 2026:
 
 | What | Result |
 |---|---|
-| BusyBox 1.37 (Alpine's static build): shell, pipes, jobs, signals, 300 applets | 19 integration tests pass |
+| BusyBox 1.37 (Alpine's static build): shell, pipes, jobs, signals, 300 applets | 22 integration tests pass |
 | The Worker's image: BusyBox, bash 5.2, jq 1.8, git 2.49, Python 3.12 (27.0 MiB, read from the bucket) | 6 smoke checks pass on local `workerd` and on Cloudflare, where it is deployed |
-| Moving a sandbox, a checkpoint or a backup to a new image by path | 3 tests pass; 8 smoke checks pass on local `workerd` and on Cloudflare (in a test Worker); deployed |
+| Moving a sandbox, a checkpoint or a backup to a new image by path | 5 tests pass; 8 smoke checks pass on local `workerd` and on Cloudflare (in a test Worker); deployed |
 | Transfers: files handed between a sandbox and the outside (a Container) through the bucket | 5 smoke checks pass on local `workerd` and on Cloudflare; the Container side is not built |
 | Alpine packages through the dynamic loader: `bash` 5.2, `jq`, GNU `grep`/`sed`/`gawk`, `git` 2.x, Python 3.12 | Run unmodified (tried by hand, not in the test suite) |
 | The same command, natively and as WebAssembly | Same output and the same instruction count |

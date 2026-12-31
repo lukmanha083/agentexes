@@ -19,4 +19,6 @@ pub mod mem;
 mod sys;
 
 pub use fs::{Errno, Fs};
-pub use kernel::{ExecRequest, ExecResult, ExitStatus, HostCall, Limits, Sandbox, Step};
+pub use kernel::{
+    CODE_PAGES, ExecRequest, ExecResult, ExitStatus, HostCall, Limits, Sandbox, Step,
+};

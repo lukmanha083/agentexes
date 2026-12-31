@@ -42,16 +42,18 @@ struct Loaded {
     bias: u64,
 }
 
+// The readers take an offset a file gave: none adds to it before the
+// length of the file is known to allow it.
 fn u16_at(d: &[u8], off: usize) -> Option<u16> {
-    d.get(off..off + 2)?.try_into().ok().map(u16::from_le_bytes)
+    d.get(off..)?.first_chunk().copied().map(u16::from_le_bytes)
 }
 
 fn u32_at(d: &[u8], off: usize) -> Option<u32> {
-    d.get(off..off + 4)?.try_into().ok().map(u32::from_le_bytes)
+    d.get(off..)?.first_chunk().copied().map(u32::from_le_bytes)
 }
 
 fn u64_at(d: &[u8], off: usize) -> Option<u64> {
-    d.get(off..off + 8)?.try_into().ok().map(u64::from_le_bytes)
+    d.get(off..)?.first_chunk().copied().map(u64::from_le_bytes)
 }
 
 fn load(mem: &mut AddressSpace, d: &[u8], pie_base: u64) -> Result<Loaded, Errno> {
@@ -90,12 +92,14 @@ fn parse(mem: &mut AddressSpace, d: &[u8], pie_base: u64) -> Option<Result<Loade
         bias,
     };
     for i in 0..phnum {
+        // The header, all of it, so that the offsets in it are in the file.
         let ph = phoff.checked_add(i.checked_mul(phentsize)?)?;
-        let kind = u32_at(d, ph)?;
-        let offset = usize::try_from(u64_at(d, ph + 8)?).ok()?;
-        let vaddr = u64_at(d, ph + 16)?.checked_add(bias)?;
-        let filesz = usize::try_from(u64_at(d, ph + 32)?).ok()?;
-        let memsz = u64_at(d, ph + 40)?;
+        let ph: &[u8; 56] = d.get(ph..)?.first_chunk()?;
+        let kind = u32_at(ph, 0)?;
+        let offset = usize::try_from(u64_at(ph, 8)?).ok()?;
+        let vaddr = u64_at(ph, 16)?.checked_add(bias)?;
+        let filesz = usize::try_from(u64_at(ph, 32)?).ok()?;
+        let memsz = u64_at(ph, 40)?;
         match kind {
             // PT_LOAD
             1 => {
@@ -234,4 +238,47 @@ pub fn build(
         cpu,
         brk: page_up(main.end),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A header of a RISC-V program with one program header at `phoff`.
+    fn header(phoff: u64) -> Vec<u8> {
+        let mut d = alloc::vec![0u8; 64 + 56];
+        d[..6].copy_from_slice(b"\x7fELF\x02\x01");
+        d[16..18].copy_from_slice(&2u16.to_le_bytes());
+        d[18..20].copy_from_slice(&243u16.to_le_bytes());
+        d[32..40].copy_from_slice(&phoff.to_le_bytes());
+        d[54..56].copy_from_slice(&56u16.to_le_bytes());
+        d[56..58].copy_from_slice(&1u16.to_le_bytes());
+        // A segment to load: 16 bytes of the file, a page of memory.
+        d[64..68].copy_from_slice(&1u32.to_le_bytes());
+        d[80..88].copy_from_slice(&0x10000u64.to_le_bytes());
+        d[96..104].copy_from_slice(&16u64.to_le_bytes());
+        d[104..112].copy_from_slice(&4096u64.to_le_bytes());
+        d
+    }
+
+    #[test]
+    fn an_offset_outside_the_file_is_no_program() {
+        let budget = PageBudget::new(64, 64);
+        for phoff in [64, 65, 120, 1 << 40, u64::MAX - 55, u64::MAX - 3, u64::MAX] {
+            let mut mem = AddressSpace::new(budget.clone());
+            let got = load(&mut mem, &header(phoff), 0).map(|l| l.phnum);
+            // Only the first is where the header is, whole.
+            let want = if phoff == 64 {
+                Ok(1)
+            } else {
+                Err(Errno::ENOEXEC)
+            };
+            assert_eq!(got, want, "{phoff}");
+        }
+        let mut mem = AddressSpace::new(budget);
+        assert_eq!(
+            load(&mut mem, &header(64)[..40], 0).map(|l| l.phnum),
+            Err(Errno::ENOEXEC)
+        );
+    }
 }
