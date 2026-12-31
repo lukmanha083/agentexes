@@ -4,7 +4,8 @@ import { LAYERS, share } from "../src/layers";
 import { excerpt } from "../src/search";
 import { client, spaceClient } from "../src/client";
 import { KEPT } from "../src/memory";
-import { withoutSecrets } from "../src/runs";
+import { troubles as troublesIn, withoutSecrets } from "../src/runs";
+import type { Sql, SqlValue } from "../src/sql";
 import { issue, verify } from "../src/tokens";
 import { vectorize } from "../src/vectors";
 
@@ -2268,6 +2269,127 @@ describe("the trace of an agent at work", () => {
     expect(await helper.run({ id: run })).toBeNull();
     await s.definePolicy({ id: "lead", action: "readRuns", effect: "allow", when: [{ subject: "$actor", predicate: "name", op: "exists" }] } as never);
     expect([await seen("mia"), await seen("other")]).toEqual([[part, run], []]);
+  });
+
+  it("counts the ways in which tools failed, and says what then worked", async () => {
+    const { s, start, step } = await works();
+    const first = await start("Fix the login");
+    // The first time nothing like it was seen; a step that worked is told nothing of it.
+    expect(await step(first, "fetch", { input: { url: "/a" }, error: "Timeout after 30123 ms (request 7f3a9c2e-11aa-4bbb-8ccc-0123456789ab)" })).toEqual({ n: 1, before: null, seen: null });
+    expect(await step(first, "fetch", { input: { url: "/a", retry: true } })).toEqual({ n: 2, before: null });
+    await step(first, "test", { error: "1 failed" });
+    const second = await start("Fix the cart");
+    // The same but for capitals, spaces, an id and a long number is the same trouble; it says where it was last and what then worked.
+    expect((await step(second, "fetch", { input: { url: "/b" }, error: "timeout  after 45999 ms\n(request 0a1b2c3d-22bb-4ccc-9ddd-ba9876543210)" })).seen)
+      .toEqual({ times: 1, runs: 1, last: { run: first, n: 1 }, then: { n: 2, input: '{"retry":true,"url":"/a"}' } });
+    await step(second, "fetch", { error: "HTTP 404" });
+    await step(second, "fetch", { error: "HTTP 500" });
+    expect((await step(second, "fetch", { error: "http 404" })).seen).toMatchObject({ times: 1, runs: 1, last: { run: second, n: 2 }, then: null });
+
+    const all = await s.troubles();
+    expect(all).toMatchObject({ looked: 2, more: false });
+    expect(all.troubles.map((t) => [t.tool, t.error, t.times, t.runs, t.last, t.then])).toEqual([
+      ["fetch", "http 404", 2, 1, { run: second, n: 4 }, null],
+      ["fetch", "timeout  after 45999 ms\n(request 0a1b2c3d-22bb-4ccc-9ddd-ba9876543210)", 2, 2, { run: second, n: 1 }, null],
+      ["fetch", "HTTP 500", 1, 1, { run: second, n: 3 }, null],
+      ["test", "1 failed", 1, 1, { run: first, n: 3 }, null],
+    ]);
+    expect(all.troubles[1].firstAt).toBeLessThanOrEqual(all.troubles[1].lastAt);
+    expect((await s.troubles({ tool: "test" })).troubles).toMatchObject([{ tool: "test", times: 1 }]);
+    expect((await s.troubles({ limit: 1 })).troubles).toMatchObject([{ error: "http 404" }]);
+    expect(await s.troubles({ actor: "helper" })).toEqual({ troubles: [], looked: 0, more: false });
+    // What worked is looked for after the last failure only, and with the same tool.
+    await step(second, "read", { input: "other tool" });
+    await step(second, "fetch", { input: "x".repeat(401) });
+    // A long input is not shown in part.
+    expect((await s.troubles({ tool: "fetch", limit: 1 })).troubles[0].then).toEqual({ n: 6, input: null });
+    // A secret in an error is not kept, and so not shown.
+    await step(second, "login", { error: "denied for password=hunter2" });
+    expect((await s.troubles({ tool: "login" })).troubles[0].error).toBe("denied for password=[removed]");
+    for (const wrong of [{ limit: 0 }, { limit: 101 }, { tool: "" }, { actor: 5 }, "fetch"]) await expect(s.troubles(wrong as never)).rejects.toThrow(/limit|tool|actor|query/);
+  });
+
+  it("tells troubles apart by what an error is each time", async () => {
+    const { s, start, step } = await works();
+    const run = await start("Sync it");
+    const seen = async (error: string) => (await step(run, "sync", { error })).seen?.times ?? 0;
+    const long = "the same beginning ".repeat(12);
+    // Each pair is one trouble: an address, ids that are not hex, a date and a time, and what differs after the first 400 letters.
+    const one = [
+      ["segfault at 0x7f3a9c2e00", "Segfault at 0x11bb22cc33"], ["job ID_7f3a9c2e11 gone", "job ID_00aa11bb22 gone"], ["req_8sKq2LmNa1 failed", "req_Zz91kLp0Qw failed"],
+      ["lock held since 2026-12-31T10:11:12.123Z", "lock held since 2027-01-02 03:04"], ["at 10:11:12 down", "at 23:59:59.5 down"], [`${"y".repeat(400)} a`, `${"y".repeat(400)} b`],
+      // Past a character that is 0, as the database gives a text.
+      ["bad byte \0 one", "bad byte \0 two"],
+    ];
+    for (const [a, b] of one) expect([a, await seen(a), await seen(b)]).toEqual([a, 0, 1]);
+    // Each pair is two: a short number, a word, a word of the letters of hex, and what differs before the 400th letter.
+    const two = [["HTTP 404", "HTTP 500"], ["no route to east", "no route to west"], ["deadbeef", "cafebabe"], [`${long}404 ${"z".repeat(100)}`, `${long}500 ${"z".repeat(100)}`]];
+    for (const [a, b] of two) expect([a, await seen(a), await seen(b)]).toEqual([a, 0, 0]);
+    expect((await s.troubles({ limit: 100 })).troubles).toHaveLength(one.length + 2 * two.length);
+  });
+
+  it("says where a trouble was last by the time, and what worked within the next steps only", async () => {
+    const { s, stub, start, step } = await works();
+    const old = await start("An old run that goes on");
+    const late = await start("A later run");
+    await step(late, "push", { error: "rejected" });
+    await new Promise((done) => setTimeout(done, 5));
+    // The older run fails after the later one did: that is where it was last.
+    await step(old, "push", { error: "Rejected" });
+    for (let i = 0; i < 20; i++) await step(old, "wait");
+    await step(old, "push", { input: "too late to be what mended it" });
+    const [push] = (await s.troubles()).troubles;
+    expect(push).toMatchObject({ tool: "push", error: "Rejected", times: 2, runs: 2, last: { run: old, n: 1 }, then: null });
+    expect(push.firstAt).toBeLessThan(push.lastAt);
+    await step(late, "push", { input: "at once" });
+    await step(late, "push", { error: "rejected" });
+    await step(late, "push", { input: { force: true } });
+    expect((await s.troubles()).troubles[0]).toMatchObject({ times: 3, last: { run: late, n: 3 }, then: { n: 4, input: '{"force":true}' } });
+
+    // A step is told of the runs of its own actor only, though another's tool failed in the same way.
+    const helper = client(stub, "helper");
+    const theirs = (await helper.startRun({ actor: "helper", goal: "Push too" })).id;
+    expect((await helper.addStep({ actor: "helper", run: theirs, tool: "push", error: "rejected" })).seen).toBeNull();
+    expect((await helper.addStep({ actor: "helper", run: theirs, tool: "push", error: "rejected" })).seen).toEqual({ times: 1, runs: 1, last: { run: theirs, n: 1 }, then: null });
+  });
+
+  it("shows the troubles of the runs an actor may see, and looks through the latest only", async () => {
+    const { s, stub, start, step } = await works();
+    const run = await start("Ship it");
+    await step(run, "ship", { error: "no route" });
+    const helper = client(stub, "helper");
+    const part = (await helper.startRun({ actor: "helper", goal: "Test it", parent: run })).id;
+    await helper.addStep({ actor: "helper", run: part, tool: "test", error: "2 failed" });
+    const seen = async (actor: string, q?: object) => (await client(stub, actor).troubles(q as never)).troubles.map((t) => t.tool);
+    expect([await seen("bot"), await seen("helper"), await seen("other")]).toEqual([["test", "ship"], ["test"], []]);
+    // Asked for the runs of another, an actor is shown none of them.
+    expect([await seen("helper", { actor: "bot" }), await seen("bot", { actor: "helper" })]).toEqual([[], ["test"]]);
+    await s.definePolicy({ id: "lead", action: "readRuns", effect: "allow", when: [{ subject: "$actor", predicate: "name", op: "exists" }] } as never);
+    expect([await seen("mia"), await seen("other")]).toEqual([["test", "ship"], []]);
+    await s.createToken({ name: "agent", actor: "bot" });
+    expect((await s.tokens())[0].methods).toContain("troubles");
+
+    // A step is told of the 20 latest runs of its actor only, of which its own is one.
+    for (let i = 0; i < 25; i++) await step(await start(`Job ${i}`), "sync", { error: `conflict at row ${10_000 + i}` });
+    expect((await step(await start("One more"), "sync", { error: "conflict at row 99999" })).seen).toMatchObject({ times: 19, runs: 19 });
+    expect(await s.troubles({ tool: "sync" })).toMatchObject({ looked: 28, more: false, troubles: [{ times: 26, runs: 26, error: "conflict at row 99999" }] });
+
+    // What is looked through is bounded, in runs, in steps and in failed steps, and it says when there was more.
+    await runInDurableObject(stub, (_, state) => {
+      const sql: Sql = {
+        all: <T>(query: string, ...args: SqlValue[]) => state.storage.sql.exec(query, ...args).toArray() as T[],
+        run: (query, ...args) => void state.storage.sql.exec(query, ...args),
+      };
+      const look = (bounds: { runs: number; steps: number; failed: number }) => {
+        const { troubles, ...rest } = troublesIn(sql, { tool: "sync" }, undefined, bounds);
+        return { ...rest, times: troubles[0]?.times ?? 0 };
+      };
+      expect(look({ runs: 1000, steps: 20_000, failed: 5000 })).toEqual({ looked: 28, more: false, times: 26 });
+      expect(look({ runs: 5, steps: 20_000, failed: 5000 })).toEqual({ looked: 5, more: true, times: 5 });
+      expect(look({ runs: 1000, steps: 3, failed: 5000 })).toEqual({ looked: 3, more: true, times: 3 });
+      expect(look({ runs: 1000, steps: 20_000, failed: 4 })).toEqual({ looked: 28, more: true, times: 4 });
+      expect(look({ runs: 28, steps: 28, failed: 28 })).toEqual({ looked: 28, more: false, times: 26 });
+    });
   });
 
   it("points to the action that allowed a step, if it is the agent's own", async () => {

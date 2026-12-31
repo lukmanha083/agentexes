@@ -543,6 +543,13 @@ export function runsQuery(v: unknown, results: readonly string[]): void {
   optional(q.limit, limit);
 }
 
+export function troublesQuery(v: unknown): void {
+  const q = object(v, "a query");
+  optional(q.actor, (a) => text(a, "an actor"));
+  optional(q.tool, (t) => text(t, "a tool"));
+  optional(q.limit, (l) => count(l, "limit", 100));
+}
+
 export function decideInput(v: unknown): void {
   const d = object(v, "a decision");
   text(d.actor, "who decides");

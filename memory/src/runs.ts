@@ -93,6 +93,42 @@ export interface Added {
   n: number;
   /** The steps of this run that did the very same before, if any: how many, and what came of the last. */
   before: { times: number; last: number; error: string | null } | null;
+  /** Of a step that failed: how its tool failed in this way before. Null: not in what was looked through, the 20 latest runs of its actor and of those some 2000 steps and 500 failed steps. */
+  seen?: Pick<Trouble, "times" | "runs" | "last" | "then"> | null;
+}
+
+export interface TroublesQuery {
+  /** Those of the runs of this actor only. */
+  actor?: string;
+  /** Those of this tool only. */
+  tool?: string;
+  /** Default: 20. */
+  limit?: number;
+}
+
+/** One way in which a tool failed, in some steps. */
+export interface Trouble {
+  tool: string;
+  /** The error as it was last written, its start. */
+  error: string;
+  /** In how many steps, and in how many runs. */
+  times: number;
+  runs: number;
+  firstAt: number;
+  lastAt: number;
+  /** The step it was last in. */
+  last: { run: string; n: number };
+  /** The next step of that run by which the tool worked, if one of the 20 after it did, and what it was given. `input` is null if it was given nothing, or more than 400 letters: read the step then. */
+  then: { n: number; input: string | null } | null;
+}
+
+export interface Troubles {
+  /** The most frequent first, and of those that are as frequent the latest. */
+  troubles: Trouble[];
+  /** How many runs with a failed step were looked through: those among the latest 1000 runs, up to 20,000 steps and 5000 failed steps in all. */
+  looked: number;
+  /** There were more runs, or more steps in them, than are looked through. */
+  more: boolean;
 }
 
 export interface RunsQuery {
@@ -256,10 +292,12 @@ export function addStep(sql: Sql, s: StepInput, now: number): Added {
   const before = input === cut(input)
     ? sql.all<{ n: number; error: string | null }>("SELECT n, error FROM steps WHERE run = ? AND tool = ? AND input IS ? ORDER BY n DESC", row, s.tool, input)
     : [];
+  const error = cut(said(s.error));
+  const seen = error === null ? undefined : seenBefore(sql, s.actor, s.tool, error);
   sql.run(
     `INSERT INTO steps (run, n, at, tool, input, output, error, ms, tokens_in, tokens_out, cost, action_id, ref)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    row, n, now, s.tool, cut(input), cut(asText(s.output)), cut(said(s.error)),
+    row, n, now, s.tool, cut(input), cut(asText(s.output)), error,
     s.ms ?? null, s.tokens?.input ?? null, s.tokens?.output ?? null, s.cost ?? null, s.action ?? null, said(s.ref),
   );
   sql.run(
@@ -267,7 +305,105 @@ export function addStep(sql: Sql, s: StepInput, now: number): Added {
      WHERE row = ?`,
     now, n, s.error === undefined ? 0 : 1, s.ms ?? 0, s.tokens?.input ?? 0, s.tokens?.output ?? 0, s.cost ?? 0, row,
   );
-  return { n, before: before.length === 0 ? null : { times: before.length, last: before[0].n, error: before[0].error } };
+  return { n, before: before.length === 0 ? null : { times: before.length, last: before[0].n, error: before[0].error }, ...(seen !== undefined && { seen }) };
+}
+
+/** How much is looked through for troubles: the latest runs, of those with a failed step so many steps in all, and so many failed steps. */
+const LOOK = { runs: 1000, steps: 20_000, failed: 5000 };
+/** For a step as it is written, which must not wait. */
+const GLANCE = { runs: 20, steps: 2000, failed: 500 };
+/** How much of an error is shown and tells one trouble from another, how long an input may be to be shown, and how far after a failed step one that worked is looked for. */
+const SHOWN = 400;
+const NEXT = 20;
+
+/** The start of a text as `substr` of SQLite gives it: so many characters, and none after one that is 0. */
+const start = (text: string) => Array.from(text.split("\0", 1)[0]).slice(0, SHOWN).join("");
+
+/** What differs each time an error is the same: a date and a time, an id (letters and digits together, eight or more, as a UUID, a hash or an address is), and a number of four digits or more. */
+const DIFFERS = /\d{4}-\d\d-\d\d(?:[t ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:z|[+-]\d\d:?\d\d)?)?|\d\d:\d\d:\d\d(?:\.\d+)?|(?<![0-9a-z])(?=[a-z]*\d)[0-9a-z]{8,}(?:-(?=[a-z]*\d)[0-9a-z]{4,})*(?![0-9a-z])|\d{4,}/g;
+
+/** What is the same of an error each time: without capitals, without what differs in spaces and without what `DIFFERS` names. Of the start of the error only. */
+export const signature = (error: string): string => start(error).toLowerCase().replace(DIFFERS, "#").replace(/\s+/g, " ").trim();
+
+type Kind = Omit<Trouble, "runs" | "then"> & { sign: string; in: Set<number> };
+
+/** The failed steps of the latest runs, by tool and by what the error is each time. `reader`: only of the runs this actor may see. */
+function kinds(sql: Sql, q: TroublesQuery, reader: string | undefined, look: typeof LOOK): { kinds: Kind[]; looked: number; more: boolean } {
+  const tests: string[] = [];
+  const args: string[] = [];
+  if (q.actor !== undefined) {
+    tests.push("actor = ?");
+    args.push(q.actor);
+  }
+  if (reader !== undefined) {
+    tests.push(OWN);
+    args.push(reader);
+  }
+  // Only so many runs are read, whether they failed or not: one that asks is not to read all there ever were.
+  const late = sql.all<{ row: number; steps: number; errors: number }>(
+    `SELECT row, steps, errors FROM runs${tests.length === 0 ? "" : ` WHERE ${tests.join(" AND ")}`} ORDER BY row DESC LIMIT ?`,
+    ...args, look.runs + 1,
+  );
+  const failing = late.slice(0, look.runs).filter((r) => r.errors > 0);
+  const rows: number[] = [];
+  let steps = 0;
+  for (const run of failing) {
+    // The latest is looked through whatever its length: a run has a bounded number of steps.
+    if (rows.length > 0 && steps + run.steps > look.steps) break;
+    rows.push(run.row);
+    steps += run.steps;
+  }
+  const failed = sql.all<{ run: number; n: number; at: number; tool: string; error: string }>(
+    `SELECT run, n, at, tool, substr(error, 1, ${SHOWN}) AS error FROM steps
+     WHERE run IN (SELECT value FROM json_each(?)) AND error IS NOT NULL${q.tool === undefined ? "" : " AND tool = ?"} ORDER BY run DESC, n DESC LIMIT ?`,
+    JSON.stringify(rows), ...(q.tool === undefined ? [] : [q.tool]), look.failed + 1,
+  );
+  const by = new Map<string, Kind>();
+  // The latest run comes first, but an older run may have failed later: where a kind was last is by the time.
+  for (const f of failed.slice(0, look.failed)) {
+    const sign = signature(f.error);
+    const key = JSON.stringify([f.tool, sign]);
+    const k = by.get(key);
+    if (k === undefined) by.set(key, { tool: f.tool, error: f.error, sign, times: 1, firstAt: f.at, lastAt: f.at, last: { run: idOf(f.run), n: f.n }, in: new Set([f.run]) });
+    else {
+      k.times++;
+      k.firstAt = Math.min(k.firstAt, f.at);
+      if (f.at > k.lastAt) Object.assign(k, { lastAt: f.at, error: f.error, last: { run: idOf(f.run), n: f.n } });
+      k.in.add(f.run);
+    }
+  }
+  return { kinds: [...by.values()], looked: rows.length, more: late.length > look.runs || rows.length < failing.length || failed.length > look.failed };
+}
+
+/** The next step of its run by which the tool worked, if one of the few after it did. A long input is not given in part: what is erased is looked for as a whole. */
+function worked(sql: Sql, tool: string, last: Trouble["last"]): Trouble["then"] {
+  return sql.all<{ n: number; input: string | null }>(
+    `SELECT n, CASE WHEN length(input) <= ${SHOWN} THEN input END AS input FROM steps WHERE run = ? AND n > ? AND n <= ? AND tool = ? AND error IS NULL ORDER BY n LIMIT 1`,
+    rowOf(last.run), last.n, last.n + NEXT, tool,
+  )[0] ?? null;
+}
+
+/**
+ * The ways in which tools failed, counted from the steps: no model, and nothing kept beside them.
+ * `reader`: only of the runs this actor may see. The latest runs are looked through.
+ */
+export function troubles(sql: Sql, q: TroublesQuery, reader?: string, look = LOOK): Troubles {
+  const { kinds: all, looked, more } = kinds(sql, q, reader, look);
+  const most = all
+    .sort((a, b) => b.times - a.times || b.lastAt - a.lastAt || rowOf(b.last.run) - rowOf(a.last.run) || b.last.n - a.last.n)
+    .slice(0, q.limit ?? 20);
+  return {
+    troubles: most.map(({ in: runs, sign: _, ...t }) => ({ ...t, runs: runs.size, then: worked(sql, t.tool, t.last) })),
+    looked,
+    more,
+  };
+}
+
+/** How a tool failed in this way before, in the few latest runs of an actor. */
+function seenBefore(sql: Sql, actor: string, tool: string, error: string): Added["seen"] {
+  const sign = signature(error);
+  const k = kinds(sql, { actor, tool }, undefined, GLANCE).kinds.find((x) => x.sign === sign);
+  return k === undefined ? null : { times: k.times, runs: k.in.size, last: k.last, then: worked(sql, tool, k.last) };
 }
 
 export function endRun(sql: Sql, e: EndRun, now: number): Run {
