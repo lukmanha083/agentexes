@@ -1,5 +1,6 @@
 # Writes the spreadsheets the tests read, with Python's standard library, and
-# the CSV each must give. Run once, from this directory: python3 make.py
+# the CSV each must give. Run once, from the directory above this one
+# (`tests`), which the paths below are seen from: python3 data/make.py
 # The files are kept in the repository; this is how they were made.
 import zipfile
 

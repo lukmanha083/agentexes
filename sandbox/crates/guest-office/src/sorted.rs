@@ -3,7 +3,7 @@
 use std::cmp::Ordering;
 
 use crate::Error;
-use crate::xml::{attribute, next_tag, unescape};
+use crate::xml::{attribute, attributes, next_tag, unescape};
 
 /// A column to sort by.
 #[derive(Clone, Copy)]
@@ -285,21 +285,19 @@ pub fn sorted(
             if tag.name != b"c" || tag.closing {
                 continue;
             }
-            let text = &inner[tag.from..tag.to];
-            let Some(r) = text.windows(4).position(|w| w == b" r=\"") else {
+            let Some((_, r)) = attributes(tag.attributes).find(|(key, _)| *key == b"r") else {
                 continue;
             };
-            let letters = text[r + 4..]
-                .iter()
-                .take_while(|b| b.is_ascii_alphabetic())
-                .count();
-            let digits = text[r + 4 + letters..]
+            // The value stands in `inner`, whatever quotes it.
+            let from = r.as_ptr() as usize - inner.as_ptr() as usize;
+            let letters = r.iter().take_while(|b| b.is_ascii_alphabetic()).count();
+            let digits = r[letters..]
                 .iter()
                 .take_while(|b| b.is_ascii_digit())
                 .count();
-            out.extend_from_slice(&inner[copied..tag.from + r + 4 + letters]);
+            out.extend_from_slice(&inner[copied..from + letters]);
             out.extend_from_slice(slot.number.to_string().as_bytes());
-            copied = tag.from + r + 4 + letters + digits;
+            copied = from + letters + digits;
         }
         out.extend_from_slice(&inner[copied..]);
         // The tag that closes a row, as this sheet writes it.
@@ -311,4 +309,24 @@ pub fn sorted(
     }
     out.extend_from_slice(&part[done..]);
     Ok((out, order.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reference_in_single_quotes_gets_the_row_of_its_place() {
+        let part = br#"<worksheet><sheetData><row r='1'><c r = 'A1'><v>2</v></c><c t="n" r='B1'><v>7</v></c></row><row r="2"><c r="A2"><v>1</v></c></row></sheetData></worksheet>"#;
+        let by = [By {
+            column: 0,
+            descending: false,
+        }];
+        let (out, rows) = sorted(part, None, &by, false).expect("sorted");
+        assert_eq!(rows, 2);
+        assert_eq!(
+            String::from_utf8(out).expect("text"),
+            r#"<worksheet><sheetData><row r='1'><c r="A1"><v>1</v></c></row><row r="2"><c r = 'A2'><v>2</v></c><c t="n" r='B2'><v>7</v></c></row></sheetData></worksheet>"#
+        );
+    }
 }

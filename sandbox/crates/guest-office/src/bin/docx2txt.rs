@@ -393,16 +393,19 @@ impl<'a> Part<'a> {
         let Some(levels) = self.numbering.lists.get(list) else {
             return String::new();
         };
+        // A level begins with the number its use says, or its definition's.
+        let start = |level: usize| {
+            let said = overrides.iter().rev().find(|o| o.0 == level);
+            said.map_or(levels[level].start, |o| o.1)
+        };
         let counters = self.counters.entry(list.clone()).or_default();
         if !self.begun.iter().any(|b| b == used) {
             self.begun.push(used.to_string());
-            for &(level, start) in overrides {
-                counters[level] = Some(start.saturating_sub(1));
-                counters[level + 1..].fill(None);
+            for &(level, _) in overrides {
+                counters[level..].fill(None);
             }
         }
-        let start = levels[level].start;
-        counters[level] = Some(counters[level].map_or(start, |n| n.saturating_add(1)));
+        counters[level] = Some(counters[level].map_or(start(level), |n| n.saturating_add(1)));
         counters[level + 1..].fill(None);
         if levels[level].format == "bullet" {
             return "-".to_string();
@@ -415,7 +418,7 @@ impl<'a> Part<'a> {
                 ('%', Some(digit)) => {
                     text.next();
                     let of = digit as usize - 1;
-                    let n = counters[of].unwrap_or(levels[of].start);
+                    let n = counters[of].unwrap_or(start(of));
                     let format = if levels[level].legal && of < level {
                         "decimal"
                     } else {
@@ -837,4 +840,47 @@ fn run(args: &[String]) -> Result<(), Error> {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     finish("docx2txt", USAGE, run(&args))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A list of two levels, `%1.` and `%1.%2`, used as "1" with `overrides`.
+    fn numbering(overrides: &[(usize, u32)]) -> Numbering {
+        let mut all = Numbering::default();
+        let mut levels = vec![Level::default(); 9];
+        for (level, text) in [(0, "%1."), (1, "%1.%2")] {
+            levels[level] = Level {
+                start: 1,
+                format: "decimal".to_string(),
+                text: text.to_string(),
+                ..Level::default()
+            };
+        }
+        all.lists.insert("0".to_string(), levels);
+        all.uses
+            .insert("1".to_string(), ("0".to_string(), overrides.to_vec()));
+        all
+    }
+
+    fn labels(overrides: &[(usize, u32)], levels: &[usize]) -> Vec<String> {
+        let (styles, numbering) = (Styles::default(), numbering(overrides));
+        let mut part = Part::new(&styles, &numbering, false, false);
+        levels.iter().map(|&level| part.label("1", level)).collect()
+    }
+
+    #[test]
+    fn a_level_begins_with_the_number_its_use_says() {
+        // The level above was not counted yet: it shows its first number.
+        assert_eq!(labels(&[(0, 1), (1, 1)], &[1]), ["1.1"]);
+        // The start holds again after a paragraph of the level above.
+        assert_eq!(
+            labels(&[(1, 5)], &[1, 1, 0, 1, 0, 1]),
+            ["1.5", "1.6", "1.", "1.5", "2.", "2.5"]
+        );
+        // A list may begin with 0.
+        assert_eq!(labels(&[(0, 0)], &[0, 0]), ["0.", "1."]);
+        assert_eq!(labels(&[], &[0, 1, 1, 0]), ["1.", "1.1", "1.2", "2."]);
+    }
 }

@@ -59,6 +59,12 @@ impl Bits<'_> {
         self.held -= n;
     }
 
+    /// Whether bits past the end were used, not only looked at: the zeros
+    /// are the last that were taken in.
+    fn past(&self) -> bool {
+        self.at > self.data.len() && (self.at - self.data.len()) as u64 * 8 > u64::from(self.held)
+    }
+
     fn take(&mut self, n: u32) -> Result<u32, Corrupt> {
         if n == 0 {
             return Ok(0);
@@ -226,10 +232,10 @@ pub fn inflate<E: From<Corrupt>>(
                     return Err(Corrupt.into());
                 }
                 for _ in 0..len {
-                    if bits.at > data.len() && bits.held < 8 {
+                    out.push(bits.take(8)? as u8);
+                    if bits.past() {
                         return Err(Corrupt.into());
                     }
-                    out.push(bits.take(8)? as u8);
                 }
             }
             kind @ (1 | 2) => {
@@ -270,12 +276,16 @@ pub fn inflate<E: From<Corrupt>>(
                         sent = WINDOW;
                     }
                     // Compressed data that never ends: the input is used up.
-                    if bits.at > data.len() + 8 {
+                    if bits.past() {
                         return Err(Corrupt.into());
                     }
                 }
             }
             _ => return Err(Corrupt.into()),
+        }
+        // A block that was cut short ended in the zeros.
+        if bits.past() {
+            return Err(Corrupt.into());
         }
         if out.len() >= 3 * WINDOW {
             sink(&out[sent..])?;
@@ -287,4 +297,42 @@ pub fn inflate<E: From<Corrupt>>(
         }
     }
     sink(&out[sent..])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::deflate::deflate;
+
+    fn inflated(data: &[u8]) -> Result<Vec<u8>, Corrupt> {
+        let mut out = Vec::new();
+        inflate(data, &mut |piece: &[u8]| -> Result<(), Corrupt> {
+            out.extend_from_slice(piece);
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    #[test]
+    fn a_stored_block_has_the_bytes_it_says() {
+        assert_eq!(inflated(&[1, 1, 0, 0xfe, 0xff, 7]), Ok(vec![7]));
+        assert_eq!(inflated(&[1, 1, 0, 0xfe, 0xff]), Err(Corrupt));
+        assert_eq!(inflated(&[1, 0, 0, 0xff, 0xff]), Ok(vec![]));
+        assert_eq!(inflated(&[1, 0, 0, 0xff]), Err(Corrupt));
+    }
+
+    #[test]
+    fn data_cut_short_is_damaged_wherever_it_is_cut() {
+        let text: Vec<u8> = (0..4000u32)
+            .flat_map(|n| (n * n % 251).to_le_bytes())
+            .collect();
+        // A block with its own codes, and one with the fixed codes.
+        for text in [&text[..], b"aaaaaaaaaa"] {
+            let packed = deflate(text);
+            assert_eq!(inflated(&packed).as_deref(), Ok(text));
+            for cut in 0..packed.len() {
+                assert_eq!(inflated(&packed[..cut]), Err(Corrupt), "cut at {cut}");
+            }
+        }
+    }
 }

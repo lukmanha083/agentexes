@@ -10,7 +10,9 @@ pub trait Handler {
     fn open(&mut self, name: &[u8], attributes: &[u8]) -> Result<(), Error>;
     /// A closing tag, or the end of a tag that closes itself.
     fn close(&mut self, name: &[u8]) -> Result<(), Error>;
-    /// Text between two tags, as it is in the file (see [`unescape`]).
+    /// Text between two tags, as it is in the file (see [`unescape`]). A
+    /// comment in it is left out, and a CDATA section is given as the text
+    /// it holds, with `&`, `<` and `>` as references.
     fn text(&mut self, raw: &[u8]) -> Result<(), Error>;
 }
 
@@ -29,10 +31,7 @@ impl Scanner {
         if !self.pending.is_empty() {
             let Some(end) = piece.iter().position(|&b| b == b'>') else {
                 self.pending.extend_from_slice(piece);
-                if self.pending.len() > 64 << 20 {
-                    return Err(Error::new("a tag or a text of more than 64 MiB"));
-                }
-                return Ok(());
+                return self.bounded();
             };
             self.pending.extend_from_slice(&piece[..=end]);
             piece = &piece[end + 1..];
@@ -40,17 +39,55 @@ impl Scanner {
             let used = scan(&pending, handler)?;
             // A text after a tag, cut by the end of the piece.
             self.pending.extend_from_slice(&pending[used..]);
+            // Or that `>` was no end: one of a text, of a quoted value, of
+            // a comment.
             if !self.pending.is_empty() {
                 self.pending.extend_from_slice(piece);
                 let pending = std::mem::take(&mut self.pending);
                 let used = scan(&pending, handler)?;
                 self.pending.extend_from_slice(&pending[used..]);
-                return Ok(());
+                return self.bounded();
             }
         }
         let used = scan(piece, handler)?;
         self.pending.extend_from_slice(&piece[used..]);
         Ok(())
+    }
+
+    fn bounded(&self) -> Result<(), Error> {
+        if self.pending.len() > 64 << 20 {
+            return Err(Error::new("a tag or a text of more than 64 MiB"));
+        }
+        Ok(())
+    }
+}
+
+/// What ends the comment or the CDATA section that `rest` begins with, and
+/// where what it holds begins: neither ends at the first `>`.
+fn section(rest: &[u8]) -> Option<(usize, &'static [u8; 3])> {
+    if rest.starts_with(b"<!--") {
+        Some((4, b"-->"))
+    } else if rest.starts_with(b"<![CDATA[") {
+        Some((9, b"]]>"))
+    } else {
+        None
+    }
+}
+
+fn position_of(data: &[u8], mark: &[u8; 3]) -> Option<usize> {
+    data.windows(3).position(|w| w == mark)
+}
+
+/// Appends what a CDATA section holds to `out`, as text between tags is
+/// written.
+fn literal(held: &[u8], out: &mut Vec<u8>) {
+    for &b in held {
+        match b {
+            b'&' => out.extend_from_slice(b"&amp;"),
+            b'<' => out.extend_from_slice(b"&lt;"),
+            b'>' => out.extend_from_slice(b"&gt;"),
+            b => out.push(b),
+        }
     }
 }
 
@@ -59,14 +96,31 @@ impl Scanner {
 // the end of a prefix: this runs for every tag of a sheet, several a cell.
 fn scan(data: &[u8], handler: &mut dyn Handler) -> Result<usize, Error> {
     let n = data.len();
-    let mut at = 0;
+    // What was handed on ends at `used`. A text with comments or CDATA
+    // sections in it is handed on in one piece: its parts up to `at` are
+    // in `joined`.
+    let (mut used, mut at) = (0, 0);
+    let mut joined: Vec<u8> = Vec::new();
     loop {
         let mut open = at;
         while open < n && data[open] != b'<' {
             open += 1;
         }
         if open == n {
-            return Ok(at);
+            return Ok(used);
+        }
+        if data.get(open + 1) == Some(&b'!')
+            && let Some((held, mark)) = section(&data[open..])
+        {
+            let Some(len) = position_of(&data[open + held..], mark) else {
+                return Ok(used);
+            };
+            joined.extend_from_slice(&data[at..open]);
+            if held == 9 {
+                literal(&data[open + held..open + held + len], &mut joined);
+            }
+            at = open + held + len + 3;
+            continue;
         }
         let closing = data.get(open + 1) == Some(&b'/');
         let mut name_start = open + 1 + usize::from(closing);
@@ -83,16 +137,30 @@ fn scan(data: &[u8], handler: &mut dyn Handler) -> Result<usize, Error> {
                 } else if b <= b' ' {
                     name_end = end;
                 }
+            } else if b == b'"' || b == b'\'' {
+                // A quoted value may hold `>`.
+                end += 1;
+                while end < n && data[end] != b {
+                    end += 1;
+                }
+                if end == n {
+                    break;
+                }
             }
             end += 1;
         }
         if end == n {
-            return Ok(at);
+            return Ok(used);
         }
-        if open > at {
+        if !joined.is_empty() {
+            joined.extend_from_slice(&data[at..open]);
+            handler.text(&joined)?;
+            joined.clear();
+        } else if open > at {
             handler.text(&data[at..open])?;
         }
         at = end + 1;
+        used = at;
         let first = data[open + 1];
         // Declarations, comments and processing instructions; and `<>`.
         if first == b'?' || first == b'!' || first == b'>' {
@@ -203,7 +271,29 @@ pub struct Tag<'a> {
 /// The first tag of `part` at or after `at`.
 pub fn next_tag(part: &[u8], at: usize) -> Option<Tag<'_>> {
     let from = at + part.get(at..)?.iter().position(|&b| b == b'<')?;
-    let to = from + part[from..].iter().position(|&b| b == b'>')? + 1;
+    let rest = &part[from..];
+    let to = match section(rest) {
+        Some((held, mark)) => held + position_of(&rest[held..], mark)? + 3,
+        None => {
+            // A quoted value, which only follows the name, may hold `>`.
+            let (mut named, mut quote) = (false, 0);
+            let end = rest.iter().position(|&b| {
+                if quote != 0 {
+                    if b == quote {
+                        quote = 0;
+                    }
+                    return false;
+                }
+                if named && (b == b'"' || b == b'\'') {
+                    quote = b;
+                }
+                named |= b <= b' ';
+                b == b'>'
+            })?;
+            end + 1
+        }
+    };
+    let to = from + to;
     let tag = &part[from..to];
     let closing = tag.get(1) == Some(&b'/');
     let empty = tag[tag.len() - 2] == b'/';
@@ -212,10 +302,11 @@ pub fn next_tag(part: &[u8], at: usize) -> Option<Tag<'_>> {
         .unwrap_or_default();
     let name_end = inner.iter().position(|&b| b <= b' ').unwrap_or(inner.len());
     let name = &inner[..name_end];
-    let name = name
-        .iter()
-        .position(|&b| b == b':')
-        .map_or(name, |c| &name[c + 1..]);
+    // A declaration or a comment has no prefix: its `!` or `?` is kept.
+    let name = match name.iter().position(|&b| b == b':') {
+        Some(c) if !matches!(name.first(), Some(b'!' | b'?')) => &name[c + 1..],
+        _ => name,
+    };
     Some(Tag {
         from,
         to,
@@ -291,4 +382,109 @@ pub fn children_at(xml: &[u8], at: usize) -> Vec<(&[u8], (usize, usize))> {
         .into_iter()
         .filter_map(|(from, to)| Some((next_tag(xml, from)?.name, (from, to))))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a scanner said, as one line of text.
+    #[derive(Default)]
+    struct Said(String);
+
+    impl Handler for Said {
+        fn open(&mut self, name: &[u8], attributes: &[u8]) -> Result<(), Error> {
+            self.0.push_str(&format!(
+                "<{}|{}>",
+                String::from_utf8_lossy(name),
+                String::from_utf8_lossy(attributes)
+            ));
+            Ok(())
+        }
+        fn close(&mut self, name: &[u8]) -> Result<(), Error> {
+            self.0
+                .push_str(&format!("</{}>", String::from_utf8_lossy(name)));
+            Ok(())
+        }
+        fn text(&mut self, raw: &[u8]) -> Result<(), Error> {
+            let mut text = Vec::new();
+            unescape(raw, &mut text);
+            self.0
+                .push_str(&format!("[{}]", String::from_utf8_lossy(&text)));
+            Ok(())
+        }
+    }
+
+    fn said(pieces: &[&[u8]]) -> String {
+        let (mut scanner, mut said) = (Scanner::default(), Said::default());
+        for piece in pieces {
+            scanner.feed(piece, &mut said).expect("scanned");
+        }
+        said.0
+    }
+
+    /// `xml` whole, cut in two at every place, and byte by byte.
+    fn says(xml: &[u8], wanted: &str) {
+        assert_eq!(said(&[xml]), wanted);
+        for cut in 0..=xml.len() {
+            assert_eq!(said(&[&xml[..cut], &xml[cut..]]), wanted, "cut at {cut}");
+        }
+        let bytes: Vec<&[u8]> = xml.chunks(1).collect();
+        assert_eq!(said(&bytes), wanted);
+    }
+
+    #[test]
+    fn a_comment_ends_at_its_mark() {
+        says(b"<t>A<!-- > <x/> it's -->B</t>", "<t|>[AB]</t>");
+        says(b"<a><!--x:y--><b/><!----></a>", "<a|><b|></b></a>");
+        says(b"<a><!-- no end > <b/></a>", "<a|>");
+    }
+
+    #[test]
+    fn a_cdata_section_is_text() {
+        says(
+            b"<si><t>1 <![CDATA[A&amp;B <x> ]]]]> &amp; 2</t></si>",
+            "<si|><t|>[1 A&amp;B <x> ]] & 2]</t></si>",
+        );
+        says(b"<t><![CDATA[ACME]]></t>", "<t|>[ACME]</t>");
+        says(b"<t><![CDATA[]]></t>", "<t|></t>");
+    }
+
+    #[test]
+    fn a_quoted_value_holds_what_ends_a_tag() {
+        says(
+            b"<x:a b=\"1>2\" c='3>\"4'/><t d=\"/>\">z</t>",
+            "<a| b=\"1>2\" c='3>\"4'></a><t| d=\"/>\">[z]</t>",
+        );
+        says(
+            b"<?xml version=\"1.0\"?>\n<a>it's > \"so\"</a>",
+            "[\n]<a|>[it's > \"so\"]</a>",
+        );
+    }
+
+    #[test]
+    fn the_next_tag_is_found_as_the_scanner_finds_it() {
+        let xml = b"<a b=\"1>2\"><!-- <c> --><![CDATA[<d>]]><e:f g='>'/></a>";
+        let mut tags = Vec::new();
+        let mut at = 0;
+        while let Some(tag) = next_tag(xml, at) {
+            at = tag.to;
+            tags.push((tag.name, tag.attributes, tag.empty));
+        }
+        assert_eq!(
+            tags,
+            [
+                (&b"a"[..], &b" b=\"1>2\""[..], false),
+                (b"!--", b" <c> --", false),
+                (b"![CDATA[<d>]]", b"", false),
+                (b"f", b" g='>'", true),
+                (b"a", b"", false),
+            ]
+        );
+        assert!(next_tag(b"<a b=\"1>", 0).is_none());
+        assert!(next_tag(b"<!-- > ", 0).is_none());
+        // A comment with a colon is no element.
+        let element = element_at(b"<a><!--x:y--><b/></a>", 0).expect("element");
+        assert_eq!(element.children, [(13, 17)]);
+    }
 }

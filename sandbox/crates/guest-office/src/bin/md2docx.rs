@@ -39,7 +39,7 @@ use std::io::Read;
 use std::process::ExitCode;
 
 use guest_office::figure::{self, CM, Media, length};
-use guest_office::markdown::{Type, cells, item, spans};
+use guest_office::markdown::{Type, cells, fence, fence_ends, item, spans};
 use guest_office::{Error, finish, zip};
 
 const USAGE: &str = "usage: md2docx [--number-headings] [--page-numbers] [--header TEXT] [--footer TEXT] [--no-caption-numbers] [--paper a4|letter] [--landscape] [--margins 2.5cm] [--font NAME] [--size POINTS] INPUT OUTPUT";
@@ -339,7 +339,12 @@ impl Document {
 
     /// A table with the look the line before it asked for.
     fn styled(&mut self, rows: &[Vec<String>], header: bool, look: &Look) {
-        let columns = rows.iter().map(Vec::len).max().unwrap_or(0).clamp(1, 63);
+        let columns = rows
+            .iter()
+            .map(Vec::len)
+            .max()
+            .unwrap_or(0)
+            .clamp(1, COLUMNS);
         if !look.caption.is_empty() {
             self.tables += 1;
             self.caption("Table", self.tables, &look.caption, true);
@@ -473,7 +478,12 @@ impl Document {
     }
 
     fn table(&mut self, rows: &[Vec<String>], header: bool) {
-        let columns = rows.iter().map(Vec::len).max().unwrap_or(0).clamp(1, 63);
+        let columns = rows
+            .iter()
+            .map(Vec::len)
+            .max()
+            .unwrap_or(0)
+            .clamp(1, COLUMNS);
         self.body.push_str("<w:tbl><w:tblPr><w:tblStyle w:val=\"TableGrid\"/><w:tblW w:w=\"5000\" w:type=\"pct\"/></w:tblPr><w:tblGrid>");
         for _ in 0..columns {
             self.body
@@ -502,6 +512,9 @@ impl Document {
         self.body.push_str("</w:tbl>");
     }
 }
+
+/// The columns a table of Word can have.
+const COLUMNS: usize = 63;
 
 /// Writes the Markdown `input` into `document`.
 fn body(input: &str, document: &mut Document) -> Result<(), Error> {
@@ -541,7 +554,7 @@ fn body(input: &str, document: &mut Document) -> Result<(), Error> {
             let from = i;
             let mut csv = String::new();
             i += 1;
-            while i < lines.len() && !lines[i].trim().starts_with("```") {
+            while i < lines.len() && !fence_ends(lines[i], 3) {
                 csv.push_str(lines[i]);
                 csv.push('\n');
                 i += 1;
@@ -550,10 +563,10 @@ fn body(input: &str, document: &mut Document) -> Result<(), Error> {
             document.chart(spec, &csv).map_err(|e| {
                 Error::new(format!("the chart of line {}: {}", from + 1, e.message()))
             })?;
-        } else if trimmed.starts_with("```") {
+        } else if let Some(marks) = fence(trimmed) {
             close(&mut open, document);
             i += 1;
-            while i < lines.len() && !lines[i].trim().starts_with("```") {
+            while i < lines.len() && !fence_ends(lines[i], marks) {
                 let how = Type {
                     code: true,
                     ..Type::default()
@@ -611,6 +624,7 @@ fn body(input: &str, document: &mut Document) -> Result<(), Error> {
             close(&mut open, document);
             let mut rows: Vec<Vec<String>> = Vec::new();
             let mut header = false;
+            let from = i;
             while i < lines.len() && lines[i].trim().starts_with('|') {
                 let row = cells(lines[i]);
                 let rule = row
@@ -623,6 +637,14 @@ fn body(input: &str, document: &mut Document) -> Result<(), Error> {
                     rows.push(row);
                 }
                 i += 1;
+            }
+            // More columns than a table of Word has would be left out.
+            let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+            if columns > COLUMNS {
+                return Err(Error::new(format!(
+                    "the table of line {}: {columns} columns, and a table has {COLUMNS} at most",
+                    from + 1
+                )));
             }
             match pending.take() {
                 Some(look) => document.styled(&rows, header, &look),

@@ -105,9 +105,29 @@ pub fn is_number(field: &[u8]) -> bool {
         if exponent.is_empty() || exponent.len() > 3 || !exponent.iter().all(u8::is_ascii_digit) {
             return false;
         }
+        // Only an exponent of three digits can be more than a sheet holds
+        // (`1e309`), or less (`1e-320`).
+        if exponent.len() == 3 && !held(field) {
+            return false;
+        }
         rest = &[];
     }
     rest.is_empty() && count <= 15
+}
+
+/// Whether a sheet holds the number `field` is: Excel's largest is
+/// 9.99999999999999E+307, and its smallest above 0 is 2.2250738585072E-308.
+fn held(field: &[u8]) -> bool {
+    let value = std::str::from_utf8(field)
+        .ok()
+        .and_then(|text| text.parse::<f64>().ok());
+    let zero = field
+        .iter()
+        .take_while(|b| !matches!(b, b'e' | b'E'))
+        .all(|b| !matches!(b, b'1'..=b'9'));
+    value.is_some_and(|n| {
+        n.abs() <= 9.999_999_999_999_99e307 && (n.abs() >= f64::MIN_POSITIVE || zero)
+    })
 }
 
 fn two(field: &[u8], at: usize) -> Option<u32> {
@@ -313,7 +333,10 @@ pub fn cell(
     };
     // The first row is text, in its own style, if there is such a style.
     let head = if header { pick(Kind::Header) } else { None };
-    if options.formulas && field.len() > 1 && field[0] == b'=' {
+    // A formula that is not UTF-8 would make the file unreadable: it is
+    // text, as it is without `formulas`.
+    if options.formulas && field.len() > 1 && field[0] == b'=' && std::str::from_utf8(field).is_ok()
+    {
         let chosen = head.or_else(|| pick(Kind::Plain));
         style(chosen, out);
         out.extend_from_slice(b"><f>");
@@ -547,7 +570,10 @@ pub fn sheet_name(wanted: &str, taken: &[String]) -> String {
         })
         .take(31)
         .collect();
-    name = name.trim_matches('\'').trim().to_string();
+    // No space and no apostrophe at either end, whichever is outermost.
+    name = name
+        .trim_matches(|c: char| c == '\'' || c.is_whitespace())
+        .to_string();
     if name.is_empty() {
         name = format!("Sheet{}", taken.len() + 1);
     }
@@ -559,4 +585,77 @@ pub fn sheet_name(wanted: &str, taken: &[String]) -> String {
         n += 1;
     }
     name
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_number_a_sheet_cannot_hold_is_text() {
+        for number in [
+            "1e307",
+            "9.99999999999999e307",
+            "-1E-307",
+            "0e999",
+            "12.5",
+            "1e99",
+        ] {
+            assert!(is_number(number.as_bytes()), "{number}");
+        }
+        for text in [
+            "1e309", "-1e309", "1e308", "1.8e308", "1e-320", "1e-999", "1e1000",
+        ] {
+            assert!(!is_number(text.as_bytes()), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_formula_that_is_not_utf8_is_text() {
+        let options = Options {
+            header: false,
+            formulas: true,
+            all_text: false,
+            delimiter: b',',
+            styles: Styles {
+                date: None,
+                date_time: None,
+                bold: None,
+            },
+        };
+        let mut out = Vec::new();
+        assert!(!cell(
+            b"=\xff+1",
+            b"A1",
+            false,
+            None,
+            options,
+            &mut |_| None,
+            &mut out
+        ));
+        let written = String::from_utf8(out).expect("UTF-8");
+        assert!(
+            written.contains("inlineStr") && !written.contains("<f>"),
+            "{written}"
+        );
+        let mut out = Vec::new();
+        assert!(cell(
+            "=\u{e9}+1".as_bytes(),
+            b"A1",
+            false,
+            None,
+            options,
+            &mut |_| None,
+            &mut out
+        ));
+        assert_eq!(out, "<c r=\"A1\"><f>\u{e9}+1</f></c>".as_bytes());
+    }
+
+    #[test]
+    fn a_name_has_no_space_or_apostrophe_at_its_ends() {
+        assert_eq!(sheet_name(" 'Report' ", &[]), "Report");
+        assert_eq!(sheet_name("' It's '", &[]), "It's");
+        assert_eq!(sheet_name(" ' ", &[]), "Sheet1");
+        assert_eq!(sheet_name("'a'", &["A".to_string()]), "a (2)");
+    }
 }

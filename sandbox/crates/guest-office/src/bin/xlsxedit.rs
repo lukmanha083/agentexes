@@ -84,7 +84,13 @@
 //! sheet, because they were computed from the cells as they were. The spreadsheet program computes
 //! them when it opens the file; until then a formula has no value, also for
 //! `xlsx2csv`. `--keep-results` leaves the old results in.
+//!
+//! Two things are refused, and nothing is written then: a value for a cell
+//! that an array formula over several cells fills, which belongs to that
+//! formula; and a change to a sheet whose elements are written with a
+//! prefix (`<x:c>`), or a `--style` for a workbook whose styles are.
 
+use std::io::Write;
 use std::process::ExitCode;
 
 use guest_office::adorn::adorn;
@@ -358,9 +364,22 @@ fn rewrite(
     let (mut formula, mut origin, mut result): (bool, bool, Option<(usize, usize)>) =
         (false, false, None);
     let mut result_from = 0;
+    // The ranges that array formulas and tables of data fill.
+    let mut filled: Vec<Range> = Vec::new();
     let mut at = 0;
     while let Some(tag) = next_tag(part, at) {
         at = tag.to;
+        // What is written here has no prefix: beside `<x:v>` and before
+        // `</x:row>` it would not be XML.
+        if edits.is_some()
+            && matches!(tag.name, b"worksheet" | b"sheetData" | b"row" | b"c")
+            && tag.to - tag.from
+                != tag.name.len() + tag.attributes.len() + 2 + usize::from(tag.closing || tag.empty)
+        {
+            return Err(Error::new(
+                "the sheet's elements are written with a prefix (as <x:c>), which xlsxedit does not write; nothing was written",
+            ));
+        }
         match (tag.name, tag.closing) {
             (b"sheetData", false) => {
                 in_data = true;
@@ -484,8 +503,9 @@ fn rewrite(
                         edits.write(row, col, Some(&value), style, &mut out);
                     }
                     done = tag.to;
-                } else if let (true, true, Some((from, to))) = (formula, drop_results, result)
+                } else if let (true, Some((from, to))) = (drop_results, result)
                     && from >= done
+                    && (formula || filled.iter().any(|range| range.has(row, col)))
                 {
                     // (A result that comes before what was written already
                     // is of a sheet that is not as a sheet is.)
@@ -495,8 +515,38 @@ fn rewrite(
             }
             (b"f", false) if in_data => {
                 formula = true;
-                origin = attribute(tag.attributes, b"t") == Some(b"shared")
-                    && attribute(tag.attributes, b"ref").is_some();
+                let reach = attribute(tag.attributes, b"ref");
+                let kind = attribute(tag.attributes, b"t");
+                origin = kind == Some(b"shared") && reach.is_some();
+                // The cells an array formula or a table of data fills hold
+                // results of it and nothing of their own.
+                let range = reach
+                    .filter(|_| matches!(kind, Some(b"array" | b"dataTable")))
+                    .and_then(|reach| Range::parse(std::str::from_utf8(reach).ok()?))
+                    .filter(|range| {
+                        let ((top, bottom), (left, right)) = range.ends();
+                        range.is_cells() && (top, left) != (bottom, right)
+                    });
+                if let Some(range) = range {
+                    origin = true;
+                    let ((_, last), _) = range.ends();
+                    let part_of = edits.as_deref().and_then(|edits| {
+                        edits.cells[edits.next..]
+                            .iter()
+                            .take_while(|(r, _, _)| *r <= last)
+                            .find(|(r, c, value)| value.is_some() && range.has(*r, *c))
+                    });
+                    if let Some(&(r, c, _)) = part_of {
+                        let mut name = Vec::new();
+                        reference(r, c, &mut name);
+                        return Err(Error::new(format!(
+                            "{} is a cell of the array formula of {}; it cannot be written over on its own",
+                            String::from_utf8_lossy(&name),
+                            String::from_utf8_lossy(reach.unwrap_or_default())
+                        )));
+                    }
+                    filled.push(range);
+                }
             }
             (b"v", false) if in_data && !tag.empty => result_from = tag.from,
             (b"v", true) if in_data => result = Some((result_from, tag.to)),
@@ -594,28 +644,94 @@ fn number(value: Option<&[u8]>) -> u32 {
         .unwrap_or(0)
 }
 
-/// Whether `xml` refers to cells of the sheet `name`, as `Name!A1` or
-/// `'Name'!A1` does.
-fn names_sheet(xml: &[u8], name: &[u8]) -> bool {
-    if name.is_empty() {
+/// The ways a formula in a part may write the name of a sheet, which is
+/// given as XML holds it: as it is, and with an apostrophe twice, as it
+/// stands between apostrophes (`'Bob''s'!A1`).
+fn forms(name: &[u8]) -> Vec<Vec<u8>> {
+    let plain = String::from_utf8_lossy(name).replace("&apos;", "'");
+    let mut all = vec![name.to_vec()];
+    if plain.contains('\'') {
+        all.push(plain.replace('\'', "''").into_bytes());
+        all.push(plain.replace('\'', "&apos;&apos;").into_bytes());
+    }
+    all
+}
+
+/// A byte of a sheet's name that is written without apostrophes.
+fn of_name(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b >= 0x80
+}
+
+/// Whether `xml` refers to cells of the sheet at `at` of `sheets`, whose
+/// names are given as XML holds them: as `Name!A1` or `'Name'!A1` does, or
+/// as an end of a range of sheets (`Name:Last!A1`); with `between` also as
+/// a sheet inside such a range.
+fn names_sheet(xml: &[u8], sheets: &[Vec<u8>], at: usize, between: bool) -> bool {
+    let Some(name) = sheets.get(at).filter(|name| !name.is_empty()) else {
+        return false;
+    };
+    let quote = |text: &[u8]| text.ends_with(b"'") || text.ends_with(b"&apos;");
+    for name in forms(name) {
+        let mut seek = 0;
+        while let Some(i) = xml[seek..]
+            .windows(name.len())
+            .position(|w| w.eq_ignore_ascii_case(&name))
+        {
+            let (from, to) = (seek + i, seek + i + name.len());
+            let after = &xml[to..];
+            // A longer name that ends like this one is another sheet.
+            let begins = !from.checked_sub(1).is_some_and(|b| of_name(xml[b]));
+            if (after.starts_with(b"!") && begins)
+                || (after.starts_with(b"'!") || after.starts_with(b"&apos;!"))
+            {
+                return true;
+            }
+            seek = from + 1;
+        }
+    }
+    // Ranges of sheets: what stands before a `!` ends with `First:Last`.
+    if !xml.contains(&b':') {
         return false;
     }
-    let mut at = 0;
-    while let Some(i) = xml[at..]
-        .windows(name.len())
-        .position(|w| w.eq_ignore_ascii_case(name))
-    {
-        let (from, to) = (at + i, at + i + name.len());
-        let after = &xml[to..];
-        let before = from.checked_sub(1).map(|b| xml[b]);
-        // A longer name that ends like this one is another sheet.
-        let begins = !before.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.');
-        if (after.starts_with(b"!") && begins)
-            || (after.starts_with(b"'!") || after.starts_with(b"&apos;!"))
-        {
-            return true;
+    let all: Vec<Vec<Vec<u8>>> = sheets.iter().map(|name| forms(name)).collect();
+    let mut from = 0;
+    while let Some(i) = xml[from..].iter().position(|&b| b == b'!') {
+        let end = from + i;
+        from = end + 1;
+        // Two names of 31 characters, each at most `&apos;&apos;`.
+        let mut before = &xml[end.saturating_sub(800)..end];
+        let quoted = quote(before);
+        if quoted {
+            let closing = if before.ends_with(b"'") { 1 } else { 6 };
+            before = &before[..before.len() - closing];
         }
-        at = from + 1;
+        let Some(colon) = before.iter().rposition(|&b| b == b':') else {
+            continue;
+        };
+        let (first, last) = (&before[..colon], &before[colon + 1..]);
+        let same =
+            |forms: &[Vec<u8>], text: &[u8]| forms.iter().any(|f| f.eq_ignore_ascii_case(text));
+        let Some(last) = all.iter().position(|forms| same(forms, last)) else {
+            continue;
+        };
+        for (i, forms) in all.iter().enumerate() {
+            let ends = forms.iter().any(|form| {
+                let Some(rest) = first.len().checked_sub(form.len()) else {
+                    return false;
+                };
+                first[rest..].eq_ignore_ascii_case(form)
+                    && !form.is_empty()
+                    && if quoted {
+                        quote(&first[..rest])
+                    } else {
+                        !rest.checked_sub(1).is_some_and(|b| of_name(first[b]))
+                    }
+            });
+            let (low, high) = (i.min(last), i.max(last));
+            if ends && (at == i || at == last || (between && low < at && at < high)) {
+                return true;
+            }
+        }
     }
     false
 }
@@ -694,17 +810,19 @@ fn drawn(members: &[zip::Member], place: &str) -> Result<Option<Vec<String>>, Er
     Ok(Some(parts))
 }
 
-/// The part of the archive that names cells of the sheet `name`, other
-/// than `own`, the sheet itself, and those of `skip`.
+/// The part of the archive that names cells of the sheet at `at` of
+/// `sheets` (see [`names_sheet`]), other than `own`, the sheet itself, and
+/// those of `skip`.
 fn named_in(
     members: &[zip::Member],
-    name: &str,
+    sheets: &[Vec<u8>],
+    at: usize,
+    between: bool,
     own: &str,
     skip: &[&str],
 ) -> Result<Option<String>, Error> {
-    let mut shown = Vec::new();
-    escaped(name.as_bytes(), &mut shown);
-    let source = [b"sheet=\"", &shown[..], b"\""].concat();
+    let shown = sheets.get(at).map_or(&b""[..], Vec::as_slice);
+    let source = [b"sheet=\"", shown, b"\""].concat();
     for member in members {
         let part = String::from_utf8_lossy(member.name);
         let read = part.starts_with("xl/")
@@ -720,7 +838,7 @@ fn named_in(
         let bytes = member.bytes(LIMIT)?;
         // A pivot table names the sheet its data are on by an attribute.
         let pivot = part.contains("pivotCache") && bytes.windows(source.len()).any(|w| w == source);
-        if pivot || names_sheet(&bytes, &shown) {
+        if pivot || names_sheet(&bytes, sheets, at, between) {
             return Ok(Some(part.into_owned()));
         }
     }
@@ -851,8 +969,45 @@ fn without_sheets(part: &[u8], gone: &[usize]) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
-fn contains(xml: &[u8], word: &str) -> bool {
-    xml.windows(word.len()).any(|w| w == word.as_bytes())
+/// The workbook's part with the order to compute every formula when the
+/// file is opened.
+fn computed_on_load(mut part: Vec<u8>) -> Vec<u8> {
+    let mut at = 0;
+    while let Some(tag) = next_tag(&part, at) {
+        at = tag.to;
+        if tag.name != b"calcPr" || tag.closing {
+            continue;
+        }
+        let said = attributes(tag.attributes).find(|(key, _)| *key == b"fullCalcOnLoad");
+        // Where the order goes, and what it takes the place of.
+        let (from, to, order) = match said {
+            Some((_, b"1" | b"true")) => return part,
+            // The value stands where it is in the part: said otherwise, it is replaced.
+            Some((_, value)) => {
+                let from = value.as_ptr() as usize - part.as_ptr() as usize;
+                (from, from + value.len(), &b"1"[..])
+            }
+            None => {
+                let name = tag.to - tag.attributes.len() - 1 - usize::from(tag.empty);
+                (name, name, &b" fullCalcOnLoad=\"1\""[..])
+            }
+        };
+        part.splice(from..to, order.iter().copied());
+        return part;
+    }
+    let after = [
+        "<oleSize",
+        "<customWorkbookViews",
+        "<pivotCaches",
+        "<smartTagPr",
+        "<smartTagTypes",
+        "<webPublishing",
+        "<fileRecoveryPr",
+        "<webPublishObjects",
+        "<extLst",
+        "</workbook>",
+    ];
+    inserted(&part, &after, "<calcPr fullCalcOnLoad=\"1\"/>").unwrap_or(part)
 }
 
 fn run(args: &[String]) -> Result<(), Error> {
@@ -1034,11 +1189,12 @@ fn run(args: &[String]) -> Result<(), Error> {
         let (written, sheet) = adorn(&read(input)?, wanted, header, &whens, &charts)
             .map_err(|e| Error::new(format!("{input}: {}", e.message())))?;
         std::fs::write(output, written).map_err(|e| Error::new(format!("{output}: {e}")))?;
-        println!(
+        writeln!(
+            std::io::stdout().lock(),
             "added {} conditional formats and {} charts to the sheet \"{sheet}\"",
             whens.len(),
             charts.len()
-        );
+        )?;
         return Ok(());
     }
     if !whens.is_empty() || !charts.is_empty() {
@@ -1119,7 +1275,7 @@ fn run(args: &[String]) -> Result<(), Error> {
         .and_then(|styles| StyleSheet::read(styles, dates));
     if styles.is_none() && !rules.is_empty() {
         return Err(Error::new(format!(
-            "{input}: the workbook has no styles that --style could add to"
+            "{input}: the workbook has no styles that --style could add to, or writes them with a prefix (as <x:cellXfs>)"
         )));
     }
     // The formats 14 and 22 are a date and a date with a time, as the
@@ -1158,6 +1314,16 @@ fn run(args: &[String]) -> Result<(), Error> {
         .iter()
         .map(|(name, _)| name.clone())
         .collect();
+    // The names of the sheets as XML holds them, to find them in the parts.
+    let shown_names: Vec<Vec<u8>> = workbook
+        .sheets
+        .iter()
+        .map(|(name, _)| {
+            let mut shown = Vec::new();
+            escaped(name.as_bytes(), &mut shown);
+            shown
+        })
+        .collect();
     // A sheet gets another name only if nothing names it: a formula, a
     // chart or a named range would point at a sheet that is not there.
     let mut renamed: Vec<(String, String)> = Vec::new();
@@ -1179,7 +1345,7 @@ fn run(args: &[String]) -> Result<(), Error> {
                 "\"{new}\" cannot be the name of a sheet: at most 31 characters, none of []:*?/\\, and no name another sheet has"
             )));
         }
-        if let Some(part) = named_in(&members, &had, "", &[])? {
+        if let Some(part) = named_in(&members, &shown_names, at, false, "", &[])? {
             return Err(Error::new(format!(
                 "the sheet \"{had}\" is named in {part} (a formula, a chart or a named range); it keeps its name"
             )));
@@ -1199,7 +1365,7 @@ fn run(args: &[String]) -> Result<(), Error> {
             .collect();
         let mut skip = vec!["xl/workbook.xml"];
         skip.extend(charts.iter().map(String::as_str));
-        let mut named = named_in(&members, name, target, &skip)?;
+        let mut named = named_in(&members, &shown_names, index, true, target, &skip)?;
         // The names a spreadsheet program gives the range of a filter and
         // the area to print are of the sheet's places, not of its cells.
         if let (None, Some(member)) = (&named, find(&members, "xl/workbook.xml")) {
@@ -1223,9 +1389,7 @@ fn run(args: &[String]) -> Result<(), Error> {
                 }
             }
             own.extend_from_slice(&part[done..]);
-            let mut shown = Vec::new();
-            escaped(name.as_bytes(), &mut shown);
-            if names_sheet(&own, &shown) {
+            if names_sheet(&own, &shown_names, index, true) {
                 named = Some("xl/workbook.xml".to_string());
             }
         }
@@ -1250,7 +1414,7 @@ fn run(args: &[String]) -> Result<(), Error> {
             .filter(|part| is_chart(part))
             .collect();
         skip.extend(charts.iter().map(String::as_str));
-        if let Some(part) = named_in(&members, name, target, &skip)? {
+        if let Some(part) = named_in(&members, &shown_names, index, false, target, &skip)? {
             return Err(Error::new(format!(
                 "the sheet \"{name}\" is named in {part} (a chart, a table or a pivot table), which rows put in or taken out would make wrong; nothing was written"
             )));
@@ -1367,7 +1531,7 @@ fn run(args: &[String]) -> Result<(), Error> {
         // Its own charts name it and go; another part that names it keeps it.
         let mut skip = vec!["xl/workbook.xml"];
         skip.extend(dropped[first..].iter().map(String::as_str));
-        if let Some(part) = named_in(&members, had, path, &skip)? {
+        if let Some(part) = named_in(&members, &shown_names, at, true, path, &skip)? {
             return Err(Error::new(format!(
                 "the sheet \"{had}\" is named in {part} (a formula, a chart or a pivot table); it stays"
             )));
@@ -1388,15 +1552,47 @@ fn run(args: &[String]) -> Result<(), Error> {
         _ => None,
     };
     let mut sorted_rows = 0;
+    // The ids the workbook's sheets have, and those of what it leads to.
+    let (mut sheet_ids, mut relations): (Vec<usize>, Vec<Vec<u8>>) = (Vec::new(), Vec::new());
+    if !added.is_empty() {
+        for (file, element, id) in [
+            ("xl/workbook.xml", &b"sheet"[..], &b"sheetId"[..]),
+            ("xl/_rels/workbook.xml.rels", b"Relationship", b"Id"),
+        ] {
+            let part = find(&members, file).map(|m| m.bytes(LIMIT)).transpose()?;
+            let part = part.unwrap_or_default();
+            let mut at = 0;
+            while let Some(tag) = next_tag(&part, at) {
+                at = tag.to;
+                let Some(value) = attribute(tag.attributes, id).filter(|_| tag.name == element)
+                else {
+                    continue;
+                };
+                if element == b"sheet" {
+                    sheet_ids.push(number(Some(value)) as usize);
+                } else {
+                    relations.push(value.to_vec());
+                }
+            }
+        }
+    }
     let mut new_sheets = Vec::new();
     for (wanted, data) in &added {
         let name = sheet_name(wanted, &names);
         names.push(name.clone());
         let mut n = names.len();
-        while find(&members, &format!("xl/worksheets/sheet{n}.xml")).is_some() {
+        while find(&members, &format!("xl/worksheets/sheet{n}.xml")).is_some()
+            || relations.contains(&format!("rIdAdded{n}").into_bytes())
+        {
             n += 1000;
         }
-        new_sheets.push((name, n, data));
+        // Above every id there is; a sheet's id is at most 65534.
+        let mut id = sheet_ids.iter().max().map_or(1, |most| most + 1);
+        if id > 65_534 {
+            id = (1..).find(|id| !sheet_ids.contains(id)).unwrap_or(id);
+        }
+        sheet_ids.push(id);
+        new_sheets.push((name, n, data, id));
     }
 
     let mut archive = zip::Writer::default();
@@ -1474,12 +1670,9 @@ fn run(args: &[String]) -> Result<(), Error> {
             }
             if !gone.is_empty() {
                 part = without_sheets(&part, &gone)?;
-                let mut shown = Vec::new();
                 for &at in &gone {
                     let had = &workbook.sheets[at].0;
-                    shown.clear();
-                    escaped(had.as_bytes(), &mut shown);
-                    if names_sheet(&part, &shown) {
+                    if names_sheet(&part, &shown_names, at, true) {
                         return Err(Error::new(format!(
                             "the sheet \"{had}\" is named by a named range of the workbook; it stays"
                         )));
@@ -1497,16 +1690,15 @@ fn run(args: &[String]) -> Result<(), Error> {
                 })
                 .filter(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric()));
             let mut sheets = String::new();
-            for (name, n, _) in &new_sheets {
+            for (name, n, _, id) in &new_sheets {
                 let prefix = prefix.as_deref().ok_or_else(|| {
                     Error::new(format!("{input}: the workbook cannot take another sheet"))
                 })?;
                 let mut shown = Vec::new();
                 escaped(name.as_bytes(), &mut shown);
                 sheets.push_str(&format!(
-                    "<sheet name=\"{}\" sheetId=\"{}\" {prefix}:id=\"rIdAdded{n}\"/>",
-                    String::from_utf8_lossy(&shown),
-                    10_000 + n
+                    "<sheet name=\"{}\" sheetId=\"{id}\" {prefix}:id=\"rIdAdded{n}\"/>",
+                    String::from_utf8_lossy(&shown)
                 ));
             }
             if !sheets.is_empty() {
@@ -1515,25 +1707,7 @@ fn run(args: &[String]) -> Result<(), Error> {
                 })?;
             }
             // Formulas are computed when the file is opened.
-            if let Some(at) = part.windows(7).position(|w| w == b"<calcPr") {
-                if !contains(&part, "fullCalcOnLoad") {
-                    part.splice(at + 7..at + 7, b" fullCalcOnLoad=\"1\"".iter().copied());
-                }
-            } else {
-                let after = [
-                    "<oleSize",
-                    "<customWorkbookViews",
-                    "<pivotCaches",
-                    "<smartTagPr",
-                    "<smartTagTypes",
-                    "<webPublishing",
-                    "<fileRecoveryPr",
-                    "<webPublishObjects",
-                    "<extLst",
-                    "</workbook>",
-                ];
-                part = inserted(&part, &after, "<calcPr fullCalcOnLoad=\"1\"/>").unwrap_or(part);
-            }
+            part = computed_on_load(part);
             archive.put(member, &part)?;
         } else if name == "xl/_rels/workbook.xml.rels" {
             let mut part = without(&member.bytes(LIMIT)?, b"Relationship", b"calcChain");
@@ -1542,7 +1716,7 @@ fn run(args: &[String]) -> Result<(), Error> {
                 part = without(&part, b"Relationship", word.as_bytes());
             }
             let mut more = String::new();
-            for (_, n, _) in &new_sheets {
+            for (_, n, _, _) in &new_sheets {
                 more.push_str(&format!("<Relationship Id=\"rIdAdded{n}\" Type=\"{RELATIONSHIPS}/worksheet\" Target=\"worksheets/sheet{n}.xml\"/>"));
             }
             part = inserted(&part, &["</Relationships>"], &more).unwrap_or(part);
@@ -1557,7 +1731,7 @@ fn run(args: &[String]) -> Result<(), Error> {
                 part = without(&part, b"Override", format!("/{path}\"").as_bytes());
             }
             let mut more = String::new();
-            for (_, n, _) in &new_sheets {
+            for (_, n, _, _) in &new_sheets {
                 more.push_str(&format!("<Override PartName=\"/xl/worksheets/sheet{n}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>"));
             }
             part = inserted(&part, &["</Types>"], &more).unwrap_or(part);
@@ -1575,7 +1749,7 @@ fn run(args: &[String]) -> Result<(), Error> {
             None => archive.copy(member)?,
         }
     }
-    for (_, n, data) in &new_sheets {
+    for (_, n, data, _) in &new_sheets {
         archive.begin(&format!("xl/worksheets/sheet{n}.xml"))?;
         sheet(data, options, &mut archive, Extras::default())?;
         archive.end()?;
@@ -1614,47 +1788,53 @@ fn run(args: &[String]) -> Result<(), Error> {
         written = archive.finish()?;
     }
     std::fs::write(output, written).map_err(|e| Error::new(format!("{output}: {e}")))?;
-    print!(
+    // A reader of the output that went away is no failure: the file is written.
+    let mut out = std::io::stdout().lock();
+    write!(
+        out,
         "set {} cells, added {} rows and {} sheets",
         edits.changed,
         edits.appended,
         new_sheets.len()
-    );
+    )?;
     if !renamed.is_empty() {
-        print!(", renamed {} sheets", renamed.len());
+        write!(out, ", renamed {} sheets", renamed.len())?;
     }
     if !gone.is_empty() {
-        print!(", deleted {} sheets", gone.len());
+        write!(out, ", deleted {} sheets", gone.len())?;
     }
     if !sorts.is_empty() {
-        print!(", sorted {sorted_rows} rows");
+        write!(out, ", sorted {sorted_rows} rows")?;
     }
     match shift {
-        Some(Change::Insert { at, count }) => print!(", put in {count} rows at row {at}"),
-        Some(Change::Delete { at, count }) => print!(", took out {count} rows at row {at}"),
+        Some(Change::Insert { at, count }) => write!(out, ", put in {count} rows at row {at}")?,
+        Some(Change::Delete { at, count }) => write!(out, ", took out {count} rows at row {at}")?,
         Some(Change::Extend { .. }) | None => {}
     }
     if extend && edits.appended > 0 {
-        print!(
+        write!(
+            out,
             "; what ended at row {} takes the new rows in",
             edits.first_appended.saturating_sub(1)
-        );
+        )?;
     }
     if let Some(shifting) = shifting.as_ref().filter(|shifting| shifting.broken > 0) {
-        print!(
+        write!(
+            out,
             "; {} references were to nothing but those rows and are #REF! now, the first in {}",
             shifting.broken,
             shifting.first_broken.as_deref().unwrap_or_default()
-        );
+        )?;
     }
     if edits.looks.styled > 0 || !edits.merges.is_empty() {
-        print!(
+        write!(
+            out,
             ", styled {} cells, merged {} ranges",
             edits.looks.styled,
             edits.merges.len()
-        );
+        )?;
     }
-    println!();
+    writeln!(out)?;
     Ok(())
 }
 

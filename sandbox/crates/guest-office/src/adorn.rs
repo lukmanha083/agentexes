@@ -51,6 +51,8 @@ struct Seen {
     priority: usize,
     /// Whether the sheet has a drawing, and the relationship that leads to it.
     drawing: Option<Vec<u8>>,
+    /// The prefix the sheet's elements have, with its colon; mostly none.
+    prefix: Vec<u8>,
     /// Where conditional formats and a drawing are put.
     rules_at: Option<usize>,
     drawing_at: Option<usize>,
@@ -91,6 +93,16 @@ fn seen(part: &[u8]) -> Result<Seen, Error> {
             }
             continue;
         }
+        if depth == 0 {
+            let name = &part[tag.from + 1..tag.to];
+            let end = name
+                .iter()
+                .position(|&b| b <= b' ' || b == b'>' || b == b'/');
+            let name = &name[..end.unwrap_or(name.len())];
+            if let Some(colon) = name.iter().position(|&b| b == b':') {
+                seen.prefix = name[..=colon].to_vec();
+            }
+        }
         if depth == 1 {
             if let Some(which) = AFTER_RULES.iter().position(|name| *name == tag.name) {
                 seen.rules_at.get_or_insert(tag.from);
@@ -107,7 +119,8 @@ fn seen(part: &[u8]) -> Result<Seen, Error> {
                 in_list = true;
             }
             if tag.name == b"drawing" {
-                let id = attribute(tag.attributes, b"r:id").ok_or_else(|| {
+                // The prefix of the relationship is the sheet's to choose.
+                let id = attribute(tag.attributes, b"id").ok_or_else(|| {
                     Error::new("the drawing of the sheet is named in a way that is not understood")
                 })?;
                 seen.drawing = Some(id.to_vec());
@@ -237,6 +250,13 @@ pub fn adorn(
     // first. Their looks go into the styles.
     let (mut rules, mut newer) = (String::new(), String::new());
     if !whens.is_empty() {
+        // The rules are written without a prefix, and would be of no
+        // namespace in such a sheet.
+        if !seen.prefix.is_empty() {
+            return Err(Error::new(format!(
+                "the elements of the sheet \"{shown}\" have a prefix, which --when cannot add to; nothing was written"
+            )));
+        }
         let dates = book::date_styles(&members)?;
         let mut styles = find(&members, "xl/styles.xml")
             .map(|member| member.bytes(LIMIT))
@@ -279,7 +299,8 @@ pub fn adorn(
             None => {
                 let (_, place) = unused(&members, "xl/drawings/drawing{}.xml", 1);
                 let id = format!("rId{}", free(&had));
-                link = format!("<drawing xmlns:r=\"{RELATIONSHIPS}\" r:id=\"{id}\"/>");
+                let prefix = String::from_utf8_lossy(&seen.prefix);
+                link = format!("<{prefix}drawing xmlns:r=\"{RELATIONSHIPS}\" r:id=\"{id}\"/>");
                 let target = format!("/{place}");
                 let added = format!(
                     "<Relationship Id=\"{id}\" Type=\"{RELATIONSHIPS}/drawing\" Target=\"{target}\"/>"
@@ -398,4 +419,97 @@ pub fn adorn(
         archive.add(name, part)?;
     }
     Ok((archive.finish()?, shown.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sheet::MAIN;
+
+    const TYPES: &str =
+        "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"></Types>";
+
+    /// A workbook of one sheet, with the parts `more` beside it.
+    fn workbook(sheet: &str, more: &[(&str, &str)]) -> Vec<u8> {
+        let book = format!(
+            "<workbook xmlns=\"{MAIN}\" xmlns:r=\"{RELATIONSHIPS}\"><sheets><sheet name=\"S\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"
+        );
+        let links = fresh("<Relationship Id=\"rId1\" Target=\"worksheets/sheet1.xml\"/>");
+        let mut archive = zip::Writer::default();
+        let parts = [
+            ("[Content_Types].xml", TYPES.as_bytes()),
+            ("xl/workbook.xml", book.as_bytes()),
+            ("xl/_rels/workbook.xml.rels", &links[..]),
+            ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+        ];
+        for (name, part) in parts {
+            archive.add(name, part).expect("added");
+        }
+        for (name, part) in more {
+            archive.add(name, part.as_bytes()).expect("added");
+        }
+        archive.finish().expect("archive")
+    }
+
+    fn part(data: &[u8], name: &str) -> String {
+        let members = zip::members(data).expect("members");
+        let part = find(&members, name)
+            .expect(name)
+            .bytes(LIMIT)
+            .expect("part");
+        String::from_utf8(part).expect("text")
+    }
+
+    const CELLS: &str =
+        "sheetData><row r=\"1\"><c r=\"A1\"><v>1</v></c><c r=\"B1\"><v>2</v></c></row></sheetData>";
+
+    #[test]
+    fn a_drawing_is_found_by_a_relationship_of_any_prefix() {
+        let sheet = format!(
+            "<worksheet xmlns=\"{MAIN}\" xmlns:rel=\"{RELATIONSHIPS}\"><{CELLS}<drawing rel:id=\"rId7\"/></worksheet>"
+        );
+        let more = [
+            (
+                "xl/worksheets/_rels/sheet1.xml.rels",
+                "<Relationships><Relationship Id=\"rId7\" Target=\"../drawings/drawing4.xml\"/></Relationships>",
+            ),
+            ("xl/drawings/drawing4.xml", "<xdr:wsDr></xdr:wsDr>"),
+        ];
+        let charts = [Chart::parse("line;y=B").expect("chart")];
+        let (written, _) =
+            adorn(&workbook(&sheet, &more), None, false, &[], &charts).expect("adorned");
+        assert_eq!(part(&written, "xl/worksheets/sheet1.xml"), sheet);
+        let drawing = part(&written, "xl/drawings/drawing4.xml");
+        assert!(
+            drawing.contains("<c:chart") && drawing.ends_with("</xdr:wsDr>"),
+            "{drawing}"
+        );
+    }
+
+    #[test]
+    fn a_new_drawing_has_the_prefix_of_the_sheet() {
+        let sheet = format!(
+            "<s:worksheet xmlns:s=\"{MAIN}\"><s:sheetData><s:row r=\"1\"><s:c r=\"A1\"><s:v>1</s:v></s:c><s:c r=\"B1\"><s:v>2</s:v></s:c></s:row></s:sheetData></s:worksheet>"
+        );
+        let data = workbook(&sheet, &[]);
+        let charts = [Chart::parse("line;y=B").expect("chart")];
+        let (written, _) = adorn(&data, None, false, &[], &charts).expect("adorned");
+        let wanted = |p: &str| {
+            format!(
+                "</{p}sheetData><{p}drawing xmlns:r=\"{RELATIONSHIPS}\" r:id=\"rId1\"/></{p}worksheet>"
+            )
+        };
+        let sheet = part(&written, "xl/worksheets/sheet1.xml");
+        assert!(sheet.ends_with(&wanted("s:")), "{sheet}");
+        // A sheet without a prefix gets what it got.
+        let plain = format!("<worksheet xmlns=\"{MAIN}\"><{CELLS}</worksheet>");
+        let (written, _) =
+            adorn(&workbook(&plain, &[]), None, false, &[], &charts).expect("adorned");
+        let sheet = part(&written, "xl/worksheets/sheet1.xml");
+        assert!(sheet.ends_with(&wanted("")), "{sheet}");
+        // A rule would be written without the prefix.
+        let whens = [When::parse("A1:B1", ">1", "fill=FFFF00").expect("rule")];
+        let refused = adorn(&data, None, false, &whens, &[]);
+        assert!(refused.is_err_and(|e| e.message().contains("have a prefix")));
+    }
 }

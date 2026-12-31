@@ -272,8 +272,20 @@ fn finite(n: f64) -> Outcome<Value> {
     }
 }
 
+/// Whether a text is longer than a cell or a formula may hold.
+fn too_long(text: &str) -> bool {
+    text.len() > 32_767 && text.chars().count() > 32_767
+}
+
+/// A text a function gives. What Excel does with one of more than 32,767
+/// characters is known of the functions that say it themselves (`REPT`,
+/// `CONCAT`, `TEXTJOIN`), not of the others.
 fn text(text: impl Into<Rc<str>>) -> Outcome<Value> {
-    Ok(Value::Text(text.into()))
+    let text = text.into();
+    if too_long(&text) {
+        return unsure("a text of more than 32,767 characters");
+    }
+    Ok(Value::Text(text))
 }
 
 impl Book<'_> {
@@ -314,10 +326,13 @@ impl Book<'_> {
     /// from 0 for Monday.
     fn day(&self, serial: f64) -> Outcome<(i64, i64, i64, i64)> {
         let day = serial.floor();
+        // The bounds are days of the calendar: a workbook that counts from
+        // 1904 has its last day 1462 earlier.
+        let later = if self.from_1904 { 1462.0 } else { 0.0 };
         if libre() {
             // LibreOffice counts the days of the calendar, from 30
             // December 1899 and before it, without a 29 February 1900.
-            if !(FIRST_DAY..=LAST_DAY + 1.0).contains(&day) {
+            if !(FIRST_DAY..=LAST_DAY + 1.0).contains(&(day + later)) {
                 return unsure(
                     "a day before 15 October 1582 or after the year 9999, in LibreOffice",
                 );
@@ -326,7 +341,7 @@ impl Book<'_> {
             let (y, m, d) = day_of(day - TO_1970);
             return Ok((y, m, d, (day + 5).rem_euclid(7)));
         }
-        if !(0.0..=LAST_DAY).contains(&day) {
+        if !(0.0..=LAST_DAY - later).contains(&day) {
             return Err(Fault::Num.into());
         }
         let day = day as i64;
@@ -355,12 +370,14 @@ impl Book<'_> {
         // The first of the month, then the days: Excel's February 1900
         // has 29 of them, so `DATE(1900,2,29)` is day 60.
         let mut serial = days_to(months.div_euclid(12), months.rem_euclid(12) + 1, 1) + TO_1970;
+        // The bounds are days of the calendar, as in `day`.
+        let later = if self.from_1904 { 1462 } else { 0 };
         if libre() {
-            serial += day - 1 - if self.from_1904 { 1462 } else { 0 };
+            serial += day - 1;
             return if (serial as f64) < FIRST_DAY || serial as f64 > LAST_DAY + 1.0 {
                 unsure("a day before 15 October 1582 or after the year 9999, in LibreOffice")
             } else {
-                Ok(serial as f64)
+                Ok((serial - later) as f64)
             };
         }
         if self.from_1904 {
@@ -369,7 +386,7 @@ impl Book<'_> {
             serial -= 1;
         }
         serial += day - 1;
-        if serial < 0 || serial as f64 > LAST_DAY {
+        if serial < 0 || (serial + later) as f64 > LAST_DAY {
             return Err(Fault::Num.into());
         }
         Ok(serial as f64)
@@ -1071,11 +1088,18 @@ impl Book<'_> {
                 }
                 if function == F::Median {
                     let middle = list.len() / 2;
-                    return Ok(Value::Number(if list.len() % 2 == 1 {
-                        list[middle]
+                    if list.len() % 2 == 1 {
+                        return Ok(Value::Number(list[middle]));
+                    }
+                    // The sum of two numbers a sheet holds may be more
+                    // than a number can be (`MEDIAN(9E307,9E307)`).
+                    let (low, high) = (list[middle - 1], list[middle]);
+                    let sum = low + high;
+                    return finite(if sum.is_finite() {
+                        sum / 2.0
                     } else {
-                        (list[middle - 1] + list[middle]) / 2.0
-                    }));
+                        low / 2.0 + high / 2.0
+                    });
                 }
                 if place > 0.0 && place < 1.0 {
                     return unsure("LARGE or SMALL with a place between 0 and 1");
@@ -1631,7 +1655,12 @@ impl Book<'_> {
                 if skip && function == F::TextJoin {
                     parts.retain(|part| !part.is_empty());
                 }
-                text(parts.join(&between))
+                // Both say it of themselves: more is `#VALUE!`, in Excel.
+                let joined = parts.join(&between);
+                if too_long(&joined) && !libre() {
+                    return Err(Fault::Value.into());
+                }
+                text(joined)
             }
             F::Left | F::Right => {
                 takes(1, 2)?;
@@ -1774,7 +1803,8 @@ impl Book<'_> {
             F::Rept => {
                 takes(2, 2)?;
                 let (part, times) = (txt(0)?, count_of(num(1)?)?);
-                if part.len().saturating_mul(times) > 32_767 {
+                // The limit is one of characters, not of bytes.
+                if part.chars().count().saturating_mul(times) > 32_767 {
                     return Err(Fault::Value.into());
                 }
                 text(part.repeat(times))
@@ -2053,9 +2083,15 @@ impl Book<'_> {
             F::DateValue => {
                 takes(1, 1)?;
                 let all = txt(0)?;
-                match self.number_in(&all) {
-                    Some(n) if all.contains('-') => Ok(Value::Number(n.floor())),
-                    _ => unsure(format!(
+                // Not `number_in`, to which `-1` and `1e-5` are numbers; and
+                // no day before the first of a workbook that counts from 1904.
+                let later = if self.from_1904 { 1462.0 } else { 0.0 };
+                let day = crate::sheet::date(all.trim().as_bytes())
+                    .map(|(serial, _)| serial.floor() - later)
+                    .filter(|day| *day >= 0.0);
+                match day {
+                    Some(day) => Ok(Value::Number(day)),
+                    None => unsure(format!(
                         "DATEVALUE of \"{all}\": only a date as 2026-03-01 is read here"
                     )),
                 }

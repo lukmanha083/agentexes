@@ -198,15 +198,24 @@ fn reference(text: &[u8], at: usize, place: Place, found: &mut Vec<Found>) -> us
     let Some(first) = end(text, at, to) else {
         return to;
     };
-    if text.get(to) == Some(&b':') {
-        let last = name_end(text, to + 1);
+    // Spaces may stand around the colon of a range (`A1 : A3`).
+    let spaces = |mut at: usize| {
+        while matches!(text.get(at), Some(b' ' | b'\t' | b'\r' | b'\n')) {
+            at += 1;
+        }
+        at
+    };
+    let colon = spaces(to);
+    if text.get(colon) == Some(&b':') {
+        let begins = spaces(colon + 1);
+        let last = name_end(text, begins);
         let alike = |second: &End| {
             first.col.is_some() == second.col.is_some()
                 && first.row.is_some() == second.row.is_some()
         };
-        if last > to + 1
+        if last > begins
             && !matches!(text.get(last), Some(b'!' | b'('))
-            && let Some(second) = end(text, to + 1, last).filter(alike)
+            && let Some(second) = end(text, begins, last).filter(alike)
         {
             found.push(Found {
                 from: at,
@@ -1149,6 +1158,25 @@ impl<'a> Shift<'a> {
                         held.kept += 1;
                     }
                 }
+                // A formula in an extension of another sheet (a rule or a
+                // small chart of a newer kind) that names the target; the
+                // cells such a thing is for are that sheet's own.
+                (b"f", false) if !in_data && !own => {
+                    let Some((raw, close)) = content(part, &tag) else {
+                        if tag.empty {
+                            continue;
+                        }
+                        return Err(refused("a formula that is not plain text"));
+                    };
+                    let mut formula = Vec::new();
+                    unescape(raw, &mut formula);
+                    let here = || format!("a rule of the sheet \"{name}\"");
+                    if let (Some(new), _) = self.formula(&formula, false, &here)? {
+                        out.extend_from_slice(&part[done..tag.to]);
+                        in_text(&new, &mut out);
+                        done = close;
+                    }
+                }
                 _ if in_data || !own => {}
                 (b"extLst", closing) => {
                     extension = !closing && !tag.empty;
@@ -1209,6 +1237,16 @@ impl<'a> Shift<'a> {
                         }) => {}
                 (b"sqref" | b"f", false) if extension => {
                     return Err(refused("rules or small charts of a newer kind"));
+                }
+                (_, false)
+                    if extension
+                        && (attribute(tag.attributes, b"ref").is_some()
+                            || attribute(tag.attributes, b"sqref").is_some()) =>
+                {
+                    return Err(refused(&format!(
+                        "ranges of a kind that is not rewritten ({})",
+                        String::from_utf8_lossy(tag.name)
+                    )));
                 }
                 _ if extension => {}
                 (b"dimension", false) => {
@@ -1621,6 +1659,8 @@ mod tests {
                 "SUM(A1:A1048576)+Table1[[#This Row],[A10]]",
             ),
             ("A9:A6", "A11:A8"),
+            ("SUM(A1 : A5)+SUM(A5 :\nB9)", "SUM(A1 : A7)+SUM(A7 :\nB11)"),
+            ("SUM(A5:A6 B5:B9)+A5 A6", "SUM(A7:A8 B7:B11)+A7 A8"),
             (
                 "tax_10+A10.5+_xlfn.XLOOKUP(A10,B10:B20,C10:C20)",
                 "tax_10+A10.5+_xlfn.XLOOKUP(A12,B12:B22,C12:C22)",
@@ -1636,6 +1676,7 @@ mod tests {
             ("SUM(A6:A9)", "SUM(A5:A7)"),
             ("SUM(A5:A6)+SUM(A1:A9)", "SUM(#REF!)+SUM(A1:A7)"),
             ("SUM(5:6)+SUM(4:5)", "SUM(#REF!)+SUM(4:4)"),
+            ("SUM(A1 : A5)+SUM(A5 : A6)", "SUM(A1 : A4)+SUM(#REF!)"),
         ] {
             assert_eq!(shifted(delete, formula, true), wanted, "{formula}");
         }
@@ -1665,5 +1706,26 @@ mod tests {
             b"B3+$B$1+D$1+$D3+SUM(F:F)+Data!B3"
         );
         assert!(translated(b"A1", -1, 0).is_err());
+    }
+    #[test]
+    fn extensions_are_read_on_other_sheets_and_refused_with_ranges_unknown() {
+        let sheets = ["Data".to_string(), "Other".to_string()];
+        let insert = Change::Insert { at: 5, count: 2 };
+        let other = br#"<worksheet><sheetData><row r="10"><c r="A10"><v>1</v></c></row></sheetData><extLst><ext><x14:conditionalFormattings><x14:conditionalFormatting><x14:cfRule type="expression"><xm:f>Data!$A$10&gt;A10</xm:f></x14:cfRule><xm:sqref>A10:A12</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst></worksheet>"#;
+        let mut shift = Shift::new(insert, "Data", &sheets);
+        let new = shift.sheet(other, "Other", false).expect("sheet");
+        let new = String::from_utf8(new).expect("text");
+        assert!(
+            new.contains("<xm:f>Data!$A$12&gt;A10</xm:f>") && new.contains("<xm:sqref>A10:A12<"),
+            "{new}"
+        );
+        // On the sheet itself, an element of an extension with a range of
+        // its own is not known.
+        let own = br#"<worksheet><sheetData/><extLst><ext><x:thing ref="A10"/></ext></extLst></worksheet>"#;
+        let mut shift = Shift::new(insert, "Data", &sheets);
+        let refused = shift.sheet(own, "Data", true).expect_err("refused");
+        assert!(refused.message().contains("x:thing") || refused.message().contains("thing"));
+        let plain = br#"<worksheet><sheetData/><extLst><ext><x:thing uri="A10"/></ext></extLst></worksheet>"#;
+        assert_eq!(shift.sheet(plain, "Data", true).expect("sheet"), plain);
     }
 }

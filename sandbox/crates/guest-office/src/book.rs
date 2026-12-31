@@ -3,7 +3,7 @@
 
 use crate::look::is_date_format;
 use crate::xml::{Handler, attribute};
-use crate::{Error, find, scan, text_of, zip};
+use crate::{Error, find, resolved, scan, text_of, zip};
 
 /// The sheets of the workbook, in its order: name and relationship id; and
 /// whether its dates count from 1904.
@@ -129,10 +129,7 @@ impl Book {
                     .0
                     .iter()
                     .find(|(rid, _)| *rid == id)
-                    .map(|(_, target)| match target.strip_prefix('/') {
-                        Some(absolute) => absolute.to_string(),
-                        None => format!("xl/{target}"),
-                    })
+                    .map(|(_, target)| resolved("xl/workbook.xml", target))
                     .unwrap_or_else(|| format!("xl/worksheets/sheet{}.xml", index + 1));
                 (name, target)
             })
@@ -166,4 +163,36 @@ pub fn date_styles(members: &[zip::Member]) -> Result<Vec<bool>, Error> {
         scan(member, &mut styles)?;
     }
     Ok(styles.dates)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_target_is_seen_from_the_workbook() {
+        let mut archive = zip::Writer::default();
+        let sheets = r#"<workbook><sheets><sheet name="a" r:id="r1"/><sheet name="b" r:id="r2"/><sheet name="c" r:id="r3"/><sheet name="d" r:id="r4"/><sheet name="e" r:id="r9"/></sheets></workbook>"#;
+        let targets = r#"<Relationships><Relationship Id="r1" Target="worksheets/sheet1.xml"/><Relationship Id="r2" Target="./worksheets/sheet2.xml"/><Relationship Id="r3" Target="/xl/worksheets/sheet3.xml"/><Relationship Id="r4" Target="../other/sheet4.xml"/></Relationships>"#;
+        archive
+            .add("xl/workbook.xml", sheets.as_bytes())
+            .expect("added");
+        archive
+            .add("xl/_rels/workbook.xml.rels", targets.as_bytes())
+            .expect("added");
+        let data = archive.finish().expect("archive");
+        let members = zip::members(&data).expect("members");
+        let book = Book::read(&members).expect("read").expect("workbook");
+        let places: Vec<&str> = book.sheets.iter().map(|(_, place)| &place[..]).collect();
+        assert_eq!(
+            places,
+            [
+                "xl/worksheets/sheet1.xml",
+                "xl/worksheets/sheet2.xml",
+                "xl/worksheets/sheet3.xml",
+                "other/sheet4.xml",
+                "xl/worksheets/sheet5.xml",
+            ]
+        );
+    }
 }

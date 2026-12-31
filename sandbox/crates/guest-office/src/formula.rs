@@ -232,12 +232,14 @@ fn bracketed(text: &str) -> bool {
     if text.first() != Some(&b'(') {
         return false;
     }
-    let (mut depth, mut quoted) = (0usize, false);
+    // The quote that is open: of a text, or of a sheet's name (`'FY)26'!A1`).
+    let (mut depth, mut quoted) = (0usize, None);
     for (at, byte) in text.iter().enumerate() {
         match byte {
-            b'"' => quoted = !quoted,
-            b'(' if !quoted => depth += 1,
-            b')' if !quoted => {
+            b'"' | b'\'' if quoted.is_none() => quoted = Some(byte),
+            quote if quoted == Some(quote) => quoted = None,
+            b'(' if quoted.is_none() => depth += 1,
+            b')' if quoted.is_none() => {
                 depth = depth.saturating_sub(1);
                 if depth == 0 {
                     return at + 1 == text.len();
@@ -952,4 +954,20 @@ pub fn prefixed(formula: &[u8]) -> Vec<u8> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bracketed;
+
+    #[test]
+    fn a_bracket_in_a_quoted_name_or_text_is_no_bracket() {
+        assert!(bracketed("('FY)26'!A1+0.2-0.3)"));
+        assert!(bracketed("('It''s (1)'!A1-\")\")"));
+        assert!(bracketed("(\"it's)\"&A1)"));
+        assert!(bracketed(" (A1+B1) "));
+        assert!(!bracketed("(A1)+(B1)"));
+        assert!(!bracketed("'FY(26'!A1-(B1)"));
+        assert!(!bracketed("(A1+'FY)26'!B1"));
+    }
 }
