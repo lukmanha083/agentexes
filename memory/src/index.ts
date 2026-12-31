@@ -1,7 +1,7 @@
 /// <reference path="./env.d.ts" />
 import { DurableObject } from "cloudflare:workers";
 import type { DecideInput, SettleInput } from "./approvals";
-import type { EndRun, JudgeRun, RunQuery, RunsQuery, StartRun, StepInput } from "./runs";
+import type { EndRun, JudgeRun, RunQuery, RunsQuery, StartRun, StepInput, TroublesQuery } from "./runs";
 import { OFFER_ALL, fromCommon, isSkillId, type Skill, type ProposeSkill, type ReviewSkill, type SkillsQuery, type UseSkill } from "./skills";
 import { from, LAYERS, type ContextInput, type Near, type Offer, type ToCompact, type TurnContext } from "./layers";
 import { migrate, UNFIT } from "./schema";
@@ -58,7 +58,7 @@ const ACTS = new Set<string>(["act", "checkAction", "extract", "context", "menti
 const READS = new Set<string>(["recall", "history", "claims", "resolve", "graph", "entity", "profile", "habits", "explain", "jobs", "duplicates", "patterns"]);
 
 /** The methods that change nothing of what waits for a person. That may end with time, so it is told after these too, but not each time. */
-const STILL = new Set<string>([...READS, "head", "checkAction", "compile", "context", "mentions", "approvals", "run", "runs", "session", "sessions", "toCompact", "toSummarize", "skills", "flushIndex", "erasure", "erasures", "desk"]);
+const STILL = new Set<string>([...READS, "head", "checkAction", "compile", "context", "mentions", "approvals", "run", "runs", "troubles", "session", "sessions", "toCompact", "toSummarize", "skills", "flushIndex", "erasure", "erasures", "desk"]);
 
 const TELL = 60_000;
 
@@ -590,6 +590,7 @@ export class Shard extends DurableObject<Env> {
   erasures(q?: { subject?: string; limit?: number }) { return attempt(() => this.memory.erasures(q)); }
   run(q: RunQuery) { return attempt(() => this.memory.run(q)); }
   runs(q?: RunsQuery) { return attempt(() => this.memory.runs(q)); }
+  troubles(q?: TroublesQuery) { return attempt(() => this.memory.troubles(q)); }
   inbox(q?: InboxQuery) { return attempt(() => this.memory.inbox(q)); }
   approvals() { return attempt(() => this.memory.approvals()); }
   revokeApproval(input: { actor: string; id: string }) { return attempt(() => this.memory.revokeApproval(input)); }
@@ -848,6 +849,7 @@ export class Shard extends DurableObject<Env> {
     if (method === "inbox") return attempt(() => this.memory.inboxOf(arg as InboxQuery | undefined, actor));
     if (method === "run") return attempt(() => this.memory.runOf(arg as RunQuery, actor));
     if (method === "runs") return attempt(() => this.memory.runsOf(arg as RunsQuery | undefined, actor));
+    if (method === "troubles") return attempt(() => this.memory.troublesOf(arg as TroublesQuery | undefined, actor));
     if (method === "context") return this.contextFor(arg as ContextInput, actor);
     // It looks only through the sessions of the actor.
     if (method === "mentions") return this.mentions(arg as MentionsInput);

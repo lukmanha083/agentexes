@@ -35,6 +35,7 @@ This document is for whoever connects an agent platform or other software to it.
 | Approvals that stand | One yes for all that is like it, up to a limit and until a time | `decide` with `standing`, `approvals`, `revokeApproval` |
 | Audit | What an action decided, wrote and left to do | `explain` |
 | Runs and steps | The trace of an agent at work on a goal: each tool it used, what came of it, and whether the goal was reached | `startRun`, `addStep`, `endRun`, `judgeRun`, `runs`, `run` |
+| Troubles of tools | How each tool failed before, how often and in how many runs, and what it was given when it then worked. Counted from the steps, with no model; a step that fails is told of it as it is written | `troubles`, `addStep` |
 | Skills | How a thing is done well: proposed and tried by an agent, approved by a person, with a record of the runs that used it | `proposeSkill`, `reviewSkill`, `useSkill`, `skills` |
 | Jobs | Work that runs later, tried again when it fails | `act` with `job`, `jobs` |
 | Claims | What was said and not confirmed, kept apart from facts | `claim`, `confirm`, `reject`, `claims` |
@@ -181,7 +182,7 @@ Step 4 answers `"outcome": "allowed"`. With a token for another actor it answers
 | `name` | What it is for, for whoever reads the list |
 | `actor` | Whom it acts for in `act`, `checkAction` and `extract`. `actor` may then be left out of the request; another one gets a 403. **`"*"`: the caller says who**, for your own server that knows its users from their login |
 | `spaces` | The spaces it opens: `["user:ana"]`, or all whose names begin so, `["user:*"]`. `"common"` is the common memory, and the default |
-| `methods` | Default: `head`, `recall`, `history`, `claims`, `resolve`, `graph`, `entity`, `profile`, `habits`, `checkAction`, `act`, `explain`, `jobs`, `compile`, `extract`, `inbox`, `approvals`, `startRun`, `addStep`, `endRun`, `run`, `runs`, `proposeSkill`, `useSkill`, `skills`, `addMessages`, `toCompact`, `toSummarize`, `summarize`, `session`, `sessions`, `mentions`, `context`, `duplicates`, `patterns`, `erasures`. **A person's token also needs `decide`, `settle`, `revokeApproval`, `judgeRun`, `reviewSkill`, `merge`, `erasure` and `erase`; name them, and give them to no agent.** Name `defineOntology`, `definePolicy`, `share`, `spaces`, `transact`, `remember` or `flushIndex` to give them: **they write past the policies** |
+| `methods` | Default: `head`, `recall`, `history`, `claims`, `resolve`, `graph`, `entity`, `profile`, `habits`, `checkAction`, `act`, `explain`, `jobs`, `compile`, `extract`, `inbox`, `approvals`, `startRun`, `addStep`, `endRun`, `run`, `runs`, `troubles`, `proposeSkill`, `useSkill`, `skills`, `addMessages`, `toCompact`, `toSummarize`, `summarize`, `session`, `sessions`, `mentions`, `context`, `duplicates`, `patterns`, `erasures`. **A person's token also needs `decide`, `settle`, `revokeApproval`, `judgeRun`, `reviewSkill`, `merge`, `erasure` and `erase`; name them, and give them to no agent.** Name `defineOntology`, `definePolicy`, `share`, `spaces`, `transact`, `remember` or `flushIndex` to give them: **they write past the policies** |
 | `reads` | `"granted"`: only what the policies let the actor read (section 7). `"all"`: all of the tenant. **Default: `"granted"`; for the actor `"*"`, `"all"`** |
 | `expiresAt` | A time. Default: it holds until it is revoked |
 
@@ -426,17 +427,23 @@ Every method takes one argument, and those that write a key besides (section 4).
 A **run** is an agent at work on one goal; a **step** is one use of a tool. (`runs.ts`)
 
 - **`startRun({ actor, goal, parent? })`** → `{ id }`. `parent`: the run this is a part of, when an agent hands work to another.
-- **`addStep({ actor, run, tool, input?, output?, error?, ms?, tokens?, cost?, action?, ref? })`** → `{ n, before }`. Write it when the tool is done. `tokens` is `{ input, output }`; `action` is the `actionId` from `act`; `ref` says where the whole output is, if you keep it elsewhere.
+- **`addStep({ actor, run, tool, input?, output?, error?, ms?, tokens?, cost?, action?, ref? })`** → `{ n, before, seen? }`. Write it when the tool is done. `tokens` is `{ input, output }`; `action` is the `actionId` from `act`; `ref` says where the whole output is, if you keep it elsewhere.
   - **`before` is not `null` if the run did the very same before**: `{ times, last, error }`, with the number of the last such step and its error. Tell the model, and it stops going in circles.
+  - **`seen` is there for a step with an `error`**: `null`, or `{ times, runs, last, then }` if this tool failed in this way before, as `troubles` tells two failures apart. `then` is the step by which the tool next worked there, or `null`. Tell the model that too. So that a step need not wait, less is looked through than for `troubles`: the 20 latest runs of the actor, and of those with a failed step as many as have 2000 steps together, up to 500 failed steps. `null` says that it is not among these, not that it never was.
 - **`endRun({ actor, run, result, reason? })`** → the run. `result` is what the agent says: `reached`, `failed` or `stopped`.
 - **`judgeRun({ actor, run, reached, reason? })`** → as `act`. Whether it was so, from a person or a program that checked, as a test run. It is the action `judgeRun`, which a policy must allow; nobody judges their own run.
 - **`run({ id, after?, limit? })`** → the run with `trace`, its steps, `skills`, those it used, and `parts`, the runs it is the parent of; or `null`.
 - **`runs({ like?, actor?, parent?, result?, reached?, limit? })`** → runs, the latest first. `like` finds goals with the same words, the likest first. `result: "running"`: not ended. `reached: null`: ended, and judged by nobody yet. Default `limit`: 100.
+- **`troubles({ actor?, tool?, limit? })`** → `{ troubles, looked, more }`: the ways in which tools failed, the most frequent first, and of those as frequent the latest. Each is `{ tool, error, times, runs, firstAt, lastAt, last, then }`: `error` is the first 400 letters of it as it was last written, `last` the step it was last in, `{ run, n }`, and `then` the next step of that run by which the same tool worked, `{ n, input }`, or `null` if none of the 20 steps after it did. `input` is what it was given, and `null` if that was nothing, more than 400 letters, or has a character that is 0: read the step with `run` then. `limit` is 1 to 100, by default 20.
+  - **Two errors are one trouble if their first 400 letters differ only in capitals, in spaces, and in what is new each time**: a date or a time, an id (eight or more letters and digits with a digit among them, as a UUID, a hash or an address has), and a number of four digits or more. "Timeout after 30123 ms" and "timeout after 45999 ms" are one, "HTTP 404" and "HTTP 500" are two.
+  - **A token opens it if it was made after this method was there**, or names it: the methods of a token are those of the day it was made.
+  - **An actor is shown those of the runs it may see**, as with `runs`: its own and their parts, or all with the action `readRuns`.
+  - **The latest 1000 runs are looked through**, and of those with a failed step as many as have 20,000 steps together, up to 5000 failed steps. `looked` is how many runs with a failed step that was, and `more` says that there was more than this. Nothing is kept for it beside the steps.
 
 | To | Do |
 |---|---|
 | Go on after a crash | `runs({ actor, result: "running" })`, then `run`. A step that was under way is not there: look whether it was done |
-| Not repeat old mistakes | Before starting, `runs({ like: goal, reached: false })` |
+| Not repeat old mistakes | Before starting, `runs({ like: goal, reached: false })`, and `troubles({ actor })` for what its tools fail by |
 | See what serves | `runs({ like: goal, reached: true })` |
 
 - **Only its agent writes to a run.** An actor sees its own runs and those that are part of them; all, if a policy allows it the action `readRuns`.
@@ -691,7 +698,7 @@ A retraction says that something is not so, and keeps it. An erasure is for what
 - **`extract({ actor, messages })`** → see section 8.
 - **`flushIndex()`** → `{ indexed, pending, leftOut, error }`. `leftOut`: texts the embedder did not take in 5 tries while it took others; they are found by their words only, why is written to the log, and they are not tried again, also not by another embedder. The first 4,000 characters of a text are embedded. New text is sent to the vector index a few seconds after it is written; this sends it now. **Vectorize then takes its own time to show it to queries: about 2 minutes when measured once with 130 facts, and Cloudflare gives no bound.** `pending` and `notes` know only what was sent, not what Vectorize shows already. Keyword search has it at once.
 
-`limit` is 1 to 10,000. By default it is 1,000 for `recall`, `history`, `claims`, `inbox`, `jobs`, the messages of `session`, and the steps and the parts of `run`; 100 for `runs`, `sessions`, `skills`, `toCompact`, `duplicates`, `erasures` and `spaces`; 20 for `patterns`; for the others it is said with them. Lists are not paged.
+`limit` is 1 to 10,000. By default it is 1,000 for `recall`, `history`, `claims`, `inbox`, `jobs`, the messages of `session`, and the steps and the parts of `run`; 100 for `runs`, `sessions`, `skills`, `toCompact`, `duplicates`, `erasures` and `spaces`; 20 for `patterns` and `troubles`, where it is 100 at most; for the others it is said with them. Lists are not paged.
 
 ## 7. Policies: what an actor may do
 
@@ -913,7 +920,7 @@ A loop that works:
    - **Say in your instructions that memory may be old**: "Memory may be out of date. Check what matters with your tools before you rely on it." TeslaDB tells what was so when it was written, and does not say how long ago. In a test, where another system had changed a fact, a small model was right in 9 of 24 tasks without this sentence and in all 24 with it. It then checks everything, at a third more cost (research.md §26.7).
    - **Better, do not copy here what another system changes all the time**, as stock or the status of an order. Give the agent a tool that reads it there.
 3. **When the agent wants to do something**, call `act`. Do it outside only if `outcome` is `allowed`. If it is `waiting`, go on with something else and ask `explain` later.
-4. **Around the loop**, call `startRun`, `useSkill` for the skill of `context` that fits, an `addStep` after each tool, and `endRun`. Have a test or a person `judgeRun`.
+4. **Around the loop**, call `startRun`, `useSkill` for the skill of `context` that fits, an `addStep` after each tool, whose `before` and `seen` you tell the model, and `endRun`. Have a test or a person `judgeRun`.
 5. **After a conversation**, call `extract`. **Show `inbox()` to a person**: actions, claims, what is unclear and the skills to review, in one list. With spaces, `spaces({ waiting: true })` says whose.
 6. **When a user leaves**, `deleteSpace`.
 
@@ -983,7 +990,7 @@ Rules to keep:
 - **What is new is not found by meaning at once** where Vectorize is used, in the common memory: once it took 76 seconds. By its words it is found at once, and a space, which searches its own vectors, does not wait for Vectorize.
 - **Asking.** Nobody is told that something waits: your software looks at `inbox`. An action that acts outside is not done by TeslaDB: after a yes your software does it, and must see to it that it is done once.
 - **Long talks.** TeslaDB says when to summarize and of what, and does not write the summary, nor can it see whether it is a good one. In a test of 30 questions about what was said early in a talk of 40,000 tokens, 21 to 23 were answered rightly from a sixth of the tokens, and 24 from the whole talk (research.md §20.5): **what neither the summary nor the search brings up is not known to the agent**, so give it `session` or `context` as a tool. Tokens are counted as four letters to one: for other languages than English, JSON and code it is more, so leave room. A long run of tools is not compacted: `context` tells nothing of the run going on. `toCompact` looks in one space.
-- **Runs and skills**: `runs({ like })` and `skills({ like })` go by words, not meaning: "sign-in" does not find "login". Only an actor who could use 10 skills or fewer, and asks without `name` or `state`, is given the others too. `context` goes by both. No skill is written from runs by itself: an agent or a person proposes it. Runs are not cleared: 10,000 steps of full length are some 80 MB.
+- **Runs and skills**: `runs({ like })` and `skills({ like })` go by words, not meaning: "sign-in" does not find "login". Only an actor who could use 10 skills or fewer, and asks without `name` or `state`, is given the others too. `context` goes by both. No skill is written from runs by itself: an agent or a person proposes it. `troubles` goes by the letters of an error, not by what it means: a tool that words one failure in two ways has two troubles, and what it then worked with is what came next, not what is known to have mended it. Runs are not cleared: 10,000 steps of full length are some 80 MB.
 - **Names.** People who share a name are told apart by nobody but a person. Nicknames ("Bob" for Robert) and titles other than Mr, Mrs, Ms, Miss and Dr are not known. A merge of two entities cannot be taken back by a call, and `duplicates` looks in one space only: 269 ms among 30,000. A lookup reads all names of its type: 12 ms among 5,000 customers and 42 ms among 30,000 orders, on a laptop.
 - **Extraction.** English messages only were tried. The API refuses a schema that grows too large: 11 events were fine; many more may need two ontologies or fewer fields.
 - **Graph.** Paths have 3 steps at most, `graph` 6 hops and 1,000 entities, and both stay in one space. There is no query language, and no weights, ranking or analysis of a whole graph.

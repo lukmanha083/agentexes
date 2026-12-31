@@ -12,7 +12,7 @@ export const METHODS = [
   "head", "defineOntology", "definePolicy", "transact", "remember", "recall",
   "history", "claims", "resolve", "graph", "entity", "profile", "habits", "checkAction", "act", "explain", "jobs", "compile", "extract", "flushIndex",
   "inbox", "decide", "settle", "approvals", "revokeApproval",
-  "startRun", "addStep", "endRun", "judgeRun", "run", "runs",
+  "startRun", "addStep", "endRun", "judgeRun", "run", "runs", "troubles",
   "proposeSkill", "reviewSkill", "useSkill", "skills",
   "addMessages", "toCompact", "toSummarize", "summarize", "session", "sessions", "mentions", "context",
   "share", "spaces", "deleteSpace", "duplicates", "patterns", "merge", "erasure", "erase", "erasures",
