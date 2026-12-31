@@ -1751,7 +1751,7 @@ What it does not show: notes given whole and with no search, as Mastra does, nor
 | What the user likes (30) | 23, 22, 22 | 26, 28 |
 | Over several sessions (121) | 102, 99, 99 | 103 |
 
-- **What the user likes: better, by some five of 30**, 27 against 22 on average, 90 in 100 against 74. The same search, the same tokens read (27,100 against 28,000): the model draws more from what is found. One question was wrong in both runs (publications and conferences to recommend), four in one of them. Two runs with Sonnet before the changes of §30 gave 26 and 27, so those changes moved nothing here.
+- **What the user likes: better, by some five of 30**, 27 against 22 on average, 90 in 100 against 74. The same search, the same tokens read (27,100 against 28,000): the model draws more from what is found. One question was wrong in both runs (publications and conferences to recommend), four in one of them. Two answers of Sonnet from the day before, while §30 was worked on, were judged 26 and 27 by Haiku: the same.
 - **Over several sessions: no better.** 103 against 99 to 102 is within what two runs differ by. Of the 13 that Haiku got wrong in all three runs Sonnet got 2 right, and of the 92 that Haiku always got right it got 4 wrong. It searched less (1.4 searches a question against 2) and read less (19,500 tokens against 26,800).
 - **So what fails over several sessions is not mended by this model**: it is what must be found and put together from many sessions, as §30 and §31 found, and a model that stops searching sooner finds no more of it. What fails with what the user likes is mostly the model's part, and a stronger one mends most of it.
 - One run of 121 questions shows a difference of five or more, not less.
