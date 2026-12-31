@@ -120,9 +120,15 @@ fn seen(part: &[u8]) -> Result<Seen, Error> {
             }
             if tag.name == b"drawing" {
                 // The prefix of the relationship is the sheet's to choose.
-                let id = attribute(tag.attributes, b"id").ok_or_else(|| {
-                    Error::new("the drawing of the sheet is named in a way that is not understood")
-                })?;
+                // The relationship's `id` under its usual prefix, before
+                // another attribute that ends like it; then under any.
+                let id = attribute(tag.attributes, b"r:id")
+                    .or_else(|| attribute(tag.attributes, b"id"))
+                    .ok_or_else(|| {
+                        Error::new(
+                            "the drawing of the sheet is named in a way that is not understood",
+                        )
+                    })?;
                 seen.drawing = Some(id.to_vec());
             }
         }

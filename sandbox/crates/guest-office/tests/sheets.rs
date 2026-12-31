@@ -349,6 +349,62 @@ fn output_that_cannot_be_written_is_an_error_not_a_crash() {
 }
 
 #[test]
+fn a_prefix_outside_the_cells_or_in_a_sheet_left_alone_refuses_nothing() {
+    let dir = scratch("control");
+    let out = dir.join("out.xlsx");
+    let path = out.to_str().expect("path");
+    // The place of a control has a row and a column of the drawings' names.
+    let control = format!(
+        "<worksheet xmlns=\"{MAIN}\" xmlns:xdr=\"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing\"><sheetData><row r=\"1\"><c r=\"A1\"><v>1</v></c></row></sheetData><controls><control shapeId=\"1\" name=\"c\"><controlPr><anchor><from><xdr:col>1</xdr:col><xdr:row>1</xdr:row></from></anchor></controlPr></control></controls></worksheet>"
+    );
+    let book = workbook(&dir, "control.xlsx", ("", ""), &[("Form", &control)], &[]);
+    let done = edit(&[&book, path, "B2=7"]);
+    assert!(done.status.success(), "{}", said(&done));
+    let written = part(path, "xl/worksheets/sheet1.xml").expect("sheet");
+    assert!(
+        written.contains("<xdr:row>1</xdr:row>") && written.contains("r=\"B2\""),
+        "{written}"
+    );
+
+    // An attribute that ends like another is not taken for it.
+    assert_eq!(
+        guest_office::xml::attribute(b" custom:id=\"note\" id=\"7\"", b"id"),
+        Some(&b"7"[..])
+    );
+    assert_eq!(
+        guest_office::xml::attribute(b" r:id=\"rId7\"", b"id"),
+        Some(&b"rId7"[..])
+    );
+
+    // A sheet is added to a workbook whose first sheet has a prefix.
+    let sheet = format!(
+        "<c:worksheet xmlns:c=\"{MAIN}\"><c:sheetData><c:row r=\"1\"><c:c r=\"A1\"><c:v>1</c:v></c:c></c:row></c:sheetData></c:worksheet>"
+    );
+    let book = workbook(
+        &dir,
+        "prefixed.xlsx",
+        ("", ""),
+        &[("Prefixed", &sheet)],
+        &[],
+    );
+    let rows = dir.join("rows.csv");
+    std::fs::write(&rows, "a,b\n1,2\n").expect("write");
+    std::fs::remove_file(&out).expect("remove");
+    let done = edit(&[
+        &book,
+        path,
+        "--add-sheet",
+        "New",
+        rows.to_str().expect("path"),
+    ]);
+    assert!(done.status.success(), "{}", said(&done));
+    assert_eq!(
+        part(path, "xl/worksheets/sheet1.xml").expect("sheet"),
+        sheet
+    );
+}
+
+#[test]
 fn a_sheet_or_styles_with_a_prefix_are_not_written_into() {
     let dir = scratch("prefix");
     let out = dir.join("out.xlsx");

@@ -420,6 +420,11 @@ fn computed_on_load(mut part: Vec<u8>) -> Vec<u8> {
     let mut at = 0;
     while let Some(tag) = next_tag(&part, at) {
         at = tag.to;
+        // The workbook's own, which stands before its extensions: one of
+        // an extension is another program's.
+        if tag.name == b"extLst" {
+            break;
+        }
         if tag.name != b"calcPr" || tag.closing {
             continue;
         }

@@ -229,7 +229,12 @@ fn set(part: &[u8], paragraph: &Paragraph, text: &str, edits: &mut Vec<Edit>) {
             if paragraph.bare() {
                 // `<w:p/>` is opened for it.
                 let open = &part[paragraph.from..paragraph.to.saturating_sub(2)];
-                let whole = [open, b">", &run, b"</w:p>"].concat();
+                // Closed by the name it was opened with, whatever its prefix.
+                let name = open[1..]
+                    .split(|b| b.is_ascii_whitespace())
+                    .next()
+                    .unwrap_or(b"w:p");
+                let whole = [open, b">", &run, b"</", name, b">"].concat();
                 edits.push((paragraph.from, paragraph.to, whole));
                 return;
             }

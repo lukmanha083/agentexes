@@ -2085,11 +2085,12 @@ impl Book<'_> {
                 takes(1, 1)?;
                 let all = txt(0)?;
                 // Not `number_in`, to which `-1` and `1e-5` are numbers; and
-                // no day before the first of a workbook that counts from 1904.
+                // in Excel no day before the first of a workbook that counts
+                // from 1904, which LibreOffice gives as a day below 0.
                 let later = if self.from_1904 { 1462.0 } else { 0.0 };
                 let day = crate::sheet::date(all.trim().as_bytes())
                     .map(|(serial, _)| serial.floor() - later)
-                    .filter(|day| *day >= 0.0);
+                    .filter(|day| *day >= 0.0 || libre());
                 match day {
                     Some(day) => Ok(Value::Number(day)),
                     None => unsure(format!(

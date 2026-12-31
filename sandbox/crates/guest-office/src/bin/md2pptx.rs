@@ -105,6 +105,8 @@ struct Slide {
     table: Vec<Vec<String>>,
     /// The line its table begins on.
     table_line: usize,
+    /// The rows of the table that were not kept: it is refused.
+    more: usize,
     header: bool,
     notes: Vec<String>,
     figures: Vec<Figure>,
@@ -244,6 +246,14 @@ fn slides(input: &str, media: &mut Media) -> Result<Vec<Slide>, Error> {
                 if slide.table.is_empty() {
                     slide.table_line = i;
                 }
+                // A row past what a slide has room for is counted, for the
+                // refusal below, and not kept: a table of a million rows is
+                // a few megabytes of Markdown.
+                if slide.table.len() > ROOM / ROW {
+                    slide.more += 1;
+                    open = false;
+                    continue;
+                }
                 slide.table.push(row);
             }
             open = false;
@@ -299,7 +309,7 @@ fn slides(input: &str, media: &mut Media) -> Result<Vec<Slide>, Error> {
             && slide.figures.is_empty();
         // A table is not made smaller: what does not fit would stand below
         // the slide, or be left out.
-        let (rows, text) = (slide.table.len(), !slide.lines.is_empty());
+        let (rows, text) = (slide.table.len() + slide.more, !slide.lines.is_empty());
         let fit = if text {
             (ROOM - text_room(rows) - MARGIN / 4) / ROW
         } else {

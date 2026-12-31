@@ -370,9 +370,14 @@ fn rewrite(
     while let Some(tag) = next_tag(part, at) {
         at = tag.to;
         // What is written here has no prefix: beside `<x:v>` and before
-        // `</x:row>` it would not be XML.
+        // `</x:row>` it would not be XML. Only the sheet's own elements are
+        // asked: the place of a control, after the cells, has an `xdr:row`.
         if edits.is_some()
-            && matches!(tag.name, b"worksheet" | b"sheetData" | b"row" | b"c")
+            && (if in_data {
+                matches!(tag.name, b"row" | b"c")
+            } else {
+                !seen_data && matches!(tag.name, b"worksheet" | b"sheetData")
+            })
             && tag.to - tag.from
                 != tag.name.len() + tag.attributes.len() + 2 + usize::from(tag.closing || tag.empty)
         {
@@ -984,6 +989,11 @@ fn computed_on_load(mut part: Vec<u8>) -> Vec<u8> {
     let mut at = 0;
     while let Some(tag) = next_tag(&part, at) {
         at = tag.to;
+        // The workbook's own, which stands before its extensions: one of
+        // an extension is another program's.
+        if tag.name == b"extLst" {
+            break;
+        }
         if tag.name != b"calcPr" || tag.closing {
             continue;
         }
@@ -1647,7 +1657,8 @@ fn run(args: &[String]) -> Result<(), Error> {
         } else if is_sheet && ((name == target && changes) || !keep_results) {
             let part = member.bytes(LIMIT)?;
             archive.begin(&name)?;
-            let edits = (name == target).then_some(&mut edits);
+            // A sheet nothing is written into is not asked how it is written.
+            let edits = (name == target && changes).then_some(&mut edits);
             rewrite(&part, edits, !keep_results, &mut archive)?;
             archive.end()?;
         } else if name == "xl/workbook.xml" {

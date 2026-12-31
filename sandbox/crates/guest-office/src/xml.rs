@@ -58,7 +58,16 @@ impl Scanner {
     /// tag, or the document was cut short or has a comment, a section or a
     /// quoted value without an end, and what followed it was not read.
     pub fn end(&self) -> Result<(), Error> {
-        if self.pending.contains(&b'<') {
+        // A comment after the last tag is left over whole, and is none of those.
+        let mut rest = &self.pending[..];
+        while let Some(open) = rest.iter().position(|&b| b == b'<') {
+            let ended = section(&rest[open..]).and_then(|(held, mark)| {
+                Some(open + held + position_of(&rest[open + held..], mark)? + 3)
+            });
+            let Some(ended) = ended else { break };
+            rest = &rest[ended..];
+        }
+        if rest.contains(&b'<') {
             return Err(Error::new(
                 "the XML of the file ends inside a tag, a comment or a quoted value",
             ));
@@ -220,9 +229,18 @@ pub fn attributes(attributes: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
 /// The value of the attribute `name` among `attributes`, with or without a
 /// prefix (`r:id` for `id`), as it is in the file.
 pub fn attribute<'a>(all: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
-    attributes(all)
-        .find(|(key, _)| *key == name || (local(key) == name && !key.starts_with(b"xmlns")))
-        .map(|(_, value)| value)
+    // The attribute of that very name before one that only ends like it
+    // (`id` before `custom:id`).
+    let mut like = None;
+    for (key, value) in attributes(all) {
+        if key == name {
+            return Some(value);
+        }
+        if like.is_none() && local(key) == name && !key.starts_with(b"xmlns") {
+            like = Some(value);
+        }
+    }
+    like
 }
 
 /// Appends `raw` to `out` with its character references resolved.
@@ -404,6 +422,8 @@ mod tests {
     fn a_document_that_ends_inside_a_tag_is_no_document() {
         for (document, whole) in [
             ("<a><b/></a>\n", true),
+            ("<a><b/></a>\n<!-- by a tool > -->\n<!---->", true),
+            ("<a><b/></a><!-- by a tool -->\n<!-- cut", false),
             ("<a><!-- no end > <b/></a>", false),
             ("<a><b x='></b></a>", false),
             ("<a><b", false),
