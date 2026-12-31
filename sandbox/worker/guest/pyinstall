@@ -32,7 +32,8 @@ outside() { grep -e '^/' -e '^\.\./' -e '/\.\./' -e '/\.\.$' -e '^\.\.$' -e '^\.
 # have files in one directory, and a file that the list $2 names too is
 # another package's and stays. Fails when there is no room for its own list
 # (1), and when a directory of the list is a link (2), under which nothing
-# is removed: the record is then kept, for the next run to go by.
+# is removed, nor in a __pycache__ that is one: the record is then kept,
+# for the next run to go by.
 unpack_undo() {
   (
     cd "$D" || exit 1
@@ -48,12 +49,15 @@ unpack_undo() {
     # list names under it is not removed, since that would remove a file
     # of another place, and the record is then kept (the end with 2).
     sed -n 's,/[^/]*$,,p' "$T/all" | awk '{ for (;;) { print; if (!sub("/[^/]*$", "")) break } }' | sort -u |
-      while IFS= read -r d; do [ -L "$d" ] && printf '%s\n' "$d"; done > "$T/led"
+      while IFS= read -r d; do if [ -L "$d" ]; then printf '%s\n' "$d" || exit 1; fi; done > "$T/led" || exit 1
     awk -v led="$T/led" 'BEGIN { while ((getline l < led) > 0) under[++n] = l "/" }
       { for (i = 1; i <= n; i++) if (index($0, under[i]) == 1) next; print }' "$T/all" > "$T/own" || exit 1
     tr '\n' '\0' < "$T/own" | xargs -0 rm -f -- 2>/dev/null
     sed -n 's,\.py$,,p' "$T/own" | while IFS= read -r p; do
       case "$p" in */*) pre=${p%/*}/; b=${p##*/} ;; *) pre=; b=$p ;; esac
+      # Not through a link, as above: what Python compiled is where the
+      # link leads, and stays.
+      [ -L "${pre}__pycache__" ] && { echo "${pre}__pycache__" >> "$T/led"; continue; }
       # Not one that another package's list names.
       for c in "${pre}__pycache__/$b".*.pyc; do
         [ -e "$c" ] && ! grep -Fxq -- "$c" "$2" && rm -f -- "./$c"
@@ -119,8 +123,14 @@ case "$1" in
     [ -e "$R/$n" ] || { echo "pyinstall: $a is not installed" >&2; continue; }
     others "$n"
     unpack_undo "$R/$n" "$T/others" || {
-      [ $? -eq 2 ] && echo "pyinstall: $a was not removed whole: a directory of it is a link, and what is under it stays" >&2 ||
+      if [ $? -eq 2 ]; then
+        # Its other files are gone: it is no more installed, and a run
+        # that asks for it finds it cut off and unpacks it again.
+        rm -f "$R/.done/$n"
+        echo "pyinstall: $a was not removed whole: a directory of it is a link, and what is under it stays" >&2
+      else
         echo "pyinstall: $a was not removed: no room in /tmp to do it" >&2
+      fi
       exit 1
     }
     rm -f "$R/$n" "$R/.done/$n"

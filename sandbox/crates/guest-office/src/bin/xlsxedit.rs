@@ -983,65 +983,6 @@ fn without_sheets(part: &[u8], gone: &[usize]) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
-/// The workbook's part with the order to compute every formula when the
-/// file is opened.
-fn computed_on_load(mut part: Vec<u8>) -> Vec<u8> {
-    let (mut at, mut depth) = (0, 0usize);
-    while let Some(tag) = next_tag(&part, at) {
-        at = tag.to;
-        if matches!(tag.name.first(), Some(b'?' | b'!')) {
-            continue;
-        }
-        if tag.closing {
-            depth = depth.saturating_sub(1);
-            continue;
-        }
-        let of_workbook = depth == 1;
-        depth += usize::from(!tag.empty);
-        if !of_workbook {
-            continue;
-        }
-        // The workbook's own, which stands before its extensions: one of
-        // an extension is another program's. The list of a view's
-        // extensions is not the workbook's.
-        if tag.name == b"extLst" {
-            break;
-        }
-        if tag.name != b"calcPr" {
-            continue;
-        }
-        let said = attributes(tag.attributes).find(|(key, _)| *key == b"fullCalcOnLoad");
-        // Where the order goes, and what it takes the place of.
-        let (from, to, order) = match said {
-            Some((_, b"1" | b"true")) => return part,
-            // The value stands where it is in the part: said otherwise, it is replaced.
-            Some((_, value)) => {
-                let from = value.as_ptr() as usize - part.as_ptr() as usize;
-                (from, from + value.len(), &b"1"[..])
-            }
-            None => {
-                let name = tag.to - tag.attributes.len() - 1 - usize::from(tag.empty);
-                (name, name, &b" fullCalcOnLoad=\"1\""[..])
-            }
-        };
-        part.splice(from..to, order.iter().copied());
-        return part;
-    }
-    let after = [
-        "<oleSize",
-        "<customWorkbookViews",
-        "<pivotCaches",
-        "<smartTagPr",
-        "<smartTagTypes",
-        "<webPublishing",
-        "<fileRecoveryPr",
-        "<webPublishObjects",
-        "<extLst",
-        "</workbook>",
-    ];
-    inserted(&part, &after, "<calcPr fullCalcOnLoad=\"1\"/>").unwrap_or(part)
-}
-
 fn run(args: &[String]) -> Result<(), Error> {
     let usage = || Error::new(USAGE);
     let [input, output, rest @ ..] = args else {
@@ -1742,7 +1683,7 @@ fn run(args: &[String]) -> Result<(), Error> {
                 })?;
             }
             // Formulas are computed when the file is opened.
-            part = computed_on_load(part);
+            part = book::computed_on_load(part);
             archive.put(member, &part)?;
         } else if name == "xl/_rels/workbook.xml.rels" {
             let mut part = without(&member.bytes(LIMIT)?, b"Relationship", b"calcChain");

@@ -203,20 +203,26 @@ fn appended(part: &[u8], added: &str, name: &str) -> Result<Vec<u8>, Error> {
 /// prefix the part writes its own with: without it, beside `<p:Override>`,
 /// an element is of no namespace and the package is not read.
 pub fn packaged(part: &[u8], added: &str, name: &str) -> Result<Vec<u8>, Error> {
-    let refused = || Error::new(format!("{name} cannot be added to"));
-    let at = part
-        .windows(2)
-        .rposition(|w| w == b"</")
-        .ok_or_else(refused)?;
-    let root = part[at + 2..]
-        .split(|&b| b == b'>')
-        .next()
-        .unwrap_or_default();
-    let Some(colon) = root.iter().position(|&b| b == b':') else {
-        return appended(part, added, name);
-    };
-    let prefix = std::str::from_utf8(&root[..=colon]).map_err(|_| refused())?;
-    appended(part, &added.replace('<', &format!("<{prefix}")), name)
+    // The tag that closes the root: the last that closes anything, which
+    // a comment after it is not.
+    let (mut at, mut root) = (0, None);
+    while let Some(tag) = next_tag(part, at) {
+        at = tag.to;
+        if tag.closing && !matches!(tag.name.first(), Some(b'?' | b'!')) {
+            root = Some((
+                tag.from,
+                tag.name.as_ptr() as usize - part.as_ptr() as usize,
+            ));
+        }
+    }
+    let (from, named) = root.ok_or_else(|| Error::new(format!("{name} cannot be added to")))?;
+    let prefix = String::from_utf8_lossy(&part[from + 2..named]);
+    let added = added.replace('<', &format!("<{prefix}"));
+    let mut out = Vec::with_capacity(part.len() + added.len());
+    out.extend_from_slice(&part[..from]);
+    out.extend_from_slice(added.as_bytes());
+    out.extend_from_slice(&part[from..]);
+    Ok(out)
 }
 
 /// A part of relationships that holds `added`.
@@ -507,6 +513,12 @@ mod tests {
             "<p:Types xmlns:p=\"t\"><p:Default Extension=\"xml\"/><p:Override PartName=\"/a\" ContentType=\"b\"/><p:Override PartName=\"/c\" ContentType=\"d\"/></p:Types >\n"
         );
         assert!(packaged(b"no element", added, "types").is_err());
+        // A comment after the root, whatever it holds, is not the root.
+        let trailed = b"<Types xmlns=\"t\"></Types><!-- by </x:tool> -->";
+        assert_eq!(
+            text(packaged(trailed, added, "types").expect("added")),
+            format!("<Types xmlns=\"t\">{added}</Types><!-- by </x:tool> -->")
+        );
     }
 
     #[test]

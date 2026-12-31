@@ -321,6 +321,13 @@ fn formulas_are_computed_on_load_whatever_the_workbook_said() {
             assert!(written.contains(wanted), "xlsxedit, {had}: {written}");
             assert_eq!(written.matches("fullCalcOnLoad").count(), 1, "{written}");
             assert_eq!(written.matches("<calcPr").count(), 1, "{written}");
+            // One that is made stands at the workbook's end, not in a view.
+            if had.is_empty() {
+                assert!(
+                    written.ends_with("</sheets><calcPr fullCalcOnLoad=\"1\"/></workbook>"),
+                    "{written}"
+                );
+            }
         }
     }
     std::fs::remove_dir_all(&dir).expect("remove");
@@ -754,13 +761,19 @@ fn a_date_stays_a_date_under_styles_that_cannot_be_added_to() {
         );
         // In the cell that shows dates the date is a number, as it was;
         // in the other it is text, since no style can be made for it.
-        let done = edit(&[&book, out, "A1=2026-03-07"]);
+        let done = edit(&[&book, out, "A1=2026-03-07", "B1=2026-03-07"]);
         assert!(done.status.success(), "{}", said(&done));
         let written = part(out, "xl/worksheets/sheet1.xml").expect("sheet");
         assert!(
             written.contains("<c r=\"A1\" s=\"1\"><v>46088</v></c>"),
             "{prefix}: {written}"
         );
+        if !prefix.is_empty() {
+            assert!(
+                written.contains("<c r=\"B1\" t=\"inlineStr\"><is><t>2026-03-07</t></is></c>"),
+                "{written}"
+            );
+        }
     }
     std::fs::remove_dir_all(&dir).expect("remove");
 }
@@ -807,5 +820,42 @@ fn a_new_sheet_is_named_in_a_package_that_writes_a_prefix() {
         "{}",
         said(&read)
     );
+    std::fs::remove_dir_all(&dir).expect("remove");
+}
+
+#[test]
+fn the_order_to_compute_has_the_prefix_of_the_workbook_and_stands_in_no_comment() {
+    let dir = scratch("order");
+    let out = dir.join("out.xlsx");
+    let out = out.to_str().expect("path");
+    let sheet = column(&["<v>1</v>"]);
+    let list = "sheets><{0}sheet name=\"S\" sheetId=\"1\" r:id=\"rId1\"/></{0}sheets";
+    for (prefix, declared) in [("", "xmlns"), ("x:", "xmlns:x")] {
+        let part_in = format!(
+            "<!-- <extLst> </workbook> --><{prefix}workbook {declared}=\"{MAIN}\" xmlns:r=\"{RELATIONSHIPS}\"><{prefix}{}><{prefix}extLst><{prefix}ext uri=\"x\"><calcPr/></{prefix}ext></{prefix}extLst></{prefix}workbook>",
+            list.replace("{0}", prefix)
+        );
+        let book = workbook(
+            &dir,
+            "in.xlsx",
+            ("", ""),
+            &[("S", &sheet)],
+            &[("xl/workbook.xml", &part_in)],
+        );
+        let done = edit(&[&book, out, "A2=5"]);
+        assert!(done.status.success(), "{}", said(&done));
+        let written = part(out, "xl/workbook.xml").expect("workbook");
+        assert!(
+            written.contains(&format!(
+                "</{prefix}sheets><{prefix}calcPr fullCalcOnLoad=\"1\"/><{prefix}extLst>"
+            )),
+            "{written}"
+        );
+        assert!(
+            written.starts_with("<!-- <extLst> </workbook> --><"),
+            "{written}"
+        );
+        assert!(written.contains("<calcPr/>"), "{written}");
+    }
     std::fs::remove_dir_all(&dir).expect("remove");
 }

@@ -2,7 +2,7 @@
 //! are in the archive, and which cell styles are dates.
 
 use crate::look::is_date_format;
-use crate::xml::{Handler, attribute};
+use crate::xml::{Handler, attribute, attributes, next_tag};
 use crate::{Error, find, resolved, scan, text_of, zip};
 
 /// The sheets of the workbook, in its order: name and relationship id; and
@@ -163,6 +163,83 @@ pub fn date_styles(members: &[zip::Member]) -> Result<Vec<bool>, Error> {
         scan(member, &mut styles)?;
     }
     Ok(styles.dates)
+}
+
+/// The workbook's part with the order to compute every formula when the
+/// file is opened: said in the workbook's own `calcPr`, which is made if
+/// there is none, where the format wants it and under the prefix of the
+/// elements beside it.
+pub fn computed_on_load(mut part: Vec<u8>) -> Vec<u8> {
+    // What may follow `calcPr` in a workbook, in the order of the format.
+    const AFTER: [&[u8]; 9] = [
+        b"oleSize",
+        b"customWorkbookViews",
+        b"pivotCaches",
+        b"smartTagPr",
+        b"smartTagTypes",
+        b"webPublishing",
+        b"fileRecoveryPr",
+        b"webPublishObjects",
+        b"extLst",
+    ];
+    let at_of = |part: &[u8], name: &[u8]| name.as_ptr() as usize - part.as_ptr() as usize;
+    let (mut at, mut depth) = (0, 0usize);
+    // Where a new one goes, and where the prefix of the tag there stands.
+    let mut place = None;
+    while let Some(tag) = next_tag(&part, at) {
+        at = tag.to;
+        if matches!(tag.name.first(), Some(b'?' | b'!')) {
+            continue;
+        }
+        if tag.closing {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                // The end of the workbook.
+                place = Some((tag.from, tag.from + 2..at_of(&part, tag.name)));
+                break;
+            }
+            continue;
+        }
+        let of_workbook = depth == 1;
+        depth += usize::from(!tag.empty);
+        if !of_workbook {
+            continue;
+        }
+        // The workbook's own children only: the extensions of a view are
+        // not the workbook's, and a `calcPr` in an extension is another
+        // program's.
+        if AFTER.contains(&tag.name) {
+            place = Some((tag.from, tag.from + 1..at_of(&part, tag.name)));
+            break;
+        }
+        if tag.name != b"calcPr" {
+            continue;
+        }
+        let said = attributes(tag.attributes).find(|(key, _)| *key == b"fullCalcOnLoad");
+        // Where the order goes, and what it takes the place of.
+        let (from, to, order) = match said {
+            Some((_, b"1" | b"true")) => return part,
+            // The value stands where it is in the part: said otherwise, it is replaced.
+            Some((_, value)) => {
+                let from = at_of(&part, value);
+                (from, from + value.len(), &b"1"[..])
+            }
+            None => {
+                let name = tag.to - tag.attributes.len() - 1 - usize::from(tag.empty);
+                (name, name, &b" fullCalcOnLoad=\"1\""[..])
+            }
+        };
+        part.splice(from..to, order.iter().copied());
+        return part;
+    }
+    let Some((at, prefix)) = place else {
+        return part;
+    };
+    let mut order = b"<".to_vec();
+    order.extend_from_slice(&part[prefix]);
+    order.extend_from_slice(b"calcPr fullCalcOnLoad=\"1\"/>");
+    part.splice(at..at, order);
+    part
 }
 
 #[cfg(test)]

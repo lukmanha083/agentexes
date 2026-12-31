@@ -174,17 +174,21 @@ rm -rf /tmp/w /tmp/bin /work/victim`,
     assert.equal(r.stderr, "", JSON.stringify(r));
   });
 
-  await check("what is under a directory that became a link is not removed, and the record stays", async () => {
+  await check("what is under a directory that became a link is not removed, compiled files too, and the record stays without its end", async () => {
     const site = "/root/.local/lib/python3.12/site-packages";
     const r = await exec(
-      `mkdir -p /work/elsewhere && echo kept > /work/elsewhere/file.py && echo own > ${site}/own_file.py && ` +
-        `ln -s /work/elsewhere ${site}/led && printf 'led/file.py\\nown_file.py\\n' > ${site}/.pyinstall/led-package && ` +
-        `pyinstall --remove led-package; echo "status $?"; cat /work/elsewhere/file.py; ls ${site}/own_file.py 2>&1 | grep -c 'No such'; ` +
-        `ls ${site}/.pyinstall/led-package; rm ${site}/led && pyinstall --remove led-package; rm -rf /work/elsewhere`,
+      `mkdir -p /work/elsewhere ${site}/pk && echo kept > /work/elsewhere/file.py && echo own > ${site}/own_file.py && ` +
+        `echo compiled > /work/elsewhere/m.cpython-312.pyc && echo m > ${site}/pk/m.py && ln -s /work/elsewhere ${site}/pk/__pycache__ && ` +
+        `ln -s /work/elsewhere ${site}/led && printf 'led/file.py\\nown_file.py\\npk/m.py\\n' > ${site}/.pyinstall/led-package && ` +
+        `touch ${site}/.pyinstall/.done/led-package && ` +
+        `pyinstall --remove led-package; echo "status $?"; cat /work/elsewhere/file.py /work/elsewhere/m.cpython-312.pyc; ` +
+        `ls ${site}/own_file.py ${site}/pk/m.py ${site}/.pyinstall/.done/led-package 2>&1 | grep -c 'No such'; ` +
+        `ls ${site}/.pyinstall/led-package; rm ${site}/led ${site}/pk/__pycache__ && pyinstall --remove led-package; ` +
+        `ls -d ${site}/pk 2>&1 | grep -c 'No such'; rm -rf /work/elsewhere`,
     );
     assert.equal(
       r.stdout,
-      `status 1\nkept\n1\n${site}/.pyinstall/led-package\nremoved led-package\n`,
+      `status 1\nkept\ncompiled\n3\n${site}/.pyinstall/led-package\nremoved led-package\n1\n`,
       JSON.stringify(r),
     );
     assert.match(r.stderr, /a directory of it is a link/);
