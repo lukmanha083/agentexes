@@ -22,6 +22,13 @@ export class Gate {
     this.queue = Promise.resolve();
     this.pending = new Map();
     this.last = 0;
+    // Admissions asked and not yet decided.
+    this.asked = 0;
+  }
+
+  // Whether nothing is on its way and nothing waits to be decided.
+  get idle() {
+    return this.pending.size === 0 && this.asked === 0;
   }
 
   // Runs `check(pending)` when every admission asked before this one has
@@ -29,6 +36,7 @@ export class Gate {
   // If it does not throw, this put is one of them until the function that
   // is returned is called.
   admit(name, bytes, check) {
+    this.asked += 1;
     const decided = this.queue.then(async () => {
       const now = this.now();
       for (const [token, put] of this.pending) if (put.until <= now) this.pending.delete(token);
@@ -37,13 +45,18 @@ export class Gate {
       this.pending.set(token, { name, bytes, until: now + HELD_MS });
       return () => void this.pending.delete(token);
     });
-    this.queue = decided.catch(() => {});
+    this.queue = decided.then(
+      () => void (this.asked -= 1),
+      () => void (this.asked -= 1),
+    );
     return decided;
   }
 }
 
-// The gates of this isolate, by folder. One that nothing waits at is
-// dropped when there are many, so the names of sandboxes do not add up.
+// The gates of this isolate, by folder. One that nothing waits at or passes
+// is dropped when there are many, so the names of sandboxes do not add up;
+// one that is in use is never dropped, or a second gate of its folder would
+// admit beside it.
 const gates = new Map();
 
 /** The gate of `folder` in this isolate. */
@@ -51,7 +64,7 @@ export function gateOf(folder) {
   let gate = gates.get(folder);
   if (!gate) {
     if (gates.size >= 256) {
-      for (const [name, old] of gates) if (old.pending.size === 0) gates.delete(name);
+      for (const [name, old] of gates) if (old.idle) gates.delete(name);
     }
     gate = new Gate();
     gates.set(folder, gate);

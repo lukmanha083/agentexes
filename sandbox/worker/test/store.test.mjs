@@ -187,6 +187,12 @@ test("puts at the same time are admitted one after another", async () => {
   await assert.rejects(store.put("box", "b", bytes("01234567"), 8), /away/);
   b.put = put;
   await store.put("box", "b", bytes("01234567"), 8);
+  // A put whose writer was lost still counts, but not against the same
+  // put again: 12 on their way and 12 more of that name are 12.
+  await store.remove("box", "b");
+  await store.admit("box", "c", 8);
+  await store.put("box", "c", bytes("01234567"), 8);
+  await rejects(store.put("box", "d", bytes("x"), 1), "store_full");
   // Another sandbox does not wait for this one's bound.
   await store.put("box2", "a", twelve, 12);
 });

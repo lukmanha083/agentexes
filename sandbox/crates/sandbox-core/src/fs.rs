@@ -620,10 +620,11 @@ impl Fs {
             return Err(Errno::EINVAL);
         }
         // The room is checked first: a failure must not leave half of it.
-        let old = match self.resolve(b"/", path, true) {
-            Ok(Resolved { ino: Some(ino), .. }) => self.file(ino)?.len() as u64,
-            _ => 0,
+        let there = match self.resolve(b"/", path, true) {
+            Ok(Resolved { ino: Some(ino), .. }) => Some((ino, self.file(ino)?.len() as u64)),
+            _ => None,
         };
+        let old = there.map_or(0, |(_, len)| len);
         if self
             .bytes
             .saturating_sub(old)
@@ -632,8 +633,28 @@ impl Fs {
         {
             return Err(Errno::ENOSPC);
         }
-        // And the content is made first, so that one there is no room for
-        // leaves the file that is there as it was.
+        // And the memory is had first, so that content there is none for
+        // leaves the file that is there as it was. A file that is there
+        // grows where it is: a second copy beside it, of a file as large as
+        // a sandbox may hold, is memory the object may not have.
+        if let Some((ino, old)) = there {
+            let node = self.inode_mut(ino)?;
+            if let Kind::File(content) = &mut node.kind {
+                content
+                    .try_reserve_exact(data.len().saturating_sub(content.len()))
+                    .map_err(|_| Errno::ENOSPC)?;
+                content.clear();
+                content.extend_from_slice(data);
+                content.shrink_to_fit();
+            }
+            node.mtime = now;
+            node.ctime = now;
+            if let Some(mode) = mode {
+                node.mode = mode & 0o7777;
+            }
+            self.bytes = self.bytes.saturating_sub(old) + data.len() as u64;
+            return Ok(ino);
+        }
         let mut content = Vec::new();
         content
             .try_reserve_exact(data.len())
@@ -648,18 +669,6 @@ impl Fs {
             }
         }
         let r = self.resolve(b"/", path, true)?;
-        if let Some(ino) = r.ino {
-            let old = self.file(ino)?.len() as u64;
-            let node = self.inode_mut(ino)?;
-            node.kind = Kind::File(content);
-            node.mtime = now;
-            node.ctime = now;
-            if let Some(mode) = mode {
-                node.mode = mode & 0o7777;
-            }
-            self.bytes = self.bytes.saturating_sub(old) + data.len() as u64;
-            return Ok(ino);
-        }
         self.create(
             r.parent,
             &r.name,

@@ -109,7 +109,7 @@ test("the command refuses a name that is not one, and a deployment without PyPI"
 });
 
 test("a wheel is taken only for the Python of the image", () => {
-  for (const requires of [undefined, null, "", ">=3.8", ">=3.9,<4", ">= 3.12", "~=3.12", "!=3.0.*,>=3", "==3.12.*", "<3.13"]) {
+  for (const requires of [undefined, null, "", ">=3.8", ">=3.8,", ">=3.9,<4", ">= 3.12", "~=3.12", "!=3.0.*,>=3", "==3.12.*", "<3.13"]) {
     assert.equal(runs(requires), true, String(requires));
   }
   for (const requires of [">=3.13", "<3.12", "==3.11.*", "~=3.11.0", ">=2.7,<3"]) assert.equal(runs(requires), false, requires);
@@ -120,7 +120,8 @@ test("a wheel is taken only for the Python of the image", () => {
   // What the file says of itself counts before what the release says.
   assert.equal(pick({ info: { requires_python: ">=3.8" }, urls: [wheel(any, { requires_python: ">= 3.13, <4" })] }), "python\t>=3.13,<4\n\n\n");
   assert.match(pick({ info: { requires_python: ">=3.13" }, urls: [wheel(any, { requires_python: ">=3.8" })] }), /^ok\t/);
-  assert.equal(pick({ urls: [wheel(any, { requires_python: "whatever" })] }), "python\twhatever\n\n\n");
+  // What is not understood refuses nothing.
+  for (const requires of ["whatever", ">=3.8.0rc1", ">=3.6.*"]) assert.match(pick({ urls: [wheel(any, { requires_python: requires })] }), /^ok\t/, requires);
   // Of several, the one that runs here.
   assert.match(pick({ urls: [wheel(any, { requires_python: ">=3.13" }), wheel("p-2.0-py2.py3-none-any.whl", { requires_python: ">=3.6" })] }), /^ok\t\S+py2\.py3-none-any\.whl\t/);
 });

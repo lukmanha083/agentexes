@@ -1,6 +1,6 @@
 name = "agentexes-sandbox"
 main = "src/index.js"
-# The browser binding's quick actions need 2026-03-24 or later.
+# The browser binding's quick actions and sessions need 2026-03-24 or later.
 compatibility_date = "2026-03-24"
 
 # A command may run for a long time: the sandbox is an interpreter.
@@ -125,9 +125,10 @@ new_sqlite_classes = ["Puts"]
 
 # A bucket of its own, with the image in it: bindings are not inherited by an
 # environment, and without one no command runs (`image_missing`). Make it
-# once, `wrangler r2 bucket create agentexes-sandbox-test`, put the image
-# there after the deployment (`worker/put-image.sh <test URL>`), and delete
-# it with the Worker.
+# once, `wrangler r2 bucket create agentexes-sandbox-test`, with the rule
+# that deletes transfers after 7 days as the other bucket has it (above),
+# put the image there after the deployment (`worker/put-image.sh <test
+# URL>`), and delete it with the Worker.
 [[env.test.r2_buckets]]
 binding = "BACKUPS"
 bucket_name = "agentexes-sandbox-test"

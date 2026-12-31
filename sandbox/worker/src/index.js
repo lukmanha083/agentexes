@@ -223,9 +223,14 @@ function gateFor(env, kind) {
     if (answer.error) throw new CheckpointError(answer.error.code, answer.error.message);
     const held = puts.hold(answer.token).catch(() => {});
     return async () => {
-      // An object that was lost has no gate left to end the put at.
-      await puts.release(answer.token).catch(() => {});
-      await held;
+      try {
+        await puts.release(answer.token);
+        await held;
+      } catch {
+        // The object was lost, and its gate with it, or the call did not
+        // reach it: then the put counts until its time is over (`HELD_MS`),
+        // and nothing here waits for that.
+      }
     };
   };
 }
@@ -391,20 +396,21 @@ export class Meter extends DurableObject {
     );
   }
 
-  // Counts one more of `what` unless this month has `budget` of it: whether
-  // it did. The look and the count are one step, so that requests at the
-  // same time cannot all find room for the last one.
+  // Counts one more of `what` unless this month has `budget` of it: the
+  // month it was counted in, or null. The look and the count are one step,
+  // so that requests at the same time cannot all find room for the last one.
   take(what, budget) {
-    if (this.used(what).amount >= budget) return false;
+    if (this.used(what).amount >= budget) return null;
     this.add(what, 1);
-    return true;
+    return this.month();
   }
 
-  // Gives back one of `what` that `take` counted and that was not used.
-  give(what) {
+  // Gives back one of `what` that `take` counted in `month` and that was
+  // not used.
+  give(what, month) {
     this.ctx.storage.sql.exec(
       "UPDATE used SET amount = MAX(amount - 1, 0), calls = MAX(calls - 1, 0) WHERE month = ? AND what = ?",
-      this.month(),
+      month,
       what,
     );
   }
@@ -415,7 +421,7 @@ const meterFor = (env, what) => ({
   used: async () => (await meterOf(env).used(what)).amount,
   add: (amount) => meterOf(env).add(what, amount),
   take: (budget) => meterOf(env).take(what, budget),
-  give: () => meterOf(env).give(what),
+  give: (month) => meterOf(env).give(what, month),
 });
 const limitOf = (text) => (Number.isFinite(Number(text)) && Number(text) >= 0 ? Number(text) : 0);
 

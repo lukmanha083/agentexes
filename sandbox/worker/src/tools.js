@@ -31,6 +31,8 @@ const IMAGE_LIMIT = 5 * 1024 * 1024;
 // Bytes of a page as Markdown that are read from the browser service; what
 // is returned of them is `TEXT_LIMIT` characters.
 const PAGE_LIMIT = 4 * 1024 * 1024;
+// Pixels of height of a picture of a whole page.
+const FULL_PAGE_PX = 4_096;
 // Steps of one browser_act call, and the time they may take together.
 const STEP_LIMIT = 20;
 const ACT_MS = 60_000;
@@ -556,10 +558,6 @@ function browserFailure(response, bytes) {
   return { ok: false, status: response.status >= 400 ? response.status : 502, body };
 }
 
-const pageOptions = (a) => ({
-  gotoOptions: { waitUntil: a.wait === "network" ? "networkidle2" : "load", timeout: 30_000 },
-});
-
 const BROWSER_TOOLS = [
   {
     name: "browser_fetch",
@@ -576,34 +574,38 @@ const BROWSER_TOOLS = [
     ),
     run: async (browser, a) => {
       const url = pageAddress(browser, a.url);
-      const { response, bytes, more, ms } = await browse(browser, "markdown", { url, ...pageOptions(a) }, PAGE_LIMIT);
-      if (!response.ok) return browserFailure(response, bytes);
-      // Cut off, the answer cannot be read for where the page led.
-      if (more) throw new ToolError("result_too_large", `the page is more than ${PAGE_LIMIT >> 20} MiB of text`);
-      let markdown = decoder.decode(bytes);
-      let finalUrl = url;
+      const { done, ms } = await visit(browser, url, [], { html: true, network: a.wait === "network" }, "the page");
+      if (done.failed) return { ok: false, status: 502, body: { url: done.page.url, failed: done.failed, browserMs: ms } };
+      if (done.html.length > PAGE_LIMIT) {
+        throw new ToolError("result_too_large", `the page is more than ${PAGE_LIMIT >> 20} MiB`);
+      }
+      // The page as the session left it is made Markdown by the service,
+      // from its text and not from its address: nothing is opened for it,
+      // no script of the page runs and no request leaves.
+      const made = await browse(
+        browser,
+        "markdown",
+        { html: done.html, setJavaScriptEnabled: false, rejectRequestPattern: ["^https?:"] },
+        PAGE_LIMIT,
+      );
+      if (!made.response.ok) return browserFailure(made.response, made.bytes);
+      if (made.more) throw new ToolError("result_too_large", `the page is more than ${PAGE_LIMIT >> 20} MiB of text`);
+      let markdown = decoder.decode(made.bytes);
       try {
         // The service may wrap the text as {success, result, meta}.
         const json = JSON.parse(markdown);
         if (json && typeof json.result === "string") {
-          if (json.success === false) return browserFailure(response, bytes);
+          if (json.success === false) return browserFailure(made.response, made.bytes);
           markdown = json.result;
-          if (typeof json.meta?.finalUrl === "string") finalUrl = json.meta.finalUrl;
         }
       } catch {
         // Plain text.
-      }
-      // A page that sent the browser on to a host off the list is not returned.
-      try {
-        pageAddress(browser, finalUrl);
-      } catch {
-        throw new ToolError("host_not_allowed", "the page led to a host the browser may not open");
       }
       const text = clip(markdown);
       return {
         ok: true,
         status: 200,
-        body: { url: finalUrl, markdown: text.text, truncated: text.truncated, browserMs: ms },
+        body: { url: done.page.url, markdown: text.text, truncated: text.truncated, browserMs: ms + made.ms },
         // What the guest's command prints: the text itself.
         plain: text.text.endsWith("\n") ? text.text : `${text.text}\n`,
       };
@@ -618,7 +620,7 @@ const BROWSER_TOOLS = [
     parameters: object(
       {
         url: string("Address of the page", { maxLength: 2000 }),
-        full_page: { type: "boolean", description: "The whole page, not only the first screen" },
+        full_page: { type: "boolean", description: "The whole page, not only the first screen: its first 4096 pixels of height" },
         width: integer("Width of the window in pixels (default 1280)", 320, 1920),
         height: integer("Height of the window in pixels (default 800)", 240, 1920),
         wait: string('"load" (default) or "network" to wait until the page stops loading data'),
@@ -627,23 +629,20 @@ const BROWSER_TOOLS = [
     ),
     run: async (browser, a) => {
       const url = pageAddress(browser, a.url);
-      const { response, bytes, more, ms } = await browse(
+      const { done, ms } = await visit(
         browser,
-        "screenshot",
-        {
-          url,
-          ...pageOptions(a),
-          viewport: { width: a.width ?? 1280, height: a.height ?? 800 },
-          screenshotOptions: { type: "png", fullPage: a.full_page === true },
-        },
-        IMAGE_LIMIT,
+        url,
+        [],
+        { picture: true, width: a.width, height: a.height, fullPage: a.full_page === true, network: a.wait === "network" },
+        "the page",
       );
-      const png = [0x89, 0x50, 0x4e, 0x47].every((b, i) => bytes[i] === b);
-      if (!response.ok || !png) return browserFailure(response, bytes);
-      if (more) {
-        throw new ToolError("result_too_large", `the picture is more than ${IMAGE_LIMIT} bytes; try without full_page`);
+      if (done.failed) return { ok: false, status: 502, body: { url: done.page.url, failed: done.failed, browserMs: ms } };
+      const png = [0x89, 0x50, 0x4e, 0x47].every((b, i) => done.picture[i] === b);
+      if (!png) return { ok: false, status: 502, body: { message: "the browser gave no picture" } };
+      if (done.picture.length > IMAGE_LIMIT) {
+        throw new ToolError("result_too_large", `the picture is ${done.picture.length} bytes; try without full_page`);
       }
-      return { ok: true, status: 200, body: { url, bytes: bytes.length, browserMs: ms }, binary: bytes };
+      return { ok: true, status: 200, body: { url: done.page.url, bytes: done.picture.length, browserMs: ms }, binary: done.picture };
     },
   },
 ];
@@ -686,12 +685,50 @@ const IN_PAGE = {
   })()`,
   exists: (selector) => `!!document.querySelector(${JSON.stringify(selector)})`,
   state: `document.readyState`,
+  loaded: `performance.getEntriesByType("resource").length`,
+  html: `document.documentElement ? document.documentElement.outerHTML : ""`,
   page: `({ url: location.href, title: document.title, text: document.body ? document.body.innerText : "" })`,
 };
 
+// Opens `url` in a session of its own and carries out `steps` there (`act`),
+// with the time counted against the budget and the session closed whatever
+// comes of it. Every page a tool shows is opened this way: a session may
+// reach only the hosts of the list (its guardrails, `browserSession` in
+// index.js), also when a page sends it on, which the service's quick
+// actions do not hold a page to. Where it ended must be a page of the list
+// too. `what` names what led there, for the refusal.
+async function visit(browser, url, steps, want, what) {
+  if ((await browser.meter.used()) >= browser.budgetMs) {
+    throw new ToolError("browser_budget_spent", "this month's browser time is used up");
+  }
+  const started = browser.now();
+  let cdp;
+  let done;
+  try {
+    cdp = await browser.session();
+    done = await act(cdp, browser.sleep, browser.now, url, steps, want);
+  } catch (e) {
+    if (e instanceof ToolError) throw e;
+    throw new ToolError("provider_unreachable", `the browser failed: ${e.message}`);
+  } finally {
+    // The session is billed until it is closed.
+    await cdp?.close().catch(() => {});
+    await browser.meter.add(Math.max(0, browser.now() - started));
+  }
+  try {
+    pageAddress(browser, done.page.url);
+  } catch {
+    throw new ToolError("host_not_allowed", `${what} led to a host the browser may not open`);
+  }
+  return { done, ms: browser.now() - started };
+}
+
 // Carries out the steps in an open browser session. `cdp.send(method, params)`
-// is the Chrome DevTools Protocol; `sleep(ms)` waits.
-async function act(cdp, sleep, clock, url, steps, wantPicture) {
+// is the Chrome DevTools Protocol; `sleep(ms)` waits. `want` says what is
+// returned besides the page's address, title and text: `picture` (of the
+// window of `width` by `height`, or with `fullPage` of the whole page) and
+// `html`; and with `network`, that the page is given time to stop loading.
+async function act(cdp, sleep, clock, url, steps, want) {
   const deadline = clock() + ACT_MS;
   const evaluate = async (expression) => {
     const r = await cdp.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
@@ -719,13 +756,31 @@ async function act(cdp, sleep, clock, url, steps, wantPicture) {
     await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: k.key, code: k.code, windowsVirtualKeyCode: k.windowsVirtualKeyCode });
   };
 
-  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  // Waits until the page has loaded nothing more for half a second.
+  const quiet = async () => {
+    const until = Math.min(deadline, clock() + SETTLE_MS);
+    let last = -1;
+    for (;;) {
+      const now = await evaluate(IN_PAGE.loaded).catch(() => -1);
+      if ((now === last && now >= 0) || clock() >= until) return;
+      last = now;
+      await sleep(500);
+    }
+  };
+
+  await cdp.send("Emulation.setDeviceMetricsOverride", {
+    width: want.width ?? 1280,
+    height: want.height ?? 800,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
   const gone = await cdp.send("Page.navigate", { url });
   if (gone.errorText) {
     // No page came of it: what is said of the page is the address asked for.
     return { failed: { step: 0, error: `the page did not open: ${gone.errorText}` }, page: { url, title: "", text: "" } };
   }
   await settle();
+  if (want.network) await quiet();
 
   let failed = null;
   for (let i = 0; i < steps.length && !failed; i++) {
@@ -770,11 +825,36 @@ async function act(cdp, sleep, clock, url, steps, wantPicture) {
   }
   const page = await evaluate(IN_PAGE.page).catch(() => ({ url, title: "", text: "" }));
   let picture;
-  if (wantPicture && !failed) {
-    const shot = await cdp.send("Page.captureScreenshot", { format: "png" });
+  if (want.picture && !failed) {
+    if (want.fullPage) {
+      // The whole page: the window is made as high as the page, to a height
+      // that keeps the picture within reason.
+      const layout = await cdp.send("Page.getLayoutMetrics");
+      const size = layout.cssContentSize ?? layout.contentSize;
+      if (size) {
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width: want.width ?? 1280,
+          height: Math.max(1, Math.min(Math.ceil(size.height), FULL_PAGE_PX)),
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        await sleep(200);
+      }
+    }
+    let shot;
+    try {
+      shot = await cdp.send("Page.captureScreenshot", { format: "png" });
+    } catch (e) {
+      // A picture of a megabyte or so does not come back over the session's
+      // connection: the browser makes none, or its answer is lost (measured
+      // on Cloudflare, 31 December 2026, with long pages).
+      if (!want.fullPage) throw e;
+      throw new ToolError("result_too_large", "the picture of the whole page is too large for the browser to hand over; try without full_page, or a smaller width");
+    }
     picture = fromBase64(shot.data);
   }
-  return { failed, page, picture };
+  const html = want.html && !failed ? String(await evaluate(IN_PAGE.html)) : undefined;
+  return { failed, page, picture, html };
 }
 
 const STEP = {
@@ -811,30 +891,7 @@ BROWSER_TOOLS.push({
         throw new ToolError("invalid_arguments", `args.steps[${i}] needs "${needs}"`);
       }
     });
-    if ((await browser.meter.used()) >= browser.budgetMs) {
-      throw new ToolError("browser_budget_spent", "this month's browser time is used up");
-    }
-    const started = browser.now();
-    let cdp;
-    let done;
-    try {
-      cdp = await browser.session();
-      done = await act(cdp, browser.sleep, browser.now, url, a.steps, a.output === "screenshot");
-    } catch (e) {
-      if (e instanceof ToolError) throw e;
-      throw new ToolError("provider_unreachable", `the browser failed: ${e.message}`);
-    } finally {
-      // The session is billed until it is closed.
-      await cdp?.close().catch(() => {});
-      await browser.meter.add(Math.max(0, browser.now() - started));
-    }
-    const ms = browser.now() - started;
-    // Where the steps led must be a page the browser may show.
-    try {
-      pageAddress(browser, done.page.url);
-    } catch {
-      throw new ToolError("host_not_allowed", "the steps led to a host the browser may not open");
-    }
+    const { done, ms } = await visit(browser, url, a.steps, { picture: a.output === "screenshot" }, "the steps");
     const text = clip(done.page.text ?? "");
     const body = { url: done.page.url, title: done.page.title, browserMs: ms };
     if (done.failed) {
@@ -874,14 +931,13 @@ const SEARCH_TOOLS = [
       // take the last. Every request the service answered stays counted,
       // whatever the answer, also one that cannot be read; one the service
       // did not answer is given back.
-      if (!(await search.meter.take(search.budget))) {
-        throw new ToolError("search_budget_spent", "this month's searches are used up");
-      }
+      const counted = await search.meter.take(search.budget);
+      if (!counted) throw new ToolError("search_budget_spent", "this month's searches are used up");
       let response;
       try {
         response = await search.websearch(a.q, a.count ?? 5);
       } catch (e) {
-        await search.meter.give();
+        await search.meter.give(counted);
         throw new ToolError("provider_unreachable", `the search service failed: ${e.message}`);
       }
       let json;

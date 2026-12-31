@@ -129,7 +129,8 @@ export function holds(marker) {
 export function runs(requires) {
   if (requires === undefined || requires === null || requires === "") return true;
   if (typeof requires !== "string") throw new Error("not a requirement");
-  return requires.split(",").every((clause) => {
+  const clauses = requires.split(",").filter((clause) => clause.trim() !== "");
+  return clauses.every((clause) => {
     const [, op, version] = clause.trim().match(/^(===|[<>=!~]=|[<>])\s*([0-9][0-9.]*(?:\.\*)?)$/) ?? [];
     if (!op) throw new Error(`unknown: ${clause}`);
     return compare(ENVIRONMENT.python_full_version, op, version);
@@ -143,16 +144,17 @@ export function pick(meta) {
   );
   // A wheel in Python only is still for some Pythons and not for others,
   // which its tag does not say: one that says it requires another than the
-  // image's, or says it in a way that is not understood, is not taken.
+  // image's is not taken. What it says in a way that is not understood
+  // refuses nothing, as before this was looked at.
   let other;
   const fits = (f) => {
     const requires = f.requires_python ?? meta?.info?.requires_python;
     try {
       if (runs(requires)) return true;
     } catch {
-      // Not understood: not known to run.
+      return true;
     }
-    other ??= String(requires).replace(/\s+/g, "");
+    other ??= requires.replace(/\s+/g, "");
     return false;
   };
   const pure = wheels.find(

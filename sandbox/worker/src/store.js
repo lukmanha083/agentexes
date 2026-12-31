@@ -118,7 +118,10 @@ export class Store {
   // Admits a put of `bytes` bytes as `name`, or throws: the bounds are held
   // against what the bucket has and what is on its way there, one put after
   // another (gate.js). A put on its way counts whole, also one that takes
-  // the place of an object. Returns the function that ends the put.
+  // the place of an object; one of the same name counts once with this
+  // one, as the larger of the two, so that a put whose writer was lost
+  // does not stand in the way of the same put again. Returns the function
+  // that ends the put.
   async admit(sandbox, name, bytes) {
     key(sandbox, name);
     return gateOf(key(sandbox, FOLDER)).admit(name, bytes, async (pending) => {
@@ -128,7 +131,9 @@ export class Store {
       if (!names.has(name) && names.size >= MAX_STORED) {
         throw new StoreError("too_many_stored", `a sandbox keeps at most ${MAX_STORED} objects in its store: delete one first`);
       }
-      const after = used + pending.reduce((n, p) => n + p.bytes, 0) - (old?.bytes ?? 0) + bytes;
+      const others = pending.filter((p) => p.name !== name).reduce((n, p) => n + p.bytes, 0);
+      const same = pending.filter((p) => p.name === name).reduce((n, p) => Math.max(n, p.bytes), bytes);
+      const after = used + others - (old?.bytes ?? 0) + same;
       if (after > this.maxBytes) {
         throw new StoreError(
           "store_full",
