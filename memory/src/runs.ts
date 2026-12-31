@@ -319,8 +319,8 @@ const NEXT = 20;
 /** The start of a text as `substr` of SQLite gives it: so many characters, and none after one that is 0. */
 const start = (text: string) => Array.from(text.split("\0", 1)[0]).slice(0, SHOWN).join("");
 
-/** What differs each time an error is the same: a date and a time, an id (letters and digits together, eight or more, as a UUID, a hash or an address is), and a number of four digits or more. */
-const DIFFERS = /\d{4}-\d\d-\d\d(?:[t ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:z|[+-]\d\d:?\d\d)?)?|\d\d:\d\d:\d\d(?:\.\d+)?|(?<![0-9a-z])(?=[a-z]*\d)[0-9a-z]{8,}(?:-(?=[a-z]*\d)[0-9a-z]{4,})*(?![0-9a-z])|\d{4,}/g;
+/** What differs each time an error is the same: a date and a time, an id (a UUID, or letters and digits together, eight or more, as a hash or an address is), and a number of four digits or more. */
+const DIFFERS = /\d{4}-\d\d-\d\d(?:[t ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:z|[+-]\d\d:?\d\d)?)?|\d\d:\d\d:\d\d(?:\.\d+)?|(?<![0-9a-z])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![0-9a-z])|(?<![0-9a-z])(?=[a-z]*\d)[0-9a-z]{8,}(?:-(?=[a-z]*\d)[0-9a-z]{4,})*(?![0-9a-z])|\d{4,}/g;
 
 /** What is the same of an error each time: without capitals, without what differs in spaces and without what `DIFFERS` names. Of the start of the error only. */
 export const signature = (error: string): string => start(error).toLowerCase().replace(DIFFERS, "#").replace(/\s+/g, " ").trim();
@@ -375,10 +375,10 @@ function kinds(sql: Sql, q: TroublesQuery, reader: string | undefined, look: typ
   return { kinds: [...by.values()], looked: rows.length, more: late.length > look.runs || rows.length < failing.length || failed.length > look.failed };
 }
 
-/** The next step of its run by which the tool worked, if one of the few after it did. A long input is not given in part: what is erased is looked for as a whole. */
+/** The next step of its run by which the tool worked, if one of the few after it did. A long input is not given in part: what is erased is looked for as a whole. Nor one with a character that is 0, of which `length` counts the start only. */
 function worked(sql: Sql, tool: string, last: Trouble["last"]): Trouble["then"] {
   return sql.all<{ n: number; input: string | null }>(
-    `SELECT n, CASE WHEN length(input) <= ${SHOWN} THEN input END AS input FROM steps WHERE run = ? AND n > ? AND n <= ? AND tool = ? AND error IS NULL ORDER BY n LIMIT 1`,
+    `SELECT n, CASE WHEN length(input) <= ${SHOWN} AND instr(CAST(input AS BLOB), x'00') = 0 THEN input END AS input FROM steps WHERE run = ? AND n > ? AND n <= ? AND tool = ? AND error IS NULL ORDER BY n LIMIT 1`,
     rowOf(last.run), last.n, last.n + NEXT, tool,
   )[0] ?? null;
 }

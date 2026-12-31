@@ -2306,6 +2306,13 @@ describe("the trace of an agent at work", () => {
     // A secret in an error is not kept, and so not shown.
     await step(second, "login", { error: "denied for password=hunter2" });
     expect((await s.troubles({ tool: "login" })).troubles[0].error).toBe("denied for password=[removed]");
+    // Nor is an input with a character that is 0, of which the database counts the start only.
+    await step(second, "parse", { error: "bad bytes" });
+    await step(second, "parse", { input: `a\0${"x".repeat(401)}` });
+    await step(second, "render", { error: "bad page" });
+    await step(second, "render", { input: "short" });
+    expect((await s.troubles({ tool: "parse" })).troubles[0].then).toMatchObject({ input: null });
+    expect((await s.troubles({ tool: "render" })).troubles[0].then).toMatchObject({ input: "short" });
     for (const wrong of [{ limit: 0 }, { limit: 101 }, { tool: "" }, { actor: 5 }, "fetch"]) await expect(s.troubles(wrong as never)).rejects.toThrow(/limit|tool|actor|query/);
   });
 
@@ -2320,6 +2327,8 @@ describe("the trace of an agent at work", () => {
       ["lock held since 2026-12-31T10:11:12.123Z", "lock held since 2027-01-02 03:04"], ["at 10:11:12 down", "at 23:59:59.5 down"], [`${"y".repeat(400)} a`, `${"y".repeat(400)} b`],
       // Past a character that is 0, as the database gives a text.
       ["bad byte \0 one", "bad byte \0 two"],
+      // A UUID with parts of letters only.
+      ["request 7f3a9c2e-abcd-4bbb-8ccc-0123456789ab lost", "request 7F3A9C2E-efab-4bbb-8ccc-0123456789ab lost"],
     ];
     for (const [a, b] of one) expect([a, await seen(a), await seen(b)]).toEqual([a, 0, 1]);
     // Each pair is two: a short number, a word, a word of the letters of hex, and what differs before the 400th letter.
