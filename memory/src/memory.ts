@@ -376,7 +376,7 @@ export class Memory {
   }
 
   countUse(space: string, run: string, reached: boolean, skills: string[]): void {
-    this.transaction(() => countUse(this.sql, space, run, reached, skills));
+    this.transaction(() => countUse(this.sql, space, run, reached, skills, this.clock()));
   }
 
   /** How much waits for a person, if that is not what was last reported. */

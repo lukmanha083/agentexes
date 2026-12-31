@@ -2,7 +2,7 @@ import { profile, type Profile } from "./profile";
 import { getRun, listRuns, type Run } from "./runs";
 import { compile, type ContextItem, day, excerpt, fuse, oneLine, pack, plain, tokens, wordsOf } from "./search";
 import { getSession, latest, messageTokens, quiet, saidBefore, type Message, type Said, type Session } from "./sessions";
-import { listSkills, readerOf, type Skill } from "./skills";
+import { FAILING, listSkills, readerOf, type Skill } from "./skills";
 import { elsewhere } from "./spaces";
 import { canonical, Rejected, type Sql } from "./sql";
 
@@ -88,8 +88,10 @@ export type Near = { m: string[]; f: string[]; k: string[]; r: string[] };
 // Each as one line of JSON, so that no message can pass a part of itself off as another, or as a heading.
 const saidLine = (m: Message) => JSON.stringify({ at: day(m.at), from: m.from ?? m.role, text: m.text });
 const skillLine = (k: Skill) => {
-  const { reached, failed } = k.record;
-  return `- ${k.name}: ${oneLine(k.when)}${reached + failed === 0 ? "" : ` (served in ${reached} of ${reached + failed} runs)`}${k.state === "active" ? "" : " (on trial)"}`;
+  const { reached, failed, lately } = k.record;
+  // Said only of one that served before: of the others the first figure says it.
+  const late = lately.failed >= FAILING && reached > failed ? `, but failed in ${lately.failed} of the last ${lately.reached + lately.failed}` : "";
+  return `- ${k.name}: ${oneLine(k.when)}${reached + failed === 0 ? "" : ` (served in ${reached} of ${reached + failed} runs${late})`}${k.state === "active" ? "" : " (on trial)"}`;
 };
 const runLine = (r: Run) => {
   const why = r.verdict!.reason ?? r.reason;

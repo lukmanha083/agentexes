@@ -21,6 +21,10 @@ export const STEPS: ((sql: Sql) => void)[] = [
      id TEXT PRIMARY KEY, at INTEGER NOT NULL, action_id TEXT NOT NULL, by TEXT NOT NULL, reason TEXT NOT NULL,
      about TEXT NOT NULL, facts TEXT NOT NULL, claims TEXT NOT NULL, sources TEXT NOT NULL, places TEXT NOT NULL)`);
   },
+  // 3: when a space said how a run did with a common skill, for what a skill did lately: see skills.ts. Unknown for what was said before.
+  (sql) => {
+    sql.run("ALTER TABLE space_uses ADD COLUMN at INTEGER");
+  },
 ];
 
 const versionOf = (sql: Sql): number | undefined => {

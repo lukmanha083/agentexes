@@ -459,7 +459,7 @@ A **skill** says when it is of use and what to do. (`skills.ts`)
 - **`proposeSkill({ actor, name, when, how, avoid?, for, runs? })`** → the skill, on `trial`: its author alone is given it. `runs`: those it was learned from. `for`: a list of ids of actors, `{ "type": "agent" }` for all of a type, or `"*"` for everyone who may ask, **customers too**. Under a name that is there, it is the next version.
 - **`reviewSkill({ actor, id, approve, reason? })`** → as `act`. A person says yes to one that served, and it is `active` in place of the version before; or no, and it is `refused`, or `retired` if it was active. It is the action `reviewSkill`, which a policy must allow. Nobody approves their own. One that never served is approved only by who is allowed `writeSkill` too.
 - **`useSkill({ actor, run, id })`** → the skill, for an open run of the actor. `id` may also be its name. **Give the model the names as an `enum`**, not a list to copy from: a small model copied `k6, voucher` whole and went on without the skill. What is found of the run then counts for the skill.
-- **`skills({ like?, name?, state?, limit? })`** → skills, by default the active ones; for an actor also their own on trial, in place of the active one of that name. `like`: a goal; those whose name or `when` has words of it, the likest and most successful first. **For an actor who could use 10 skills or fewer, the others follow after them**, as a word search does not see that "moved house" is a change of address; so set no small `limit`. Not with `name` or `state`, nor without an actor. `state: "failing"`: three or more of its runs failed, and more than reached their goal.
+- **`skills({ like?, name?, state?, limit? })`** → skills, by default the active ones; for an actor also their own on trial, in place of the active one of that name. `like`: a goal; those whose name or `when` has words of it, the likest and most successful first. **For an actor who could use 10 skills or fewer, the others follow after them**, as a word search does not see that "moved house" is a change of address; so set no small `limit`. Not with `name` or `state`, nor without an actor. `state: "failing"`: active, and three or more of its runs failed and more than reached their goal, or three of the last five that were judged failed. Nothing takes a failing skill from the agents: a person retires it with `reviewSkill`.
 
 ```json
 {
@@ -482,7 +482,7 @@ From a proposal to a skill all agents have:
 | `refused`, `retired`, `replaced` | A person said no; no more; or a newer version took over |
 
 - **So runs must be judged** (`judgeRun`), by a test or a person, or no skill comes off trial.
-- **`record`** is `{ reached, failed, unjudged }`, over the runs that used this version. Only a verdict by `judgeRun` counts, never what the agent says. It shows how runs with the skill went, not that the skill was the cause.
+- **`record`** is `{ reached, failed, unjudged, lately }`, over the runs that used this version. `lately` is `{ reached, failed }` of the last five of them that were judged, by when they were: a skill that served twenty times and then failed four times shows it there, when what it is for has changed. A run in a space counts by when the space said so, and those said before version 3 of the store as the oldest. Only a verdict by `judgeRun` counts, never what the agent says. It shows how runs with the skill went, not that the skill was the cause.
 - The very same skill is not asked twice: after a no, or when it was dropped, `proposeSkill` answers 422 with the reason. A person may still approve it by its id, as they may an older version.
 - An author whom a policy allows the action `writeSkill` needs no trial and no review. Give it to people, not to agents.
 - An actor sees the active skills that are for them and those they proposed; all, if they may review. `X-Actor` says who it is: without it, no skill on trial is given.
@@ -513,7 +513,7 @@ What was said between an actor and one other. (`sessions.ts`)
 | `profile` | The `profile` of whom the session is with, if `with` is an entity of this memory. What it tells is not in `facts` again. In a session it takes its share at most, so that it stays the same from turn to turn | 10 |
 | `facts` | What `compile` finds, within what the actor may read. What it found of whom the session is with comes first | 20 |
 | `runs` | Past work with a goal like it that was judged, and what was found. Five at most | 10 |
-| `skills` | Names, and when each is of use, with its record. Five at most. The rest comes with `useSkill` | 5 |
+| `skills` | Names, and when each is of use, with its record, and that it failed lately if three of its last five runs did. Five at most. The rest comes with `useSkill` | 5 |
 
 What a layer does not need goes to the others, but not to `past`: **that gets its share at most, and 3,000 tokens at most unless you give its share yourself.** There are always more old messages, and as they are others at each turn, no cache helps. `shares` sets other weights, as `{ "past": 60, "runs": 0 }`; 0 leaves a layer out, and 1,000,000 is the most.
 

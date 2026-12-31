@@ -21,6 +21,9 @@ export type SkillState = (typeof SKILL_STATES)[number];
 export const OFFER_ALL = 10;
 /** The runs a skill on trial may fail before it is dropped. */
 const TRIES = 3;
+/** The judged runs that are what a skill did lately, and how many of them failed when it is failing. */
+const LATELY = 5;
+export const FAILING = 3;
 
 /** Whom a skill is for: the id of an actor, all of a type, or "*" for everyone who may ask. */
 export type Audience = string | { type: string };
@@ -70,14 +73,14 @@ export interface Skill {
   /** The runs it was learned from, and what was found of them: null if nobody judged. */
   from: { run: string; reached: boolean | null }[];
   /** The runs that used this version: how many reached their goal, how many did not, and how many nobody judged. */
-  record: { reached: number; failed: number; unjudged: number };
+  record: { reached: number; failed: number; unjudged: number; lately: { reached: number; failed: number } };
 }
 
 export interface SkillsQuery {
   /** A goal: the skills whose "when" has words of it, the likest and most successful first. For one who reads, the others follow if there are no more than `OFFER_ALL` in all. */
   like?: string;
   name?: string;
-  /** Default: `active`; for one who reads, also their own on trial, in place of the active one of that name. `failing`: active, and more of its judged runs failed than reached their goal, three at least. */
+  /** Default: `active`; for one who reads, also their own on trial, in place of the active one of that name. `failing`: active, and more of its judged runs failed than reached their goal, three at least, or three of the last five did. */
   state?: SkillState | "failing" | "any";
   limit?: number;
 }
@@ -100,6 +103,8 @@ interface SkillRow {
   reached: number;
   failed: number;
   unjudged: number;
+  late: number;
+  late_reached: number;
 }
 
 const idOf = (row: number) => `k${row}`;
@@ -119,15 +124,22 @@ const toSkill = (sql: Sql, r: SkillRow): Skill => ({
   at: r.at,
   review: r.reviewed_by === null ? null : { by: r.reviewed_by, at: r.reviewed_at!, reason: r.review_reason },
   from: (JSON.parse(r.runs) as string[]).map((id) => ({ run: id, reached: getRun(sql, id)?.verdict?.reached ?? null })),
-  record: { reached: r.reached, failed: r.failed, unjudged: r.unjudged },
+  record: { reached: r.reached, failed: r.failed, unjudged: r.unjudged, lately: { reached: r.late_reached, failed: r.late - r.late_reached } },
 });
 
 const uses = (test: string) => `(SELECT count(*) FROM run_skills u JOIN runs r ON r.row = u.run WHERE u.skill = s.row AND r.${test})`;
 const usesInSpaces = (test: string) => `(SELECT count(*) FROM space_uses u WHERE u.skill = s.row AND u.${test})`;
+/** The runs that used a skill and were judged last, by when: in a space, by when it said so, and before that was kept, first. */
+const lately = (what: string) => `(SELECT ${what} FROM (SELECT reached FROM (
+  SELECT r.reached, r.judged_at AS at, r.row AS o FROM run_skills u JOIN runs r ON r.row = u.run WHERE u.skill = s.row AND r.reached IS NOT NULL
+  UNION ALL SELECT u.reached, coalesce(u.at, 0), u.rowid FROM space_uses u WHERE u.skill = s.row) ORDER BY at DESC, o DESC LIMIT ${LATELY}))`;
+/** A skill that is active and does not serve: of all its judged runs, or of the last. */
+const IS_FAILING = `state = 'active' AND ((failed >= ${FAILING} AND failed > reached) OR late - late_reached >= ${FAILING})`;
 /** The skills with their record. What is stored as waiting is on trial until it served: read from the verdicts, which may change. */
-const SKILLS = `(SELECT row, name, version, actor, at, use_when, how, avoid, audience, runs, reviewed_by, reviewed_at, review_reason, reached, failed, unjudged,
+const SKILLS = `(SELECT row, name, version, actor, at, use_when, how, avoid, audience, runs, reviewed_by, reviewed_at, review_reason, reached, failed, unjudged, late, late_reached,
   CASE WHEN stored <> 'waiting' OR reached > 0 THEN stored WHEN failed >= ${TRIES} THEN 'dropped' ELSE 'trial' END AS state
-  FROM (SELECT s.*, s.state AS stored, ${uses("reached = 1")} + ${usesInSpaces("reached = 1")} AS reached, ${uses("reached = 0")} + ${usesInSpaces("reached = 0")} AS failed, ${uses("reached IS NULL")} AS unjudged FROM skills s))`;
+  FROM (SELECT s.*, s.state AS stored, ${uses("reached = 1")} + ${usesInSpaces("reached = 1")} AS reached, ${uses("reached = 0")} + ${usesInSpaces("reached = 0")} AS failed, ${uses("reached IS NULL")} AS unjudged,
+    ${lately("count(*)")} AS late, ${lately("coalesce(sum(reached), 0)")} AS late_reached FROM skills s))`;
 /** Its author is trying it. */
 const TRIED = "state IN ('trial', 'waiting') AND actor = ?";
 
@@ -267,7 +279,7 @@ export function listSkills(sql: Sql, q: SkillsQuery, reader?: Reader, own?: stri
   const state = q.state ?? "active";
   if (q.state === undefined && own !== undefined) {
     test(`((${TRIED}) OR (state = 'active' AND name NOT IN (SELECT name FROM ${SKILLS} WHERE ${TRIED})))`, own, own);
-  } else if (state === "failing") test("state = 'active' AND failed >= 3 AND failed > reached");
+  } else if (state === "failing") test(IS_FAILING);
   else if (state !== "any") test("state = ?", state);
   if (q.name !== undefined) test("name = ?", q.name);
   if (ids !== undefined) test("row IN (SELECT value FROM json_each(?))", JSON.stringify(ids.map(rowOfSkill)));

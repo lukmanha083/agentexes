@@ -2,6 +2,8 @@ import { env, evictDurableObject, runInDurableObject, SELF } from "cloudflare:te
 import { describe, expect, it } from "vitest";
 import { client } from "../src/client";
 import { migrate, SCHEMA, STEPS } from "../src/schema";
+import { getSkill } from "../src/skills";
+import { countUse } from "../src/spaces";
 import type { Sql, SqlValue } from "../src/sql";
 import one from "./stores/1.json";
 
@@ -40,6 +42,9 @@ async function put(name: string, store: Store) {
   await evictDurableObject(stub);
 }
 
+/** Skills as they were said before version 3: without what they did lately. */
+const before = (skills: unknown) => (skills as { record: Row }[]).map((k) => ({ ...k, record: { ...k.record, lately: undefined } }));
+
 describe("the version of a store", () => {
   it("opens what version 1 left, from before versions were kept: it answers the same, and goes on", async () => {
     for (const [name, store] of Object.entries(one.stores)) await put(name, store as unknown as Store);
@@ -51,13 +56,23 @@ describe("the version of a store", () => {
       const { result } = await ask(path, method, arg, headers);
       const what = `${path} ${method} ${JSON.stringify(arg)}`;
       // How a context is put together may change, and not what it is made of.
-      if (method === "context") for (const part of ["recent", "past", "skills", "runs"] as const) expect((result as Row)[part], what).toEqual((answer as Row)[part]);
+      if (method === "context") {
+        for (const part of ["recent", "past", "runs"] as const) expect((result as Row)[part], what).toEqual((answer as Row)[part]);
+        expect(before((result as Row).skills), what).toEqual(before((answer as Row).skills));
+      }
       // So may the rough count of tokens.
       else if (method === "compile") {
         const { tokens: _t, ...rest } = result as { tokens: number; items: Row[] };
         const { tokens: _u, ...before } = answer as typeof rest & { tokens: number };
         const uncounted = (c: typeof rest) => ({ ...c, items: c.items.map(({ tokens: _, ...i }) => i) });
         expect(uncounted(rest), what).toEqual(uncounted(before));
+      }
+      // Since version 3 a skill also says what it did lately.
+      else if (method === "skills") {
+        expect(before(result), what).toEqual(before(answer));
+        for (const k of result as { record: { reached: number; failed: number; lately: { reached: number; failed: number } } }[]) {
+          expect(k.record.lately, what).toEqual({ reached: Math.min(k.record.reached, 5), failed: Math.min(k.record.failed, 5) });
+        }
       }
       // Since version 2 it also says what of it was erased: nothing.
       else expect(result, what).toEqual(method === "explain" && answer !== null ? { ...(answer as Row), erased: [] } : answer);
@@ -79,6 +94,21 @@ describe("the version of a store", () => {
   it("keeps version 1 as it was released: a change is a step, not an edit", async () => {
     const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(SCHEMA.join("\n")));
     expect([...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("")).toBe("dcd0988ede0a8eed2f37c808d3f91b5e1b9e0668527573d20bf0593ca78b9fd2");
+  });
+
+  it("counts what a space said of a skill before version 3 as its oldest runs", async () => {
+    await inEmpty((sql, up) => {
+      up(STEPS.slice(0, 1));
+      sql.run("INSERT INTO skills (name, version, actor, at, use_when, how, audience, runs, state) VALUES ('pack', 1, 'bot', 1, 'Pack', 'So.', '[\"*\"]', '[]', 'active')");
+      for (let run = 1; run <= 4; run++) sql.run("INSERT INTO space_uses (skill, space, run, reached) VALUES (1, 'user:ana', ?, 1)", `r${run}`);
+      up();
+      expect(versionIn(sql)).toBe(String(STEPS.length + 1));
+      expect(sql.all("SELECT DISTINCT at FROM space_uses")).toEqual([{ at: null }]);
+      expect(getSkill(sql, "k1")!.record).toEqual({ reached: 4, failed: 0, unjudged: 0, lately: { reached: 4, failed: 0 } });
+      sql.run("INSERT INTO spaces (space, opened_at) VALUES ('user:ana', 1)");
+      for (let run = 5; run <= 7; run++) countUse(sql, "user:ana", `r${run}`, false, ["k1"], 10 + run);
+      expect(getSkill(sql, "k1")!.record).toEqual({ reached: 4, failed: 3, unjudged: 0, lately: { reached: 2, failed: 3 } });
+    });
   });
 
   it("takes an old store through the steps it lacks, and a new one through all, to the same shape", async () => {
