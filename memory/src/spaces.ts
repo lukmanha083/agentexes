@@ -122,11 +122,11 @@ export function shareable(sql: Sql, ops: Operation[]): void {
 }
 
 /** What a run in a space says of the common skills it used. Said again, the last counts. */
-export function countUse(sql: Sql, space: string, run: string, reached: boolean, skills: string[]): void {
+export function countUse(sql: Sql, space: string, run: string, reached: boolean, skills: string[], now: number): void {
   // What was still under way from a space that is no more.
   if (sql.all("SELECT 1 FROM spaces WHERE space = ? AND NOT deleting", space).length === 0) return;
   for (const id of skills) {
-    sql.run("INSERT OR REPLACE INTO space_uses (skill, space, run, reached) VALUES (?, ?, ?, ?)", Number(id.slice(1)), space, run, reached ? 1 : 0);
+    sql.run("INSERT OR REPLACE INTO space_uses (skill, space, run, reached, at) VALUES (?, ?, ?, ?, ?)", Number(id.slice(1)), space, run, reached ? 1 : 0, now);
   }
 }
 

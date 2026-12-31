@@ -2514,10 +2514,38 @@ describe("skills", () => {
     await used(id, true);
     await used(id, false);
     const run = await used(id, false, "helper");
-    expect((await s.skills())[0].record).toEqual({ reached: 2, failed: 2, unjudged: 1 });
+    expect((await s.skills())[0].record).toEqual({ reached: 2, failed: 2, unjudged: 1, lately: { reached: 2, failed: 2 } });
     // Another verdict takes the place of the first.
     await s.judgeRun({ actor: "ci", run, reached: true });
-    expect((await s.skills())[0].record).toEqual({ reached: 3, failed: 1, unjudged: 1 });
+    expect((await s.skills())[0].record).toEqual({ reached: 3, failed: 1, unjudged: 1, lately: { reached: 3, failed: 1 } });
+  });
+
+  it("says what a skill did lately, and lists as failing one that served and no longer does", async () => {
+    const { s, stub, approved, used } = await school();
+    const id = await approved();
+    const failing = async () => (await s.skills({ state: "failing" })).map((k) => k.id);
+    const line = async () => {
+      const run = (await s.startRun({ actor: "bot", goal: "Fix a problem with the login" })).id;
+      return /- fix-login.*/.exec((await client(stub, "bot").context({ actor: "bot", query: "a problem with the login", run })).text)?.[0];
+    };
+    for (let i = 0; i < 6; i++) await used(id, true);
+    const first = await used(id, false);
+    await used(id, false);
+    // Of the last five runs that were judged, and one that nobody judged is none of them.
+    await used(id);
+    expect((await s.skills())[0].record).toMatchObject({ reached: 7, failed: 2, lately: { reached: 3, failed: 2 } });
+    expect(await failing()).toEqual([]);
+    expect(await line()).toBe("- fix-login: Fix a problem with the login (served in 7 of 9 runs)");
+    await used(id, false);
+    expect((await s.skills())[0].record).toMatchObject({ reached: 7, failed: 3, lately: { reached: 2, failed: 3 } });
+    expect(await failing()).toEqual([id]);
+    expect(await line()).toBe("- fix-login: Fix a problem with the login (served in 7 of 10 runs, but failed in 3 of the last 5)");
+    // It is offered still: a person retires it.
+    expect((await s.skills()).map((k) => k.id)).toEqual([id]);
+    // A verdict that is changed counts as it is now, and as the latest.
+    await s.judgeRun({ actor: "ci", run: first, reached: true });
+    expect((await s.skills())[0].record).toMatchObject({ reached: 8, failed: 2, lately: { reached: 3, failed: 2 } });
+    expect(await failing()).toEqual([]);
   });
 
   it("puts first what served, among those that match alike, and lists those that fail", async () => {
@@ -3184,7 +3212,12 @@ describe("spaces: a memory for each user, project or whatever is smallest", () =
     };
     await work("user:ana", true);
     await work("user:ben", false);
-    expect((await common.skills({ name: "send-tea" }))[0].record).toMatchObject({ reached: 1, failed: 1 });
+    expect((await common.skills({ name: "send-tea" }))[0].record).toMatchObject({ reached: 1, failed: 1, lately: { reached: 1, failed: 1 } });
+    // What it did lately is counted over the spaces too.
+    for (const space of ["user:cy", "user:di", "user:ed"]) await work(space, false);
+    expect((await common.skills({ name: "send-tea" }))[0].record).toMatchObject({ reached: 1, failed: 4, lately: { reached: 1, failed: 4 } });
+    await work("user:fay", false);
+    expect((await common.skills({ name: "send-tea" }))[0].record).toMatchObject({ reached: 1, failed: 5, lately: { reached: 0, failed: 5 } });
     expect((await at("user:ana").skills()).map((k) => k.id)).toEqual([`common/${id}`]);
     const run = (await at("user:ana").startRun({ actor: "bot", goal: "x" })).id;
     await expect(at("user:ana").useSkill({ actor: "bot", run, id: "no-such" })).rejects.toThrow(/no active skill/);
