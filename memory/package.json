@@ -4,7 +4,7 @@
   "private": true,
   "license": "MIT",
   "type": "module",
-  "files": ["src", "docs/tesladb.md", "research.md"],
+  "files": ["src", "hooks", "docs/tesladb.md", "research.md"],
   "exports": {
     ".": "./src/index.ts",
     "./client": "./src/client.ts"
