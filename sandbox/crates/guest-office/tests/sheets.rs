@@ -859,3 +859,51 @@ fn the_order_to_compute_has_the_prefix_of_the_workbook_and_stands_in_no_comment(
     }
     std::fs::remove_dir_all(&dir).expect("remove");
 }
+
+#[test]
+fn a_date_is_text_in_a_workbook_that_counts_from_1904() {
+    let dir = scratch("from1904");
+    let out = dir.join("out.xlsx");
+    let out = out.to_str().expect("path");
+    let styles = format!(
+        "<styleSheet xmlns=\"{MAIN}\"><fonts count=\"1\"><font/></fonts><fills count=\"1\"><fill/></fills><borders count=\"1\"><border/></borders><cellStyleXfs count=\"1\"><xf/></cellStyleXfs><cellXfs count=\"2\"><xf numFmtId=\"0\"/><xf numFmtId=\"14\" applyNumberFormat=\"1\"/></cellXfs></styleSheet>"
+    );
+    let book_part = format!(
+        "<workbook xmlns=\"{MAIN}\" xmlns:r=\"{RELATIONSHIPS}\"><workbookPr date1904=\"1\"/><sheets><sheet name=\"S\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"
+    );
+    let sheet = &format!(
+        "<worksheet xmlns=\"{MAIN}\"><sheetData><row r=\"1\"><c r=\"A1\" s=\"1\"><v>1</v></c></row></sheetData></worksheet>"
+    );
+    let book = workbook(
+        &dir,
+        "in.xlsx",
+        ("", ""),
+        &[("S", sheet)],
+        &[("xl/styles.xml", &styles), ("xl/workbook.xml", &book_part)],
+    );
+    let done = edit(&[&book, out, "A1=2026-03-07", "B1=2026-03-07"]);
+    assert!(done.status.success(), "{}", said(&done));
+    let written = part(out, "xl/worksheets/sheet1.xml").expect("sheet");
+    assert!(!written.contains("46088"), "{written}");
+    assert_eq!(written.matches("<t>2026-03-07</t>").count(), 2, "{written}");
+    // A child that declares a prefix of its own: the order to compute is
+    // written as the root is, where that prefix is not known yet.
+    let book_part = format!(
+        "<workbook xmlns=\"{MAIN}\" xmlns:r=\"{RELATIONSHIPS}\"><sheets><sheet name=\"S\" sheetId=\"1\" r:id=\"rId1\"/></sheets><p:extLst xmlns:p=\"{MAIN}\"/></workbook>"
+    );
+    let book = workbook(
+        &dir,
+        "local.xlsx",
+        ("", ""),
+        &[("S", sheet)],
+        &[("xl/workbook.xml", &book_part)],
+    );
+    let done = edit(&[&book, out, "A2=5"]);
+    assert!(done.status.success(), "{}", said(&done));
+    let written = part(out, "xl/workbook.xml").expect("workbook");
+    assert!(
+        written.contains("</sheets><calcPr fullCalcOnLoad=\"1\"/><p:extLst"),
+        "{written}"
+    );
+    std::fs::remove_dir_all(&dir).expect("remove");
+}

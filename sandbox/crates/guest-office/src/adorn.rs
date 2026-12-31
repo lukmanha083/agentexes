@@ -7,7 +7,7 @@ use crate::chart::{Chart, Place, anchor, drawing};
 use crate::restyle::StyleSheet;
 use crate::sheet::{COLUMNS, HEAD};
 use crate::when::{When, extension_of, extensions};
-use crate::xml::{attribute, next_tag};
+use crate::xml::{attribute, next_tag, prefix_of};
 use crate::{Error, find, resolved, text_of, zip};
 
 /// The most a part is read to.
@@ -208,15 +208,12 @@ pub fn packaged(part: &[u8], added: &str, name: &str) -> Result<Vec<u8>, Error> 
     let (mut at, mut root) = (0, None);
     while let Some(tag) = next_tag(part, at) {
         at = tag.to;
-        if tag.closing && !matches!(tag.name.first(), Some(b'?' | b'!')) {
-            root = Some((
-                tag.from,
-                tag.name.as_ptr() as usize - part.as_ptr() as usize,
-            ));
+        if tag.closing && !matches!(tag.name.first(), None | Some(b'?' | b'!')) {
+            root = Some((tag.from, prefix_of(part, &tag)));
         }
     }
-    let (from, named) = root.ok_or_else(|| Error::new(format!("{name} cannot be added to")))?;
-    let prefix = String::from_utf8_lossy(&part[from + 2..named]);
+    let (from, prefix) = root.ok_or_else(|| Error::new(format!("{name} cannot be added to")))?;
+    let prefix = String::from_utf8_lossy(prefix);
     let added = added.replace('<', &format!("<{prefix}"));
     let mut out = Vec::with_capacity(part.len() + added.len());
     out.extend_from_slice(&part[..from]);
@@ -513,6 +510,8 @@ mod tests {
             "<p:Types xmlns:p=\"t\"><p:Default Extension=\"xml\"/><p:Override PartName=\"/a\" ContentType=\"b\"/><p:Override PartName=\"/c\" ContentType=\"d\"/></p:Types >\n"
         );
         assert!(packaged(b"no element", added, "types").is_err());
+        // A tag that closes nothing is no root.
+        assert!(packaged(b"<Types xmlns=\"t\"></>", added, "types").is_err());
         // A comment after the root, whatever it holds, is not the root.
         let trailed = b"<Types xmlns=\"t\"></Types><!-- by </x:tool> -->";
         assert_eq!(

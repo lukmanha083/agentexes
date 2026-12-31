@@ -2,7 +2,7 @@
 //! are in the archive, and which cell styles are dates.
 
 use crate::look::is_date_format;
-use crate::xml::{Handler, attribute, attributes, next_tag};
+use crate::xml::{Handler, attribute, attributes, next_tag, prefix_of};
 use crate::{Error, find, resolved, scan, text_of, zip};
 
 /// The sheets of the workbook, in its order: name and relationship id; and
@@ -168,7 +168,7 @@ pub fn date_styles(members: &[zip::Member]) -> Result<Vec<bool>, Error> {
 /// The workbook's part with the order to compute every formula when the
 /// file is opened: said in the workbook's own `calcPr`, which is made if
 /// there is none, where the format wants it and under the prefix of the
-/// elements beside it.
+/// workbook's root, which is declared for all that is in it.
 pub fn computed_on_load(mut part: Vec<u8>) -> Vec<u8> {
     // What may follow `calcPr` in a workbook, in the order of the format.
     const AFTER: [&[u8]; 9] = [
@@ -182,10 +182,9 @@ pub fn computed_on_load(mut part: Vec<u8>) -> Vec<u8> {
         b"webPublishObjects",
         b"extLst",
     ];
-    let at_of = |part: &[u8], name: &[u8]| name.as_ptr() as usize - part.as_ptr() as usize;
     let (mut at, mut depth) = (0, 0usize);
-    // Where a new one goes, and where the prefix of the tag there stands.
-    let mut place = None;
+    // Where a new one goes, and the prefix of the root.
+    let (mut place, mut prefix) = (None, Vec::new());
     while let Some(tag) = next_tag(&part, at) {
         at = tag.to;
         if matches!(tag.name.first(), Some(b'?' | b'!')) {
@@ -195,10 +194,13 @@ pub fn computed_on_load(mut part: Vec<u8>) -> Vec<u8> {
             depth = depth.saturating_sub(1);
             if depth == 0 {
                 // The end of the workbook.
-                place = Some((tag.from, tag.from + 2..at_of(&part, tag.name)));
+                place = Some(tag.from);
                 break;
             }
             continue;
+        }
+        if depth == 0 {
+            prefix = prefix_of(&part, &tag).to_vec();
         }
         let of_workbook = depth == 1;
         depth += usize::from(!tag.empty);
@@ -209,7 +211,7 @@ pub fn computed_on_load(mut part: Vec<u8>) -> Vec<u8> {
         // not the workbook's, and a `calcPr` in an extension is another
         // program's.
         if AFTER.contains(&tag.name) {
-            place = Some((tag.from, tag.from + 1..at_of(&part, tag.name)));
+            place = Some(tag.from);
             break;
         }
         if tag.name != b"calcPr" {
@@ -221,7 +223,9 @@ pub fn computed_on_load(mut part: Vec<u8>) -> Vec<u8> {
             Some((_, b"1" | b"true")) => return part,
             // The value stands where it is in the part: said otherwise, it is replaced.
             Some((_, value)) => {
-                let from = at_of(&part, value);
+                // The value is a piece of the tag, after its name.
+                let from = tag.to - tag.attributes.len() - usize::from(tag.empty) - 1
+                    + (value.as_ptr() as usize).saturating_sub(tag.attributes.as_ptr() as usize);
                 (from, from + value.len(), &b"1"[..])
             }
             None => {
@@ -232,11 +236,11 @@ pub fn computed_on_load(mut part: Vec<u8>) -> Vec<u8> {
         part.splice(from..to, order.iter().copied());
         return part;
     }
-    let Some((at, prefix)) = place else {
+    let Some(at) = place else {
         return part;
     };
     let mut order = b"<".to_vec();
-    order.extend_from_slice(&part[prefix]);
+    order.extend_from_slice(&prefix);
     order.extend_from_slice(b"calcPr fullCalcOnLoad=\"1\"/>");
     part.splice(at..at, order);
     part

@@ -1253,7 +1253,12 @@ fn run(args: &[String]) -> Result<(), Error> {
     }
     // The formats 14 and 22 are a date and a date with a time, as the
     // reader's country writes them.
+    // A workbook that counts from 1904 gets its dates as text: the number
+    // of a date is that of the count from 1900.
     let mut date_style = |format: u32| {
+        if workbook.from_1904 {
+            return None;
+        }
         styles.as_mut()?.add(&format!("<xf numFmtId=\"{format}\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/>"), true)
     };
     let options = Options {
@@ -1272,7 +1277,7 @@ fn run(args: &[String]) -> Result<(), Error> {
         next: 0,
         rows: rows.as_deref(),
         options,
-        looks: Restyle::new(rules, styles, dates),
+        looks: Restyle::new(rules, styles, dates, workbook.from_1904),
         merges,
         merged: false,
         changed: 0,

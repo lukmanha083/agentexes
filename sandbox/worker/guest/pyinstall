@@ -48,7 +48,11 @@ unpack_undo() {
     # A directory of the list that is a link leads elsewhere: what the
     # list names under it is not removed, since that would remove a file
     # of another place, and the record is then kept (the end with 2).
-    sed -n 's,/[^/]*$,,p' "$T/all" | awk '{ for (;;) { print; if (!sub("/[^/]*$", "")) break } }' | sort -u |
+    # The same of a __pycache__ beside a file of the list. All of it is
+    # found before anything is removed, and without the list of the links
+    # nothing is.
+    { sed -n 's,/[^/]*$,,p' "$T/all" | awk '{ for (;;) { print; if (!sub("/[^/]*$", "")) break } }'
+      sed -n -e 's,/[^/]*\.py$,/__pycache__,p' -e 's,^[^/]*\.py$,__pycache__,p' "$T/all"; } | sort -u |
       while IFS= read -r d; do if [ -L "$d" ]; then printf '%s\n' "$d" || exit 1; fi; done > "$T/led" || exit 1
     awk -v led="$T/led" 'BEGIN { while ((getline l < led) > 0) under[++n] = l "/" }
       { for (i = 1; i <= n; i++) if (index($0, under[i]) == 1) next; print }' "$T/all" > "$T/own" || exit 1
@@ -57,7 +61,7 @@ unpack_undo() {
       case "$p" in */*) pre=${p%/*}/; b=${p##*/} ;; *) pre=; b=$p ;; esac
       # Not through a link, as above: what Python compiled is where the
       # link leads, and stays.
-      [ -L "${pre}__pycache__" ] && { echo "${pre}__pycache__" >> "$T/led"; continue; }
+      [ -L "${pre}__pycache__" ] && continue
       # Not one that another package's list names.
       for c in "${pre}__pycache__/$b".*.pyc; do
         [ -e "$c" ] && ! grep -Fxq -- "$c" "$2" && rm -f -- "./$c"

@@ -113,6 +113,7 @@ Things to know:
 
 **Refused now**, with an error that says why, and no file; each of these gave a wrong file or lost something without a word before:
 
+- **A workbook that counts its dates from 1904** (old files from a Mac; rare): `xlsxedit` writes a date there as text, not as a date. Say so, or write the workbook anew with `csv2xlsx`.
 - **A workbook another program wrote with prefixes** (`<x:c>`, `<x:cellXfs>`; rare): `xlsxedit` does not change such a sheet, `--style` not such styles, `--when` not such a sheet. Read it with `xlsx2csv` and write a new one with `csv2xlsx`. Adding a sheet to it, or changing another sheet, works.
 - **A cell of an array formula over several cells, or of a data table**: `xlsxedit` gives it no value.
 - **A sheet that formulas name as `'Bob''s'!A1` or inside `Jan:Mar!A1`** is not renamed, deleted or sorted, like one named plainly (also when the name only stands in a text of a formula).
