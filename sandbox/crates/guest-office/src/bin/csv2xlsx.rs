@@ -11,8 +11,9 @@
 //!          [--when RANGE CONDITION LOOK]... [--chart SPEC]... FILE...
 //! ```
 //!
-//! Every FILE becomes a sheet, named by `--sheet NAME` before it or after
-//! the file; `-` is standard input. A field that is a number becomes a
+//! Every FILE becomes a sheet, with the name `--sheet NAME` before it
+//! gives, or else the name of the file without its ending; a `--sheet`
+//! after the last FILE names nothing and is refused. `-` is standard input. A field that is a number becomes a
 //! number, `2026-12-17` and `2026-12-17 08:30:00` a date, `TRUE` and
 //! `FALSE` a boolean, anything else text; a number with zeros in front
 //! (`007`) or of more than 15 digits stays text, as it is no quantity.

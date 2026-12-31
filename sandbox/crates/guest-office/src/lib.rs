@@ -82,7 +82,8 @@ pub fn resolved(from: &str, target: &str) -> String {
 /// Scans the XML of `member` for `handler`, in pieces.
 pub fn scan(member: &zip::Member, handler: &mut dyn xml::Handler) -> Result<(), Error> {
     let mut scanner = xml::Scanner::default();
-    member.read(&mut |piece| scanner.feed(piece, handler))
+    member.read(&mut |piece| scanner.feed(piece, handler))?;
+    scanner.end()
 }
 
 /// `raw` as text, with its character references resolved.

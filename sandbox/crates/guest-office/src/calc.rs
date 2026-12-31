@@ -601,18 +601,20 @@ impl<'a> Book<'a> {
             Held::Shared(number) => {
                 let mut decoded = self.decoded.borrow_mut();
                 let at = number as usize;
+                if let Some(Some(text)) = decoded.get(at) {
+                    return text.clone();
+                }
+                // A number no string has is not kept: the table would grow
+                // up to it.
+                let Some(text) = self.strings.as_ref().and_then(|s| s.text(at)) else {
+                    return "".into();
+                };
+                let text: Rc<str> = text.into();
                 if decoded.len() <= at {
                     decoded.resize(at + 1, None);
                 }
-                decoded[at]
-                    .get_or_insert_with(|| {
-                        self.strings
-                            .as_ref()
-                            .and_then(|strings| strings.text(at))
-                            .unwrap_or_default()
-                            .into()
-                    })
-                    .clone()
+                decoded[at] = Some(text.clone());
+                text
             }
             _ => "".into(),
         }
@@ -1086,7 +1088,7 @@ impl<'a> Book<'a> {
         match self.eval(&formula.node, &at) {
             // A formula that gives an empty cell gives 0.
             Ok(Value::Empty) => Ok(Value::Number(0.0)),
-            Ok(Value::Text(text)) if text.len() > 32_767 && text.chars().count() > 32_767 => {
+            Ok(Value::Text(text)) if crate::functions::too_long(&text) => {
                 Ok(Value::Fault(Fault::Value))
             }
             Ok(Value::Number(n)) if !n.is_finite() => Ok(Value::Fault(Fault::Num)),
@@ -1420,4 +1422,21 @@ pub fn general(n: f64) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shared_string_that_is_not_there_is_no_text() {
+        let strings = Strings::read(b"<sst><si><t>one</t></si><si><t>two</t></si></sst>");
+        let book = Book::new(Vec::new(), Some(strings), 0.0, false);
+        assert_eq!(&*book.text_of(Held::Shared(1)), "two");
+        assert_eq!(&*book.text_of(Held::Shared(1)), "two");
+        // Not a table of four thousand million texts.
+        assert_eq!(&*book.text_of(Held::Shared(u32::MAX)), "");
+        assert_eq!(&*book.text_of(Held::Shared(2)), "");
+        assert_eq!(book.decoded.borrow().len(), 2);
+    }
 }

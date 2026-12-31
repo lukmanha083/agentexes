@@ -144,6 +144,11 @@ impl Range {
         (rows.0 <= rows.1 && columns.0 <= columns.1).then_some(Range { rows, columns })
     }
 
+    /// Whether the range ends above `row`.
+    pub fn above(&self, row: usize) -> bool {
+        self.rows.1 < row
+    }
+
     /// Whether the cell is in the range.
     pub fn has(&self, row: usize, column: usize) -> bool {
         row >= self.rows.0

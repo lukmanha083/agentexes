@@ -134,11 +134,17 @@ fn escape(text: &str) -> String {
 
 impl StyleSheet {
     /// Reads `xl/styles.xml`; `dates` says for each of its styles whether it
-    /// shows a date. `None` if it has no list of styles to add to.
+    /// shows a date. `None` if it has no list of styles to add to, or
+    /// writes its elements with a prefix (`<x:cellXfs>`).
     pub fn read(xml: Vec<u8>, dates: Vec<bool>) -> Option<StyleSheet> {
         let xfs = List::read(&xml, "cellXfs");
         xfs.place?;
         let root = element(&xml, b"styleSheet")?;
+        // What is added has no prefix: beside `<x:xf>` and before
+        // `</x:cellXfs>` it would not be XML.
+        if !xml[root.open.0..].starts_with(b"<styleSheet") || !xfs.open.starts_with(b"<cellXfs") {
+            return None;
+        }
         let after_root = root.open.1;
         // After the names of the styles, before what may follow the looks.
         let dxfs_at = root
@@ -477,5 +483,24 @@ impl Restyle {
     /// Whether the style shows a date.
     pub fn is_date(&self, style: u32) -> bool {
         self.sheet.as_ref().is_some_and(|s| s.is_date(style))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn styles_with_a_prefix_are_not_added_to() {
+        let plain = br#"<styleSheet xmlns="m"><cellXfs count="1"><xf numFmtId="0"/></cellXfs></styleSheet>"#;
+        let mut styles = StyleSheet::read(plain.to_vec(), vec![false]).expect("styles");
+        assert_eq!(styles.add("<xf numFmtId=\"14\"/>", true), Some(1));
+        let written = String::from_utf8(styles.finish().expect("changed")).expect("text");
+        assert_eq!(
+            written,
+            r#"<styleSheet xmlns="m"><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>"#
+        );
+        let prefixed = br#"<x:styleSheet xmlns:x="m"><x:cellXfs count="1"><x:xf numFmtId="0"/></x:cellXfs></x:styleSheet>"#;
+        assert!(StyleSheet::read(prefixed.to_vec(), vec![false]).is_none());
     }
 }

@@ -354,7 +354,10 @@ await check("the number of checkpoints is bounded", async () => {
 
 // What this test made is deleted (specification §5.13); a failed test leaves
 // it to be looked at.
+// Both are tried, also when the first is not deleted.
+const left = [];
 for (const name of [box, other]) {
-  await removed(base, name, { authorization: `Bearer ${secret}` });
+  await removed(base, name, { authorization: `Bearer ${secret}` }).catch((error) => left.push(error.message));
 }
+if (left.length > 0) throw new Error(left.join("; "));
 console.log(`${passed} checks passed`);

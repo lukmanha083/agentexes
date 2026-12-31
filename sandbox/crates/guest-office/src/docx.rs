@@ -55,6 +55,14 @@ pub struct Paragraph {
     pub section: bool,
 }
 
+impl Paragraph {
+    /// Whether it is written without content (`<w:p/>`): nothing can be put
+    /// into it where it stands.
+    pub fn bare(&self) -> bool {
+        self.to == self.open_to
+    }
+}
+
 /// A change to a part: from, to, and what is there afterwards.
 pub type Edit = (usize, usize, Vec<u8>);
 
@@ -76,15 +84,18 @@ pub fn paragraphs(part: &[u8]) -> (Vec<Paragraph>, Vec<usize>) {
     while let Some(tag) = next_tag(part, at) {
         at = tag.to;
         match (tag.name, tag.closing, tag.empty) {
-            (b"p", false, false) => {
+            (b"p", false, empty) => {
                 let cell = open_cells.last().copied().filter(|_| open.is_empty());
                 if let Some(cell) = cell {
                     cells[cell] += 1;
                 }
-                open.push(all.len());
+                if !empty {
+                    open.push(all.len());
+                }
                 all.push(Paragraph {
                     from: tag.from,
                     open_to: tag.to,
+                    to: if empty { tag.to } else { 0 },
                     cell,
                     ..Paragraph::default()
                 });
@@ -314,8 +325,9 @@ impl Tracker {
 
 /// The properties of the paragraph (`<w:pPr>`), if it has some: from, to.
 pub fn properties(part: &[u8], paragraph: &Paragraph) -> Option<(usize, usize)> {
-    let tag = next_tag(part, paragraph.open_to)?;
-    if tag.from != paragraph.open_to || tag.name != b"pPr" || tag.closing {
+    let tag = next_tag(part, paragraph.open_to).filter(|_| !paragraph.bare())?;
+    let between = &part[paragraph.open_to..tag.from];
+    if !between.iter().all(u8::is_ascii_whitespace) || tag.name != b"pPr" || tag.closing {
         return None;
     }
     let found = element_at(part, tag.from)?;
@@ -366,6 +378,18 @@ pub fn with_style(properties: Option<&[u8]>, id: &str) -> Vec<u8> {
         .find(|(name, _)| *name == b"pStyle")
         .map_or((found.open.1, found.open.1), |&(_, place)| place);
     [&had[..from], &style, &had[to..]].concat()
+}
+
+/// Whether `xml` holds a paragraph, as a text box in a run does.
+fn holds_paragraph(xml: &[u8]) -> bool {
+    let mut at = 0;
+    while let Some(tag) = next_tag(xml, at) {
+        if tag.name == b"p" && !tag.closing {
+            return true;
+        }
+        at = tag.to;
+    }
+    false
 }
 
 /// The properties of a run (`<w:rPr>…</w:rPr>`), or nothing.
@@ -470,6 +494,10 @@ pub fn rework(
         let own = run_properties(part, run);
         let mut out = Vec::new();
         let mut current: Vec<u8> = Vec::new();
+        // What holds paragraphs of its own stays where it is, in a run of
+        // its own, so that a change within it is made too: where the new
+        // text is cut for it, and where it is in the part.
+        let mut kept: Vec<(usize, usize, usize)> = Vec::new();
         let flush = |current: &mut Vec<u8>, out: &mut Vec<u8>| {
             if !current.is_empty() {
                 out.extend_from_slice(open);
@@ -487,7 +515,15 @@ pub fn rework(
                 .copied()
                 .find(|&i| pieces[i].tag.0 == from && touched(i));
             let Some(i) = piece else {
-                current.extend_from_slice(&part[from..to]);
+                if holds_paragraph(&part[from..to]) {
+                    flush(&mut current, &mut out);
+                    out.extend_from_slice(open);
+                    out.extend_from_slice(own);
+                    kept.push((out.len(), from, to));
+                    out.extend_from_slice(b"</w:r>");
+                } else {
+                    current.extend_from_slice(&part[from..to]);
+                }
                 continue;
             };
             handled += 1;
@@ -571,7 +607,12 @@ pub fn rework(
             text_run(&text[at.max(start)..end], &mut current);
         }
         flush(&mut current, &mut out);
-        edits.push((run.from, run.to, out));
+        let (mut at, mut done) = (run.from, 0);
+        for (cut, from, to) in kept {
+            edits.push((at, from, out[done..cut].to_vec()));
+            (at, done) = (to, cut);
+        }
+        edits.push((at, run.to, out[done..].to_vec()));
     }
     let wanted = (0..pieces.len()).filter(|&i| touched(i)).count();
     if handled != wanted {
@@ -653,4 +694,64 @@ pub fn row_with_mark(row: &[u8], mark: &str) -> Vec<u8> {
         }
     };
     [&row[..from], &text, &row[to..]].concat()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_paragraph_without_content_is_one() {
+        let part = b"<w:tc><w:p/><w:p w:x=\"1\"/><w:p><w:r><w:t>a</w:t></w:r></w:p></w:tc><w:p/>";
+        let (all, cells) = paragraphs(part);
+        assert_eq!(all.len(), 4);
+        assert_eq!(cells, [3]);
+        assert!(all[0].bare() && all[1].bare() && !all[2].bare() && all[3].bare());
+        assert_eq!(&part[all[1].from..all[1].to], b"<w:p w:x=\"1\"/>");
+        assert_eq!((all[0].cell, all[3].cell), (Some(0), None));
+        assert!(properties(part, &all[0]).is_none());
+    }
+
+    #[test]
+    fn properties_may_follow_white_space() {
+        let part = b"<w:p>\n  <w:pPr><w:jc w:val=\"left\"/></w:pPr>\n<w:r/></w:p><w:p><w:r/><w:pPr/></w:p>";
+        let (all, _) = paragraphs(part);
+        let (from, to) = properties(part, &all[0]).expect("properties");
+        assert_eq!(&part[from..to], b"<w:pPr><w:jc w:val=\"left\"/></w:pPr>");
+        // Not what follows other content.
+        assert!(properties(part, &all[1]).is_none());
+    }
+
+    #[test]
+    fn a_change_in_a_text_box_is_made_with_one_to_the_run_around_it() {
+        let part = b"<w:p><w:r><w:rPr><w:i/></w:rPr><w:t>Outer text</w:t><w:drawing><w:txbxContent><w:p><w:r><w:t>inner text</w:t></w:r></w:p></w:txbxContent></w:drawing><w:t> after</w:t></w:r></w:p>";
+        let (all, _) = paragraphs(part);
+        assert_eq!(all.len(), 2);
+        let mut edits = Vec::new();
+        let (text, starts) = joined(part, &all[0].pieces);
+        assert_eq!(text, b"Outer text after");
+        let found = [(0, 5, Act::Format("<w:b/>")), (11, 16, Act::Comment(7))];
+        rework(part, &all[0], &text, &starts, &found, None, &mut edits).expect("outer");
+        let (text, starts) = joined(part, &all[1].pieces);
+        let found = [(0, 5, "INNER")];
+        substitute(part, &all[1].pieces, &text, &starts, &found, &mut edits);
+        let new = String::from_utf8(apply(part, edits)).expect("text");
+        assert_eq!(
+            new,
+            "<w:p><w:r><w:rPr><w:b/><w:i/></w:rPr><w:t xml:space=\"preserve\">Outer</w:t></w:r>\
+             <w:r><w:rPr><w:i/></w:rPr><w:t xml:space=\"preserve\"> text</w:t></w:r>\
+             <w:r><w:rPr><w:i/></w:rPr><w:drawing><w:txbxContent><w:p><w:r><w:t xml:space=\"preserve\">INNER text</w:t></w:r></w:p></w:txbxContent></w:drawing></w:r>\
+             <w:r><w:rPr><w:i/></w:rPr><w:t xml:space=\"preserve\"> </w:t></w:r>\
+             <w:commentRangeStart w:id=\"7\"/><w:r><w:rPr><w:i/></w:rPr><w:t xml:space=\"preserve\">after</w:t></w:r>\
+             <w:commentRangeEnd w:id=\"7\"/><w:r><w:commentReference w:id=\"7\"/></w:r></w:p>"
+        );
+        // A text box alone in its run is written as it was.
+        let part = b"<w:p><w:r><w:t>one</w:t></w:r><w:r><w:drawing><w:p><w:r><w:t>two</w:t></w:r></w:p></w:drawing></w:r></w:p>";
+        let (all, _) = paragraphs(part);
+        let (text, starts) = joined(part, &all[0].pieces);
+        let mut edits = Vec::new();
+        let found = [(0, 3, Act::Format("<w:b/>"))];
+        rework(part, &all[0], &text, &starts, &found, None, &mut edits).expect("outer");
+        assert!(apply(part, edits).ends_with(&part[30..]));
+    }
 }
