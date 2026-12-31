@@ -24,6 +24,7 @@
 // it under Node (worker/test/store.test.mjs).
 
 import { CheckpointError as StoreError } from "./checkpoints.js";
+import { gateOf } from "./gate.js";
 
 /** Objects one sandbox may keep: one page of the bucket's listing. */
 export const MAX_STORED = 1000;
@@ -74,9 +75,13 @@ function count(value, what) {
 export class Store {
   // `bucket` has the methods of an R2 bucket: put, get, head, list, delete.
   // `maxBytes` is what one sandbox may keep; 0 turns the store off.
-  constructor({ bucket, maxBytes }) {
+  // `gate(sandbox, name, bytes)` admits a put or throws, and gives the
+  // function to call when the put has ended: the deployment's, which every
+  // writer asks (`Puts` in index.js), or else `admit` here.
+  constructor({ bucket, maxBytes, gate }) {
     this.bucket = bucket;
     this.maxBytes = maxBytes;
+    this.gate = gate ?? ((sandbox, name, bytes) => this.admit(sandbox, name, bytes));
   }
 
   on() {
@@ -110,25 +115,42 @@ export class Store {
     return { objects, used: objects.reduce((n, o) => n + o.bytes, 0), limit: this.maxBytes };
   }
 
+  // Admits a put of `bytes` bytes as `name`, or throws: the bounds are held
+  // against what the bucket has and what is on its way there, one put after
+  // another (gate.js). A put on its way counts whole, also one that takes
+  // the place of an object. Returns the function that ends the put.
+  async admit(sandbox, name, bytes) {
+    key(sandbox, name);
+    return gateOf(key(sandbox, FOLDER)).admit(name, bytes, async (pending) => {
+      const { objects, used } = await this.usage(sandbox);
+      const old = objects.find((o) => o.name === name);
+      const names = new Set([...objects.map((o) => o.name), ...pending.map((p) => p.name)]);
+      if (!names.has(name) && names.size >= MAX_STORED) {
+        throw new StoreError("too_many_stored", `a sandbox keeps at most ${MAX_STORED} objects in its store: delete one first`);
+      }
+      const after = used + pending.reduce((n, p) => n + p.bytes, 0) - (old?.bytes ?? 0) + bytes;
+      if (after > this.maxBytes) {
+        throw new StoreError(
+          "store_full",
+          `the store of a sandbox holds at most ${Math.floor(this.maxBytes / (1 << 20))} MiB; with ${name} it would hold ${after} bytes`,
+        );
+      }
+    });
+  }
+
   // Stores `body`, which is `length` bytes (bytes, or a stream of that
   // length), as `name`, in the place of an object of that name. Refused
   // before anything is written if the sandbox would then keep too much.
   async put(sandbox, name, body, length) {
     const k = key(sandbox, name);
     const bytes = count(length, "the length");
-    const { objects, used } = await this.usage(sandbox);
-    const old = objects.find((o) => o.name === name);
-    if (!old && objects.length >= MAX_STORED) {
-      throw new StoreError("too_many_stored", `a sandbox keeps at most ${MAX_STORED} objects in its store: delete one first`);
+    this.on();
+    const ended = await this.gate(sandbox, name, bytes);
+    try {
+      await this.bucket.put(k, body);
+    } finally {
+      await ended();
     }
-    const after = used - (old?.bytes ?? 0) + bytes;
-    if (after > this.maxBytes) {
-      throw new StoreError(
-        "store_full",
-        `the store of a sandbox holds at most ${Math.floor(this.maxBytes / (1 << 20))} MiB; with ${name} it would hold ${after} bytes`,
-      );
-    }
-    await this.bucket.put(k, body);
     return { name, bytes };
   }
 
@@ -142,15 +164,31 @@ export class Store {
 
   // Opens `name` for reading: `{size, offset, length, body}`, where `body` is
   // a stream of the `length` bytes from `offset`, or null if there are none.
-  // The range is cut at the end of the object.
+  // The range is cut at the end of the object. The numbers are those of the
+  // object the body is of: one put in its place between the two requests
+  // made here may be shorter.
   async open(sandbox, name, offset = 0, length = undefined) {
     const size = await this.size(sandbox, name);
     const from = Math.min(count(offset, "the offset"), size);
     const wanted = length === undefined ? size - from : Math.min(count(length, "the length"), size - from);
     if (wanted === 0) return { size, offset: from, length: 0, body: null };
-    const object = await this.bucket.get(key(sandbox, name), { range: { offset: from, length: wanted } });
+    let object;
+    try {
+      object = await this.bucket.get(key(sandbox, name), { range: { offset: from, length: wanted } });
+    } catch (e) {
+      // A range that the object put in its place no longer has.
+      const now = await this.size(sandbox, name);
+      if (from < now) throw e;
+      return { size: now, offset: now, length: 0, body: null };
+    }
     if (!object) throw new StoreError("no_stored", `there is no "${name}" in the store`);
-    return { size, offset: from, length: wanted, body: object.body };
+    const total = object.size ?? size;
+    const given = Math.max(0, object.range?.length ?? Math.min(wanted, total - from));
+    if (given === 0) {
+      await object.body?.cancel();
+      return { size: total, offset: Math.min(from, total), length: 0, body: null };
+    }
+    return { size: total, offset: object.range?.offset ?? from, length: given, body: object.body };
   }
 
   // The bytes of a range of `name`, for a guest: at most `most` of them.

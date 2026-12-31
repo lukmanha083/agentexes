@@ -88,6 +88,7 @@ while [ -n "$todo" ]; do
   fi
   { IFS='	' read -r kind wurl sum file; read -r needs; read -r skipped; } < "$T/pick"
   [ "$kind" = compiled ] && fail "$name has compiled parts, which this sandbox cannot run: nothing was installed for it"
+  [ "$kind" = python ] && fail "$name requires Python $wurl, which is not the Python of this sandbox: nothing was installed for it; an older version of it may do, as $name==VERSION"
   [ "$kind" = ok ] || fail "$name has no wheel on PyPI"
   http get "$wurl" > "$T/whl" 2> "$T/err" || fail "$file: $(tail -1 "$T/err")"
   [ "$(sha256sum < "$T/whl" | cut -d' ' -f1)" = "$sum" ] || fail "$file: the checksum does not match PyPI's"

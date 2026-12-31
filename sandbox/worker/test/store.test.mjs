@@ -163,3 +163,49 @@ test("one get, and one command, read only so much", async () => {
   assert.equal(code, 1);
   assert.match(err, /at most 16 MiB at a time/);
 });
+
+test("puts at the same time are admitted one after another", async () => {
+  const b = bucket();
+  // A bucket that takes its time, so that the puts overlap.
+  const put = b.put;
+  b.put = async (...args) => {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    return put(...args);
+  };
+  const store = new Store({ bucket: b, maxBytes: 20 });
+  const twelve = bytes("012345678901");
+  const done = await Promise.allSettled([store.put("box", "a", twelve, 12), store.put("box", "b", twelve, 12), store.put("box", "c", twelve, 12)]);
+  assert.deepEqual(done.map((r) => r.status), ["fulfilled", "rejected", "rejected"]);
+  assert.equal(done[1].reason.code, "store_full");
+  assert.equal((await store.usage("box")).used, 12);
+  // A put that has ended counts no longer, and one that failed neither.
+  await store.put("box", "b", bytes("01234567"), 8);
+  await store.remove("box", "b");
+  b.put = async () => {
+    throw new Error("the bucket is away");
+  };
+  await assert.rejects(store.put("box", "b", bytes("01234567"), 8), /away/);
+  b.put = put;
+  await store.put("box", "b", bytes("01234567"), 8);
+  // Another sandbox does not wait for this one's bound.
+  await store.put("box2", "a", twelve, 12);
+});
+
+test("what is opened is described by the object the body is of", async () => {
+  const b = bucket();
+  const store = new Store({ bucket: b, maxBytes: 1000 });
+  await store.put("box", "f", bytes("0123456789"), 10);
+  // Put again, shorter, between the look at its size and the reading.
+  const head = b.head;
+  b.head = async (key) => {
+    const found = await head(key);
+    b.objects.get(key).bytes = bytes("01234");
+    return found;
+  };
+  const whole = await store.open("box", "f");
+  assert.deepEqual([whole.size, whole.offset, whole.length], [5, 0, 5]);
+  assert.equal(await new Response(whole.body).text(), "01234");
+  b.objects.get("store/box/f").bytes = bytes("0123456789");
+  const tail = await store.open("box", "f", 8);
+  assert.deepEqual([tail.size, tail.offset, tail.length, tail.body], [5, 5, 0, null]);
+});

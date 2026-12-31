@@ -432,9 +432,16 @@ test("web_search asks the deployment's search service, within its budget", async
       fetch: () => assert.fail("not used"),
       search: {
         budget,
-        meter: { used: async () => world.used, add: async (n) => void (world.used += n) },
+        meter: {
+          used: async () => world.used,
+          add: async (n) => void (world.used += n),
+          // As the deployment's meter: the look and the count are one step.
+          take: async (most) => world.used < most && ((world.used += 1), true),
+          give: async () => void (world.used -= 1),
+        },
         websearch: async (query, limit) => {
           world.asked.push({ query, limit });
+          if (world.down) throw new Error("no route");
           return (
             world.answer ??
             Response.json({
@@ -464,8 +471,91 @@ test("web_search asks the deployment's search service, within its budget", async
   assert.equal(world.asked.length, 2);
   await rejects(call({ q: "x", count: 11 }), "invalid_arguments");
 
+  // A search the service did not answer is not counted; one it answered
+  // with what cannot be read is.
+  world.used = 0;
+  world.down = true;
+  await rejects(call({ q: "down" }), "provider_unreachable");
+  assert.equal(world.used, 0);
+  world.down = false;
+  world.answer = new Response("<html>gateway error</html>", { status: 502 });
+  await rejects(call({ q: "unreadable" }), "provider_unreachable");
+  assert.equal(world.used, 1);
+  // Two at once with one left: one of them is made.
+  world.answer = null;
+  const asked = world.asked.length;
+  const both = await Promise.allSettled([call({ q: "a" }), call({ q: "b" })]);
+  assert.deepEqual(both.map((r) => r.status).sort(), ["fulfilled", "rejected"]);
+  assert.equal(both.find((r) => r.status === "rejected").reason.code, "search_budget_spent");
+  assert.deepEqual([world.used, world.asked.length - asked], [2, 1]);
+
   // With a budget of nothing the tool does not exist.
   const none = make(0);
   assert.deepEqual(none.list({}), []);
   await rejects(none.call("web_search", { q: "x" }, { grants: {}, origin: "api" }), "not_available");
+});
+
+// An answer without an end, in pieces of 64 KiB; `pulled` counts them.
+function endless(first = []) {
+  const state = { pulled: 0, cancelled: false };
+  state.body = new ReadableStream(
+    {
+      pull(controller) {
+        state.pulled += 1;
+        const piece = new Uint8Array(64 * 1024).fill(0x78);
+        if (state.pulled === 1) piece.set(first);
+        controller.enqueue(piece);
+      },
+      cancel() {
+        state.cancelled = true;
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  return state;
+}
+
+test("an answer is read to its limit and no further", async () => {
+  // A file of Drive larger than any memory: 256 KiB of it come back.
+  const file = endless();
+  const db = new DatabaseSync(":memory:");
+  const tools = new Tools({
+    sql: { exec: (query, ...values) => db.prepare(query).all(...values) },
+    now: () => 1_800_000_000_000,
+    fetch: async (url) =>
+      new URL(url).searchParams.get("alt") === "media"
+        ? new Response(file.body)
+        : Response.json({ id: "f1", name: "big.txt", mimeType: "text/plain" }),
+  });
+  const got = await tools.call("drive_get_file", { file_id: "f1" }, { grants: GOOGLE, origin: "guest" });
+  assert.equal(got.ok, true);
+  assert.ok(file.cancelled);
+  assert.ok(file.pulled <= 6, `${file.pulled} pieces were read`);
+
+  // A picture over the limit is refused when the limit is reached, and its
+  // time is counted all the same.
+  const picture = endless(PNG);
+  const world = withBrowser(() => timed(picture.body, 700));
+  await rejects(world.call("browser_screenshot", { url: "https://example.com/" }), "result_too_large");
+  assert.ok(picture.cancelled);
+  assert.ok(picture.pulled <= 82, `${picture.pulled} pieces were read`);
+  assert.equal(world.usedMs, 700);
+  const page = endless();
+  const reading = withBrowser(() => timed(page.body, 300));
+  await rejects(reading.call("browser_fetch", { url: "https://example.com/" }), "result_too_large");
+  assert.ok(page.cancelled);
+});
+
+test("browser_act says so when the page does not open", async () => {
+  const world = withSession();
+  const send = world.tools.browser.session;
+  world.tools.browser.session = async () => {
+    const cdp = await send();
+    return { ...cdp, send: async (method, params) => (method === "Page.navigate" ? { errorText: "net::ERR_NAME_NOT_RESOLVED" } : cdp.send(method, params)) };
+  };
+  const failed = await world.act({ url: "https://shop.example/", steps: SEARCH_STEPS });
+  assert.deepEqual([failed.ok, failed.status], [false, 422]);
+  assert.deepEqual(failed.body.failed, { step: 0, error: "the page did not open: net::ERR_NAME_NOT_RESOLVED" });
+  assert.equal(failed.body.url, "https://shop.example/");
+  assert.equal(world.closed, 1);
 });

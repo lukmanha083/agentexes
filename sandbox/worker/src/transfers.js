@@ -26,6 +26,7 @@
 // it under Node (worker/test/transfers.test.mjs).
 
 import { CheckpointError as TransferError } from "./checkpoints.js";
+import { gateOf } from "./gate.js";
 
 // Bytes in one transfer: it passes through the object's memory whole.
 export const MAX_TRANSFER_BYTES = 16 << 20;
@@ -57,8 +58,12 @@ function key(sandbox, name) {
 
 export class Transfers {
   // `bucket` has the methods of an R2 bucket: put, get, head, list, delete.
-  constructor({ bucket }) {
+  // `gate(sandbox, name, bytes)` admits a put or throws, and gives the
+  // function to call when the put has ended: the deployment's, which every
+  // writer asks (`Puts` in index.js), or else `admit` here.
+  constructor({ bucket, gate }) {
     this.bucket = bucket;
+    this.gate = gate ?? ((sandbox, name, bytes) => this.admit(sandbox, name, bytes));
   }
 
   // The transfers of `sandbox`, by name: `{name, bytes, uploaded}`, the time
@@ -90,14 +95,29 @@ export class Transfers {
         `a transfer holds at most ${MAX_TRANSFER_BYTES >> 20} MiB; this one has ${bytes.length} bytes`,
       );
     }
-    if (!(await this.bucket.head(k)) && (await this.list(sandbox)).length >= MAX_TRANSFERS) {
-      throw new TransferError(
-        "too_many_transfers",
-        `a sandbox holds at most ${MAX_TRANSFERS} transfers: delete one first`,
-      );
+    const ended = await this.gate(sandbox, name, bytes.length);
+    try {
+      await this.bucket.put(k, bytes);
+    } finally {
+      await ended();
     }
-    await this.bucket.put(k, bytes);
     return { name, bytes: bytes.length };
+  }
+
+  // Admits a put as `name`, or throws: the number is held against the
+  // transfers the bucket has and those on their way there, one put after
+  // another (gate.js). Returns the function that ends the put.
+  async admit(sandbox, name, bytes) {
+    key(sandbox, name);
+    return gateOf(key(sandbox, FOLDER)).admit(name, bytes, async (pending) => {
+      const names = new Set([...(await this.list(sandbox)).map((t) => t.name), ...pending.map((p) => p.name)]);
+      if (!names.has(name) && names.size >= MAX_TRANSFERS) {
+        throw new TransferError(
+          "too_many_transfers",
+          `a sandbox holds at most ${MAX_TRANSFERS} transfers: delete one first`,
+        );
+      }
+    });
   }
 
   // The bytes of the transfer `name`.

@@ -143,7 +143,9 @@ export class Backups {
       typeof m === "object" &&
       m.format === FORMAT &&
       typeof m.image === "string" &&
+      // `upload` writes one part also for a checkpoint without rows.
       Array.isArray(m.parts) &&
+      m.parts.length > 0 &&
       m.parts.every(
         (p) => p && /^part-\d{5}$/.test(p.key) && typeof p.sha256 === "string" && Number.isSafeInteger(p.size),
       );

@@ -19,9 +19,19 @@ class_name = "Meter"
 tag = "v1"
 new_sqlite_classes = ["Sandbox"]
 
+# The gates of a sandbox's puts into the store and the transfers
+# (src/gate.js): one object for a sandbox, which stores nothing.
+[[durable_objects.bindings]]
+name = "PUTS"
+class_name = "Puts"
+
 [[migrations]]
 tag = "v2"
 new_sqlite_classes = ["Meter"]
+
+[[migrations]]
+tag = "v3"
+new_sqlite_classes = ["Puts"]
 
 # Cloudflare Browser Run, for the tools browser_fetch and browser_screenshot.
 # It is billed by browser time: Workers Paid includes 10 hours a month, and
@@ -101,9 +111,26 @@ class_name = "Sandbox"
 name = "METER"
 class_name = "Meter"
 
+[[env.test.durable_objects.bindings]]
+name = "PUTS"
+class_name = "Puts"
+
 [[env.test.migrations]]
 tag = "v1"
 new_sqlite_classes = ["Sandbox", "Meter"]
+
+[[env.test.migrations]]
+tag = "v2"
+new_sqlite_classes = ["Puts"]
+
+# A bucket of its own, with the image in it: bindings are not inherited by an
+# environment, and without one no command runs (`image_missing`). Make it
+# once, `wrangler r2 bucket create agentexes-sandbox-test`, put the image
+# there after the deployment (`worker/put-image.sh <test URL>`), and delete
+# it with the Worker.
+[[env.test.r2_buckets]]
+binding = "BACKUPS"
+bucket_name = "agentexes-sandbox-test"
 
 [env.test.browser]
 binding = "BROWSER"

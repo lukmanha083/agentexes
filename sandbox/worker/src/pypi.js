@@ -11,7 +11,8 @@
 // prints three lines and exits with 0:
 //   ok <tab> address of the wheel <tab> its SHA-256 <tab> its file name
 //                    or `compiled` (only wheels with compiled parts), or
-//                    `none` (no wheel);
+//                    `python` <tab> the Python it requires (a wheel for
+//                    another Python than the image's), or `none` (no wheel);
 //   the packages it requires, separated by spaces;
 //   the packages whose condition was not understood, which are not required.
 // It exits with 1 when PyPI does not have the package or cannot be asked,
@@ -122,18 +123,46 @@ export function holds(marker) {
   return result;
 }
 
+// Whether the image's Python is one a file says it requires (`Requires-Python`:
+// `>=3.8`, `>=3.9,<4`, `~=3.12`, `!=3.0.*`). What says nothing requires
+// nothing; it throws on what it does not understand.
+export function runs(requires) {
+  if (requires === undefined || requires === null || requires === "") return true;
+  if (typeof requires !== "string") throw new Error("not a requirement");
+  return requires.split(",").every((clause) => {
+    const [, op, version] = clause.trim().match(/^(===|[<>=!~]=|[<>])\s*([0-9][0-9.]*(?:\.\*)?)$/) ?? [];
+    if (!op) throw new Error(`unknown: ${clause}`);
+    return compare(ENVIRONMENT.python_full_version, op, version);
+  });
+}
+
 // The three lines for the metadata PyPI gave (its JSON interface).
 export function pick(meta) {
   const wheels = (Array.isArray(meta?.urls) ? meta.urls : []).filter(
     (f) => f?.packagetype === "bdist_wheel" && !f.yanked && typeof f.filename === "string",
   );
+  // A wheel in Python only is still for some Pythons and not for others,
+  // which its tag does not say: one that says it requires another than the
+  // image's, or says it in a way that is not understood, is not taken.
+  let other;
+  const fits = (f) => {
+    const requires = f.requires_python ?? meta?.info?.requires_python;
+    try {
+      if (runs(requires)) return true;
+    } catch {
+      // Not understood: not known to run.
+    }
+    other ??= String(requires).replace(/\s+/g, "");
+    return false;
+  };
   const pure = wheels.find(
     (f) =>
       /-(py[0-9.]*\.)?py3[0-9.py]*-none-any\.whl$/.test(f.filename) &&
       /^[A-Za-z0-9._+-]+$/.test(f.filename) &&
       typeof f.url === "string" &&
       !/\s/.test(f.url) &&
-      /^[0-9a-f]{64}$/.test(f.digests?.sha256 ?? ""),
+      /^[0-9a-f]{64}$/.test(f.digests?.sha256 ?? "") &&
+      fits(f),
   );
   const needs = [];
   const unclear = [];
@@ -155,7 +184,11 @@ export function pick(meta) {
     }
     if (wanted && !needs.includes(name)) needs.push(name);
   }
-  const first = pure ? `ok\t${pure.url}\t${pure.digests.sha256}\t${pure.filename}` : wheels.length ? "compiled" : "none";
+  let first;
+  if (pure) first = `ok\t${pure.url}\t${pure.digests.sha256}\t${pure.filename}`;
+  else if (other !== undefined) first = `python\t${other}`;
+  else if (wheels.length) first = "compiled";
+  else first = "none";
   return `${first}\n${needs.join(" ")}\n${unclear.join(" ")}\n`;
 }
 

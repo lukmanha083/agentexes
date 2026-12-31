@@ -83,6 +83,7 @@ import { Backups } from "./backups.js";
 import { hostList, httpCommand } from "./http.js";
 import { pypiCommand } from "./pypi.js";
 import { CheckpointError, Checkpoints } from "./checkpoints.js";
+import { HELD_MS } from "./gate.js";
 import { readGrants, ToolError, Tools, TOOLS } from "./tools.js";
 import { MAX_TRANSFER_BYTES, Transfers } from "./transfers.js";
 import { DEFAULT_MAX_MB, DEFAULT_READ_MB, megabytes, Store, storeCommand } from "./store.js";
@@ -134,6 +135,8 @@ const FILE_TYPES = { 0o100000: "file", 0o040000: "directory", 0o120000: "link", 
 
 // How long past its time the key of a command is kept (`exec`).
 const EXEC_KEPT_MS = 60_000;
+// Requests a note of what commands did names (`note`).
+const NOTED = 16;
 // How long the door gives a command with an `Idempotency-Key`.
 const EXEC_KEY_MS = 15 * 60_000;
 
@@ -194,8 +197,37 @@ function vmLoad(vm, image, limits, removed, inodes, hostCommands) {
 
 // Minutes between automatic checkpoints (0: none) and how many are kept.
 // The store of a deployment, or null without a bucket.
-function storeOf(env) {
-  return env.BACKUPS ? new Store({ bucket: env.BACKUPS, maxBytes: megabytes(env.STORE_MAX_MB, DEFAULT_MAX_MB) }) : null;
+// `own`: with the gates of the isolate that asks, which only the object of
+// the deployment's gates does (`Puts`).
+function storeOf(env, own = false) {
+  return env.BACKUPS
+    ? new Store({ bucket: env.BACKUPS, maxBytes: megabytes(env.STORE_MAX_MB, DEFAULT_MAX_MB), gate: own ? undefined : gateFor(env, "store") })
+    : null;
+}
+
+// The transfers of a deployment, or null without a bucket.
+function transfersOf(env, own = false) {
+  return env.BACKUPS ? new Transfers({ bucket: env.BACKUPS, gate: own ? undefined : gateFor(env, "transfers") }) : null;
+}
+
+// The gate every put of a sandbox into the store or the transfers passes
+// (gate.js): the object `Puts` of the sandbox's name, which admits one put
+// after another. It is held while the put is under way, by a call that ends
+// with it, so that the object stays in memory, where its gates are. A
+// deployment without the binding has the gates of each isolate.
+function gateFor(env, kind) {
+  if (!env.PUTS) return undefined;
+  return async (sandbox, name, bytes) => {
+    const puts = env.PUTS.get(env.PUTS.idFromName(sandbox));
+    const answer = await puts.admit(kind, sandbox, name, bytes);
+    if (answer.error) throw new CheckpointError(answer.error.code, answer.error.message);
+    const held = puts.hold(answer.token).catch(() => {});
+    return async () => {
+      // An object that was lost has no gate left to end the put at.
+      await puts.release(answer.token).catch(() => {});
+      await held;
+    };
+  };
 }
 
 function autoOf(env) {
@@ -280,6 +312,50 @@ class Reader {
   }
 }
 
+// The gates of one sandbox's puts into the bucket (gate.js). It stores
+// nothing: a put it admitted counts while the call `hold` of its writer
+// lasts, and one whose writer was lost for `HELD_MS`.
+export class Puts extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.held = new Map();
+    this.last = 0;
+  }
+
+  // Admits a put: `{token}`, or `{error}` for one that is refused.
+  async admit(kind, sandbox, name, bytes) {
+    const files = kind === "store" ? storeOf(this.env, true) : transfersOf(this.env, true);
+    try {
+      if (!files) throw new CheckpointError("not_available", "this deployment has no bucket");
+      const ended = await files.admit(sandbox, name, bytes);
+      const now = Date.now();
+      for (const [token, put] of this.held) if (put.until <= now) this.release(token);
+      const token = ++this.last;
+      let end;
+      const lasts = new Promise((resolve) => (end = resolve));
+      this.held.set(token, { ended, end, lasts, until: now + HELD_MS });
+      return { token };
+    } catch (e) {
+      if (!(e instanceof CheckpointError)) throw e;
+      return { error: { code: e.code, message: e.message } };
+    }
+  }
+
+  // Lasts as long as the put of `token`.
+  hold(token) {
+    return this.held.get(token)?.lasts;
+  }
+
+  // The put of `token` has ended.
+  release(token) {
+    const put = this.held.get(token);
+    if (!put) return;
+    this.held.delete(token);
+    put.ended();
+    put.end();
+  }
+}
+
 // What the deployment has used in each month of the things it pays for by
 // use: browser time ("browser", in milliseconds) and searches ("search").
 // There is one object of this class, so all sandboxes share one count.
@@ -314,12 +390,32 @@ export class Meter extends DurableObject {
       amount,
     );
   }
+
+  // Counts one more of `what` unless this month has `budget` of it: whether
+  // it did. The look and the count are one step, so that requests at the
+  // same time cannot all find room for the last one.
+  take(what, budget) {
+    if (this.used(what).amount >= budget) return false;
+    this.add(what, 1);
+    return true;
+  }
+
+  // Gives back one of `what` that `take` counted and that was not used.
+  give(what) {
+    this.ctx.storage.sql.exec(
+      "UPDATE used SET amount = MAX(amount - 1, 0), calls = MAX(calls - 1, 0) WHERE month = ? AND what = ?",
+      this.month(),
+      what,
+    );
+  }
 }
 
 const meterOf = (env) => env.METER.get(env.METER.idFromName("browser"));
 const meterFor = (env, what) => ({
   used: async () => (await meterOf(env).used(what)).amount,
   add: (amount) => meterOf(env).add(what, amount),
+  take: (budget) => meterOf(env).take(what, budget),
+  give: () => meterOf(env).give(what),
 });
 const limitOf = (text) => (Number.isFinite(Number(text)) && Number(text) >= 0 ? Number(text) : 0);
 
@@ -431,6 +527,10 @@ function searchOf(env) {
   };
 }
 
+// Whether a host command changes what the bucket keeps of a sandbox.
+const CHANGES = (name, argv) =>
+  name === "store-put" || ((name === "transfer" || name === "store") && (argv[1] === "put" || argv[1] === "rm"));
+
 export class Sandbox extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
@@ -464,7 +564,7 @@ export class Sandbox extends DurableObject {
     });
     // Backups need the bucket; without it checkpoints stay in this object.
     this.backups = env.BACKUPS ? new Backups({ bucket: env.BACKUPS }) : null;
-    this.transfers = env.BACKUPS ? new Transfers({ bucket: env.BACKUPS }) : null;
+    this.transfers = transfersOf(env);
     this.kept = storeOf(env);
     this.tools = new Tools({
       sql: this.sql,
@@ -677,6 +777,30 @@ export class Sandbox extends DurableObject {
     }
   }
 
+  // The requests a note of `sandbox_state` names, the newest last. A note
+  // was one request once, and a row written then is read as that.
+  noted(key) {
+    const [row] = [...this.sql.exec("SELECT value FROM sandbox_state WHERE key = ?", key)];
+    if (!row) return [];
+    try {
+      const list = JSON.parse(row.value);
+      if (Array.isArray(list)) return list;
+    } catch {
+      // One request, as it was written before.
+    }
+    return [row.value];
+  }
+
+  // Adds the request `id` to a note. The note keeps the last `NOTED`: a
+  // request is asked about (`execStored`) right after its object was lost,
+  // and the commands of other requests that end before that must not take
+  // its place.
+  note(key, id) {
+    const list = this.noted(key).filter((other) => other !== id);
+    list.push(id);
+    this.sql.exec("INSERT OR REPLACE INTO sandbox_state (key, value) VALUES (?, ?)", key, JSON.stringify(list.slice(-NOTED)));
+  }
+
   // Stores what the last command changed, as one transaction; and with it
   // what came of the command (`ran`), if the command has a key that is kept.
   persist(ran) {
@@ -689,9 +813,7 @@ export class Sandbox extends DurableObject {
         this.store(changed, removed);
         this.recordImage(this.image);
         // Which request these changes are of: `execStored`.
-        if (this.guestRequest) {
-          this.sql.exec("INSERT OR REPLACE INTO sandbox_state (key, value) VALUES ('last_exec', ?)", this.guestRequest);
-        }
+        if (this.guestRequest) this.note("last_exec", this.guestRequest);
         // An automatic checkpoint is due only after a change.
         this.checkpoints.touch();
       }
@@ -733,6 +855,16 @@ export class Sandbox extends DurableObject {
   // A command the guest runs and this object carries out. It answers with
   // [exit code, standard output, standard error].
   async hostCommand(name, argv, cwd, stdin) {
+    // A command that changes what the bucket keeps is noted first, and the
+    // note stored: the same command again would not find what the first run
+    // found, so the Worker does not run it again (`execRoute`). Requests to
+    // other systems that change something need `allowWrites`, which says
+    // the same of the whole command.
+    if (CHANGES(name, argv) && this.guestRequest && !this.guestChanged) {
+      this.note("changed_exec", this.guestRequest);
+      await this.ctx.storage.sync();
+      this.guestChanged = true;
+    }
     if (name === "tool") return this.toolCommand(argv);
     if (name === "checkpoint") return this.checkpointCommand(argv, cwd);
     if (name === "transfer") return this.transferCommand(argv, stdin);
@@ -959,6 +1091,7 @@ export class Sandbox extends DurableObject {
       this.guestName = sandbox;
       this.guestRequest = id;
       this.guestOutside = false;
+      this.guestChanged = false;
       // What the command `http` may do in this command: the deployment's
       // hosts, the headers the caller sent for some of them, which like
       // grants live for this request and are not stored, and a count.
@@ -991,21 +1124,19 @@ export class Sandbox extends DurableObject {
 
   // What is known of the command of request `id`: whether its changes were
   // stored, and whether it had come to its first host command (`run`), after
-  // which it may have acted outside the sandbox. For the Worker, after an
-  // object was restarted under that request.
+  // which it may have acted outside the sandbox, and whether it had come to
+  // a host command that changes what the bucket keeps (`changed`), which
+  // the same command again would not find as the first run did. For the
+  // Worker, after an object was restarted under that request.
   execStored(id) {
     return this.serial(() => {
-      const state = Object.fromEntries(
-        [...this.sql.exec("SELECT key, value FROM sandbox_state WHERE key IN ('last_exec', 'outside_exec')")].map(
-          (row) => [row.key, row.value],
-        ),
-      );
       // A command with a key has a row of its own, which no other
       // command writes over.
       const [kept] = [...this.sql.exec("SELECT result FROM kept WHERE id = ?", id)];
       return {
-        stored: state.last_exec === id || (kept !== undefined && kept.result !== null),
-        outside: state.outside_exec === id || (kept !== undefined && kept.result === null),
+        stored: this.noted("last_exec").includes(id) || (kept !== undefined && kept.result !== null),
+        outside: this.noted("outside_exec").includes(id) || (kept !== undefined && kept.result === null),
+        changed: this.noted("changed_exec").includes(id),
       };
     });
   }
@@ -1099,21 +1230,23 @@ export class Sandbox extends DurableObject {
     });
   }
 
-  // Deletes the sandbox: its backups in the bucket, then everything this
-  // object has stored, its checkpoints included. It cannot be undone. The
-  // object is then as one never used, and a later command under the same
-  // name starts from the image. Transfers are the Worker's to delete
-  // (`deleteRoute`). The bucket comes first: if that fails, the sandbox is
-  // still whole, and the request can be sent again.
+  // Deletes the sandbox: its backups, its transfers and its store in the
+  // bucket, then everything this object has stored, its checkpoints
+  // included. It cannot be undone. The object is then as one never used,
+  // and a later command under the same name starts from the image. The
+  // bucket comes first: if that fails, the sandbox is still whole, and the
+  // request can be sent again.
   destroy(sandbox) {
     return this.serial(async () => {
       const checkpoints = this.checkpoints.list().length;
       const backups = this.backups ? await this.backups.removeAll(sandbox) : 0;
+      const transfers = this.transfers ? await this.transfers.removeAll(sandbox) : 0;
+      const stored = this.kept ? await this.kept.removeAll(sandbox) : 0;
       await this.ctx.storage.deleteAll();
       this.image = null;
       this.moved = null;
       this.begin();
-      return { ok: true, deleted: { checkpoints, backups } };
+      return { ok: true, deleted: { checkpoints, backups, transfers, stored } };
     });
   }
 
@@ -1322,10 +1455,7 @@ export class Sandbox extends DurableObject {
           // and the restart came after the request (measured, 17 December
           // 2026: 18 of 20 without the timer, 0 of 40 with it).
           await scheduler.wait(1);
-          this.sql.exec(
-            "INSERT OR REPLACE INTO sandbox_state (key, value) VALUES ('outside_exec', ?)",
-            this.guestRequest,
-          );
+          this.note("outside_exec", this.guestRequest);
           if (this.guestRequest !== null && this.guestUntil !== null) {
             this.sql.exec("INSERT OR REPLACE INTO kept (id, until, result) VALUES (?, ?, NULL)", this.guestRequest, this.guestUntil);
           }
@@ -1452,7 +1582,9 @@ async function imageRoute(request, env) {
 // - the changes were not stored: the command left nothing in the sandbox,
 //   and it is run again, up to twice. Not if it was allowed to change data
 //   on other systems (`allowWrites`) and had come to a host command, the
-//   only way to do so: its caller is told, and decides. A command notes in
+//   only way to do so, nor if it had come to one that changes what the
+//   bucket keeps of the sandbox (`transfer put`, `transfer rm`, `store-put`,
+//   `store rm`), which needs no such leave: its caller is told, and decides. A command notes in
 //   storage that it has come that far before its first host command (`run`),
 //   and that note is where a restart shows itself, so that most restarts
 //   come before anything was done outside;
@@ -1481,10 +1613,11 @@ async function execRoute(env, ctx, name, body, key) {
       // The sandbox knows the key: it answers with what came of the first
       // run, runs what left nothing, and says what it does not know.
       if (key !== null && attempt < 2) continue;
-      const { stored, outside } = await sandbox().execStored(id);
+      const { stored, outside, changed } = await sandbox().execStored(id);
       // Run again what stored nothing and cannot have changed anything
-      // elsewhere: it never came to a host command, or it may not write.
-      if (!stored && (!outside || body.allowWrites !== true) && attempt < 2) continue;
+      // elsewhere: it never came to a host command, or it may not write
+      // and came to none that changes what the bucket keeps.
+      if (!stored && (!outside || (body.allowWrites !== true && !changed)) && attempt < 2) continue;
       return Response.json(
         {
           ok: false,
@@ -1492,7 +1625,7 @@ async function execRoute(env, ctx, name, body, key) {
             code: "sandbox_restarted",
             message: stored
               ? "the sandbox was restarted after the command ran: what the command changed is stored, its output is lost; do not run it again"
-              : "the sandbox was restarted while the command ran: nothing the command changed in the sandbox is stored, but it may have changed data on other systems",
+              : "the sandbox was restarted while the command ran: nothing the command changed in the sandbox is stored, but it may have changed data on other systems, or the sandbox's transfers or store",
             stored,
             retryable: !stored,
           },
@@ -1555,10 +1688,7 @@ async function fileRoute(key, name, url, request, env) {
 
 // Deletes a sandbox and what the bucket holds under its name.
 async function deleteRoute(name, env) {
-  const answer = await repeated(env, name, (sandbox) => sandbox.destroy(name));
-  const transfers = env.BACKUPS ? await new Transfers({ bucket: env.BACKUPS }).removeAll(name) : 0;
-  const stored = env.BACKUPS ? await storeOf(env).removeAll(name) : 0;
-  return reply({ ...answer, deleted: { ...answer.deleted, transfers, stored } });
+  return reply(await repeated(env, name, (sandbox) => sandbox.destroy(name)));
 }
 
 // The store's routes. They go to the bucket and not through the sandbox's
@@ -1609,7 +1739,7 @@ async function transferRoute(key, sandbox, name, request, env) {
       error: { code: "not_available", message: "this deployment has no bucket for transfers" },
     });
   }
-  const transfers = new Transfers({ bucket: env.BACKUPS });
+  const transfers = transfersOf(env);
   try {
     switch (key) {
       case "GET transfers":

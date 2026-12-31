@@ -151,3 +151,18 @@ test("a transfer without a name is refused, not stored under the folder", async 
   await rejects(transfers.remove("box", undefined), "invalid_arguments");
   assert.equal(b.objects.size, 0);
 });
+
+test("transfers put at the same time do not pass the number together", async () => {
+  const store = bucket();
+  const transfers = new Transfers({ bucket: store });
+  for (let i = 0; i < MAX_TRANSFERS - 1; i++) await transfers.put("box", `t${i}`, bytes("x"));
+  const done = await Promise.allSettled([
+    transfers.put("box", "new-a", bytes("x")),
+    transfers.put("box", "new-b", bytes("x")),
+    // One that is there is written again whatever the number.
+    transfers.put("box", "t0", bytes("again")),
+  ]);
+  assert.deepEqual(done.map((r) => r.status), ["fulfilled", "rejected", "fulfilled"]);
+  assert.equal(done[1].reason.code, "too_many_transfers");
+  assert.equal((await transfers.list("box")).length, MAX_TRANSFERS);
+});

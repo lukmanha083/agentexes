@@ -146,7 +146,11 @@ export async function request({ method, url: text, headers, body }, state, doFet
       // or to another place than its caller allowed.
       if (method !== "GET" && method !== "HEAD") return { error: `${method} was redirected (status ${response.status}) and is not sent on` };
       await response.body?.cancel();
-      next = new URL(location, to.url).href;
+      try {
+        next = new URL(location, to.url).href;
+      } catch {
+        return { error: `${to.host} redirected to what is not an address` };
+      }
       continue;
     }
     let bytes;

@@ -30,9 +30,9 @@ Works, measured on 16 and 17 December 2026:
 | Checkpoints of the file system: make, restore, delete; backups in R2; automatic ones; reading old files from the sandbox | 13 smoke checks pass on local `workerd` (with a restart, and with the database deleted and restored from the bucket) and on Cloudflare with R2 |
 | A newly made sandbox on Cloudflare | Used to lose its first long command to a reset in about 3 of 4 cases; a command now runs without returning to the event loop, and 30 of 30 kept it (specification §7) |
 | The guest's command `http`: requests to the hosts a deployment allows | 12 tests pass; 8 smoke checks pass on local `workerd` and on Cloudflare; deployed |
-| Python packages installed for a task from PyPI and removed after it (`worker/guest/pyinstall`, with the Worker's lookup `pypi`) | 6 tests pass; 5 smoke checks pass on local `workerd` and on Cloudflare; deployed |
+| Python packages installed for a task from PyPI and removed after it (`worker/guest/pyinstall`, with the Worker's lookup `pypi`) | 7 tests pass; 5 smoke checks pass on local `workerd` and on Cloudflare; deployed |
 | Files read, written, listed and removed from outside without a command; deleting a sandbox with its checkpoints, backups and transfers | 7 smoke checks pass on local `workerd` and on Cloudflare; deployed |
-| The store: files a sandbox keeps in the bucket outside its 14 MiB, read back whole or in ranges | 6 tests pass; 6 smoke checks pass on local `workerd` and on Cloudflare; deployed |
+| The store: files a sandbox keeps in the bucket outside its 14 MiB, read back whole or in ranges | 8 tests pass; 6 smoke checks pass on local `workerd` and on Cloudflare; deployed |
 | `xlsx2csv`, a compiled guest program that prints a sheet of an Excel file as CSV | 5 tests pass, a file from LibreOffice among them; 3 smoke checks pass on local `workerd` and on Cloudflare; 100,000 rows in 12 s there |
 | `csv2xlsx`, a compiled guest program that writes CSV files as an Excel workbook | 3 tests pass; in the smoke test of `xlsx2csv`, 4 checks on Cloudflare; 100,000 rows in 13 s there |
 | `xlsxedit`, a compiled guest program that changes cells of an Excel workbook and keeps its formats, charts and other sheets | 3 tests pass; in the same smoke test, 5 checks on local `workerd` and on Cloudflare; one cell in 100,000 rows in 17 s there |
