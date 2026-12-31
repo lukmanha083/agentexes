@@ -1719,3 +1719,39 @@ A search took 34 ms in the middle, 49 for 5 in 100, and gave some 4,780 tokens. 
 - **A sentence after a search, to say so when the question takes for given what was never mentioned**: 448 right of 500. Where no answer is there, 27 of 30, more than in any other run (21 to 23); over several sessions 93 of 121, fewer than in any other (95 to 102). The total is within what two runs of one version differ by, so it is not kept and not refuted. The model then also said "not mentioned" where a part had to be worked out: "I couldn't find a length for your Hawaii trip".
 - **Does `list_mentions` harm the questions of time?** Where Haiku used it, 39 of 46 were right, against 79 of 81 where it did not. With the tool taken away, 115 of 127, against 118 with it, and the same 39 of those 46: it is the harder questions that it is used for.
 
+
+## 31. The memory at every turn, and notes written by a model when a talk is kept
+
+*31 December 2026.* Two things other memories do by themselves, and what came of each here.
+
+**At every turn, without the model asking** (kept, as a hook for Claude Code: `hooks/claude-code.mjs`). The memory of `agent_ex` puts what it has before every turn. Over MCP that cannot be done: a server gives tools, and the model must think of searching. A hook of Claude Code can: it asks `context` with the prompt, puts what is found before it, and keeps the prompt and the answer. In Claude Code itself (Haiku, no tools), a session told "my favourite tea is Lapsang Souchong, without milk", and a second asked "which tea should I order?": with the hook "Order Lapsang Souchong without milk", without it "I don't know your tea preferences yet". That is one case and no measurement: how much it helps over many sessions, and what the tokens cost that bear on nothing, is not known. What it gave is not given again in a session, so that a long talk on one matter does not fill the window with the same lines.
+
+**Notes on each session, written by a model as it is kept** (tried, not kept). Mastra's "observational memory" has a small model turn the messages into dated notes and gives the answering model the notes only, with no search; it reports 84.2 to 94.9 in 100 on LongMemEval-S, by the model that answers, as the mean of the six kinds. Counted as here, right answers of 500, that is 424 to 468 (84.8 to 93.6 in 100), from the counts it gives. Its strength is said to be dates and what was replaced, worked out once as it is written.
+
+The trial: could such notes, beside the messages and found by the same search, mend what fails here? 54 questions: the 27 that were wrong in all three runs of §30, and 27 of the same kinds that were right in all three. Haiku read each history a few sessions at a time, not knowing the question, and wrote for each session what the user told, each note with the day it happened, worked out from the date of the session, and what was new against before. The notes were kept as a message of a session of their own, of the same date. Each question was asked twice with the notes and twice without, over the same code.
+
+| | Without the notes | With the notes |
+|---|---|---|
+| The 27 that failed, two answers each | 6 of 54 | 4 of 54 |
+| The 27 that were right, two answers each | 54 of 54 | 54 of 54 |
+
+- **Nothing is gained.** One question was mended in both answers (a count of subscriptions), two that cannot be answered were lost in both, as the notes gave the model something to answer from, and the rest moved by one answer or not at all. That is within what two runs differ by.
+- **Nothing that was right was lost**, so the notes do no harm to what the search finds.
+- **What it cost**: 10.7 million tokens read and 5.2 million written by Haiku for 54 histories, some 300,000 for each, before a question is asked. The notes were half as long as what they were written from.
+- **So the failures are not for want of dates worked out beforehand.** They are what §30 found: what is to be put together from several sessions, and what the model takes a thing for. A better model that answers mends more of them (§30: 122 of 127 questions of time with Sonnet, 118 with Haiku).
+
+What it does not show: notes given whole and with no search, as Mastra does, nor a stronger model that writes them. And 54 questions are few. The scripts were of the day and are not kept here.
+
+## 32. A stronger model that answers: where it helps, and where it does not
+
+*31 December 2026.* The two kinds of question that are weakest in §30, answered by Claude Sonnet 5.5 in place of Haiku 5.5, over MCP as there (`eval/cc-lme.mjs --kind … --model claude-sonnet-5-5`), judged by Haiku as all runs are. The code is that of this day, over a copy of the store of §30, so the histories and the search are the same.
+
+| Kind | Haiku 5.5, the three runs of §30 | Sonnet 5.5 |
+|---|---|---|
+| What the user likes (30) | 23, 22, 22 | 26, 28 |
+| Over several sessions (121) | 102, 99, 99 | 103 |
+
+- **What the user likes: better, by some five of 30**, 27 against 22 on average, 90 in 100 against 74. The same search, the same tokens read (27,100 against 28,000): the model draws more from what is found. One question was wrong in both runs (publications and conferences to recommend), four in one of them. Two answers of Sonnet from the day before, while §30 was worked on, were judged 26 and 27 by Haiku: the same.
+- **Over several sessions: no better.** 103 against 99 to 102 is within what two runs differ by. Of the 13 that Haiku got wrong in all three runs Sonnet got 2 right, and of the 92 that Haiku always got right it got 4 wrong. It searched less (1.4 searches a question against 2) and read less (19,500 tokens against 26,800).
+- **So what fails over several sessions is not mended by this model**: it is what must be found and put together from many sessions, as §30 and §31 found, and a model that stops searching sooner finds no more of it. What fails with what the user likes is mostly the model's part, and a stronger one mends most of it.
+- One run of 121 questions shows a difference of five or more, not less.
