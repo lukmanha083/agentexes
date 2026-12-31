@@ -2701,6 +2701,44 @@ describe("the layers of a turn", () => {
     await expect(context("bike", { brief: 1 })).rejects.toThrow(/brief is true or false/);
   });
 
+  it("lists what was said of something in all sessions, by date and without the replies", async () => {
+    const s = client(env.SHARD.get(env.SHARD.idFromName(`tenant-${n++}`)));
+    const on = (d: number) => Date.UTC(2026, 4, d);
+    const add = (session: string, at: number, messages: [("user" | "assistant"), string][], more: object = {}) =>
+      s.addMessages({ actor: "bot", session, ...more, messages: messages.map(([role, text]) => ({ role, text, at })) });
+    await add("late", on(9), [["user", "I baked sourdough bread today."], ["assistant", "Bread is best baked slowly."]]);
+    await add("early", on(2), [["user", `${"It rained all day. ".repeat(40)}I made cookies. ${"It rained all day. ".repeat(40)}`]]);
+    await add("notes", on(5), [["assistant", "Ana made a cake for her sister."]]);
+    await add("ana", on(6), [["user", "I baked bread too."]], { with: "ana" });
+    await s.flushIndex();
+    const about = ["baked bread", "cookies", "cake"];
+    const all = await s.mentions({ actor: "bot", about });
+    expect(all.said.map((m) => m.session)).toEqual(["early", "notes", "late"]);
+    expect(all.text.split("\n").filter((l) => l.startsWith("#"))).toEqual(['# 2026-05-02, session "early"', '# 2026-05-05, session "notes"', '# 2026-05-09, session "late"']);
+    expect(all.said[0].text).toMatch(/^\[…\] .*I made cookies\..* \[…\]$/);
+    expect(all).toMatchObject({ omitted: 0, notes: [] });
+    expect(all.tokens).toBeGreaterThanOrEqual(Math.floor(all.text.length / 4));
+    expect((await s.mentions({ actor: "bot", about, with: "ana" })).said.map((m) => m.text)).toEqual(["I baked bread too."]);
+    expect((await s.mentions({ actor: "other", about })).said).toEqual([]);
+    const few = await s.mentions({ actor: "bot", about, budget: 40 });
+    expect(few.tokens).toBeLessThanOrEqual(40);
+    expect(few.said.length + few.omitted).toBe(3);
+    expect(few.omitted).toBeGreaterThan(0);
+    // A session that goes on after another began has its heading once, as it was counted.
+    await add("late", on(9) + 7_200_000, [["user", "The bread I baked rose well."]]);
+    await add("other", on(9) + 3_600_000, [["user", "I baked rye bread at noon."]]);
+    const day = await s.mentions({ actor: "bot", about: ["baked bread"] });
+    expect(day.text.split("\n").filter((l) => l.startsWith("#")).slice(-2)).toEqual(['# 2026-05-09, session "late"', '# 2026-05-09, session "other"']);
+    expect(day.said.slice(-3).map((m) => m.text)).toEqual(["I baked sourdough bread today.", "The bread I baked rose well.", "I baked rye bread at noon."]);
+    expect(day.tokens).toBeGreaterThanOrEqual(Math.floor(day.text.length / 4));
+    // More than are looked at: it says that the list may not be complete.
+    await s.addMessages({ actor: "bot", session: "many", messages: Array.from({ length: 100 }, (_, i) => ({ role: "user" as const, text: `Pancake number ${i} was good.` })) });
+    await s.addMessages({ actor: "bot", session: "many", messages: Array.from({ length: 100 }, (_, i) => ({ role: "user" as const, text: `Pancake number ${i + 100} was better.` })) });
+    expect(await s.mentions({ actor: "bot", about: ["pancake"], budget: 100_000 })).toMatchObject({ more: true, notes: [] });
+    expect(day.more).toBe(false);
+    for (const wrong of [[], Array(31).fill("x"), "bread", [5]]) await expect(s.mentions({ actor: "bot", about: wrong as never })).rejects.toThrow(/about|wording/);
+  });
+
   it("cuts a text to the part that holds the most of what is asked", () => {
     expect(excerpt("a short bike text", "bike", 600)).toBe("a short bike text");
     const text = `The bike is blue. ${"x ".repeat(500)}The bikes were repaired in Bandung. ${"y ".repeat(500)}`;

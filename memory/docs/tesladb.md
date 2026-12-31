@@ -51,6 +51,7 @@ This document is for whoever connects an agent platform or other software to it.
 | Patterns | What goes together among many things of a type: "of 100 late orders 60 were refunded, of the others 20 in 100", or what is bought with what. Strict against chance, with no model | `patterns` |
 | Layers for a turn | One call gives an agent all it needs for a turn: the last messages, what was said before, whom it talks with, facts, skills and past work, each within its share of a budget | `context` |
 | Sessions | What was said, with a summary in place of what is long ago; never brought up with another person | `addMessages`, `summarize`, `session`, `sessions` |
+| All mentions | All that was said of something in every session, by date and without the replies, to be counted or put in order | `mentions` |
 | Long talks | Says when to make room, before anything falls out, in a turn or while nobody waits, and gives all a summary must stand for. Your model writes it, the messages stay | `context` (`compact`), `toCompact`, `toSummarize`, `summarize` |
 | Tools over MCP | An agent or editor that speaks MCP searches the memory, keeps notes and acts under the policies, with an address and a token and no code | `/t/<tenant>/mcp` |
 | Context for a model | Keyword and vector search and one hop, within a budget of tokens | `compile` |
@@ -180,7 +181,7 @@ Step 4 answers `"outcome": "allowed"`. With a token for another actor it answers
 | `name` | What it is for, for whoever reads the list |
 | `actor` | Whom it acts for in `act`, `checkAction` and `extract`. `actor` may then be left out of the request; another one gets a 403. **`"*"`: the caller says who**, for your own server that knows its users from their login |
 | `spaces` | The spaces it opens: `["user:ana"]`, or all whose names begin so, `["user:*"]`. `"common"` is the common memory, and the default |
-| `methods` | Default: `head`, `recall`, `history`, `claims`, `resolve`, `graph`, `entity`, `profile`, `habits`, `checkAction`, `act`, `explain`, `jobs`, `compile`, `extract`, `inbox`, `approvals`, `startRun`, `addStep`, `endRun`, `run`, `runs`, `proposeSkill`, `useSkill`, `skills`, `addMessages`, `toCompact`, `toSummarize`, `summarize`, `session`, `sessions`, `context`, `duplicates`, `patterns`, `erasures`. **A person's token also needs `decide`, `settle`, `revokeApproval`, `judgeRun`, `reviewSkill`, `merge`, `erasure` and `erase`; name them, and give them to no agent.** Name `defineOntology`, `definePolicy`, `share`, `spaces`, `transact`, `remember` or `flushIndex` to give them: **they write past the policies** |
+| `methods` | Default: `head`, `recall`, `history`, `claims`, `resolve`, `graph`, `entity`, `profile`, `habits`, `checkAction`, `act`, `explain`, `jobs`, `compile`, `extract`, `inbox`, `approvals`, `startRun`, `addStep`, `endRun`, `run`, `runs`, `proposeSkill`, `useSkill`, `skills`, `addMessages`, `toCompact`, `toSummarize`, `summarize`, `session`, `sessions`, `mentions`, `context`, `duplicates`, `patterns`, `erasures`. **A person's token also needs `decide`, `settle`, `revokeApproval`, `judgeRun`, `reviewSkill`, `merge`, `erasure` and `erase`; name them, and give them to no agent.** Name `defineOntology`, `definePolicy`, `share`, `spaces`, `transact`, `remember` or `flushIndex` to give them: **they write past the policies** |
 | `reads` | `"granted"`: only what the policies let the actor read (section 7). `"all"`: all of the tenant. **Default: `"granted"`; for the actor `"*"`, `"all"`** |
 | `expiresAt` | A time. Default: it holds until it is revoked |
 
@@ -275,6 +276,7 @@ claude mcp add --transport http memory "https://<host>/t/acme/s/user:ana/mcp" --
 | Tool | Method | The model gives |
 |---|---|---|
 | `search_memory` | `context`, with no session | `query` |
+| `list_mentions` | `mentions` | `question`, `about` |
 | `about` | `profile` | `id` |
 | `look_up` | `recall` | `subject`, `predicate`, `value`, `at`, `limit` |
 | `find_entity` | `resolve` | `type`, `name`, `path` |
@@ -284,8 +286,8 @@ claude mcp add --transport http memory "https://<host>/t/acme/s/user:ana/mcp" --
 | `do_action` | `act` | `action`, `target`, `params`, `effects`, `job` |
 | `action_status` | `explain` | `actionId` |
 
-- **The token says who acts.** It is one for one actor; one for `"*"` needs `X-Actor` in the settings of the client. The admin token is refused. Policies, spaces and what may be read hold as everywhere, and a tool is offered only if the token has its method: for an agent that only reads, `methods: ["context", "profile", "recall", "resolve", "graph", "habits"]`.
-- **The address says with whom**: `…/mcp?with=ana&zone=Asia/Jakarta`. `with` is whom the agent is talking with. Without it, `search_memory` finds only what was said with nobody named. `zone` is for habits. The model can set neither.
+- **The token says who acts.** It is one for one actor; one for `"*"` needs `X-Actor` in the settings of the client. The admin token is refused. Policies, spaces and what may be read hold as everywhere, and a tool is offered only if the token has its method: for an agent that only reads, `methods: ["context", "mentions", "profile", "recall", "resolve", "graph", "habits"]`.
+- **The address says with whom**: `…/mcp?with=ana&zone=Asia/Jakarta`. `with` is whom the agent is talking with. Without it, `search_memory` and `list_mentions` find only what was said with nobody named. `zone` is for habits. The model can set neither.
 - **A note is a message the agent said, not a fact.** Only the same agent finds it. Notes are in the session `notes`, or `notes:<with>`.
 - **The model is told the words of your ontology, and the actions**: types, predicates, paths, and for each action its params and what it may write, for all policies that allow or ask. So keep nothing secret in a name, nor in an id that a policy names in its effects. When a policy holds is not told. Of a long ontology a part is told, as clients cut a description at 4,096 characters.
 - **People decide elsewhere.** There is no tool to approve, judge, merge, erase or change rules.
@@ -489,8 +491,9 @@ What was said between an actor and one other. (`sessions.ts`)
 - **`toSummarize({ actor, session, upTo, budget? })`** → `{ text, upTo, tokens, left }`: what the summary up to message `upTo` must stand for, the earlier summary first. If it is more than `budget` tokens (default 30,000), it is the first part: `upTo` is where that ends, and `left` how many messages are to come. The earlier summary and one message are always given, though they be more than `budget`, or it would never end.
 - **`toCompact({ actor?, quiet?, since?, budget?, shares?, limit? })`** → sessions to summarize while nobody waits, the latest first: `[{ actor, session, with, lastAt, upTo, tokens, most }]`. Nothing was said in them for `quiet` ms (default 10 minutes), but something was since `since` (default a day before that), and they take over 60% of their share. Give the `budget` and `shares` you give `context`. An actor sees its own; those of others, if a policy allows it `readSessions`.
 - **`session({ id, actor?, after?, limit? })`** → the session with its messages in `said`, or `null`. **`sessions({ actor?, with?, limit? })`** → sessions, the latest first.
+- **`mentions({ actor, about, with?, budget? })`** → all that was said of something in every session, to be counted, added up or put in order: `{ text, said, tokens, omitted, notes }`. `about` is 1 to 30 wordings, each searched for by itself, by words and by meaning: `["baked", "bread", "cookies"]`. **Replies of the assistant are left out**; what it said without being asked, as a note, is not. `text` is by date, with a heading for each session, and a message of more than 600 letters is cut to the part nearest to the wordings. What does not fit `budget` (default 8000 tokens) is counted in `omitted`, the furthest off first. Of the messages that match one wording the 200 nearest are looked at, and `more` is true when there were more. Much of it will be about other things: a model has to go through it.
 
-**What was said with one is never brought up with another**: `context` looks only through sessions with the same `with`. Without `with`, it looks through those that have none, so **set it whenever an agent talks with more than one person**. An actor reads its own sessions; those of others, if a policy allows it the action `readSessions`. Secrets are taken out as in runs.
+**What was said with one is never brought up with another**: `context` and `mentions` look only through sessions with the same `with`. Without `with`, it looks through those that have none, so **set it whenever an agent talks with more than one person**. An actor reads its own sessions; those of others, if a policy allows it the action `readSessions`. Secrets are taken out as in runs.
 
 ### The layers of a turn
 
@@ -935,6 +938,7 @@ Over MCP (section 4) these are there already. If your loop has tools of its own:
 | Tool | Method | From the model | From your server |
 |---|---|---|---|
 | `search_memory` | `context`, or `compile` for facts alone | `query` | tenant, space, **`actor`**, `budget` |
+| `list_mentions` | `mentions` | `question` and `about`, as one list | tenant, space, **`actor`**, `with`, `budget` |
 | `look_up` | `recall` | `subject`, `predicate`, `value` | tenant |
 | `find_entity` | `resolve` | `type`, `name`, `path` | tenant, `text`, `near` |
 | `usual_habits` | `habits` | `id` | tenant, `zone`, `when` |

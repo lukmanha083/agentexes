@@ -51,6 +51,14 @@ interface Tool {
 
 class Wrong extends Error {}
 
+// How to use what was found is said after it, right before a model does: said in the description of a tool, it is not kept to.
+const ADVISING =
+  "If the user asks for advice or a suggestion: go through all of this first, and name for yourself each thing the user owns, uses, has tried, likes or plans that bears on it, also from afar. Build your answer on these.";
+const COUNTING =
+  "Much of this list is about other things. Go through all of it, and write down each thing that was asked for, with its date and amount, also if it was mentioned only by the way. " +
+  "One that is told twice is one, and \"yesterday\" or \"last month\" is counted from the date of its message. " +
+  "Take the question in its wide, everyday sense, answer with one number, and name what you counted, so that the user can correct it.";
+
 const string = (description: string, choices: string[] = []): Shape => ({ type: "string", description, ...(choices.length > 0 && choices.length <= 100 && { enum: choices }) });
 
 /** The lines that fit in a description, as clients cut a long one off. */
@@ -93,13 +101,35 @@ export const TOOLS: Tool[] = [
     does: "reads",
     description: () => "Finds what the memory holds about something, by words and by meaning: what was said before, known facts, skills that may fit, and past work like it. Ask for one thing at a time, in the words it was probably said in. " +
       "For advice or a suggestion, search for the subject itself too, and for what the user likes, has, does or has tried that is near it: say what you know of them and build on it, also if they said it of another place or time. " +
-      "To count, to add up or to put in order, search for each kind of thing it may be, in other words each time, until nothing new comes up, and go through them one by one. Where two disagree, the later one is so now. " +
+      "To count, to add up, to compare or to put in order, use list_mentions. Where two disagree, the later one is so now. " +
       "A long message may be cut, at […]: to read it whole, search for words of it.",
     properties: () => ({ query: string("What to look for.") }),
     required: ["query"],
     // `recent` and the profile are for a loop that keeps a session: here all there is to say is what was found.
     arg: (a, p) => ({ query: a.query, ...(p.with !== undefined && { with: p.with }), budget: 8000, brief: true, shares: { recent: 0, profile: 0, past: 60, facts: 25, skills: 5, runs: 10 } }),
-    tell: (c) => [c.text || "Nothing was found.", ...c.notes].join("\n\n"),
+    tell: (c) => [c.text || "Nothing was found.", ...c.notes, ...(c.past.length > 0 ? [ADVISING] : [])].join("\n\n"),
+  },
+  {
+    name: "list_mentions",
+    method: "mentions",
+    title: "List all that was said of something",
+    does: "reads",
+    description: () => "For how many, how much in all, how often, how long, which was the most or the first, and in what order: lists by date all that the user said, and all notes, that may be about something, from every conversation. " +
+      "Long messages are cut, at […], and your own replies are left out: search_memory finds those.",
+    properties: () => ({
+      question: string("The whole question, as it was asked."),
+      about: { type: "array", items: { type: "string" }, maxItems: 10, description: "Kinds of things it may be, and other words for them: for how often they baked, bread, cake, cookies, a new recipe." },
+    }),
+    required: ["question"],
+    // A model may say more than it is told it may, or all in one string, and that is no reason to refuse it.
+    arg: (a, p) => {
+      let about: unknown[] = [];
+      if (typeof a.about === "string") about = a.about.split(",");
+      else if (Array.isArray(a.about)) about = a.about;
+      const wordings = [a.question, ...about].filter((x): x is string => typeof x === "string" && x.trim() !== "").map((x) => x.trim().slice(0, 1000));
+      return { about: wordings.slice(0, 30), ...(p.with !== undefined && { with: p.with }) };
+    },
+    tell: (m) => (m.text === "" ? ["Nothing was found.", ...m.notes] : [m.text, ...(m.omitted > 0 ? [`The ${m.omitted} messages that are least like the question are not shown.`] : []), ...m.notes, COUNTING]).join("\n\n"),
   },
   {
     name: "about",

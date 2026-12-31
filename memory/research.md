@@ -1645,3 +1645,77 @@ A search took 34 ms in the middle, 49 for 5 in 100, and gave some 4,780 tokens. 
 - **The judge errs, both ways**, as in §9; some 30 verdicts were looked at. For this run it was told that it does not see what the user said, so that a true detail is not taken for an invented one. That moved the answers of the version before, over the 90, from 73 to 76. Both versions were judged by the same rule, but **these numbers do not stand beside those of §28.1**, nor beside those of other memories, which had other models, judges and rules.
 - **Since then `excerpt` knows more forms of a word**, as "studies" for "study", which the index had found and the cut had passed over. That changes 0.9% of the cuts over these questions, and one of the 53 long turns that hold an answer; the 500 were not asked again.
 - The 90 were first asked while the store was being filled, and some searches ran out of time. A run now stops at a search that failed; the numbers above are from after that.
+
+## 30. All that was said of something, and what is said after a search
+
+*30 and 31 December 2026. `eval/cc-lme.mjs` as in §29, at home, `bge-small`, Haiku 5.5 asking and judging unless another is named, on the limits of a plan. The store was filled anew.*
+
+**The judge did not know the day.** Claude Code told it the date of the run, years after the questions, and 55 of its 500 reasons named 2026. It is now told the date of the question. Judged again, the answers of §29 are 440 right, not 441: 7 verdicts went one way and 8 the other. All below is judged so.
+
+**Of the 60 wrong, by reading them:** in some 15 a piece was missing, in 21 the model had what it needed and used it wrongly, and 24 are open to question, 13 of them counts ("is a mattress furniture?"). Asked again with the searches the model had made, 8 of the 10 wrong preferences and 20 of the 24 wrong counts had every turn of the answer shown.
+
+**`mentions`, and `list_mentions` over MCP.** For a count, all that was said of something in every session: each wording searched for by itself, the replies of the assistant left out, long messages cut to 600 letters, by date under a heading for each session. With the question alone as the wording, over the 121 questions of several sessions:
+
+| | Tokens | Messages | Every turn of the answer shown |
+|---|---|---|---|
+| `search_memory` | 8,000 | 58 | 104 of 121 |
+| `list_mentions` | 4,000 | 52 | 111 |
+| `list_mentions` | 8,000 | 113 | 117 |
+| `list_mentions` | 12,000 | 179 | 120 |
+
+- **More is found, and at first no more was answered**: 94 right of 121, against 97. The tool said to tell apart what is doubtful, and the model then gave the strict number first: "50 pounds; 70 if the scratch grains count", where 70 is asked for. Told to take the question in its everyday sense and to give one number, it was right 99 and 99 times, against 97 and 95 for the version before on the same store. Two runs of the same differ in some 8 answers each way.
+- **How to count is said after the list, not in the description of the tool**: there it was not kept to.
+
+**Preferences: the turn is found, and passed over.** By the question alone the turn of the answer stands second in the middle, and is among the first five for 67 in 100. Of 30, each line a run:
+
+| | Right of 30 | Tokens in |
+|---|---|---|
+| As it was | 20, 22 | 27,000 |
+| A profile read from the history by Haiku, in the prompt | 25, 22 | 18,000 |
+| A sentence in the prompt: go through all that was found, and build on what the user owns, likes and has tried | 25, 25 | 36,000 |
+| Both | 22, 25 | 35,000 |
+| The sentence after what `search_memory` found | 23, 24 | 27,000 |
+| That, and what the user said counted twice in the ranking | 24, 23, 26, 24 | 27,500 |
+| Sonnet 5.5, as it was | 26, 25 | 28,000 |
+
+- **A profile did not earn its cost.** Reading a history took 30,000 tokens in and 21,000 out, for some 95 lines. With it the model searched 0.6 times and not 2, and missed what the profile had left out.
+- **The sentence is now said after each search that found messages**, as that costs nothing.
+- **What the user said is not counted twice.** For the questions about the assistant's own words it put the turn of the answer 30th in the middle, from first; among the first five for 7 in 100, from 87. Rerankers were tried on the ranking alone: `bge-reranker-base` has the turn among the first five for 83 in 100. Not built: it is a model at each search, and the turn is mostly found already.
+- **Most of what is left is the model that answers.** Thirty questions tell little: one is three points.
+
+**All 500, with both changes:**
+
+| | n | §29, judged again | Now |
+|---|---|---|---|
+| **All** | 500 | 440, 88.0% | **454, 90.8%** |
+| Several sessions | 121 | 97 | 102 |
+| Time | 127 | 115 | 118 |
+| Knowledge update | 72 | 67 | 70 |
+| Preference | 30 | 20 | 23 |
+| User's words | 64 | 63 | 63 |
+| Assistant's words | 56 | 55 | 55 |
+| No answer there | 30 | 23 | 23 |
+
+- **22 gained and 8 lost** in this run; chance alone does as much 2 times in 100 (sign test, two-sided). **But a second run of the same code was right 447 times**, with 14 answers gained and 21 lost against the first: one run tells the total to some five answers either way, and the 454 is the better of two. Input, all rounds: 26,700 and 28,200 tokens a question, from 29,700.
+- **The wordings were chosen by the questions of several sessions and of preferences.** The other 349 went from 323 to 329.
+- **Sonnet 5.5 on the 127 of time**: 122, against 118 by Haiku, with 19,500 tokens in.
+- As in §29, these numbers do not stand beside those of other memories.
+
+**All 500 again, after the review** (31 December). The same store, each line one run:
+
+| | Right of 500 | Several sessions | Preference | No answer there |
+|---|---|---|---|---|
+| §29, judged again | 440 | 97 | 20 | 23 |
+| With both changes | 454, 447 | 102, 99 | 23, 22 | 23, 22 |
+| That, and a note in the list that a wording matched more than 200 messages, so that "the list may not be complete" | 441 | 95 | 19 | 21 |
+| That without the note, as it is now | 446 | 99 | 22 | 21 |
+
+- **The note is not said to the model**: `more` says it to the caller. It was there for most lists of a long history, and the answers with it were the fewest and cost 28,600 tokens; by one run that is not shown, and it is not worth the doubt.
+- **What can be said**: with the changes some 449 of 500 are right, 90 in 100, from 440 in the one run before them. That is some two errors of the difference of such runs, so the gain as a whole is likely and not shown; the part of it over several sessions is in every run (99 to 102 without the note, from 97 and 95).
+- **A change that moves less than ten answers of 500 needs more than one run to be seen.**
+
+**Two trials, neither kept** (31 December; both ran with the note above, so they are held against the 441):
+
+- **A sentence after a search, to say so when the question takes for given what was never mentioned**: 448 right of 500. Where no answer is there, 27 of 30, more than in any other run (21 to 23); over several sessions 93 of 121, fewer than in any other (95 to 102). The total is within what two runs of one version differ by, so it is not kept and not refuted. The model then also said "not mentioned" where a part had to be worked out: "I couldn't find a length for your Hawaii trip".
+- **Does `list_mentions` harm the questions of time?** Where Haiku used it, 39 of 46 were right, against 79 of 81 where it did not. With the tool taken away, 115 of 127, against 118 with it, and the same 39 of those 46: it is the harder questions that it is used for.
+
