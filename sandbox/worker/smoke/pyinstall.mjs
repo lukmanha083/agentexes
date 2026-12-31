@@ -174,6 +174,22 @@ rm -rf /tmp/w /tmp/bin /work/victim`,
     assert.equal(r.stderr, "", JSON.stringify(r));
   });
 
+  await check("what is under a directory that became a link is not removed, and the record stays", async () => {
+    const site = "/root/.local/lib/python3.12/site-packages";
+    const r = await exec(
+      `mkdir -p /work/elsewhere && echo kept > /work/elsewhere/file.py && echo own > ${site}/own_file.py && ` +
+        `ln -s /work/elsewhere ${site}/led && printf 'led/file.py\\nown_file.py\\n' > ${site}/.pyinstall/led-package && ` +
+        `pyinstall --remove led-package; echo "status $?"; cat /work/elsewhere/file.py; ls ${site}/own_file.py 2>&1 | grep -c 'No such'; ` +
+        `ls ${site}/.pyinstall/led-package; rm ${site}/led && pyinstall --remove led-package; rm -rf /work/elsewhere`,
+    );
+    assert.equal(
+      r.stdout,
+      `status 1\nkept\n1\n${site}/.pyinstall/led-package\nremoved led-package\n`,
+      JSON.stringify(r),
+    );
+    assert.match(r.stderr, /a directory of it is a link/);
+  });
+
   await check("removing gives the room back, and the package is gone", async () => {
     const r = await exec(
       "pyinstall --remove openpyxl et-xmlfile tabulate six nothing; pyinstall --list; python3 -c 'import tabulate' 2>&1 | tail -1; rm -rf /tmp/*",

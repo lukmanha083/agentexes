@@ -417,15 +417,28 @@ fn rewrite(
 /// The workbook's part with the order to compute every formula when the
 /// file is opened.
 fn computed_on_load(mut part: Vec<u8>) -> Vec<u8> {
-    let mut at = 0;
+    let (mut at, mut depth) = (0, 0usize);
     while let Some(tag) = next_tag(&part, at) {
         at = tag.to;
+        if matches!(tag.name.first(), Some(b'?' | b'!')) {
+            continue;
+        }
+        if tag.closing {
+            depth = depth.saturating_sub(1);
+            continue;
+        }
+        let of_workbook = depth == 1;
+        depth += usize::from(!tag.empty);
+        if !of_workbook {
+            continue;
+        }
         // The workbook's own, which stands before its extensions: one of
-        // an extension is another program's.
+        // an extension is another program's. The list of a view's
+        // extensions is not the workbook's.
         if tag.name == b"extLst" {
             break;
         }
-        if tag.name != b"calcPr" || tag.closing {
+        if tag.name != b"calcPr" {
             continue;
         }
         let said = attributes(tag.attributes).find(|(key, _)| *key == b"fullCalcOnLoad");

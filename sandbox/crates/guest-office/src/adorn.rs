@@ -198,6 +198,27 @@ fn appended(part: &[u8], added: &str, name: &str) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
+/// A part of the package (relationships, or the content types) with the
+/// elements `added` before the tag that closes its root, each under the
+/// prefix the part writes its own with: without it, beside `<p:Override>`,
+/// an element is of no namespace and the package is not read.
+pub fn packaged(part: &[u8], added: &str, name: &str) -> Result<Vec<u8>, Error> {
+    let refused = || Error::new(format!("{name} cannot be added to"));
+    let at = part
+        .windows(2)
+        .rposition(|w| w == b"</")
+        .ok_or_else(refused)?;
+    let root = part[at + 2..]
+        .split(|&b| b == b'>')
+        .next()
+        .unwrap_or_default();
+    let Some(colon) = root.iter().position(|&b| b == b':') else {
+        return appended(part, added, name);
+    };
+    let prefix = std::str::from_utf8(&root[..=colon]).map_err(|_| refused())?;
+    appended(part, &added.replace('<', &format!("<{prefix}")), name)
+}
+
 /// A part of relationships that holds `added`.
 fn fresh(added: &str) -> Vec<u8> {
     format!("{HEAD}<Relationships xmlns=\"{PACKAGE}/relationships\">{added}</Relationships>")
@@ -314,7 +335,7 @@ pub fn adorn(
                     "<Relationship Id=\"{id}\" Type=\"{RELATIONSHIPS}/drawing\" Target=\"{target}\"/>"
                 );
                 match &own_part {
-                    Some(part) => changed.push((own.clone(), appended(part, &added, &own)?)),
+                    Some(part) => changed.push((own.clone(), packaged(part, &added, &own)?)),
                     None => new.push((own.clone(), fresh(&added))),
                 }
                 types.push_str(&format!("<Override PartName=\"/{place}\" ContentType=\"application/vnd.openxmlformats-officedocument.drawing+xml\"/>"));
@@ -378,7 +399,7 @@ pub fn adorn(
         let (drawn, led) = match (&old, &links_part) {
             (Some(old), Some(part)) => (
                 appended(old, &anchors, &place)?,
-                appended(part, &added, &links)?,
+                packaged(part, &added, &links)?,
             ),
             (Some(old), None) => (appended(old, &anchors, &place)?, fresh(&added)),
             (None, _) => (drawing(&places).into_bytes(), fresh(&added)),
@@ -392,7 +413,7 @@ pub fn adorn(
         }
         let name = "[Content_Types].xml";
         let part = find(&members, name).ok_or_else(not)?.bytes(LIMIT)?;
-        changed.push((name.to_string(), appended(&part, &types, name)?));
+        changed.push((name.to_string(), packaged(&part, &types, name)?));
     }
 
     let mut out = Vec::with_capacity(sheet.len() + rules.len() + link.len());
@@ -470,6 +491,23 @@ mod tests {
 
     const CELLS: &str =
         "sheetData><row r=\"1\"><c r=\"A1\"><v>1</v></c><c r=\"B1\"><v>2</v></c></row></sheetData>";
+
+    #[test]
+    fn what_is_added_to_a_part_of_the_package_has_its_prefix() {
+        let added = "<Override PartName=\"/a\" ContentType=\"b\"/><Override PartName=\"/c\" ContentType=\"d\"/>";
+        let plain = b"<Types xmlns=\"t\"><Default Extension=\"xml\"/></Types>";
+        let text = |part: Vec<u8>| String::from_utf8(part).expect("text");
+        assert_eq!(
+            text(packaged(plain, added, "types").expect("added")),
+            format!("<Types xmlns=\"t\"><Default Extension=\"xml\"/>{added}</Types>")
+        );
+        let prefixed = b"<p:Types xmlns:p=\"t\"><p:Default Extension=\"xml\"/></p:Types >\n";
+        assert_eq!(
+            text(packaged(prefixed, added, "types").expect("added")),
+            "<p:Types xmlns:p=\"t\"><p:Default Extension=\"xml\"/><p:Override PartName=\"/a\" ContentType=\"b\"/><p:Override PartName=\"/c\" ContentType=\"d\"/></p:Types >\n"
+        );
+        assert!(packaged(b"no element", added, "types").is_err());
+    }
 
     #[test]
     fn a_drawing_is_found_by_a_relationship_of_any_prefix() {

@@ -432,16 +432,20 @@ pub struct Restyle {
     known: BTreeMap<(u32, u64), u32>,
     /// How many cells got another style.
     pub styled: usize,
+    /// For each style of the workbook, whether it shows a date: asked
+    /// when the styles cannot be added to.
+    dates: Vec<bool>,
 }
 
 impl Restyle {
     /// At most 64 rules.
-    pub fn new(rules: Vec<(Range, Look)>, sheet: Option<StyleSheet>) -> Restyle {
+    pub fn new(rules: Vec<(Range, Look)>, sheet: Option<StyleSheet>, dates: Vec<bool>) -> Restyle {
         Restyle {
             rules,
             sheet,
             known: BTreeMap::new(),
             styled: 0,
+            dates,
         }
     }
 
@@ -482,7 +486,11 @@ impl Restyle {
 
     /// Whether the style shows a date.
     pub fn is_date(&self, style: u32) -> bool {
-        self.sheet.as_ref().is_some_and(|s| s.is_date(style))
+        match &self.sheet {
+            Some(sheet) => sheet.is_date(style),
+            // A style the workbook has is what it is, whoever may add to them.
+            None => self.dates.get(style as usize).copied().unwrap_or(false),
+        }
     }
 }
 

@@ -30,8 +30,9 @@ outside() { grep -e '^/' -e '^\.\./' -e '/\.\./' -e '/\.\.$' -e '^\.\.$' -e '^\.
 # Removes the files a list names, with what Python compiled of them, and
 # the directories that are then empty. Only those files: two packages may
 # have files in one directory, and a file that the list $2 names too is
-# another package's and stays. Fails when there is no room for its own list:
-# the record is then kept, for the next run to go by.
+# another package's and stays. Fails when there is no room for its own list
+# (1), and when a directory of the list is a link (2), under which nothing
+# is removed: the record is then kept, for the next run to go by.
 unpack_undo() {
   (
     cd "$D" || exit 1
@@ -42,7 +43,14 @@ unpack_undo() {
     awk -v others="$2" 'BEGIN { while ((getline l < others) > 0) theirs[l] = 1 }
       $0 in theirs { next }
       /^\// || /^\.\.\// || /\/\.\.\// || /\/\.\.$/ || /^\.\.$/ || /^\.\// || /^\.pyinstall(\/|$)/ { next }
-      { print }' "$1" > "$T/own" || exit 1
+      { print }' "$1" > "$T/all" || exit 1
+    # A directory of the list that is a link leads elsewhere: what the
+    # list names under it is not removed, since that would remove a file
+    # of another place, and the record is then kept (the end with 2).
+    sed -n 's,/[^/]*$,,p' "$T/all" | awk '{ for (;;) { print; if (!sub("/[^/]*$", "")) break } }' | sort -u |
+      while IFS= read -r d; do [ -L "$d" ] && printf '%s\n' "$d"; done > "$T/led"
+    awk -v led="$T/led" 'BEGIN { while ((getline l < led) > 0) under[++n] = l "/" }
+      { for (i = 1; i <= n; i++) if (index($0, under[i]) == 1) next; print }' "$T/all" > "$T/own" || exit 1
     tr '\n' '\0' < "$T/own" | xargs -0 rm -f -- 2>/dev/null
     sed -n 's,\.py$,,p' "$T/own" | while IFS= read -r p; do
       case "$p" in */*) pre=${p%/*}/; b=${p##*/} ;; *) pre=; b=$p ;; esac
@@ -56,8 +64,9 @@ unpack_undo() {
         rmdir -- "$d/__pycache__" 2>/dev/null
         rmdir -- "$d" 2>/dev/null
       done
-    rm -f "$T/own"
-    exit 0
+    [ -s "$T/led" ] && led=2 || led=0
+    rm -f "$T/own" "$T/all" "$T/led"
+    exit $led
   )
 }
 # Prints the first member of an archive that is a link, and ends with 1 for
@@ -109,7 +118,11 @@ case "$1" in
     n=$(norm "$a")
     [ -e "$R/$n" ] || { echo "pyinstall: $a is not installed" >&2; continue; }
     others "$n"
-    unpack_undo "$R/$n" "$T/others" || { echo "pyinstall: $a was not removed: no room in /tmp to do it" >&2; exit 1; }
+    unpack_undo "$R/$n" "$T/others" || {
+      [ $? -eq 2 ] && echo "pyinstall: $a was not removed whole: a directory of it is a link, and what is under it stays" >&2 ||
+        echo "pyinstall: $a was not removed: no room in /tmp to do it" >&2
+      exit 1
+    }
     rm -f "$R/$n" "$R/.done/$n"
     echo "removed $n"
   done

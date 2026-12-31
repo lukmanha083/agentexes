@@ -64,9 +64,11 @@ A deployment declares quotas for its namespace and for single keys (09 §8). One
 | `actors` | The namespace | The actors that are alive in its shards, as they last said (specification §10.6) | Amount |
 | `stored` | The namespace | The bytes its shards store, as they last said | Amount |
 | `calls.http`, `calls.r2`, `calls.d1`, `calls.sandbox`, `calls.container` | The namespace | The requests of asynchronous host calls of that kind that a host is about to act on (09 §9.4, steps 3 and 4), whatever comes of them. A request that a later life is given again (09 §9.3) is counted again | Rate, a day |
+| `names.sandbox`, `names.container` | The namespace | The different names of sandboxes, and of Containers, that a host is about to act on a request for. A name counts once in a window, however many requests name it | Rate, a day |
 
 - A request is counted against its key first and then against the namespace, and refused if either is used up. One that its key refuses is not counted against the namespace; one that the namespace refuses stays counted against its key. A start is a request too, and is counted as both.
 - An amount is read from what the shards reported, so it is as old as a report is (specification §10.6). It is held at a start only: a namespace over `actors` or `stored` takes no new root actor, and its actors go on, spawn and store as their shards let them. What bounds a shard is the shard's (specification §7.6).
+- A sandbox and a Container are made by the first request that names them (09 §4.5, §4.6), and are billed while they run and for what they keep, not by the request. So their names are counted beside their requests: `names.*` bounds how many of them a namespace has at work in a day. What a sandbox keeps after its day is not bounded here: nothing in version 1 of the host ABI deletes one, and a deployment that makes them removes them (§11).
 - A quota of host calls counts requests, not what they cost: a deployment that must bound cost declares the resource narrowly (09 §2.1) and the quota of its kind.
 - Immediate host calls are not counted: they reach nothing that is billed by the call.
 
@@ -75,7 +77,7 @@ A deployment declares quotas for its namespace and for single keys (09 §8). One
 | Quota | Held by | When |
 |---|---|---|
 | `requests`, `starts`, `actors`, `stored` | The gateway | Before a shard is asked, after the key is known (09 §8). A request without a key, or beyond its key, is refused before and counts for nothing |
-| `calls.*` | The host of the shard that makes the request | After `ravm_take` gave it and before the host acts: for the class Once before `ravm_begun` (09 §9.4) |
+| `calls.*`, `names.*` | The host of the shard that makes the request | After `ravm_take` gave it and before the host acts: for the class Once before `ravm_begun` (09 §9.4) |
 
 A shard knows nothing of quotas. It is given no quota, counts none and raises nothing for one: what a program sees of a quota is a result (§2.4).
 
@@ -83,7 +85,8 @@ A shard knows nothing of quotas. It is given no quota, counts none and raises no
 
 A rate is counted by one counter of the namespace. A place that holds the quota asks the counter for every use, or holds a **share**: a number of uses it may give out without asking again. **Proposed:**
 
-- A share is at most a sixteenth of what is left of the window when it is asked for, and at least 1 while that much is left; of a quota of 0, and of a window that is used up, there is none.
+- A share is a sixteenth of what is left of the window when it is asked for, rounded up to a whole number: so 1 while anything is left, and never more than what is left. Of a quota of 0, and of a window that is used up, there is none.
+- A name (`names.*`) is not shared out: the counter keeps the names of its window, at most as many as the quota, and is asked for every name a host has not asked it for in this window and this life. A name it has is counted once, whoever asks.
 - A share is counted as used when it is given, and is given for at most 10 seconds and never beyond its window. Within that time its holder may give back what it did not use, which the counter then has again. A share that is not given back is spent whole: the counter cannot know what a holder that was lost had used of it, and takes the most.
 - So a rate is never passed: the counter counts every use it gave out and did not get back, used or not. What that costs is uses that were held and not made, which the size of a share and its time bound: a holder that lives gives its rest back, and one that is lost loses a sixteenth of what was left at most.
 - Who holds a share is the host's to choose with its platform, and is written where the host is described: a place that lives for one request asks for each use.
@@ -98,7 +101,7 @@ A counter loses nothing a caller was answered for: a share is stored before it i
 |---|---|
 | The gateway, a rate | `429`, with `Retry-After`: the seconds to the end of the window, at least 1 and at most 10 while shares are out, since one may come back. Body `{"error": "quota", "quota": NAME, "of": "key" or "namespace"}` |
 | The gateway, an amount | `429` without `Retry-After`. Body as above: waiting does not help, an actor must end or the quota be raised |
-| A host call | The one reply of the request (09 §3.4): `{host_reply, Ref, {error, quota}}`. The host did not make it in this life. For the class Once that is "not made": the host answers before `ravm_begun`, which `ravm_result` takes for this reason (§8). For the classes Again and Keyed an earlier life may have made it (09 §5.2), as with any of their results |
+| A host call, for `calls.*` or `names.*` | The one reply of the request (09 §3.4): `{host_reply, Ref, {error, quota}}`. The host did not make it in this life. For the class Once that is "not made": the host answers before `ravm_begun`, which `ravm_result` takes for this reason (§8). For the classes Again and Keyed an earlier life may have made it (09 §5.2), as with any of their results |
 
 `quota` is a reason like `unavailable` (09 §3.4): a program that asks again at once is refused again until the window ends, and is charged for each call as for any.
 
@@ -315,7 +318,7 @@ A **level** is a whole number from 1. Level 1 is what the release `ravm-v0.8.0` 
 The level of a deployment is in its registry, and is 1 until it is raised.
 
 1. A build whose `newest` is the next level is deployed, with the deployment still at its level. Shards of it and of the build before it run together (specification §11) and write alike.
-2. The deployment waits until no shard runs the build before: every shard that has said its build since the deploy says the new one, a deploy in shares has ended, and the deploy is older than the time a platform keeps an object of the build before, **15 minutes, Proposed** for Durable Objects (five were measured, specification §11). A shard that sleeps runs nothing, and wakes with the build that is deployed then.
+2. The deployment waits until no shard runs the build before: every shard that has said its build since the deploy says the new one, a deploy in shares has ended, and the time a platform keeps an object of the build before has passed **since the versions of the deployment last changed**: since the deploy, or since its shares ended, whichever is later, because the end of the shares is what replaces the objects that still had the build before. **15 minutes, Proposed** for Durable Objects (five were measured, specification §11). A shard that runs and has said nothing since is covered by that time and by nothing else, which is why the time is three times what was measured. A shard that sleeps runs nothing, and wakes with the build that is deployed then.
 3. The deployment **keeps** the build: from here a rollback to the build before is not made. Until here it is a deploy like any, and loses nothing.
 4. The level is raised in the registry, by the key with `admin`. The registry refuses a level that is not the next, and one that a shard which reported cannot run at.
 5. Every shard learns of the level as it learns of a release (specification §11): it is told with every request of the gateway and every batch. It does not come to it as to a release, on the instance that runs: a shard that is opened at a lesser level ends its instance when it is settled and is opened again at the new one. **That costs the shard its memory and its volatile actors, as a deploy does** (specification §11), a second time after the deploy that brought the build; a shard that sleeps pays nothing, and wakes at the new level. A shard that runs and is neither asked by the gateway nor sent a batch is told nothing, and stays at its level until the first of those or its next opening; meanwhile it writes what every build of the deployment reads, so nothing waits for it. Nothing of a shard is rewritten for it: the new forms are written as the rows that need them are next written.
@@ -407,6 +410,7 @@ An atom that is pre-registered is one more in every shard's table, in every life
 
 | | Why, or when |
 |---|---|
+| What a sandbox keeps once it is made, and a quota of sandboxes that exist | `names.sandbox` bounds those at work in a day (§2.1). A sandbox is deleted by its own Worker, at the word of the deployment; a host function that deletes one, and a count of those that exist, come together |
 | A quota of reductions, or of the time a namespace computes | A shard's slices bound what it computes, and the platform bills an object's time, which a shard cannot read. With the first deployment that must bill by it |
 | A quota of a single actor or group beyond the limits of 05 §3.5 and 09 §6 | The limits of an actor are those. A group is not a thing the runtime knows |
 | Suspending a sender in place of refusing (specification §10.5) | Later, as there |
