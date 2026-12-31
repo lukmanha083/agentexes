@@ -97,6 +97,12 @@ describe("the hook for Claude Code", () => {
     await handle({ hook_event_name: "SessionStart", session_id: "s2", source: "resume" }, cfg, ask, console.error, memo);
     expect(kept.has("s2")).toBe(true);
     await handle({ hook_event_name: "SessionStart", session_id: "s2", source: "compact" }, cfg, ask, console.error, memo);
+    // What was found is held to be given only once the prompt was kept: a hook that is ended before is to give it again.
+    const order: string[] = [];
+    const watched = { ...memo, save: async (s2: string, keys: string[]) => (order.push("remembered"), memo.save(s2, keys)) };
+    const seeing = ((url: string, init?: RequestInit) => (order.push(url.split("/").pop()!), SELF.fetch(url, init))) as typeof fetch;
+    await handle(prompt("s4", "What kind of bike do I have?"), cfg, seeing, console.error, watched);
+    expect(order).toEqual(["context", "addMessages", "remembered"]);
     expect(await turn("s2", "Remind me what bike I ride?")).toMatch(/green Brompton/);
   });
 
@@ -113,9 +119,19 @@ describe("the hook for Claude Code", () => {
     expect(await unseen([text], some, 1000)).toBe("# Said before\nsecond line\n\n# Known facts\na fact");
     // The same line twice in one context is given once, and what is no text is passed over.
     expect(await unseen([undefined, "# A\nx\nx\n\n# B\nx"], new Set(), 1000)).toBe("# A\nx");
+    // The facts of a subject are set in under it: one is given with its subject, and is the same only under the same.
+    const facts = new Set<string>();
+    expect(await unseen(["# Known facts\nalice\n  city: Paris"], facts, 1000)).toBe("# Known facts\nalice\n  city: Paris");
+    expect(await unseen(["# Known facts\nbob\n  city: Berlin\nalice\n  city: Paris\n  city: Rome\ncarl\n  city: Paris"], facts, 1000)).toBe("# Known facts\nbob\n  city: Berlin\nalice\n  city: Rome\ncarl\n  city: Paris");
+    expect(await unseen(["# Known facts\nalice\n  city: Paris\n  city: Rome"], facts, 1000)).toBe("");
+    // A subject for whose fact there is no room is not given alone.
+    expect(await unseen(["# Known facts\ndora\n  city: Lisbon"], new Set(), "# Known facts\ndora\n".length + 5)).toBe("");
     const long = (() => Promise.resolve(Response.json({ result: { standing: "", text: `# Said before\n${Array.from({ length: 300 }, (_, i) => `line ${i} ${"x".repeat(90)}`).join("\n")}` } }))) as unknown as typeof fetch;
-    const out = given2(await handle(prompt("s9", "Tell me all there is to know"), { ...cfgOf("hook-f"), keep: false }, long));
-    expect(out.length).toBeLessThanOrEqual(10_000);
-    expect(out.length).toBeGreaterThan(9_800);
+    const sized = async (budget: string) => given2(await handle(prompt("s9", "Tell me all there is to know"), { ...cfgOf("hook-f", { TESLADB_BUDGET: budget }), keep: false }, long)).length;
+    // No more than Claude Code takes, and no more than the budget, a token as four letters.
+    expect(await sized("5000")).toBeLessThanOrEqual(10_000);
+    expect(await sized("5000")).toBeGreaterThan(9_800);
+    expect((await sized("500")) - HEAD.length - 2).toBeLessThanOrEqual(2000);
+    expect((await sized("500")) - HEAD.length - 2).toBeGreaterThan(1800);
   });
 });

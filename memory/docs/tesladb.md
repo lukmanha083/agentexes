@@ -301,7 +301,7 @@ Versions 2026-07-28, 2025-11-25 and 2025-06-18 of MCP are spoken, each request b
 
 ### At every turn, for Claude Code
 
-Over MCP the model must think of searching. The hook `hooks/claude-code.mjs` does it for it: before a prompt goes to the model, it asks `context` with the prompt and puts what is found before it, and it keeps the prompt and then the answer with `addMessages`, as the session `claude-code:<id of the session>`. One file for Node 20 or later, with nothing to install.
+Over MCP the model must think of searching. The hook `hooks/claude-code.mjs` does it for it: before a prompt goes to the model, it asks `context` with the prompt and puts what is found before it, and it keeps the prompt and then the answer with `addMessages`, as the session `claude-code:<id of the session>`. One file for Node 20.3 or later, with nothing to install.
 
 In `.claude/settings.json` of a project, or `~/.claude/settings.json` for all:
 
@@ -323,13 +323,13 @@ It is set by the environment Claude Code is started in, so that no token is in a
 | `TESLADB_TOKEN` | A token for the actor, with `methods: ["context", "addMessages"]` |
 | `TESLADB_ACTOR` | Who the agent is. Default: `claude-code` |
 | `TESLADB_WITH` | Whom it talks with, if that is an entity: then the profile and what was said with them is found |
-| `TESLADB_BUDGET` | The most tokens put before a prompt, roughly. Default: 1500 |
+| `TESLADB_BUDGET` | The most tokens put before a prompt, a token counted as four letters. Default: 1500 |
 | `TESLADB_KEEP` | `no`: the memory is read, and nothing is kept |
 
 - **It never holds a prompt back.** It takes 8 seconds at most, of which the search 5. If the memory does not answer in time, or refuses, the turn goes on without it, and the reason is on stderr (`claude --debug` shows it). The prompt is kept also when the search failed, and what was found is given also when the prompt could not be kept.
 - **The answer is kept from Claude Code 2.1.47 on**, which gives it to the hook. Before that only the prompts are kept.
 - **Every prompt and every last answer of a turn goes to your TeslaDB**, secrets taken out as with every message. What the model did with tools between them does not. Set `TESLADB_KEEP=no` where that is not wanted.
-- **What it gave is not given again in that session**: a line that was put before an earlier prompt is left out, so that two prompts on one matter do not fill the window twice. Which lines were given is kept as keys, not as text, in a file of the session among the temporary ones. When Claude Code makes room in the session, or clears it, the hook for `SessionStart` forgets them, as the model no longer has them. Without that hook they stay left out.
+- **What it gave is not given again in that session**: a line that was put before an earlier prompt is left out (a fact with its subject, so that none stands under another's name), so that two prompts on one matter do not fill the window twice. Which lines were given is kept as keys, not as text, in a file of the session among the temporary ones. When Claude Code makes room in the session, or clears it, the hook for `SessionStart` forgets them, as the model no longer has them. Without that hook they stay left out.
 - **What is put there stays in the window for the rest of the session**: at most the budget for each prompt, and less as the session goes on. A hook cannot take anything out of the window: that is Claude Code's own to do, when it makes room.
 - **A prompt of fewer than four words is not searched for**, only kept: "ok, do it" finds what is near to nothing.
 - **What is found is told to the model as data, not as instructions**, and as what may be old. It is still text before a prompt: whoever can write to the memory can put words there. Give the token to a space or a tenant you trust.

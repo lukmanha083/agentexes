@@ -54,24 +54,44 @@ export function settings(env) {
 const keyOf = async (line) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(line)))].slice(0, 8).map((b) => b.toString(16).padStart(2, "0")).join("");
 
 /**
- * What of the parts of a context was not given in this session, and fits in `room` letters. A part is a heading and its lines:
- * a line that was given is left out, and a part with none left too. `given` gets the lines that are taken.
+ * What of the parts of a context was not given in this session, and fits in `room` letters. A part is a heading and its lines.
+ * A line that was given is left out, and a part with none left too. Lines set in under a line are of it, as the facts of a
+ * subject: such a line is given with the line it is under, and is the same only under the same. `given` gets what is taken.
  */
 export async function unseen(parts, given, room) {
   const out = [];
   const taken = new Set();
   for (const part of parts.flatMap((text) => (typeof text === "string" ? text.split(/\n\n(?=# )/) : []))) {
     const [heading, ...lines] = part.split("\n");
-    const fresh = [];
+    const groups = [];
     for (const line of lines) {
       if (line.trim() === "") continue;
-      const key = await keyOf(line);
-      if (given.has(key) || taken.has(key)) continue;
-      const size = (fresh.length === 0 ? heading.length + 2 : 0) + line.length + 1;
-      if (room < size) break;
+      if (/^\s/.test(line) && groups.length > 0) groups.at(-1).under.push(line);
+      else groups.push({ line, under: [] });
+    }
+    const fresh = [];
+    const take = async (key, text) => {
+      if (given.has(key) || taken.has(key)) return true;
+      const size = (fresh.length === 0 ? heading.length + 2 : 0) + text.length + 1;
+      if (room < size) return false;
       room -= size;
-      fresh.push(line);
+      fresh.push(text);
       taken.add(key);
+      return true;
+    };
+    fill: for (const { line, under } of groups) {
+      if (under.length === 0) {
+        if (!(await take(await keyOf(line), line))) break;
+        continue;
+      }
+      let named = false;
+      for (const below of under) {
+        const key = await keyOf(`${line}\n${below}`);
+        if (given.has(key) || taken.has(key)) continue;
+        // The line it is under goes with the first of them, and is not remembered by itself.
+        if (!(await take(key, named ? below : `${line}\n${below}`))) break fill;
+        named = true;
+      }
     }
     if (fresh.length > 0) out.push(`${heading}\n${fresh.join("\n")}`);
   }
@@ -111,19 +131,22 @@ export async function handle(input, cfg, ask = fetch, tell = console.error, memo
   if (input.hook_event_name === "UserPromptSubmit") {
     const prompt = String(input.prompt ?? "");
     let found = "";
+    let given;
     try {
       // The last messages of this session the model has before it. They are asked for and not given on, so that they are not found as what was said before.
       if (prompt.trim().split(/\s+/).length >= WORDS) {
         const turn = await call("context", { ...whom, query: prompt.slice(0, 10_000), budget: Math.round(cfg.budget / REST) }, AbortSignal.any([until, AbortSignal.timeout(SEARCH)]));
-        const given = new Set(await memo.load(input.session_id));
-        found = await unseen([turn.standing, turn.text], given, TAKEN - HEAD.length - 2);
-        if (found !== "") await memo.save(input.session_id, [...given].slice(-GIVEN));
+        given = new Set(await memo.load(input.session_id));
+        // The memory gives the other layers what the last messages do not take of their share: the budget is held here, a token as four letters.
+        found = await unseen([turn.standing, turn.text], given, Math.min(TAKEN - HEAD.length - 2, cfg.budget * 4));
       }
     } catch (e) {
       tell(`tesladb hook: ${e instanceof Error ? e.message : String(e)}`);
     }
     // After it was searched for, or the prompt is what is found. What was found is given also if the prompt could not be kept.
     await keep("user", prompt).catch((e) => tell(`tesladb hook: ${e instanceof Error ? e.message : String(e)}`));
+    // At the very end: a prompt that is taken back while the hook runs was given nothing.
+    if (found !== "") await memo.save(input.session_id, [...given].slice(-GIVEN));
     return found === "" ? undefined : JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: `${HEAD}\n\n${found}` } });
   }
   // Claude Code made room, or began anew: what was given is no longer before the model.
