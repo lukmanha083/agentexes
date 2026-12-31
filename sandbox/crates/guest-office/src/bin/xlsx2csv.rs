@@ -25,6 +25,7 @@ use std::io::{BufWriter, Write};
 use std::process::ExitCode;
 
 use guest_office::book::{self, Book};
+use guest_office::sheet::COLUMNS;
 use guest_office::xml::{Handler, attributes, unescape};
 use guest_office::{Error, find, finish, scan, zip};
 
@@ -84,7 +85,10 @@ fn write_date(serial: f64, from_1904: bool, out: &mut Vec<u8>) -> bool {
         days += 1;
     }
     let has_date = days > 0 || from_1904;
-    if has_date {
+    if has_date && !from_1904 && days == 60 {
+        // The day that program counts and the calendar does not have.
+        out.extend_from_slice(b"1900-02-29");
+    } else if has_date {
         // Days since 1970: the count starts on 1899-12-30, but for the first
         // two months of 1900 one day later, as the program that set the
         // format took 1900 for a leap year.
@@ -161,6 +165,7 @@ struct Sheet<'a, W: Write> {
     shown: Vec<u8>,
     in_value: bool,
     in_inline: bool,
+    in_phonetic: bool,
     /// The rows to print, each as its first and its last; all if none.
     ranges: &'a [(usize, usize)],
     /// The number of the row that is open, from 1, and whether it is left out.
@@ -176,8 +181,8 @@ fn column_of(reference: &[u8]) -> Option<usize> {
     let mut n = 0usize;
     for &b in reference.iter().take_while(|b| b.is_ascii_alphabetic()) {
         n = n
-            .checked_mul(26)?
-            .checked_add(usize::from(b.to_ascii_uppercase() - b'A') + 1)?;
+            .saturating_mul(26)
+            .saturating_add(usize::from(b.to_ascii_uppercase() - b'A') + 1);
     }
     n.checked_sub(1)
 }
@@ -293,11 +298,20 @@ impl<W: Write> Handler for Sheet<'_, W> {
                         _ => {}
                     }
                 }
+                // A reference past the last column a sheet has would be
+                // padded up to with empty fields.
+                if self.column >= COLUMNS {
+                    return Err(Error::new(
+                        "the sheet has a cell beyond the last column, XFD",
+                    ));
+                }
                 self.value.clear();
             }
             b"v" => self.in_value = true,
             b"is" => self.in_inline = true,
-            b"t" if self.in_inline => self.in_value = true,
+            // How a string is read aloud is not part of it.
+            b"rPh" => self.in_phonetic = true,
+            b"t" if self.in_inline && !self.in_phonetic => self.in_value = true,
             _ => {}
         }
         Ok(())
@@ -308,6 +322,7 @@ impl<W: Write> Handler for Sheet<'_, W> {
             _ if self.skipped => {}
             b"v" | b"t" => self.in_value = false,
             b"is" => self.in_inline = false,
+            b"rPh" => self.in_phonetic = false,
             b"c" => self.cell(),
             b"row" => {
                 self.line.push(b'\n');
@@ -398,6 +413,7 @@ fn run(args: &[String]) -> Result<(), Error> {
         shown: Vec::new(),
         in_value: false,
         in_inline: false,
+        in_phonetic: false,
         ranges: &ranges,
         row: 0,
         skipped: false,

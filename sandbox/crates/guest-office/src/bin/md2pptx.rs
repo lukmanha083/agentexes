@@ -30,7 +30,7 @@ use std::io::Read;
 use std::process::ExitCode;
 
 use guest_office::figure::{self, Media};
-use guest_office::markdown::{Type, cells, item, spans};
+use guest_office::markdown::{Type, cells, fence, fence_ends, item, spans};
 use guest_office::{Error, finish, zip};
 
 const USAGE: &str = "usage: md2pptx [--4x3] INPUT OUTPUT";
@@ -49,6 +49,21 @@ const SLIDES: usize = 2000;
 /// The height of a slide, and the room around what is on it.
 const HEIGHT: usize = 6_858_000;
 const MARGIN: usize = 609_600;
+/// Where the room under the title begins, which a text and a table share,
+/// and its height.
+const TOP: usize = 1_600_200;
+const ROOM: usize = HEIGHT - TOP - MARGIN / 2;
+/// The height of a row of a table, which its type needs, and the columns
+/// a table has at most.
+const ROW: usize = 370_840;
+const COLUMNS: usize = 20;
+
+/// The height of a text over a table of `rows` rows: two fifths of the
+/// room, or what the table leaves of it, and a fifth at least.
+fn text_room(rows: usize) -> usize {
+    let left = ROOM.saturating_sub(MARGIN / 4 + ROW * rows);
+    left.clamp(ROOM / 5, ROOM * 2 / 5)
+}
 
 fn escaped(text: &str, out: &mut String) {
     for c in text.chars() {
@@ -88,6 +103,10 @@ struct Slide {
     cover: bool,
     lines: Vec<Line>,
     table: Vec<Vec<String>>,
+    /// The line its table begins on.
+    table_line: usize,
+    /// The rows of the table that were not kept: it is refused.
+    more: usize,
     header: bool,
     notes: Vec<String>,
     figures: Vec<Figure>,
@@ -172,7 +191,7 @@ fn slides(input: &str, media: &mut Media) -> Result<Vec<Slide>, Error> {
         {
             let from = i;
             let mut csv = String::new();
-            while i < lines.len() && !lines[i].trim().starts_with("```") {
+            while i < lines.len() && !fence_ends(lines[i], 3) {
                 csv.push_str(lines[i]);
                 csv.push('\n');
                 i += 1;
@@ -204,8 +223,8 @@ fn slides(input: &str, media: &mut Media) -> Result<Vec<Slide>, Error> {
                 line: i,
             });
             open = false;
-        } else if trimmed.starts_with("```") {
-            while i < lines.len() && !lines[i].trim().starts_with("```") {
+        } else if let Some(marks) = fence(trimmed) {
+            while i < lines.len() && !fence_ends(lines[i], marks) {
                 slide.lines.push(Line {
                     text: lines[i].to_string(),
                     level: 0,
@@ -223,7 +242,18 @@ fn slides(input: &str, media: &mut Media) -> Result<Vec<Slide>, Error> {
                 && row.iter().any(|c| c.contains('-'));
             if is_rule {
                 slide.header = slide.table.len() == 1 || slide.header;
-            } else if slide.table.len() < 40 {
+            } else {
+                if slide.table.is_empty() {
+                    slide.table_line = i;
+                }
+                // A row past what a slide has room for is counted, for the
+                // refusal below, and not kept: a table of a million rows is
+                // a few megabytes of Markdown.
+                if slide.table.len() > ROOM / ROW {
+                    slide.more += 1;
+                    open = false;
+                    continue;
+                }
                 slide.table.push(row);
             }
             open = false;
@@ -277,6 +307,22 @@ fn slides(input: &str, media: &mut Media) -> Result<Vec<Slide>, Error> {
             && slide.lines.is_empty()
             && slide.table.is_empty()
             && slide.figures.is_empty();
+        // A table is not made smaller: what does not fit would stand below
+        // the slide, or be left out.
+        let (rows, text) = (slide.table.len() + slide.more, !slide.lines.is_empty());
+        let fit = if text {
+            (ROOM - text_room(rows) - MARGIN / 4) / ROW
+        } else {
+            ROOM / ROW
+        };
+        let columns = slide.table.iter().map(Vec::len).max().unwrap_or(0);
+        if rows > fit || columns > COLUMNS {
+            return Err(Error::new(format!(
+                "line {}: a table of {rows} rows and {columns} columns; a slide has room for {fit} rows{} and {COLUMNS} columns; a heading or `---` begins the next",
+                slide.table_line,
+                if text { " under its text" } else { "" }
+            )));
+        }
         if let Some(figure) = slide.figures.get(FIGURES) {
             return Err(Error::new(format!(
                 "line {}: more than {FIGURES} pictures and charts on one slide; a heading or `---` begins the next",
@@ -367,9 +413,13 @@ fn slide_xml(slide: &Slide, width: usize) -> (String, Vec<String>) {
         tree.push_str(&shape(2, "Title", holder, None, &text));
     }
     // The room under the title, which a text and a table share.
-    let (top, room) = (1_600_200, HEIGHT - 1_600_200 - MARGIN / 2);
+    let (top, room) = (TOP, ROOM);
     let both = !slide.lines.is_empty() && !slide.table.is_empty();
-    let text_room = if both { room * 2 / 5 } else { room };
+    let text_room = if both {
+        text_room(slide.table.len())
+    } else {
+        room
+    };
     if !slide.lines.is_empty() {
         // A text that does not fit is made smaller by the program that shows it.
         let mut text = String::from("<a:bodyPr><a:normAutofit/></a:bodyPr><a:lstStyle/>");
@@ -418,13 +468,13 @@ fn slide_xml(slide: &Slide, width: usize) -> (String, Vec<String>) {
             .map(Vec::len)
             .max()
             .unwrap_or(1)
-            .clamp(1, 20);
+            .clamp(1, COLUMNS);
         let y = if both {
             top + text_room + MARGIN / 4
         } else {
             top
         };
-        let row_height = 370_840;
+        let row_height = ROW;
         tree.push_str(&format!(
             "<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id=\"4\" name=\"Table\"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp=\"1\"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x=\"{MARGIN}\" y=\"{y}\"/><a:ext cx=\"{wide}\" cy=\"{}\"/></p:xfrm><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/table\"><a:tbl><a:tblPr firstRow=\"{}\"/><a:tblGrid>",
             row_height * slide.table.len(),

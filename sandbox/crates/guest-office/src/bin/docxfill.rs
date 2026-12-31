@@ -35,6 +35,7 @@
 //! read as one text here, so such a placeholder is found too.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
 use std::process::ExitCode;
 
 use guest_office::docx::{Edit, apply, has_text, joined, paragraphs, rows, substitute};
@@ -142,11 +143,13 @@ struct Fill<'a> {
 
 impl Fill<'_> {
     /// `piece`, a row or a block, with the placeholders of the list `name`
-    /// filled from `item`.
+    /// filled from `item`, and those of no list from the values: what is
+    /// written is not read again, so no text of an item is a placeholder.
     fn item(&mut self, piece: &[u8], name: &str, item: &[String]) -> Result<Vec<u8>, Error> {
         let Some(list) = self.lists.get(name) else {
             return Ok(piece.to_vec());
         };
+        let values = self.values;
         let mut edits = Vec::new();
         for paragraph in paragraphs(piece).0 {
             let (text, starts) = joined(piece, &paragraph.pieces);
@@ -160,6 +163,11 @@ impl Fill<'_> {
                     .strip_prefix(name)
                     .and_then(|rest| rest.strip_prefix('.'))
                 else {
+                    if let Some(value) = values.get(&placeholder.key) {
+                        found.push((placeholder.from, placeholder.to, value));
+                        *self.filled.entry(placeholder.key.clone()).or_default() += 1;
+                    }
+                    self.seen.insert(placeholder.key);
                     continue;
                 };
                 let at = list
@@ -205,9 +213,9 @@ impl Fill<'_> {
         Ok(out)
     }
 
-    /// The part with its rows and blocks written for the items of the
-    /// lists; `None` if it has none.
-    fn expanded(&mut self, part: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+    /// The rows and blocks of the part that are written for the items of
+    /// the lists, each as the change that does it.
+    fn expanded(&mut self, part: &[u8]) -> Result<Vec<Edit>, Error> {
         let (all, _) = paragraphs(part);
         let texts: Vec<Vec<u8>> = all.iter().map(|p| joined(part, &p.pieces).0).collect();
         let mut edits: Vec<Edit> = Vec::new();
@@ -271,19 +279,25 @@ impl Fill<'_> {
                 }
             }
         }
-        Ok((!edits.is_empty()).then(|| apply(part, edits)))
+        Ok(edits)
     }
 
     /// The part with its placeholders filled; `None` if it has none to fill.
     fn part(&mut self, part: &[u8]) -> Result<Option<Vec<u8>>, Error> {
-        let grown = if self.lists.is_empty() {
-            None
+        let mut edits = if self.lists.is_empty() {
+            Vec::new()
         } else {
             self.expanded(part)?
         };
-        let part = grown.as_deref().unwrap_or(part);
-        let mut edits = Vec::new();
+        // The rows and blocks of the lists have their values already.
+        let grown: Vec<(usize, usize)> = edits.iter().map(|e| (e.0, e.1)).collect();
         for paragraph in paragraphs(part).0 {
+            if grown
+                .iter()
+                .any(|&(from, to)| from <= paragraph.from && paragraph.to <= to)
+            {
+                continue;
+            }
             let (text, starts) = joined(part, &paragraph.pieces);
             if !text.windows(2).any(|w| w == b"{{") {
                 continue;
@@ -308,10 +322,7 @@ impl Fill<'_> {
             }
             substitute(part, &paragraph.pieces, &text, &starts, &values, &mut edits);
         }
-        if edits.is_empty() {
-            return Ok(grown);
-        }
-        Ok(Some(apply(part, edits)))
+        Ok((!edits.is_empty()).then(|| apply(part, edits)))
     }
 }
 
@@ -332,6 +343,11 @@ fn unescaped(line: &str) -> String {
         }
     }
     out
+}
+
+/// Writes `text` to standard output; an error when nobody reads it.
+fn shown(text: &str) -> Result<(), Error> {
+    Ok(std::io::stdout().lock().write_all(text.as_bytes())?)
 }
 
 const USAGE: &str = "usage: docxfill TEMPLATE OUTPUT [--values FILE] [--rows NAME FILE.csv]... [--keep-missing] [KEY=VALUE]... | docxfill --list TEMPLATE";
@@ -459,10 +475,12 @@ fn run(args: &[String]) -> Result<(), Error> {
         }
     }
     let Some(output) = output else {
+        let mut out = String::new();
         for key in &fill.seen {
-            println!("{key}");
+            out.push_str(key);
+            out.push('\n');
         }
-        return Ok(());
+        return shown(&out);
     };
     let missing: Vec<&str> = fill
         .seen
@@ -493,15 +511,13 @@ fn run(args: &[String]) -> Result<(), Error> {
     std::fs::write(output, archive.finish()?).map_err(|e| Error::new(format!("{output}: {e}")))?;
     let filled: usize = fill.filled.values().sum();
     if lists.is_empty() {
-        println!("filled {filled} placeholders");
-    } else {
-        let items: usize = lists.values().map(|l| l.items.len()).sum();
-        println!(
-            "filled {filled} placeholders; wrote rows and blocks {} times for {items} items",
-            fill.repeated
-        );
+        return shown(&format!("filled {filled} placeholders\n"));
     }
-    Ok(())
+    let items: usize = lists.values().map(|l| l.items.len()).sum();
+    shown(&format!(
+        "filled {filled} placeholders; wrote rows and blocks {} times for {items} items\n",
+        fill.repeated
+    ))
 }
 
 fn main() -> ExitCode {

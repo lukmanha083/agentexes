@@ -105,9 +105,30 @@ Things to know:
 
 - **Reading gives** text, lists, tables, notes. Pictures, charts and diagrams are not text and are not there.
 - **A new presentation** is written from Markdown by `md2pptx`: every `#` or `##` heading begins a slide and is its title; under it `-` and `1.` lists (indent for levels, at most five), paragraphs, one table of `|` lines, and lines `Note: …` for the speaker's notes; `% Title` as the first line, with the lines after it, is the title slide, and a heading with nothing under it a title slide for a part; `---` begins a slide without a title. `**bold**`, `*italic*` and `[text](address)` work as in `md2docx`.
-- **Keep a slide short**: six points or a table of eight rows. More is made smaller to fit by PowerPoint, not parted over two slides, and a table is not made smaller at all.
+- **Keep a slide short**: six points or a table of eight rows. More is made smaller to fit by PowerPoint, not parted over two slides, and a table is not made smaller at all: `md2pptx` refuses one of more than 13 rows (10 under a text) or 20 columns and names its line, so part it over slides with a heading or `---`.
 - **Pictures and charts on a slide**: up to four; beside the text or table if the slide has one, and else side by side in its whole room. One chart or picture a slide reads best: the type in a chart is small. A fifth is refused: begin a new slide with a heading or `---`. The captions are not numbered, and the data of a chart cannot yet be edited in PowerPoint.
 - **It has one plain look**, black on white. An existing presentation cannot be changed, and a firm's own design cannot be used: read it with `pptx2txt`, and say that the result is a plain deck whose text can be pasted into the firm's.
+
+## What changed on 31 December 2026
+
+**Refused now**, with an error that says why, and no file; each of these gave a wrong file or lost something without a word before:
+
+- **A workbook another program wrote with prefixes** (`<x:c>`, `<x:cellXfs>`; rare): `xlsxedit` does not change such a sheet, `--style` not such styles, `--when` not such a sheet. Read it with `xlsx2csv` and write a new one with `csv2xlsx`. Adding a sheet to it, or changing another sheet, works.
+- **A cell of an array formula over several cells, or of a data table**: `xlsxedit` gives it no value.
+- **A sheet that formulas name as `'Bob''s'!A1` or inside `Jan:Mar!A1`** is not renamed, deleted or sorted, like one named plainly (also when the name only stands in a text of a formula).
+- **Rows put in or taken out** (`--insert-rows`, `--delete-rows`) of a sheet with a range in an extension the program does not know.
+- **`xlsx2csv`**: a cell beyond column XFD.
+- **`md2docx`**: a table of more than 63 columns. **`md2pptx`**: a table of more than 13 rows (10 under a text) or 20 columns.
+- **A damaged file**: compressed data cut short, or XML that ends inside a tag, a comment or a quoted value, in every program.
+
+**Done otherwise now**, and the command succeeds as before:
+
+- **`xlsxedit`**: a value changed takes the results of all cells of an array formula out, to be computed again.
+- **`xlsx2csv`**: day 60 of a workbook that counts from 1900 is printed `1900-02-29`, as Excel shows it.
+- **`csv2xlsx` and `xlsxedit`**: a number a sheet cannot hold (`1e309`) is written as text, and so is a formula that is not UTF-8.
+- **`xlsxcalc`**: a text of more than 32,767 characters has no value (`#VALUE!` from `CONCAT`, `TEXTJOIN` and `REPT`, as in Excel), and `DATEVALUE` of what is no date has none; both are named among the formulas left without a value.
+- **Markdown** (`md2docx`, `md2pptx`): a block of code ends only at a line of backticks alone, as many as began it; `||12|` is an empty cell and then `12`; `*one_ two*` is italic.
+- **`docxfill`**: a text `{{name}}` that came from a value of the CSV stays as it is.
 
 ## Not possible in the sandbox: ask for a Container
 

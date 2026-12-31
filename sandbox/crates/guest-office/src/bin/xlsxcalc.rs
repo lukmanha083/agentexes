@@ -33,6 +33,7 @@
 //! wrote is named as such in the output; the rule stays Excel's.
 
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::process::ExitCode;
 
 use guest_office::book::Book as Sheets;
@@ -416,11 +417,32 @@ fn rewrite(
 /// The workbook's part with the order to compute every formula when the
 /// file is opened.
 fn computed_on_load(mut part: Vec<u8>) -> Vec<u8> {
-    if part.windows(14).any(|w| w == b"fullCalcOnLoad") {
-        return part;
-    }
-    if let Some(at) = part.windows(7).position(|w| w == b"<calcPr") {
-        part.splice(at + 7..at + 7, b" fullCalcOnLoad=\"1\"".iter().copied());
+    let mut at = 0;
+    while let Some(tag) = next_tag(&part, at) {
+        at = tag.to;
+        // The workbook's own, which stands before its extensions: one of
+        // an extension is another program's.
+        if tag.name == b"extLst" {
+            break;
+        }
+        if tag.name != b"calcPr" || tag.closing {
+            continue;
+        }
+        let said = attributes(tag.attributes).find(|(key, _)| *key == b"fullCalcOnLoad");
+        // Where the order goes, and what it takes the place of.
+        let (from, to, order) = match said {
+            Some((_, b"1" | b"true")) => return part,
+            // The value stands where it is in the part: said otherwise, it is replaced.
+            Some((_, value)) => {
+                let from = value.as_ptr() as usize - part.as_ptr() as usize;
+                (from, from + value.len(), &b"1"[..])
+            }
+            None => {
+                let name = tag.to - tag.attributes.len() - 1 - usize::from(tag.empty);
+                (name, name, &b" fullCalcOnLoad=\"1\""[..])
+            }
+        };
+        part.splice(from..to, order.iter().copied());
         return part;
     }
     let after: [&[u8]; 10] = [
@@ -653,29 +675,34 @@ fn run(args: &[String]) -> Result<(), Error> {
         ));
         lines(&mut report, &failed);
     }
+    // A reader of the output that went away is an error of its own, which
+    // `finish` knows.
+    let mut out = std::io::stdout().lock();
     if check {
         if by_libreoffice {
-            println!("{WRITTEN}");
+            writeln!(out, "{WRITTEN}")?;
         }
         if differing.is_empty() {
-            println!(
+            writeln!(
+                out,
                 "checked {compared} formulas in {with_formulas} sheets{rules}: all as the file has them{}",
                 if without > 0 {
                     format!("; {without} have no result in the file")
                 } else {
                     String::new()
                 }
-            );
+            )?;
         } else {
-            println!(
+            writeln!(
+                out,
                 "checked {compared} formulas in {with_formulas} sheets{rules}: {} differ from the file",
                 differing.len()
-            );
+            )?;
             let mut differences = String::new();
             lines(&mut differences, &differing);
-            print!("{differences}");
+            out.write_all(differences.as_bytes())?;
         }
-        print!("{report}");
+        out.write_all(report.as_bytes())?;
         return if differing.is_empty() {
             Ok(())
         } else {
@@ -707,12 +734,15 @@ fn run(args: &[String]) -> Result<(), Error> {
             _ => archive.copy(member)?,
         }
     }
-    let out = archive.finish()?;
-    std::fs::write(files[1], out).map_err(|e| Error::new(format!("{}: {e}", files[1])))?;
-    println!("computed {computed} formulas in {with_formulas} sheets{rules}");
-    print!("{report}");
+    let written = archive.finish()?;
+    std::fs::write(files[1], written).map_err(|e| Error::new(format!("{}: {e}", files[1])))?;
+    writeln!(
+        out,
+        "computed {computed} formulas in {with_formulas} sheets{rules}"
+    )?;
+    out.write_all(report.as_bytes())?;
     if by_libreoffice {
-        println!("{WRITTEN}");
+        writeln!(out, "{WRITTEN}")?;
     }
     Ok(())
 }

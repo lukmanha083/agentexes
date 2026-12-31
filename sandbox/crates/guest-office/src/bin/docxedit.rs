@@ -49,6 +49,7 @@
 //! that is the only one of a table cell, or that ends a section, is emptied
 //! and not taken out, because the document needs it.
 
+use std::io::Write;
 use std::process::ExitCode;
 
 use guest_office::docx::{
@@ -68,6 +69,27 @@ const LIMIT: usize = 8 << 20;
 enum Change {
     Set(String),
     Delete,
+}
+
+/// The paragraphs that have a number. One written without content
+/// (`<w:p/>`) has none, but counts as a paragraph of its cell.
+fn with_numbers(part: &[u8]) -> (Vec<Paragraph>, Vec<usize>) {
+    let (mut all, cells) = paragraphs(part);
+    all.retain(|paragraph| !paragraph.bare());
+    (all, cells)
+}
+
+/// The first letter of `author`, as the value of an attribute.
+fn initials(author: &str) -> String {
+    let first: String = author.chars().take(1).filter(|&c| c != '"').collect();
+    let mut out = Vec::new();
+    written(&first.to_uppercase(), b"", &mut out);
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Writes `text` to standard output; an error when nobody reads it.
+fn shown(text: &str) -> Result<(), Error> {
+    Ok(std::io::stdout().lock().write_all(text.as_bytes())?)
 }
 
 /// `text` as it stands in a part: with `&amp;` for `&`.
@@ -204,6 +226,18 @@ fn set(part: &[u8], paragraph: &Paragraph, text: &str, edits: &mut Vec<Edit>) {
             let mut run = b"<w:r><w:t xml:space=\"preserve\">".to_vec();
             written(text, b"w:t", &mut run);
             run.extend_from_slice(b"</w:t></w:r>");
+            if paragraph.bare() {
+                // `<w:p/>` is opened for it.
+                let open = &part[paragraph.from..paragraph.to.saturating_sub(2)];
+                // Closed by the name it was opened with, whatever its prefix.
+                let name = open[1..]
+                    .split(|b| b.is_ascii_whitespace())
+                    .next()
+                    .unwrap_or(b"w:p");
+                let whole = [open, b">", &run, b"</", name, b">"].concat();
+                edits.push((paragraph.from, paragraph.to, whole));
+                return;
+            }
             let close = close_of(part, paragraph);
             edits.push((close, close, run));
         }
@@ -356,7 +390,7 @@ fn run(args: &[String]) -> Result<(), Error> {
         let data = read(file)?;
         let body = document(&zip::members(&data)?, file)?;
         let mut out = String::new();
-        for (i, paragraph) in paragraphs(&body).0.iter().enumerate() {
+        for (i, paragraph) in with_numbers(&body).0.iter().enumerate() {
             let (text, _) = joined(&body, &paragraph.pieces);
             out.push_str(&format!(
                 "{}\t{}\n",
@@ -364,8 +398,7 @@ fn run(args: &[String]) -> Result<(), Error> {
                 text_of(&text).replace('\n', " ")
             ));
         }
-        print!("{out}");
-        return Ok(());
+        return shown(&out);
     }
     if let [flag, file] = args
         && flag == "--styles"
@@ -378,8 +411,7 @@ fn run(args: &[String]) -> Result<(), Error> {
             out.push_str(&name);
             out.push('\n');
         }
-        print!("{out}");
-        return Ok(());
+        return shown(&out);
     }
     let [input, output, rest @ ..] = args else {
         return Err(usage());
@@ -473,19 +505,19 @@ fn run(args: &[String]) -> Result<(), Error> {
         }
         std::fs::write(output, archive.finish()?)
             .map_err(|e| Error::new(format!("{output}: {e}")))?;
-        print!(
+        let mut done = format!(
             "{} {} tracked changes",
             if accept { "accepted" } else { "rejected" },
             all.changes
         );
         if all.left > 0 {
-            print!(
+            done.push_str(&format!(
                 "; {} changes of formatting are left as tracked changes",
                 all.left
-            );
+            ));
         }
-        println!();
-        return Ok(());
+        done.push('\n');
+        return shown(&done);
     }
     if nothing {
         return Err(usage());
@@ -536,11 +568,10 @@ fn run(args: &[String]) -> Result<(), Error> {
     for text in comments.iter().map(|(_, text)| text).chain(&noted) {
         let attributes = tracker.attributes();
         comment_ids.push(tracker.next);
-        let initials: String = author.chars().take(1).collect::<String>().to_uppercase();
         comments_xml.extend_from_slice(
             format!(
                 "<w:comment{attributes} w:initials=\"{}\"><w:p><w:r><w:t xml:space=\"preserve\">",
-                text_of(&raw(&initials)).replace('"', "")
+                initials(author)
             )
             .as_bytes(),
         );
@@ -596,7 +627,7 @@ fn run(args: &[String]) -> Result<(), Error> {
         }
         let part = member.bytes(LIMIT)?;
         let is_body = member.name == b"word/document.xml";
-        let (all_paragraphs, mut cells) = paragraphs(&part);
+        let (all_paragraphs, mut cells) = with_numbers(&part);
         let mut edits: Vec<Edit> = Vec::new();
         // For tracked changes: the paragraph each paragraph follows with
         // nothing between, the one that follows it so, and whether it is
@@ -816,8 +847,14 @@ fn run(args: &[String]) -> Result<(), Error> {
                     .max_by_key(|r| r.from)
                     .ok_or_else(|| Error::new(format!("paragraph {n} is not in a table")))
             };
+            let mut rows_gone: Vec<usize> = Vec::new();
             for &n in &old_rows {
                 let row = row_of(n)?;
+                // Two paragraphs may name one row.
+                if rows_gone.contains(&row.from) {
+                    continue;
+                }
+                rows_gone.push(row.from);
                 if row_counts[row.table] <= 1 {
                     return Err(Error::new(format!(
                         "paragraph {n} is in the only row of its table, which must stay"
@@ -923,23 +960,25 @@ fn run(args: &[String]) -> Result<(), Error> {
     };
     let replaced = count_of(|act| matches!(act, Act::Replace(_)));
     let formatted = count_of(|act| matches!(act, Act::Format(_)));
-    print!(
+    let mut done = format!(
         "replaced {replaced}, set {set_count}, deleted {deleted}, emptied {emptied}, inserted {inserted}"
     );
     if formatted > 0 || !styled.is_empty() {
-        print!(", formatted {formatted}, styled {}", styled.len());
+        done.push_str(&format!(", formatted {formatted}, styled {}", styled.len()));
     }
     if commented > 0 {
-        print!(", commented {commented}");
+        done.push_str(&format!(", commented {commented}"));
     }
     if rows_added + rows_deleted > 0 {
-        print!(", rows added {rows_added}, rows deleted {rows_deleted}");
+        done.push_str(&format!(
+            ", rows added {rows_added}, rows deleted {rows_deleted}"
+        ));
     }
     if track {
-        print!(", as tracked changes");
+        done.push_str(", as tracked changes");
     }
-    println!();
-    Ok(())
+    done.push('\n');
+    shown(&done)
 }
 
 fn main() -> ExitCode {

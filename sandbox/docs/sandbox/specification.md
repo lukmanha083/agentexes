@@ -862,7 +862,7 @@ printf '# One\n\n- point\n\nNote: say it\n' | md2pptx - one.pptx
 | `---` alone on a line | A new slide without a title |
 | `-` or `1.` items, further in for a lower level (five levels) | Points with a bullet, or numbered |
 | A paragraph | A paragraph without a bullet |
-| Lines that begin with `\|`, the first a header if a line of dashes follows | A table, under the text if the slide has both; one a slide, 40 rows and 20 columns at most |
+| Lines that begin with `\|`, the first a header if a line of dashes follows | A table, under the text if the slide has both; one a slide, of at most 20 columns and 13 rows, 10 under a text: a larger one is refused with its line, not cut, since it would stand below the slide |
 | Lines between two of three backticks | Lines in Courier New, as they are |
 | `Note: …` | The speaker's notes of the slide |
 | A line `![Caption](photo.png)`, with `{width=8cm}` after it if wanted | A picture, with its caption under it in small italics |

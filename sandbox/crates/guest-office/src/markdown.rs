@@ -34,6 +34,8 @@ pub fn spans(text: &str, base: Type) -> Vec<Span> {
     let mut all: Vec<Span> = Vec::new();
     let mut how = base;
     let mut plain = String::new();
+    // The mark that opened the italic, which alone closes it.
+    let mut opener: Option<char> = None;
     let mut i = 0;
     let mut end = |plain: &mut String, how: Type, link: Option<String>| {
         if !plain.is_empty() {
@@ -85,6 +87,7 @@ pub fn spans(text: &str, base: Type) -> Vec<Span> {
             // multiplication.
             '*' | '_'
                 if (how.italic
+                    && opener.is_none_or(|o| o == c)
                     && before.is_some_and(|b| !b.is_whitespace())
                     && (c == '*' || !next.is_some_and(char::is_alphanumeric)))
                     || (!how.italic
@@ -94,6 +97,7 @@ pub fn spans(text: &str, base: Type) -> Vec<Span> {
             {
                 end(&mut plain, how, None);
                 how.italic = !how.italic;
+                opener = how.italic.then_some(c);
             }
             '[' => {
                 // [text](address)
@@ -122,7 +126,8 @@ pub fn spans(text: &str, base: Type) -> Vec<Span> {
 
 /// The cells of a line of a table.
 pub fn cells(line: &str) -> Vec<String> {
-    let inner = line.trim().trim_start_matches('|');
+    let inner = line.trim();
+    let inner = inner.strip_prefix('|').unwrap_or(inner);
     let inner = inner
         .strip_suffix('|')
         .filter(|i| !i.ends_with('\\'))
@@ -148,6 +153,20 @@ pub fn cells(line: &str) -> Vec<String> {
     all.iter().map(|cell| cell.trim().to_string()).collect()
 }
 
+/// How many marks the fence has that `line` opens a block of code with:
+/// three or more.
+pub fn fence(line: &str) -> Option<usize> {
+    let marks = line.trim_start().chars().take_while(|&c| c == '`').count();
+    (marks >= 3).then_some(marks)
+}
+
+/// Whether `line` ends a block of code that a fence of `marks` marks
+/// opened: as many or more, and nothing after them.
+pub fn fence_ends(line: &str, marks: usize) -> bool {
+    let line = line.trim();
+    line.len() >= marks && line.chars().all(|c| c == '`')
+}
+
 /// A line of a list: its indent, whether it is numbered, its text.
 pub fn item(line: &str) -> Option<(usize, bool, &str)> {
     let indent = line
@@ -167,4 +186,48 @@ pub fn item(line: &str) -> Option<(usize, bool, &str)> {
     (1..=9)
         .contains(&digits)
         .then_some((indent, true, text.trim()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn italic(text: &str) -> Vec<(String, bool)> {
+        spans(text, Type::default())
+            .into_iter()
+            .map(|span| (span.text, span.how.italic))
+            .collect()
+    }
+
+    #[test]
+    fn italic_is_closed_by_the_mark_that_opened_it() {
+        assert_eq!(italic("*one_ two*"), [("one_ two".to_string(), true)]);
+        assert_eq!(italic("_one* two_"), [("one* two".to_string(), true)]);
+        assert_eq!(
+            italic("_a_ and *b*"),
+            [
+                ("a".to_string(), true),
+                (" and ".to_string(), false),
+                ("b".to_string(), true)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_fence_is_ended_by_one_like_it_alone_on_its_line() {
+        assert_eq!(fence("```python"), Some(3));
+        assert_eq!(fence("  ````"), Some(4));
+        assert_eq!(fence("``code``"), None);
+        assert!(fence_ends("```", 3) && fence_ends(" ````  ", 3));
+        assert!(!fence_ends("```example", 3) && !fence_ends("```", 4));
+        assert!(!fence_ends("", 3));
+    }
+
+    #[test]
+    fn an_empty_first_cell_is_a_cell() {
+        assert_eq!(cells("||12|"), ["", "12"]);
+        assert_eq!(cells("|Name|Amount|"), ["Name", "Amount"]);
+        assert_eq!(cells("| | 12 |"), ["", "12"]);
+        assert_eq!(cells("a | b"), ["a", "b"]);
+    }
 }

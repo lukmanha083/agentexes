@@ -87,9 +87,13 @@ fn resolve(from: &str, target: &str) -> String {
 
 /// The relationships of the member `name`.
 fn relationships(members: &[zip::Member], name: &str) -> Result<Relationships, Error> {
-    let (folder, file) = name.rsplit_once('/').unwrap_or(("", name));
+    // A part that is in no folder has its relationships in `_rels`.
+    let place = match name.rsplit_once('/') {
+        Some((folder, file)) => format!("{folder}/_rels/{file}.rels"),
+        None => format!("_rels/{name}.rels"),
+    };
     let mut found = Relationships::default();
-    if let Some(member) = find(members, &format!("{folder}/_rels/{file}.rels")) {
+    if let Some(member) = find(members, &place) {
         scan(member, &mut found)?;
     }
     Ok(found)

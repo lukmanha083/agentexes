@@ -2,7 +2,7 @@
 
 use crate::Error;
 use crate::docx::{Edit, Paragraph, apply, paragraphs, properties};
-use crate::xml::next_tag;
+use crate::xml::{element_at, next_tag};
 
 /// What was done to the tracked changes of a part.
 #[derive(Default, Clone, Copy)]
@@ -58,6 +58,11 @@ fn inline(part: &[u8], accept: bool, done_to: &mut Resolved) -> Result<Vec<u8>, 
     let (mut at, mut done) = (0, 0);
     while let Some(tag) = next_tag(part, at) {
         at = tag.to;
+        // A comment or a declaration is no element: it stays, or goes with
+        // what it is in.
+        if tag.name.first().is_some_and(|&b| b == b'!' || b == b'?') {
+            continue;
+        }
         if tag.closing {
             let unwrapped = open.pop().is_some_and(|(_, unwrapped)| unwrapped);
             if skip.is_some_and(|depth| open.len() == depth) {
@@ -95,24 +100,28 @@ fn inline(part: &[u8], accept: bool, done_to: &mut Resolved) -> Result<Vec<u8>, 
             }
         };
         match tag.name {
-            b"ins" | b"del" | b"moveFrom" | b"moveTo" if !tag.empty => {
-                done_to.changes += 1;
-                let stays = matches!(tag.name, b"ins" | b"moveTo") == accept;
-                leave_out(&mut out, &mut done, !stays);
-                unwrapped = stays;
-            }
-            b"ins" | b"del" => {
+            b"ins" | b"del" | b"moveFrom" | b"moveTo" => {
                 let parent = open.last().map(|(name, _)| *name);
                 let above = open.len().checked_sub(2).map(|i| open[i].0);
                 let of_end = parent == Some(b"rPr") && above == Some(b"pPr");
                 let of_row = parent == Some(b"trPr");
-                if of_end || of_row {
+                // A mark is one by where it stands, written `<w:del …/>`
+                // or `<w:del …></w:del>`.
+                if matches!(tag.name, b"ins" | b"del") && (of_end || of_row) {
                     done_to.changes += 1;
-                }
-                // "This end of a paragraph, or this row, was inserted", accepted,
-                // is a mark less; rejected, it is for `merged` to take out.
-                let stays = (tag.name == b"ins") == accept;
-                if stays || !(of_end || of_row) {
+                    // "This end of a paragraph, or this row, was inserted",
+                    // accepted, is a mark less; rejected, it is for `merged`
+                    // to take out.
+                    if (tag.name == b"ins") == accept {
+                        leave_out(&mut out, &mut done, false);
+                        unwrapped = true;
+                    }
+                } else if !tag.empty {
+                    done_to.changes += 1;
+                    let stays = matches!(tag.name, b"ins" | b"moveTo") == accept;
+                    leave_out(&mut out, &mut done, !stays);
+                    unwrapped = stays;
+                } else if matches!(tag.name, b"ins" | b"del") {
                     leave_out(&mut out, &mut done, false);
                 }
             }
@@ -158,14 +167,15 @@ fn inline(part: &[u8], accept: bool, done_to: &mut Resolved) -> Result<Vec<u8>, 
     Ok(out)
 }
 
-/// Where a mark of a change (`<w:ins …/>`, `<w:del …/>`) is in `part`
-/// between `from` and `to`.
+/// Where a mark of a change (`<w:ins …/>`, `<w:del …/>`, or the same with
+/// a closing tag) is in `part` between `from` and `to`.
 fn mark_in(part: &[u8], from: usize, to: usize) -> Option<(usize, usize)> {
     let mut at = from;
     while let Some(tag) = next_tag(part, at).filter(|tag| tag.to <= to) {
         at = tag.to;
-        if tag.empty && matches!(tag.name, b"ins" | b"del") {
-            return Some((tag.from, tag.to));
+        if !tag.closing && matches!(tag.name, b"ins" | b"del") {
+            let end = element_at(part, tag.from)?.close.1;
+            return (end <= to).then_some((tag.from, end));
         }
     }
     None
@@ -213,7 +223,7 @@ fn merged(part: &[u8]) -> Vec<u8> {
                 }
             }
             (b"trPr", closing, false) => in_properties = !closing,
-            (b"ins" | b"del", false, true) if in_properties => {
+            (b"ins" | b"del", false, _) if in_properties => {
                 if let Some(row) = rows.last_mut() {
                     row.1 = true;
                 }
@@ -311,4 +321,75 @@ pub fn resolve(part: &[u8], accept: bool) -> Result<(Vec<u8>, Resolved), Error> 
         return Ok((first, done));
     }
     Ok((merged(&first), done))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resolved(part: &str, accept: bool) -> String {
+        let (new, _) = resolve(part.as_bytes(), accept).expect("resolved");
+        String::from_utf8(new).expect("text")
+    }
+
+    #[test]
+    fn a_comment_of_the_xml_is_no_element() {
+        let part = "<w:p><!-- kept --><w:del w:id=\"1\"><w:r><!-- gone --><w:delText>X</w:delText></w:r></w:del><w:r><w:t>Y</w:t></w:r></w:p>";
+        assert_eq!(
+            resolved(part, true),
+            "<w:p><!-- kept --><w:r><w:t>Y</w:t></w:r></w:p>"
+        );
+        assert_eq!(
+            resolved(part, false),
+            "<w:p><!-- kept --><w:r><!-- gone --><w:t>X</w:t></w:r><w:r><w:t>Y</w:t></w:r></w:p>"
+        );
+        let part = "<w:p><w:ins w:id=\"1\"><!-- in --><w:r><w:t>Z</w:t></w:r></w:ins><w:r><w:t>Y</w:t></w:r></w:p>";
+        assert_eq!(resolved(part, false), "<w:p><w:r><w:t>Y</w:t></w:r></w:p>");
+    }
+
+    /// Two paragraphs, the end of the first marked with `mark`.
+    fn two(mark: &str) -> String {
+        format!(
+            "<w:p><w:pPr><w:rPr>{mark}</w:rPr></w:pPr><w:r><w:t>a</w:t></w:r></w:p><w:p><w:r><w:t>b</w:t></w:r></w:p>"
+        )
+    }
+
+    #[test]
+    fn a_mark_with_a_closing_tag_is_a_mark() {
+        let joined = "<w:p><w:pPr><w:rPr></w:rPr></w:pPr><w:r><w:t>a</w:t></w:r><w:r><w:t>b</w:t></w:r></w:p>";
+        for (name, accept) in [("del", true), ("ins", false)] {
+            for mark in [
+                format!("<w:{name} w:id=\"1\"/>"),
+                format!("<w:{name} w:id=\"1\"></w:{name}>"),
+            ] {
+                assert_eq!(resolved(&two(&mark), accept), joined, "{mark}");
+                assert_eq!(resolved(&two(&mark), !accept), two(""), "{mark}");
+            }
+        }
+        let rows = |mark: &str| {
+            format!(
+                "<w:tbl><w:tr><w:trPr>{mark}</w:trPr><w:tc><w:p><w:r><w:t>a</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:p><w:r><w:t>b</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"
+            )
+        };
+        let one = "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>b</w:t></w:r></w:p></w:tc></w:tr></w:tbl>";
+        assert_eq!(resolved(&rows("<w:del w:id=\"1\"></w:del>"), true), one);
+        assert_eq!(resolved(&rows("<w:ins w:id=\"1\"></w:ins>"), false), one);
+        assert_eq!(
+            resolved(&rows("<w:del w:id=\"1\"></w:del>"), false),
+            rows("")
+        );
+        assert_eq!(
+            resolved(&rows("<w:ins w:id=\"1\"></w:ins>"), true),
+            rows("")
+        );
+    }
+
+    #[test]
+    fn an_end_is_taken_out_before_a_paragraph_without_content_and_after_white_space() {
+        let part = "<w:p>\n <w:pPr><w:rPr><w:del w:id=\"1\"/></w:rPr></w:pPr><w:r><w:t>a</w:t></w:r></w:p><w:p/><w:p><w:r><w:t>b</w:t></w:r></w:p>";
+        assert_eq!(
+            resolved(part, true),
+            "<w:p>\n <w:pPr><w:rPr></w:rPr></w:pPr><w:r><w:t>a</w:t></w:r></w:p><w:p><w:r><w:t>b</w:t></w:r></w:p>"
+        );
+    }
 }
