@@ -298,6 +298,23 @@ pub struct Tag<'a> {
     pub empty: bool,
 }
 
+/// The prefix a tag of `part` writes before its name, with the colon, or
+/// nothing: read from the part, so that an element put beside the tag can
+/// be written as it is.
+pub fn prefix_of<'a>(part: &'a [u8], tag: &Tag) -> &'a [u8] {
+    let raw = part
+        .get(tag.from + 1 + usize::from(tag.closing)..tag.to)
+        .unwrap_or_default();
+    let end = raw
+        .iter()
+        .position(|&b| b <= b' ' || b == b'>' || b == b'/')
+        .unwrap_or(raw.len());
+    match raw[..end].iter().position(|&b| b == b':') {
+        Some(colon) if !matches!(raw.first(), Some(b'!' | b'?')) => &raw[..=colon],
+        _ => &[],
+    }
+}
+
 /// The first tag of `part` at or after `at`.
 pub fn next_tag(part: &[u8], at: usize) -> Option<Tag<'_>> {
     let from = at + part.get(at..)?.iter().position(|&b| b == b'<')?;

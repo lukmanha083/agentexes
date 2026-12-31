@@ -414,58 +414,6 @@ fn rewrite(
     Ok(())
 }
 
-/// The workbook's part with the order to compute every formula when the
-/// file is opened.
-fn computed_on_load(mut part: Vec<u8>) -> Vec<u8> {
-    let mut at = 0;
-    while let Some(tag) = next_tag(&part, at) {
-        at = tag.to;
-        // The workbook's own, which stands before its extensions: one of
-        // an extension is another program's.
-        if tag.name == b"extLst" {
-            break;
-        }
-        if tag.name != b"calcPr" || tag.closing {
-            continue;
-        }
-        let said = attributes(tag.attributes).find(|(key, _)| *key == b"fullCalcOnLoad");
-        // Where the order goes, and what it takes the place of.
-        let (from, to, order) = match said {
-            Some((_, b"1" | b"true")) => return part,
-            // The value stands where it is in the part: said otherwise, it is replaced.
-            Some((_, value)) => {
-                let from = value.as_ptr() as usize - part.as_ptr() as usize;
-                (from, from + value.len(), &b"1"[..])
-            }
-            None => {
-                let name = tag.to - tag.attributes.len() - 1 - usize::from(tag.empty);
-                (name, name, &b" fullCalcOnLoad=\"1\""[..])
-            }
-        };
-        part.splice(from..to, order.iter().copied());
-        return part;
-    }
-    let after: [&[u8]; 10] = [
-        b"<oleSize",
-        b"<customWorkbookViews",
-        b"<pivotCaches",
-        b"<smartTagPr",
-        b"<smartTagTypes",
-        b"<webPublishing",
-        b"<fileRecoveryPr",
-        b"<webPublishObjects",
-        b"<extLst",
-        b"</workbook>",
-    ];
-    let place = after
-        .iter()
-        .find_map(|mark| part.windows(mark.len()).position(|w| w == *mark));
-    if let Some(at) = place {
-        part.splice(at..at, b"<calcPr fullCalcOnLoad=\"1\"/>".iter().copied());
-    }
-    part
-}
-
 /// The names the workbook defines: the name, the sheet it is for, and what
 /// it stands for.
 fn names(workbook: &[u8]) -> Vec<(String, Option<u32>, String)> {
@@ -729,7 +677,10 @@ fn run(args: &[String]) -> Result<(), Error> {
                 archive.end()?;
             }
             _ if name == "xl/workbook.xml" && !failed.is_empty() => {
-                archive.put(member, &computed_on_load(member.bytes(LIMIT)?))?;
+                archive.put(
+                    member,
+                    &guest_office::book::computed_on_load(member.bytes(LIMIT)?),
+                )?;
             }
             _ => archive.copy(member)?,
         }

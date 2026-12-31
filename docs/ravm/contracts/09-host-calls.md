@@ -517,7 +517,7 @@ Pre-registered in every shard with the code of this contract (05 §11), so that 
 | A capability that allows less than another, made by a program | It would need rows that are made at run time and a rule for when one is dropped. A deployment narrows by declaring another resource |
 | A capability in a message to another shard | §2.5 |
 | The tables of programs (06 §2.6): how a program reads and writes them | A contract of its own, after M8 |
-| Introspection as a host function (specification §12.1) | M9, with tracing |
+| Introspection as a host function (specification §12.1) | Contract 10 §4 (M9): a resource of the kind `inspect` and two immediate functions |
 | A call to an AI model | A resource of kind `http` reaches one today; a kind of its own when what it needs beyond that is known |
 | A stream as a result, and a result larger than a message | `r2.get` reads a part; otherwise later |
 | A request that a program takes back | Later. An actor that ends takes its requests with it (§3.5) |

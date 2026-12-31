@@ -303,17 +303,32 @@ fn formulas_are_computed_on_load_whatever_the_workbook_said() {
     ] {
         // A formula `xlsxcalc` leaves without a value, and a number.
         let sheet = column(&["<f>NOSUCH(1)</f><v>3</v>", "<v>1</v>"]);
-        let book = workbook(&dir, "in.xlsx", ("", had), &[("S", &sheet)], &[]);
-        let done = calc(&[&book, out]);
-        assert!(done.status.success(), "{}", said(&done));
-        let written = part(out, "xl/workbook.xml").expect("workbook");
-        assert!(written.contains(wanted), "xlsxcalc, {had}: {written}");
-        assert_eq!(written.matches("fullCalcOnLoad").count(), 1, "{written}");
-        let done = edit(&[&book, out, "A2=5"]);
-        assert!(done.status.success(), "{}", said(&done));
-        let written = part(out, "xl/workbook.xml").expect("workbook");
-        assert!(written.contains(wanted), "xlsxedit, {had}: {written}");
-        assert_eq!(written.matches("fullCalcOnLoad").count(), 1, "{written}");
+        // The extensions of a view are not the workbook's: what the
+        // workbook says of its formulas stands after them all the same.
+        let views =
+            "<bookViews><workbookView><extLst><ext uri=\"x\"/></extLst></workbookView></bookViews>";
+        for before in ["", views] {
+            let book = workbook(&dir, "in.xlsx", (before, had), &[("S", &sheet)], &[]);
+            let done = calc(&[&book, out]);
+            assert!(done.status.success(), "{}", said(&done));
+            let written = part(out, "xl/workbook.xml").expect("workbook");
+            assert!(written.contains(wanted), "xlsxcalc, {had}: {written}");
+            assert_eq!(written.matches("fullCalcOnLoad").count(), 1, "{written}");
+            assert_eq!(written.matches("<calcPr").count(), 1, "{written}");
+            let done = edit(&[&book, out, "A2=5"]);
+            assert!(done.status.success(), "{}", said(&done));
+            let written = part(out, "xl/workbook.xml").expect("workbook");
+            assert!(written.contains(wanted), "xlsxedit, {had}: {written}");
+            assert_eq!(written.matches("fullCalcOnLoad").count(), 1, "{written}");
+            assert_eq!(written.matches("<calcPr").count(), 1, "{written}");
+            // One that is made stands at the workbook's end, not in a view.
+            if had.is_empty() {
+                assert!(
+                    written.ends_with("</sheets><calcPr fullCalcOnLoad=\"1\"/></workbook>"),
+                    "{written}"
+                );
+            }
+        }
     }
     std::fs::remove_dir_all(&dir).expect("remove");
 }
@@ -719,6 +734,176 @@ fn a_sheet_is_named_before_its_file() {
     assert!(
         sheet.contains("<t>1e309</t>") && sheet.contains("<v>2</v>"),
         "{sheet}"
+    );
+    std::fs::remove_dir_all(&dir).expect("remove");
+}
+
+#[test]
+fn a_date_stays_a_date_under_styles_that_cannot_be_added_to() {
+    let dir = scratch("dates");
+    let out = dir.join("out.xlsx");
+    let out = out.to_str().expect("path");
+    let sheet = format!(
+        "<worksheet xmlns=\"{MAIN}\"><sheetData><row r=\"1\"><c r=\"A1\" s=\"1\"><v>46027</v></c><c r=\"B1\"><v>1</v></c></row></sheetData></worksheet>"
+    );
+    let xfs = "cellXfs count=\"2\"><{0}xf numFmtId=\"0\"/><{0}xf numFmtId=\"14\" applyNumberFormat=\"1\"/></{0}cellXfs";
+    for (prefix, declared) in [("", "xmlns"), ("x:", "xmlns:x")] {
+        let styles = format!(
+            "<{prefix}styleSheet {declared}=\"{MAIN}\"><{prefix}{}></{prefix}styleSheet>",
+            xfs.replace("{0}", prefix)
+        );
+        let book = workbook(
+            &dir,
+            "in.xlsx",
+            ("", ""),
+            &[("S", &sheet)],
+            &[("xl/styles.xml", &styles)],
+        );
+        // In the cell that shows dates the date is a number, as it was;
+        // in the other it is text, since no style can be made for it.
+        let done = edit(&[&book, out, "A1=2026-03-07", "B1=2026-03-07"]);
+        assert!(done.status.success(), "{}", said(&done));
+        let written = part(out, "xl/worksheets/sheet1.xml").expect("sheet");
+        assert!(
+            written.contains("<c r=\"A1\" s=\"1\"><v>46088</v></c>"),
+            "{prefix}: {written}"
+        );
+        if !prefix.is_empty() {
+            assert!(
+                written.contains("<c r=\"B1\" t=\"inlineStr\"><is><t>2026-03-07</t></is></c>"),
+                "{written}"
+            );
+        }
+    }
+    std::fs::remove_dir_all(&dir).expect("remove");
+}
+
+#[test]
+fn a_new_sheet_is_named_in_a_package_that_writes_a_prefix() {
+    let dir = scratch("package-prefix");
+    let out = dir.join("out.xlsx");
+    let out = out.to_str().expect("path");
+    let data = column(&["<v>1</v>"]);
+    let package = "http://schemas.openxmlformats.org/package/2006/relationships";
+    let relations = format!(
+        "<p:Relationships xmlns:p=\"{package}\"><p:Relationship Id=\"rId1\" Type=\"{RELATIONSHIPS}/worksheet\" Target=\"worksheets/sheet1.xml\"/></p:Relationships>"
+    );
+    let book = workbook(
+        &dir,
+        "in.xlsx",
+        ("", ""),
+        &[("One", &data)],
+        &[("xl/_rels/workbook.xml.rels", &relations)],
+    );
+    let rows = dir.join("rows.csv");
+    std::fs::write(&rows, "a,b\n1,2\n").expect("write");
+    let done = edit(&[
+        &book,
+        out,
+        "--add-sheet",
+        "Two",
+        rows.to_str().expect("path"),
+    ]);
+    assert!(done.status.success(), "{}", said(&done));
+    let written = part(out, "xl/_rels/workbook.xml.rels").expect("relationships");
+    // Under the part's prefix, or it is an element of no namespace.
+    assert!(
+        written.contains("<p:Relationship Id=\"rIdAdded"),
+        "{written}"
+    );
+    assert!(!written.contains("<Relationship "), "{written}");
+    // And the sheet is read through it.
+    let read = run(env!("CARGO_BIN_EXE_xlsx2csv"), &[out, "Two"]);
+    assert_eq!(
+        String::from_utf8_lossy(&read.stdout),
+        "a,b\n1,2\n",
+        "{}",
+        said(&read)
+    );
+    std::fs::remove_dir_all(&dir).expect("remove");
+}
+
+#[test]
+fn the_order_to_compute_has_the_prefix_of_the_workbook_and_stands_in_no_comment() {
+    let dir = scratch("order");
+    let out = dir.join("out.xlsx");
+    let out = out.to_str().expect("path");
+    let sheet = column(&["<v>1</v>"]);
+    let list = "sheets><{0}sheet name=\"S\" sheetId=\"1\" r:id=\"rId1\"/></{0}sheets";
+    for (prefix, declared) in [("", "xmlns"), ("x:", "xmlns:x")] {
+        let part_in = format!(
+            "<!-- <extLst> </workbook> --><{prefix}workbook {declared}=\"{MAIN}\" xmlns:r=\"{RELATIONSHIPS}\"><{prefix}{}><{prefix}extLst><{prefix}ext uri=\"x\"><calcPr/></{prefix}ext></{prefix}extLst></{prefix}workbook>",
+            list.replace("{0}", prefix)
+        );
+        let book = workbook(
+            &dir,
+            "in.xlsx",
+            ("", ""),
+            &[("S", &sheet)],
+            &[("xl/workbook.xml", &part_in)],
+        );
+        let done = edit(&[&book, out, "A2=5"]);
+        assert!(done.status.success(), "{}", said(&done));
+        let written = part(out, "xl/workbook.xml").expect("workbook");
+        assert!(
+            written.contains(&format!(
+                "</{prefix}sheets><{prefix}calcPr fullCalcOnLoad=\"1\"/><{prefix}extLst>"
+            )),
+            "{written}"
+        );
+        assert!(
+            written.starts_with("<!-- <extLst> </workbook> --><"),
+            "{written}"
+        );
+        assert!(written.contains("<calcPr/>"), "{written}");
+    }
+    std::fs::remove_dir_all(&dir).expect("remove");
+}
+
+#[test]
+fn a_date_is_text_in_a_workbook_that_counts_from_1904() {
+    let dir = scratch("from1904");
+    let out = dir.join("out.xlsx");
+    let out = out.to_str().expect("path");
+    let styles = format!(
+        "<styleSheet xmlns=\"{MAIN}\"><fonts count=\"1\"><font/></fonts><fills count=\"1\"><fill/></fills><borders count=\"1\"><border/></borders><cellStyleXfs count=\"1\"><xf/></cellStyleXfs><cellXfs count=\"2\"><xf numFmtId=\"0\"/><xf numFmtId=\"14\" applyNumberFormat=\"1\"/></cellXfs></styleSheet>"
+    );
+    let book_part = format!(
+        "<workbook xmlns=\"{MAIN}\" xmlns:r=\"{RELATIONSHIPS}\"><workbookPr date1904=\"1\"/><sheets><sheet name=\"S\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"
+    );
+    let sheet = &format!(
+        "<worksheet xmlns=\"{MAIN}\"><sheetData><row r=\"1\"><c r=\"A1\" s=\"1\"><v>1</v></c></row></sheetData></worksheet>"
+    );
+    let book = workbook(
+        &dir,
+        "in.xlsx",
+        ("", ""),
+        &[("S", sheet)],
+        &[("xl/styles.xml", &styles), ("xl/workbook.xml", &book_part)],
+    );
+    let done = edit(&[&book, out, "A1=2026-03-07", "B1=2026-03-07"]);
+    assert!(done.status.success(), "{}", said(&done));
+    let written = part(out, "xl/worksheets/sheet1.xml").expect("sheet");
+    assert!(!written.contains("46088"), "{written}");
+    assert_eq!(written.matches("<t>2026-03-07</t>").count(), 2, "{written}");
+    // A child that declares a prefix of its own: the order to compute is
+    // written as the root is, where that prefix is not known yet.
+    let book_part = format!(
+        "<workbook xmlns=\"{MAIN}\" xmlns:r=\"{RELATIONSHIPS}\"><sheets><sheet name=\"S\" sheetId=\"1\" r:id=\"rId1\"/></sheets><p:extLst xmlns:p=\"{MAIN}\"/></workbook>"
+    );
+    let book = workbook(
+        &dir,
+        "local.xlsx",
+        ("", ""),
+        &[("S", sheet)],
+        &[("xl/workbook.xml", &book_part)],
+    );
+    let done = edit(&[&book, out, "A2=5"]);
+    assert!(done.status.success(), "{}", said(&done));
+    let written = part(out, "xl/workbook.xml").expect("workbook");
+    assert!(
+        written.contains("</sheets><calcPr fullCalcOnLoad=\"1\"/><p:extLst"),
+        "{written}"
     );
     std::fs::remove_dir_all(&dir).expect("remove");
 }

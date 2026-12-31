@@ -93,7 +93,7 @@
 use std::io::Write;
 use std::process::ExitCode;
 
-use guest_office::adorn::adorn;
+use guest_office::adorn::{adorn, packaged};
 use guest_office::book::{self, Book};
 use guest_office::chart::Chart;
 use guest_office::look::{Look, Range};
@@ -983,52 +983,6 @@ fn without_sheets(part: &[u8], gone: &[usize]) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
-/// The workbook's part with the order to compute every formula when the
-/// file is opened.
-fn computed_on_load(mut part: Vec<u8>) -> Vec<u8> {
-    let mut at = 0;
-    while let Some(tag) = next_tag(&part, at) {
-        at = tag.to;
-        // The workbook's own, which stands before its extensions: one of
-        // an extension is another program's.
-        if tag.name == b"extLst" {
-            break;
-        }
-        if tag.name != b"calcPr" || tag.closing {
-            continue;
-        }
-        let said = attributes(tag.attributes).find(|(key, _)| *key == b"fullCalcOnLoad");
-        // Where the order goes, and what it takes the place of.
-        let (from, to, order) = match said {
-            Some((_, b"1" | b"true")) => return part,
-            // The value stands where it is in the part: said otherwise, it is replaced.
-            Some((_, value)) => {
-                let from = value.as_ptr() as usize - part.as_ptr() as usize;
-                (from, from + value.len(), &b"1"[..])
-            }
-            None => {
-                let name = tag.to - tag.attributes.len() - 1 - usize::from(tag.empty);
-                (name, name, &b" fullCalcOnLoad=\"1\""[..])
-            }
-        };
-        part.splice(from..to, order.iter().copied());
-        return part;
-    }
-    let after = [
-        "<oleSize",
-        "<customWorkbookViews",
-        "<pivotCaches",
-        "<smartTagPr",
-        "<smartTagTypes",
-        "<webPublishing",
-        "<fileRecoveryPr",
-        "<webPublishObjects",
-        "<extLst",
-        "</workbook>",
-    ];
-    inserted(&part, &after, "<calcPr fullCalcOnLoad=\"1\"/>").unwrap_or(part)
-}
-
 fn run(args: &[String]) -> Result<(), Error> {
     let usage = || Error::new(USAGE);
     let [input, output, rest @ ..] = args else {
@@ -1291,7 +1245,7 @@ fn run(args: &[String]) -> Result<(), Error> {
     let mut styles = find(&members, "xl/styles.xml")
         .map(|m| m.bytes(LIMIT))
         .transpose()?
-        .and_then(|styles| StyleSheet::read(styles, dates));
+        .and_then(|styles| StyleSheet::read(styles, dates.clone()));
     if styles.is_none() && !rules.is_empty() {
         return Err(Error::new(format!(
             "{input}: the workbook has no styles that --style could add to, or writes them with a prefix (as <x:cellXfs>)"
@@ -1299,7 +1253,12 @@ fn run(args: &[String]) -> Result<(), Error> {
     }
     // The formats 14 and 22 are a date and a date with a time, as the
     // reader's country writes them.
+    // A workbook that counts from 1904 gets its dates as text: the number
+    // of a date is that of the count from 1900.
     let mut date_style = |format: u32| {
+        if workbook.from_1904 {
+            return None;
+        }
         styles.as_mut()?.add(&format!("<xf numFmtId=\"{format}\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/>"), true)
     };
     let options = Options {
@@ -1318,7 +1277,7 @@ fn run(args: &[String]) -> Result<(), Error> {
         next: 0,
         rows: rows.as_deref(),
         options,
-        looks: Restyle::new(rules, styles),
+        looks: Restyle::new(rules, styles, dates, workbook.from_1904),
         merges,
         merged: false,
         changed: 0,
@@ -1729,7 +1688,7 @@ fn run(args: &[String]) -> Result<(), Error> {
                 })?;
             }
             // Formulas are computed when the file is opened.
-            part = computed_on_load(part);
+            part = book::computed_on_load(part);
             archive.put(member, &part)?;
         } else if name == "xl/_rels/workbook.xml.rels" {
             let mut part = without(&member.bytes(LIMIT)?, b"Relationship", b"calcChain");
@@ -1741,7 +1700,9 @@ fn run(args: &[String]) -> Result<(), Error> {
             for (_, n, _, _) in &new_sheets {
                 more.push_str(&format!("<Relationship Id=\"rIdAdded{n}\" Type=\"{RELATIONSHIPS}/worksheet\" Target=\"worksheets/sheet{n}.xml\"/>"));
             }
-            part = inserted(&part, &["</Relationships>"], &more).unwrap_or(part);
+            if !more.is_empty() {
+                part = packaged(&part, &more, &name)?;
+            }
             archive.put(member, &part)?;
         } else if name == "[Content_Types].xml" {
             let mut part = without(&member.bytes(LIMIT)?, b"Override", b"calcChain");
@@ -1756,7 +1717,9 @@ fn run(args: &[String]) -> Result<(), Error> {
             for (_, n, _, _) in &new_sheets {
                 more.push_str(&format!("<Override PartName=\"/xl/worksheets/sheet{n}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>"));
             }
-            part = inserted(&part, &["</Types>"], &more).unwrap_or(part);
+            if !more.is_empty() {
+                part = packaged(&part, &more, &name)?;
+            }
             archive.put(member, &part)?;
         } else if name == "xl/styles.xml" && edits.looks.sheet.is_some() {
             // After the sheet, which says what styles there are to be.

@@ -318,6 +318,6 @@ The host then drops the instance and everything it took from it that it has not 
 
 | | Comes with |
 |---|---|
-| The slices of a trace (`Record::Slice`), and reading an actor's state for introspection | M9 |
+| The slices of a trace (`Record::Slice`), and reading what an actor is for introspection | M9: contract 10 §5 and §4.5, with what the boundary gets for it (10 §8). The slices are records of a call of their own, `ravm_trace`, and not of `ravm_take` |
 
 Each is an addition: new exports, new records of `ravm_take` with tags above `0x06`, new writes of `commit` never. A host of version 1 that meets a record it does not know has met a module of another number, which §1.2 rules out.

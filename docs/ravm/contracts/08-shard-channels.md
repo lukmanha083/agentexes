@@ -352,7 +352,7 @@ A store that holds a row this contract adds (a row of `outbox` or of `inbox`, a 
 
 So a shard that never has to do with another shard stays a store that the release before reads, and a deploy that is rolled back finds it (specification §11).
 
-Specification §11 asks that a release stores nothing new until it is kept. Here that is the deployment's to keep, and it can: a row of this contract is written only for an actor of another shard, and an actor learns the Pid of one only by a start on another shard or a name found there, never from a request from outside (02 §5). Neither is part of this contract (§12): with it alone no actor has such a Pid, and no store gets format 2 before one of them is built and a program uses it. A namespace whose programs do not stays at format 1 under the new release, for as long as it likes. Once a shard has format 2 the release before cannot be gone back to for that shard, and would not serve it: it drops what is sent between shards. A switch that a host sets, if the upgrade procedure wants one beside this, comes with that procedure (M9).
+Specification §11 asks that a release stores nothing new until it is kept. Here that is the deployment's to keep, and it can: a row of this contract is written only for an actor of another shard, and an actor learns the Pid of one only by a start on another shard or a name found there, never from a request from outside (02 §5). Neither is part of this contract (§12): with it alone no actor has such a Pid, and no store gets format 2 before one of them is built and a program uses it. A namespace whose programs do not stays at format 1 under the new release, for as long as it likes. Once a shard has format 2 the release before cannot be gone back to for that shard, and would not serve it: it drops what is sent between shards. What is added after M8 is turned on by the level of the deployment (contract 10 §6).
 
 ---
 
@@ -395,7 +395,7 @@ After every deploy, shards of two releases of the runtime send to each other for
 - A batch states the version of its layout and the RTF version of its terms (§5.1).
 - A build names the versions it reads and the one it sends. A build of this contract reads and sends `0x01`, with RTF `0x01`.
 - A batch of a version the receiver does not read is refused with `bad_version` (§6.1). The mark stays, the sender keeps its records and sends them again; they are applied when the receiver has a release that reads them. Nothing is passed over because it was not understood.
-- **A release sends nothing the release before it cannot read until no shard of that release is left** (specification §11). So a release that brings a new version reads it at once and sends the old one, and a later deploy turns the sending on. How a release is told that none is left is part of the upgrade procedure (M9).
+- **A release sends nothing the release before it cannot read until no shard of that release is left** (specification §11). So a release that brings a new version reads it at once and sends the old one, and the sending is turned on later, by raising the level of the deployment and not by a deploy (contract 10 §6.3): a new version is a new level, which is raised when no shard runs a build that cannot read it.
 - A new kind of record, a new field, and a limit that is raised (§5.3) are each a new version: a build refuses a `kind` it does not know as `bad_batch` in a version it reads, and that must not come about between two releases.
 - What a shard stores for a channel has the version of the store (§7.5), not that of the batch: a row of `outbox` is written into whichever version of batch the build sends.
 
@@ -487,4 +487,4 @@ A batch is at most 4 MiB, so a call that carries one is within what one object m
 | An actor started on another shard from inside a group, moving the actors of a slot | Specification §10.6; issues #168, #201. A name is never found across shards (specification §10.3) |
 | Capabilities in a message to another shard (02 §5) | Not in version 1 (contract 09 §2.5) |
 | Several batches of one channel under way at once; a batch that is compressed | Later, each as a new version (§9) |
-| How a release learns that no shard of the release before is left | M9 |
+| How a release learns that no shard of the release before is left | Contract 10 §6 (M9) |

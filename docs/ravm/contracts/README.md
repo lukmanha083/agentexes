@@ -13,10 +13,11 @@ These documents fix the exact behaviour that code in M1 and later must implement
 | 07 | [The host boundary](07-host-boundary.md) | What the runtime as a Wasm module exports and imports, how bytes cross, the commit as one call, what a host must and must not do | Proposed (M6) |
 | 08 | [Shard channels](08-shard-channels.md) | What crosses between two shards: the records, their positions and the batch, what each end stores, links and monitors across shards, the limits of a channel, two releases at once, the calls of the boundary that carry a batch | Proposed (M7) |
 | 09 | [Host calls and capabilities](09-host-calls.md) | The host functions with their arguments and results, what a capability is and where one comes from, the checks of a call, what is promised of a request across a loss, its limits, what is stored, the keys of callers from outside, the calls of the boundary for all of it | Proposed (M8) |
+| 10 | [Hardening](10-hardening.md) | The quotas of a namespace and of a key, what a shard says of its load and what is refused under overload, introspection as a host function and from outside, the records of a trace, and the levels by which a release of the runtime turns on what the release before it cannot read | Proposed (M9) |
 
 They are written in this order because each depends on the ones before it.
 
-The first five are milestone M0; the sixth was written at the start of M5, before its code, the seventh at the start of M6, the eighth at the start of M7 and the ninth at the start of M8.
+The first five are milestone M0; the sixth was written at the start of M5, before its code, the seventh at the start of M6, the eighth at the start of M7, the ninth at the start of M8 and the tenth at the start of M9.
 
 **M0 is done when** all five are merged and no instruction, encoding or comparison has behaviour that a reader must guess. That point was reached on 14 December 2026 (tag `ravm-m0`).
 
