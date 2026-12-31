@@ -297,6 +297,8 @@ claude mcp add --transport http memory "https://<host>/t/acme/s/user:ana/mcp" --
 - **There is no key for safe retries here**: an action sent twice may be done twice. `do_action` is marked as one that changes things and is not safe to repeat.
 - **An agent with a memory of its own may use that one.** Claude Code, asked to "remember" something, wrote it to its own notes until TeslaDB was named. Say it in its instructions, as `CLAUDE.md`: "Keep what later sessions need with the tool save_note of the server memory".
 
+- **The model must think of searching.** MCP cannot put what the memory has before a prompt. For Claude Code a hook does: see "At every turn, for Claude Code" below.
+
 Versions 2026-07-28, 2025-11-25 and 2025-06-18 of MCP are spoken, each request by itself, answered in JSON. Tools only. No sign-in by OAuth, so a program that connects only that way cannot. A web page of another origin is refused.
 
 ### At every turn, for Claude Code
@@ -336,6 +338,16 @@ It is set by the environment Claude Code is started in, so that no token is in a
 - **Claude Code takes 10,000 letters from a hook**: with a budget above some 2,500 tokens, the lines that do not fit are left for a later prompt.
 - **The same from turn to turn it is not**: what is found changes with the prompt. In a test of two sessions, a model told "My favourite tea is Lapsang Souchong" in the first answered "Which tea should I order?" rightly in the second with the hook, and "I don't know your tea preferences" without. That is one case: how much it helps over many sessions, and what it costs in tokens that bear on nothing, is not measured.
 - With the tools of MCP beside it, the model can still search further by itself. An agent with a memory of its own keeps using that too.
+
+**It is for Claude Code only, and not a part of MCP.** MCP gives a model tools to call; a server cannot put text before a prompt with it. That is done in the program that talks to the model, and each has its own way, or none:
+
+| Who connects | The memory at every turn |
+|---|---|
+| Claude Code | This hook |
+| Another program that speaks MCP (an editor, another coding agent, a chat program) | Not by this hook. It has the tools of MCP as before, and its model must think of searching. If it can run something before a prompt is sent, an adapter for it does what this hook does |
+| An agent of your own | No hook: your code calls `context` before a turn and `addMessages` after it (section 6, "The layers of a turn") |
+
+An adapter for another program is the two calls of `handle` in `hooks/claude-code.mjs`, over HTTP: `context` with the prompt, then `addMessages` with the prompt, and with the answer once there is one. What differs is how the program hands over the prompt and takes the text back.
 
 ### From another Cloudflare Worker
 
