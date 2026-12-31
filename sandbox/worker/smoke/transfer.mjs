@@ -13,6 +13,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { removed } from "./cleanup.mjs";
 
 const base = process.argv[2];
 if (!base) {
@@ -142,6 +143,6 @@ try {
 // What this test made is deleted (specification §5.13); a failed test leaves
 // it to be looked at.
 for (const name of [box]) {
-  await fetch(`${base}/${name}`, { method: "DELETE", headers: { authorization: `Bearer ${secret}` } });
+  await removed(base, name, { authorization: `Bearer ${secret}` });
 }
 console.log(`${passed} checks passed`);

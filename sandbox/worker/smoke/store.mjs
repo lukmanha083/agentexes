@@ -8,6 +8,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { removed } from "./cleanup.mjs";
 
 const base = process.argv[2];
 if (!base) {
@@ -123,7 +124,7 @@ await check("deleting the sandbox empties its store", async () => {
   assert.equal(r.deleted.stored, 2, JSON.stringify(r));
   const listed = await json("GET", at());
   assert.deepEqual([listed.objects, listed.used], [[], 0]);
-  await json("DELETE", `${base}/${box}`);
+  await removed(base, box, { authorization: `Bearer ${secret}` });
 });
 
 console.log(`${passed} checks passed`);

@@ -8,12 +8,49 @@
 # package writes this file into the sandbox (specification §5.12), for
 # instance as /usr/local/bin/pyinstall. It uses the guest's `http` command,
 # so pypi.org and files.pythonhosted.org must be among ALLOWED_HOSTS.
+#
+# What is installed is in $R: for a package, the list of its files as its
+# wheel named them, and beside it, in $R/.done, the packages it requires,
+# written last, so that a package without it was not installed to its end.
 D=/root/.local/lib/python3.12/site-packages
 R=$D/.pyinstall
 T=/tmp/pyinstall.$$
-mkdir -p "$R" || exit 1
+mkdir -p "$R/.done" || exit 1
 norm() { echo "$1" | tr 'A-Z_.' 'a-z--'; }
 tops() { sed 's,/.*,,' "$R/$1" | sort -u; }
+# The version of an installed package, from the name of its own directory
+# in the wheel (six-1.17.0.dist-info).
+version() { sed -n 's,^[^/]*-\([^-/]*\)\.dist-info/.*,\1,p' "$R/$1" | head -1; }
+# Removes the files a list names, with what Python compiled of them, and
+# the directories that are then empty. Only those files: two packages may
+# have files in one directory, and a file that the list $2 names too is
+# another package's and stays.
+unpack_undo() {
+  (
+    cd "$D" || exit 1
+    # Not grep -f: with no other package its list is empty, and the guest's
+    # grep then lets no line through.
+    awk -v others="$2" 'BEGIN { while ((getline l < others) > 0) theirs[l] = 1 } !($0 in theirs)' "$1" > "$T/own"
+    tr '\n' '\0' < "$T/own" | xargs -0 rm -f -- 2>/dev/null
+    sed -n 's,\.py$,,p' "$T/own" | while IFS= read -r p; do
+      case "$p" in */*) d=${p%/*}; b=${p##*/} ;; *) d=.; b=$p ;; esac
+      rm -f "$d/__pycache__/$b".*.pyc
+    done
+    sed -n 's,/[^/]*$,,p' "$T/own" | awk '{ for (;;) { print; if (!sub("/[^/]*$", "")) break } }' | sort -ru |
+      while IFS= read -r d; do
+        rmdir "$d/__pycache__" 2>/dev/null
+        rmdir "$d" 2>/dev/null
+      done
+    rm -f "$T/own"
+  )
+}
+# The files of every installed package but $1, one a line, into $T/others.
+others() {
+  : > "$T/others"
+  for f in "$R"/*; do
+    [ -f "$f" ] && [ "${f##*/}" != "$1" ] && cat "$f" >> "$T/others"
+  done
+}
 
 case "$1" in
 --list)
@@ -26,13 +63,14 @@ case "$1" in
   exit 0 ;;
 --remove)
   shift
+  mkdir -p "$T"
+  trap 'rm -rf "$T"' EXIT
   for a; do
     n=$(norm "$a")
     [ -e "$R/$n" ] || { echo "pyinstall: $a is not installed" >&2; continue; }
-    for t in $(tops "$n"); do
-      rm -rf "$D/$t" "$D/__pycache__/${t%.py}".*.pyc
-    done
-    rm -f "$R/$n"
+    others "$n"
+    unpack_undo "$R/$n" "$T/others"
+    rm -f "$R/$n" "$R/.done/$n"
     echo "removed $n"
   done
   exit 0 ;;
@@ -57,14 +95,33 @@ fail() { echo "pyinstall: $*" >&2; exit 1; }
 
 # The packages to do, each once: the ones asked for, then what they need.
 todo="$*"
+seen=" "
 while [ -n "$todo" ]; do
   set -- $todo
+  [ $# -eq 0 ] && break
   spec=$1
   shift
   todo="$*"
   name=${spec%%==*}
   n=$(norm "$name")
-  [ -e "$R/$n" ] && continue
+  case "$seen" in *" $n "*) continue ;; esac
+  seen="$seen$n "
+  if [ -e "$R/$n" ] && [ -e "$R/.done/$n" ]; then
+    # Installed: but not any version for one that is asked for, and what it
+    # requires is looked at again, for a run before this one may have ended
+    # at one of them.
+    if [ "$name" != "$spec" ] && [ "$(version "$n")" != "${spec#*==}" ]; then
+      fail "$name $(version "$n") is installed, and ${spec#*==} is asked for: remove it first (pyinstall --remove $name)"
+    fi
+    todo="$todo $(cat "$R/.done/$n")"
+    continue
+  fi
+  # A record without its end is of a run that was cut off: its files go.
+  if [ -e "$R/$n" ]; then
+    others "$n"
+    unpack_undo "$R/$n" "$T/others"
+    rm -f "$R/$n"
+  fi
   # The Worker's `pypi` finds the file; a Worker without it (exit 127) leaves
   # that to jq here, which is slow: the metadata is megabytes for a project
   # with many releases.
@@ -94,11 +151,22 @@ while [ -n "$todo" ]; do
   [ "$(sha256sum < "$T/whl" | cut -d' ' -f1)" = "$sum" ] || fail "$file: the checksum does not match PyPI's"
   unzip -Z1 "$T/whl" 2>/dev/null > "$T/names" || unzip -l "$T/whl" | awk 'NR>3 && NF>=4 {print $4}' > "$T/names"
   if grep -q '\.so$' "$T/names"; then fail "$file holds compiled parts"; fi
+  # A name that leaves the directory is no file of a package.
+  if grep -q -e '^/' -e '^\.\./' -e '/\.\./' -e '/\.\.$' "$T/names"; then fail "$file names files outside its package"; fi
+  # The record comes first, so that there is none only when nothing was
+  # unpacked; and its end last, so that a package cut off is known as such.
+  others "$n"
+  cp "$T/names" "$R/$n" || { rm -f "$R/$n"; fail "$file: no room for its record: nothing was installed for it"; }
   if ! unzip -q -o "$T/whl" -d "$D" 2> "$T/err"; then
-    for t in $(sed 's,/.*,,' "$T/names" | sort -u); do rm -rf "$D/$t"; done
+    unpack_undo "$R/$n" "$T/others"
+    rm -f "$R/$n"
     fail "$file: no room, or not an archive: $(tail -1 "$T/err")"
   fi
-  cp "$T/names" "$R/$n"
+  if ! echo "$needs" > "$R/.done/$n"; then
+    unpack_undo "$R/$n" "$T/others"
+    rm -f "$R/$n" "$R/.done/$n"
+    fail "$file: no room for its record: nothing was installed for it"
+  fi
   echo "installed $n ($file)"
   [ -n "$skipped" ] && echo "  not installed, required under a condition that was not decided: $skipped"
   todo="$todo $needs"

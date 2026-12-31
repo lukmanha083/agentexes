@@ -14,6 +14,7 @@
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { removed } from "./cleanup.mjs";
 
 const base = process.argv[2];
 if (!base) {
@@ -354,6 +355,6 @@ await check("the number of checkpoints is bounded", async () => {
 // What this test made is deleted (specification §5.13); a failed test leaves
 // it to be looked at.
 for (const name of [box, other]) {
-  await fetch(`${base}/${name}`, { method: "DELETE", headers: { authorization: `Bearer ${secret}` } });
+  await removed(base, name, { authorization: `Bearer ${secret}` });
 }
 console.log(`${passed} checks passed`);

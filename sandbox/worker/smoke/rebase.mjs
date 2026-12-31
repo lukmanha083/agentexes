@@ -58,7 +58,7 @@ if (half === "before") {
   await check("the old image: a sandbox adds files, changes one of the image's and removes one", async () => {
     await sh(
       "cd /work && echo 'kept across images' > notes.txt && ln -s notes.txt link && " +
-        "echo s > secret && chmod 600 secret && head -c 1200000 /dev/urandom > blob.bin && " +
+        "echo s > secret && chmod 600 secret && head -c 1200000 /dev/urandom > blob.bin && md5sum blob.bin > blob.md5 && " +
         "mkdir repo && cd repo && git init -q && echo one > a.txt && git add a.txt && git commit -qm first && " +
         // A file of the image changed, and one removed.
         "echo renamed-by-agent > /etc/hostname && rm /bin/unzip && " +
@@ -106,6 +106,11 @@ await check("its own files, its change to an image's file and its removal are ke
     "renamed-by-agent",
   ]);
   assert.equal(lines[8], "1");
+  // The large file is the one that was written: its checksum was kept
+  // beside it under the old image, and both came over.
+  assert.match(lines[9], /^[0-9a-f]{32}\b/);
+  assert.equal((await sh("cd /work && cat blob.md5")).trim(), `${lines[9].split(/\s/)[0]}  blob.bin`);
+  assert.equal((await sh("cd /work && wc -c < blob.bin")).trim(), "1200000");
   // The repository is whole, read by the new image's git.
   await sh("cd /work/repo && git fsck --strict 2>&1 && git status --short | wc -l | grep -qx 0");
 });

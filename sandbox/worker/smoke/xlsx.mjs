@@ -9,6 +9,7 @@
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { removed, removedAfter } from "./cleanup.mjs";
 
 const base = process.argv[2];
 if (!base) {
@@ -46,8 +47,7 @@ async function check(name, work) {
     await work();
   } catch (error) {
     // What this test made is deleted also when it fails.
-    await fetch(`${base}/${box}`, { method: "DELETE", headers });
-    throw error;
+    await removedAfter(error, base, box, headers);
   }
   passed += 1;
   console.log(`ok   ${name}`);
@@ -328,5 +328,5 @@ await check("icons of the newer sets with steps, a curve and bars of error are w
 });
 
 // What this test made is deleted (specification §5.13).
-await fetch(`${base}/${box}`, { method: "DELETE", headers });
+await removed(base, box, headers);
 console.log(`${passed} checks passed`);

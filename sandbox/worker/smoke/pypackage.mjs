@@ -16,6 +16,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { crc32 } from "node:zlib";
+import { removed } from "./cleanup.mjs";
 
 const [base, ...wheels] = process.argv.slice(2);
 if (!base) {
@@ -149,7 +150,8 @@ await check("it is still there after a checkpoint is restored over its removal",
   }).then((r) => r.json());
   assert.equal(restored.ok, true, JSON.stringify(restored));
   assert.equal((await run("python3 -c 'import smokepkg; print(smokepkg.__version__)'")).stdout, "1.0\n");
-  await fetch(`${base}/${box}/checkpoint?id=${made.checkpoint.id}`, { method: "DELETE", headers });
+  const gone = await fetch(`${base}/${box}/checkpoint?id=${made.checkpoint.id}`, { method: "DELETE", headers });
+  assert.equal(gone.status, 200, await gone.text());
 });
 
 await check("a script in /work uses it", async () => {
@@ -187,6 +189,6 @@ if (wheels.length) {
 // What this test made is deleted (specification §5.13); a failed test leaves
 // it to be looked at.
 for (const name of [box]) {
-  await fetch(`${base}/${name}`, { method: "DELETE", headers: { authorization: `Bearer ${secret}` } });
+  await removed(base, name, { authorization: `Bearer ${secret}` });
 }
 console.log(`${passed} checks passed`);
