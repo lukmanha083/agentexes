@@ -112,6 +112,56 @@ if (/not an allowed host|allows no hosts/.test(probe.stderr)) {
     console.log(`     ${millions(r)}`);
   });
 
+  await check("a wheel that is no package is refused, and one with a space in a name is removed whole", async () => {
+    // Wheels made here, and stand-ins for `pypi` and `http` before the
+    // Worker's in the PATH, which give them out.
+    const r = await exec(
+      `mkdir -p /tmp/w /tmp/bin /work && cd /tmp/w && echo keep > /work/victim && python3 - <<'PY'
+import hashlib, stat, zipfile
+def wheel(name, files, link=None):
+    with zipfile.ZipFile(name + "-1.0-py3-none-any.whl", "w") as z:
+        for path, text in files.items():
+            z.writestr(path, text)
+        if link:
+            info = zipfile.ZipInfo(link[0])
+            info.create_system = 3
+            info.external_attr = (stat.S_IFLNK | 0o777) << 16
+            z.writestr(info, link[1])
+info = {"spaced-1.0.dist-info/METADATA": "Name: spaced"}
+wheel("spaced", {"my pkg/a b.py": "x = 1", "-dash/x.py": "y = 2", **info})
+wheel("record", {".pyinstall/evil": "../../../../../work/victim", "record/__init__.py": ""})
+wheel("climbs", {"climbs/../../../../../../work/victim": "gone"})
+wheel("linked", {"linked/__init__.py": ""}, ("lnk", "/work"))
+PY
+cat > /tmp/bin/pypi <<'SH'
+#!/bin/sh
+f=/tmp/w/$1-1.0-py3-none-any.whl
+printf 'ok\\t%s\\t%s\\t%s\\n\\n\\n' "$f" "$(sha256sum < "$f" | cut -d' ' -f1)" "$(basename "$f")"
+SH
+printf '#!/bin/sh\\ncat "$2"\\n' > /tmp/bin/http
+chmod +x /tmp/bin/pypi /tmp/bin/http
+export PATH=/tmp/bin:$PATH
+S=/root/.local/lib/python3.12/site-packages
+same() { [ "$(ls -A $S | wc -l)" = "$1" ] && echo clean; }
+before=$(ls -A $S | wc -l)
+pyinstall spaced > /dev/null; echo $?
+python3 -c 'import sys; sys.path.insert(0, "'$S'/my pkg"); import importlib; print(importlib.import_module("a b").x)'
+pyinstall --remove spaced; same $before
+for w in record linked; do pyinstall $w 2>&1 | sed 's/.*whl //'; done; same $before
+# The guest's unzip takes the way out off such a name: it is a file of the package.
+pyinstall climbs > /dev/null 2>&1; echo $?; pyinstall --remove climbs; same $before
+ls $S/.pyinstall | grep -c -e spaced -e record -e linked -e climbs; cat /work/victim; ls /work | wc -l
+rm -rf /tmp/w /tmp/bin /work/victim`,
+    );
+    assert.equal(
+      r.stdout,
+      "0\n1\nremoved spaced\nclean\nnames files outside its package\nholds a link (lnk): nothing was installed for it\nclean\n" +
+        "0\nremoved climbs\nclean\n0\nkeep\n1\n",
+      JSON.stringify(r),
+    );
+    assert.equal(r.stderr, "", JSON.stringify(r));
+  });
+
   await check("removing gives the room back, and the package is gone", async () => {
     const r = await exec(
       "pyinstall --remove openpyxl et-xmlfile tabulate six nothing; pyinstall --list; python3 -c 'import tabulate' 2>&1 | tail -1; rm -rf /tmp/*",
