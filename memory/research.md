@@ -1741,3 +1741,17 @@ The trial: could such notes, beside the messages and found by the same search, m
 - **So the failures are not for want of dates worked out beforehand.** They are what §30 found: what is to be put together from several sessions, and what the model takes a thing for. A better model that answers mends more of them (§30: 122 of 127 questions of time with Sonnet, 118 with Haiku).
 
 What it does not show: notes given whole and with no search, as Mastra does, nor a stronger model that writes them. And 54 questions are few. The scripts were of the day and are not kept here.
+
+## 32. A stronger model that answers: where it helps, and where it does not
+
+*31 December 2026.* The two kinds of question that are weakest in §30, answered by Claude Sonnet 5.5 in place of Haiku 5.5, over MCP as there (`eval/cc-lme.mjs --kind … --model claude-sonnet-5-5`), judged by Haiku as all runs are. The code is that of this day, over a copy of the store of §30, so the histories and the search are the same.
+
+| Kind | Haiku 5.5, the three runs of §30 | Sonnet 5.5 |
+|---|---|---|
+| What the user likes (30) | 23, 22, 22 | 26, 28 |
+| Over several sessions (121) | 102, 99, 99 | 103 |
+
+- **What the user likes: better, by some five of 30**, 27 against 22 on average, 90 in 100 against 74. The same search, the same tokens read (27,100 against 28,000): the model draws more from what is found. One question was wrong in both runs (publications and conferences to recommend), four in one of them. Two runs with Sonnet before the changes of §30 gave 26 and 27, so those changes moved nothing here.
+- **Over several sessions: no better.** 103 against 99 to 102 is within what two runs differ by. Of the 13 that Haiku got wrong in all three runs Sonnet got 2 right, and of the 92 that Haiku always got right it got 4 wrong. It searched less (1.4 searches a question against 2) and read less (19,500 tokens against 26,800).
+- **So what fails over several sessions is not mended by this model**: it is what must be found and put together from many sessions, as §30 and §31 found, and a model that stops searching sooner finds no more of it. What fails with what the user likes is mostly the model's part, and a stronger one mends most of it.
+- One run of 121 questions shows a difference of five or more, not less.
