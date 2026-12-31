@@ -209,24 +209,35 @@ test("mail headers outside ASCII are encoded, and schemas are enforced", () => {
 // not open at all. `page(action, params)` answers as the browser service
 // would for a quick action, of which `asked` records what it was asked.
 const HTML = "<html><body><h1>Example</h1></body></html>";
-function withBrowser(page, { hosts = ["example.com", "*.wiki.example"], budgetMs = 10_000, lands, opens = true, picture = PNG } = {}) {
+// `loads` is how long the page takes to load, and `requests` when each of
+// its requests is answered, in milliseconds after it was opened.
+function withBrowser(
+  page,
+  { hosts = ["example.com", "*.wiki.example"], budgetMs = 10_000, lands, opens = true, picture = PNG, loads = 0, requests = [] } = {},
+) {
   const db = new DatabaseSync(":memory:");
-  const world = { asked: [], sent: [], usedMs: 0, time: 1_800_000_000_000, closed: 0, url: null };
+  const world = { asked: [], sent: [], usedMs: 0, time: 1_800_000_000_000, closed: 0, url: null, opened: null };
   const value = (v) => ({ result: { value: v } });
+  const heard = new Map();
+  const tell = (method, params) => (heard.get(method) ?? []).forEach((f) => f(params));
+  let answered = 0;
   const send = async (method, params) => {
     world.sent.push({ method, params });
     if (method === "Page.navigate") {
       world.url = lands ?? params.url;
+      world.opened = world.time;
+      answered = 0;
+      requests.forEach((_, i) => tell("Network.requestWillBeSent", { requestId: `r${i}` }));
       return opens ? {} : { errorText: "net::ERR_BLOCKED_BY_CLIENT" };
     }
     if (method === "Page.getLayoutMetrics") return { cssContentSize: { width: 800, height: 30_000 } };
     if (method === "Page.captureScreenshot") return { data: Buffer.from(picture).toString("base64") };
     if (method !== "Runtime.evaluate") return {};
     const script = params.expression;
-    if (script === "document.readyState") return value("complete");
+    if (script === "document.readyState") return value(world.time - world.opened >= loads ? "complete" : "loading");
     if (script.includes("location.href")) return value({ url: world.url, title: "Example", text: "Example" });
     if (script.includes("outerHTML")) return value(HTML);
-    return value(3); // what the page has loaded
+    return assert.fail(`not a script of the tools: ${script}`);
   };
   world.tools = new Tools({
     sql: { exec: (query, ...values) => db.prepare(query).all(...values) },
@@ -236,10 +247,20 @@ function withBrowser(page, { hosts = ["example.com", "*.wiki.example"], budgetMs
       hosts,
       budgetMs,
       meter: { used: async () => world.usedMs, add: async (ms) => void (world.usedMs += ms) },
-      sleep: async (ms) => void (world.time += ms),
+      sleep: async (ms) => {
+        world.time += ms;
+        const order = requests.map((at, i) => [at, i]).sort((a, b) => a[0] - b[0]);
+        for (; answered < order.length && order[answered][0] <= world.time - world.opened; answered++) {
+          tell("Network.loadingFinished", { requestId: `r${order[answered][1]}` });
+        }
+      },
       session: async () => {
         if (!page) throw new Error("no browser");
-        return { send, close: async () => void (world.closed += 1) };
+        return {
+          send,
+          on: (method, f) => void heard.set(method, [...(heard.get(method) ?? []), f]),
+          close: async () => void (world.closed += 1),
+        };
       },
       quickAction: async (action, params) => {
         world.asked.push({ action, params });
@@ -606,4 +627,34 @@ test("browser_act says so when the page does not open", async () => {
   assert.deepEqual(failed.body.failed, { step: 0, error: "the page did not open: net::ERR_NAME_NOT_RESOLVED" });
   assert.equal(failed.body.url, "https://shop.example/");
   assert.equal(world.closed, 1);
+});
+
+test("a page that is read is given its time to load, and to end its requests", async () => {
+  // A script that ends after 12 s is waited for; a page that has not loaded
+  // in 30 s is no result.
+  const slow = withBrowser(() => timed("late", 0), { loads: 12_000, budgetMs: 1e9 });
+  const read = await slow.call("browser_fetch", { url: "https://example.com/" });
+  assert.deepEqual([read.ok, read.body.markdown], [true, "late"]);
+  assert.ok(slow.usedMs >= 12_000 && slow.usedMs < 13_000, String(slow.usedMs));
+  const never = withBrowser(() => assert.fail("not asked"), { loads: 40_000, budgetMs: 1e9 });
+  for (const tool of ["browser_fetch", "browser_screenshot"]) {
+    const none = await never.call(tool, { url: "https://example.com/" });
+    assert.deepEqual([none.ok, none.status, none.body.failed], [false, 502, { step: 0, error: "the page did not finish loading in 30 s" }]);
+  }
+  assert.equal(never.closed, 2);
+
+  // With "network", requests that are under way after the page has loaded
+  // are waited for: three for 2 s, of which the page may keep two.
+  const busy = () => withBrowser(() => timed("data", 0), { requests: [2000, 2000, 9000, 9000], budgetMs: 1e9 });
+  const plain = busy();
+  await plain.call("browser_fetch", { url: "https://example.com/" });
+  assert.equal(plain.usedMs, OPENED);
+  assert.ok(!plain.sent.some((c) => c.method === "Network.enable"));
+  const waited = busy();
+  await waited.call("browser_fetch", { url: "https://example.com/", wait: "network" });
+  assert.ok(waited.usedMs >= 2500 && waited.usedMs < 3000, String(waited.usedMs));
+  // One that never ends them is read after the time a page is given for it.
+  const hung = withBrowser(() => timed("some", 0), { requests: [1e9, 1e9, 1e9], budgetMs: 1e9 });
+  assert.equal((await hung.call("browser_screenshot", { url: "https://example.com/", wait: "network" })).ok, true);
+  assert.ok(hung.usedMs >= 10_000 && hung.usedMs < 11_000, String(hung.usedMs));
 });

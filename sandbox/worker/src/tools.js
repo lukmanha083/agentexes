@@ -38,6 +38,8 @@ const STEP_LIMIT = 20;
 const ACT_MS = 60_000;
 // How long a page may take to finish loading after a step.
 const SETTLE_MS = 10_000;
+// And how long a page that is read may take to load at all.
+const LOAD_MS = 30_000;
 
 /// An error with a code the caller can act on.
 export class ToolError extends Error {
@@ -574,7 +576,7 @@ const BROWSER_TOOLS = [
     ),
     run: async (browser, a) => {
       const url = pageAddress(browser, a.url);
-      const { done, ms } = await visit(browser, url, [], { html: true, network: a.wait === "network" }, "the page");
+      const { done, ms } = await visit(browser, url, [], { html: true, loadMs: LOAD_MS, network: a.wait === "network" }, "the page");
       if (done.failed) return { ok: false, status: 502, body: { url: done.page.url, failed: done.failed, browserMs: ms } };
       if (done.html.length > PAGE_LIMIT) {
         throw new ToolError("result_too_large", `the page is more than ${PAGE_LIMIT >> 20} MiB`);
@@ -633,7 +635,14 @@ const BROWSER_TOOLS = [
         browser,
         url,
         [],
-        { picture: true, width: a.width, height: a.height, fullPage: a.full_page === true, network: a.wait === "network" },
+        {
+          picture: true,
+          width: a.width,
+          height: a.height,
+          fullPage: a.full_page === true,
+          loadMs: LOAD_MS,
+          network: a.wait === "network",
+        },
         "the page",
       );
       if (done.failed) return { ok: false, status: 502, body: { url: done.page.url, failed: done.failed, browserMs: ms } };
@@ -685,7 +694,6 @@ const IN_PAGE = {
   })()`,
   exists: (selector) => `!!document.querySelector(${JSON.stringify(selector)})`,
   state: `document.readyState`,
-  loaded: `performance.getEntriesByType("resource").length`,
   html: `document.documentElement ? document.documentElement.outerHTML : ""`,
   page: `({ url: location.href, title: document.title, text: document.body ? document.body.innerText : "" })`,
 };
@@ -727,7 +735,9 @@ async function visit(browser, url, steps, want, what) {
 // is the Chrome DevTools Protocol; `sleep(ms)` waits. `want` says what is
 // returned besides the page's address, title and text: `picture` (of the
 // window of `width` by `height`, or with `fullPage` of the whole page) and
-// `html`; and with `network`, that the page is given time to stop loading.
+// `html`; with `loadMs`, that a page which has not loaded in that time is a
+// failure; and with `network`, that the page is then given time to end its
+// requests.
 async function act(cdp, sleep, clock, url, steps, want) {
   const deadline = clock() + ACT_MS;
   const evaluate = async (expression) => {
@@ -737,16 +747,17 @@ async function act(cdp, sleep, clock, url, steps, want) {
   };
   // Waits until the page has finished loading. While a new page is coming the
   // old one cannot be asked, which shows as an error: ask again.
-  const settle = async () => {
+  // Whether it has, within `most` milliseconds.
+  const settle = async (most = SETTLE_MS) => {
     await sleep(300);
-    const until = Math.min(deadline, clock() + SETTLE_MS);
+    const until = Math.min(deadline, clock() + most);
     for (;;) {
       try {
-        if ((await evaluate(IN_PAGE.state)) === "complete") return;
+        if ((await evaluate(IN_PAGE.state)) === "complete") return true;
       } catch {
         // Between two pages.
       }
-      if (clock() >= until) return;
+      if (clock() >= until) return false;
       await sleep(200);
     }
   };
@@ -756,15 +767,25 @@ async function act(cdp, sleep, clock, url, steps, want) {
     await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: k.key, code: k.code, windowsVirtualKeyCode: k.windowsVirtualKeyCode });
   };
 
-  // Waits until the page has loaded nothing more for half a second.
+  // The requests of the page that are under way, by the browser's own
+  // word: one that has no answer yet is in no list the page could be asked.
+  const under = new Set();
+  if (want.network) {
+    cdp.on("Network.requestWillBeSent", (e) => void under.add(e.requestId));
+    for (const over of ["Network.loadingFinished", "Network.loadingFailed"]) {
+      cdp.on(over, (e) => void under.delete(e.requestId));
+    }
+    await cdp.send("Network.enable");
+  }
+  // Waits until at most two requests have been under way for half a second.
   const quiet = async () => {
     const until = Math.min(deadline, clock() + SETTLE_MS);
-    let last = -1;
+    let since = null;
     for (;;) {
-      const now = await evaluate(IN_PAGE.loaded).catch(() => -1);
-      if ((now === last && now >= 0) || clock() >= until) return;
-      last = now;
-      await sleep(500);
+      const now = clock();
+      since = under.size > 2 ? null : (since ?? now);
+      if ((since !== null && now - since >= 500) || now >= until) return;
+      await sleep(100);
     }
   };
 
@@ -779,7 +800,15 @@ async function act(cdp, sleep, clock, url, steps, want) {
     // No page came of it: what is said of the page is the address asked for.
     return { failed: { step: 0, error: `the page did not open: ${gone.errorText}` }, page: { url, title: "", text: "" } };
   }
-  await settle();
+  // A page that is read is read whole: one that has not loaded in the time
+  // a page is given is no result. Steps go on with what there is.
+  const loaded = await settle(want.loadMs);
+  if (!loaded && want.loadMs) {
+    return {
+      failed: { step: 0, error: `the page did not finish loading in ${want.loadMs / 1000} s` },
+      page: { url, title: "", text: "" },
+    };
+  }
   if (want.network) await quiet();
 
   let failed = null;

@@ -112,7 +112,10 @@ test("a wheel is taken only for the Python of the image", () => {
   for (const requires of [undefined, null, "", ">=3.8", ">=3.8,", ">=3.9,<4", ">= 3.12", "~=3.12", "!=3.0.*,>=3", "==3.12.*", "<3.13"]) {
     assert.equal(runs(requires), true, String(requires));
   }
-  for (const requires of [">=3.13", "<3.12", "==3.11.*", "~=3.11.0", ">=2.7,<3"]) assert.equal(runs(requires), false, requires);
+  // A clause that does not hold decides, also beside one that is not understood.
+  for (const requires of [">=3.13", "<3.12", "==3.11.*", "~=3.11.0", ">=2.7,<3", ">=3.8.0rc1,>=3.13", ">=3.13,>=3.8.0rc1"]) {
+    assert.equal(runs(requires), false, requires);
+  }
   for (const requires of ["3.12", ">=3.8 or <2", ">=3.8rc1", 7]) assert.throws(() => runs(requires), undefined, String(requires));
 
   const any = "p-2.0-py3-none-any.whl";

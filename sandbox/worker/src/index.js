@@ -222,7 +222,11 @@ function gateFor(env, kind) {
     const answer = await puts.admit(kind, sandbox, name, bytes);
     if (answer.error) throw new CheckpointError(answer.error.code, answer.error.message);
     const held = puts.hold(answer.token).catch(() => {});
+    // A put that takes long says that it is still under way, or it would
+    // count no longer after `HELD_MS` and another be admitted beside it.
+    const beat = setInterval(() => void puts.again(answer.token).catch(() => {}), HELD_MS / 3);
     return async () => {
+      clearInterval(beat);
       try {
         await puts.release(answer.token);
         await held;
@@ -346,6 +350,14 @@ export class Puts extends DurableObject {
     }
   }
 
+  // The put of `token` is still under way.
+  again(token) {
+    const put = this.held.get(token);
+    if (!put) return;
+    put.until = Date.now() + HELD_MS;
+    put.ended.again();
+  }
+
   // Lasts as long as the put of `token`.
   hold(token) {
     return this.held.get(token)?.lasts;
@@ -445,12 +457,18 @@ async function browserSession(env, hosts) {
     if (!socket) throw new Error("the browser gave no connection");
     socket.accept();
     const waiting = new Map();
+    const listening = new Map();
     let last = 0;
     socket.addEventListener("message", (event) => {
       let message;
       try {
         message = JSON.parse(String(event.data));
       } catch {
+        return;
+      }
+      // What the browser tells without being asked: for those who listen.
+      if (message.id === undefined && typeof message.method === "string") {
+        for (const heard of listening.get(message.method) ?? []) heard(message.params ?? {});
         return;
       }
       const entry = waiting.get(message.id);
@@ -488,6 +506,8 @@ async function browserSession(env, hosts) {
     }
     return {
       send: (method, params) => raw(method, params, page),
+      // Calls `heard(params)` for every event `method` of the browser.
+      on: (method, heard) => void listening.set(method, [...(listening.get(method) ?? []), heard]),
       close: async () => {
         try {
           socket.close();

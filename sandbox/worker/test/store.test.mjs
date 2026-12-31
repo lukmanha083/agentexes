@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CheckpointError } from "../src/checkpoints.js";
+import { Gate, HELD_MS } from "../src/gate.js";
 import { MAX_GET_BYTES, MAX_PUT_BYTES, megabytes, Store, storeCommand } from "../src/store.js";
 
 // A bucket in memory with the methods of R2 that store.js uses.
@@ -214,4 +215,27 @@ test("what is opened is described by the object the body is of", async () => {
   b.objects.get("store/box/f").bytes = bytes("0123456789");
   const tail = await store.open("box", "f", 8);
   assert.deepEqual([tail.size, tail.offset, tail.length, tail.body], [5, 5, 0, null]);
+});
+
+test("a put counts while it says it is under way, and no longer than its time when it says nothing", async () => {
+  let time = 0;
+  const gate = new Gate(() => time);
+  const seen = async () => {
+    let pending;
+    (await gate.admit("look", 0, (now) => void (pending = now.map((p) => p.name))))();
+    return pending;
+  };
+  const long = await gate.admit("long", 5, () => {});
+  await gate.admit("lost", 5, () => {});
+  time = HELD_MS - 1;
+  long.again();
+  time = HELD_MS;
+  assert.deepEqual(await seen(), ["long"]);
+  time = 2 * HELD_MS - 2;
+  long.again();
+  time = 3 * HELD_MS - 3;
+  assert.deepEqual(await seen(), ["long"]);
+  long();
+  assert.deepEqual(await seen(), []);
+  assert.equal(gate.idle, true);
 });

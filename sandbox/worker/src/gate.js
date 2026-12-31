@@ -13,7 +13,11 @@
 // every request and every command asks; without it the gates are those of
 // the isolate that runs the code (`gateOf`), as in the tests.
 
-/** How long a put counts that never said it ended: its caller was lost. */
+/**
+ * How long a put counts that has said nothing: its caller was lost. A put
+ * that is under way says so again within that time (`again`), however long
+ * it takes.
+ */
 export const HELD_MS = 30 * 60_000;
 
 export class Gate {
@@ -34,7 +38,8 @@ export class Gate {
   // Runs `check(pending)` when every admission asked before this one has
   // been decided: `pending` is the puts on their way, `{name, bytes}` each.
   // If it does not throw, this put is one of them until the function that
-  // is returned is called.
+  // is returned is called, or until `HELD_MS` after that function's `again`
+  // was last called, or the put admitted.
   admit(name, bytes, check) {
     this.asked += 1;
     const decided = this.queue.then(async () => {
@@ -42,8 +47,11 @@ export class Gate {
       for (const [token, put] of this.pending) if (put.until <= now) this.pending.delete(token);
       await check([...this.pending.values()]);
       const token = ++this.last;
-      this.pending.set(token, { name, bytes, until: now + HELD_MS });
-      return () => void this.pending.delete(token);
+      const put = { name, bytes, until: now + HELD_MS };
+      this.pending.set(token, put);
+      const ended = () => void this.pending.delete(token);
+      ended.again = () => void (put.until = this.now() + HELD_MS);
+      return ended;
     });
     this.queue = decided.then(
       () => void (this.asked -= 1),

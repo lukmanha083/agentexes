@@ -129,12 +129,24 @@ export function holds(marker) {
 export function runs(requires) {
   if (requires === undefined || requires === null || requires === "") return true;
   if (typeof requires !== "string") throw new Error("not a requirement");
-  const clauses = requires.split(",").filter((clause) => clause.trim() !== "");
-  return clauses.every((clause) => {
+  // Every clause is looked at: one that does not hold decides, whatever
+  // stands beside it, and only then does one that is not understood count.
+  let unknown;
+  for (const clause of requires.split(",")) {
+    if (clause.trim() === "") continue;
     const [, op, version] = clause.trim().match(/^(===|[<>=!~]=|[<>])\s*([0-9][0-9.]*(?:\.\*)?)$/) ?? [];
-    if (!op) throw new Error(`unknown: ${clause}`);
-    return compare(ENVIRONMENT.python_full_version, op, version);
-  });
+    let holds;
+    try {
+      if (!op) throw new Error(`unknown: ${clause}`);
+      holds = compare(ENVIRONMENT.python_full_version, op, version);
+    } catch (e) {
+      unknown ??= e;
+      continue;
+    }
+    if (!holds) return false;
+  }
+  if (unknown) throw unknown;
+  return true;
 }
 
 // The three lines for the metadata PyPI gave (its JSON interface).
