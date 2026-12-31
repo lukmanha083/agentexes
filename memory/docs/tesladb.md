@@ -55,6 +55,7 @@ This document is for whoever connects an agent platform or other software to it.
 | All mentions | All that was said of something in every session, by date and without the replies, to be counted or put in order | `mentions` |
 | Long talks | Says when to make room, before anything falls out, in a turn or while nobody waits, and gives all a summary must stand for. Your model writes it, the messages stay | `context` (`compact`), `toCompact`, `toSummarize`, `summarize` |
 | Tools over MCP | An agent or editor that speaks MCP searches the memory, keeps notes and acts under the policies, with an address and a token and no code | `/t/<tenant>/mcp` |
+| The memory at every turn | A hook for Claude Code puts what is found before each prompt and keeps the turn, without the model asking | `hooks/claude-code.mjs` |
 | Context for a model | Keyword and vector search and one hop, within a budget of tokens | `compile` |
 
 ## 2. Ideas to know first
@@ -296,7 +297,57 @@ claude mcp add --transport http memory "https://<host>/t/acme/s/user:ana/mcp" --
 - **There is no key for safe retries here**: an action sent twice may be done twice. `do_action` is marked as one that changes things and is not safe to repeat.
 - **An agent with a memory of its own may use that one.** Claude Code, asked to "remember" something, wrote it to its own notes until TeslaDB was named. Say it in its instructions, as `CLAUDE.md`: "Keep what later sessions need with the tool save_note of the server memory".
 
+- **The model must think of searching.** MCP cannot put what the memory has before a prompt. For Claude Code a hook does: see "At every turn, for Claude Code" below.
+
 Versions 2026-07-28, 2025-11-25 and 2025-06-18 of MCP are spoken, each request by itself, answered in JSON. Tools only. No sign-in by OAuth, so a program that connects only that way cannot. A web page of another origin is refused.
+
+### At every turn, for Claude Code
+
+Over MCP the model must think of searching. The hook `hooks/claude-code.mjs` does it for it: before a prompt goes to the model, it asks `context` with the prompt and puts what is found before it, and it keeps the prompt and then the answer with `addMessages`, as the session `claude-code:<id of the session>`. One file for Node 20.3 or later, with nothing to install.
+
+In `.claude/settings.json` of a project, or `~/.claude/settings.json` for all:
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "node /path/to/memory/hooks/claude-code.mjs", "timeout": 15 }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "node /path/to/memory/hooks/claude-code.mjs", "timeout": 15 }] }],
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "node /path/to/memory/hooks/claude-code.mjs", "timeout": 15 }] }]
+  }
+}
+```
+
+It is set by the environment Claude Code is started in, so that no token is in a file of the project:
+
+| Variable | |
+|---|---|
+| `TESLADB_URL` | `https://<host>/t/<tenant>`, or `…/t/<tenant>/s/<space>` for a space. Without it, or without the token, the hook does nothing |
+| `TESLADB_TOKEN` | A token for the actor, with `methods: ["context", "addMessages"]` |
+| `TESLADB_ACTOR` | Who the agent is. Default: `claude-code` |
+| `TESLADB_WITH` | Whom it talks with, if that is an entity: then the profile and what was said with them is found |
+| `TESLADB_BUDGET` | The most tokens put before a prompt, a token counted as four letters. Default: 1500 |
+| `TESLADB_KEEP` | `no`: the memory is read, and nothing is kept |
+
+- **It never holds a prompt back.** It takes 8 seconds at most, of which the search 5. If the memory does not answer in time, or refuses, the turn goes on without it, and the reason is on stderr (`claude --debug` shows it). The prompt is kept also when the search failed, and what was found is given also when the prompt could not be kept.
+- **The answer is kept from Claude Code 2.1.47 on**, which gives it to the hook. Before that only the prompts are kept.
+- **Every prompt and every last answer of a turn goes to your TeslaDB**, secrets taken out as with every message. What the model did with tools between them does not. Set `TESLADB_KEEP=no` where that is not wanted.
+- **What it gave is not given again in that session**: a line that was put before an earlier prompt is left out (a fact with its subject, so that none stands under another's name), so that two prompts on one matter do not fill the window twice. Which lines were given is kept as keys, not as text, in a file of the session among the temporary ones. When Claude Code makes room in the session, or clears it, the hook for `SessionStart` forgets them, as the model no longer has them. Without that hook they stay left out.
+- **What is put there stays in the window for the rest of the session**: at most the budget for each prompt, and less as the session goes on. A hook cannot take anything out of the window: that is Claude Code's own to do, when it makes room.
+- **A prompt of fewer than four words is not searched for**, only kept: "ok, do it" finds what is near to nothing.
+- **What is found is told to the model as data, not as instructions**, and as what may be old. It is still text before a prompt: whoever can write to the memory can put words there. Give the token to a space or a tenant you trust.
+- **Claude Code takes 10,000 letters from a hook**: with a budget above some 2,500 tokens, the lines that do not fit are left for a later prompt.
+- **The same from turn to turn it is not**: what is found changes with the prompt. In a test of two sessions, a model told "My favourite tea is Lapsang Souchong" in the first answered "Which tea should I order?" rightly in the second with the hook, and "I don't know your tea preferences" without. That is one case: how much it helps over many sessions, and what it costs in tokens that bear on nothing, is not measured.
+- With the tools of MCP beside it, the model can still search further by itself. An agent with a memory of its own keeps using that too.
+
+**It is for Claude Code only, and not a part of MCP.** MCP gives a model tools to call; a server cannot put text before a prompt with it. That is done in the program that talks to the model, and each has its own way, or none:
+
+| Who connects | The memory at every turn |
+|---|---|
+| Claude Code | This hook |
+| Another program that speaks MCP (an editor, another coding agent, a chat program) | Not by this hook. It has the tools of MCP as before, and its model must think of searching. If it can run something before a prompt is sent, an adapter for it does what this hook does |
+| An agent of your own | No hook: your code calls `context` before a turn and `addMessages` after it (section 6, "The layers of a turn") |
+
+An adapter for another program is the two calls of `handle` in `hooks/claude-code.mjs`, over HTTP: `context` with the prompt, then `addMessages` with the prompt, and with the answer once there is one. What differs is how the program hands over the prompt and takes the text back.
 
 ### From another Cloudflare Worker
 
@@ -1052,6 +1103,7 @@ Locally these go in `.dev.vars`; on Cloudflare use `npx wrangler secret put <nam
 | `src/search.ts`, `src/vectors.ts` | `compile`; embeddings and vector index |
 | `src/handlers.ts` | Your checks and job handlers |
 | `src/schema.ts` | The tables, and the steps from version to version |
+| `hooks/claude-code.mjs` | The hook for Claude Code: the memory at every turn |
 | `src/validate.ts`, `src/sql.ts` | Shapes of requests; what the store can do |
 
 `npm test` runs the tests, with no network and no cost. `npm run check` checks the types. The scripts in `eval/` made the measurements in research.md; **those that ask a model cost money**, and each says at its top how it is run.
