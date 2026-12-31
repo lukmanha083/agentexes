@@ -380,7 +380,19 @@ export class Checkpoints {
 
   // Makes a checkpoint of the parts taken in. `backup` is the backup this
   // checkpoint is the local copy of, if it belongs to this sandbox.
-  importEnd({ name, created, image, backup }) {
+  // `inodes` and `bytes` are what the manifest says the checkpoint had: a
+  // backup whose parts do not add up to them lacks some, and is refused.
+  importEnd({ name, created, image, backup, inodes, bytes }) {
+    const [size] = this.rows("SELECT COUNT(DISTINCT ino) AS inodes, COALESCE(SUM(LENGTH(data)), 0) AS bytes FROM import_inodes");
+    for (const [said, found] of [[inodes, size.inodes], [bytes, size.bytes]]) {
+      if (said !== undefined && said !== Number(found)) {
+        this.transaction(() => {
+          this.sql.exec("DELETE FROM import_inodes");
+          this.sql.exec("DELETE FROM import_removed");
+        });
+        throw new CheckpointError("invalid_backup", "the parts of the backup are not all that its manifest counts");
+      }
+    }
     let id;
     this.transaction(() => {
       id = this.insert("import", {

@@ -28,11 +28,18 @@ const TEXT_LIMIT = 50_000;
 const RECORD_ROWS = 1000;
 // Bytes of a screenshot that are returned.
 const IMAGE_LIMIT = 5 * 1024 * 1024;
+// Bytes of a page as Markdown that are read from the browser service; what
+// is returned of them is `TEXT_LIMIT` characters.
+const PAGE_LIMIT = 4 * 1024 * 1024;
+// Pixels of height of a picture of a whole page.
+const FULL_PAGE_PX = 4_096;
 // Steps of one browser_act call, and the time they may take together.
 const STEP_LIMIT = 20;
 const ACT_MS = 60_000;
 // How long a page may take to finish loading after a step.
 const SETTLE_MS = 10_000;
+// And how long a page that is read may take to load at all.
+const LOAD_MS = 30_000;
 
 /// An error with a code the caller can act on.
 export class ToolError extends Error {
@@ -470,6 +477,28 @@ export function hostAllowed(hosts, host) {
   );
 }
 
+// Reads an answer's body, at most `limit` bytes of it: `{bytes, more}`, where
+// `more` says that there was more, which is not read. An answer is not
+// taken into memory whole to find that it is too long: a file of Drive may
+// be larger than the object's memory.
+async function bodyOf(response, limit) {
+  if (!response.body) return { bytes: new Uint8Array(0), more: false };
+  const reader = response.body.getReader();
+  const bytes = new Uint8Array(limit);
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return { bytes: bytes.subarray(0, size), more: false };
+    if (size + value.length > limit) {
+      bytes.set(value.subarray(0, limit - size), size);
+      await reader.cancel().catch(() => {});
+      return { bytes, more: true };
+    }
+    bytes.set(value, size);
+    size += value.length;
+  }
+}
+
 // The page address of a browser tool, if the deployment allows its host.
 function pageAddress(browser, text) {
   let url;
@@ -490,8 +519,10 @@ function pageAddress(browser, text) {
   return url.toString();
 }
 
-// One action of the browser service, with its time counted against the budget.
-async function browse(browser, action, params) {
+// One action of the browser service, with its time counted against the
+// budget. At most `limit` bytes of the answer are read: `more` says that
+// there were more.
+async function browse(browser, action, params, limit) {
   if ((await browser.meter.used()) >= browser.budgetMs) {
     throw new ToolError("browser_budget_spent", "this month's browser time is used up");
   }
@@ -502,12 +533,20 @@ async function browse(browser, action, params) {
   } catch (e) {
     throw new ToolError("provider_unreachable", `the browser did not answer: ${e.message}`);
   }
-  const bytes = new Uint8Array(await response.arrayBuffer());
+  let read;
+  let failed;
+  try {
+    read = await bodyOf(response, limit);
+  } catch (e) {
+    failed = e;
+  }
   // The service reports the time it bills; without that, the time waited.
+  // It is counted also when the answer broke off.
   const reported = Number(response.headers.get("x-browser-ms-used"));
   const ms = Number.isFinite(reported) && reported > 0 ? reported : browser.now() - started;
   await browser.meter.add(Math.max(0, Math.round(ms)));
-  return { response, bytes, ms: Math.round(ms) };
+  if (failed) throw new ToolError("provider_unreachable", `the browser's answer broke off: ${failed.message}`);
+  return { response, bytes: read.bytes, more: read.more, ms: Math.round(ms) };
 }
 
 // What the service says went wrong, as a tool result.
@@ -520,10 +559,6 @@ function browserFailure(response, bytes) {
   }
   return { ok: false, status: response.status >= 400 ? response.status : 502, body };
 }
-
-const pageOptions = (a) => ({
-  gotoOptions: { waitUntil: a.wait === "network" ? "networkidle2" : "load", timeout: 30_000 },
-});
 
 const BROWSER_TOOLS = [
   {
@@ -541,32 +576,38 @@ const BROWSER_TOOLS = [
     ),
     run: async (browser, a) => {
       const url = pageAddress(browser, a.url);
-      const { response, bytes, ms } = await browse(browser, "markdown", { url, ...pageOptions(a) });
-      if (!response.ok) return browserFailure(response, bytes);
-      let markdown = decoder.decode(bytes);
-      let finalUrl = url;
+      const { done, ms } = await visit(browser, url, [], { html: true, loadMs: LOAD_MS, network: a.wait === "network" }, "the page");
+      if (done.failed) return { ok: false, status: 502, body: { url: done.page.url, failed: done.failed, browserMs: ms } };
+      if (done.html.length > PAGE_LIMIT) {
+        throw new ToolError("result_too_large", `the page is more than ${PAGE_LIMIT >> 20} MiB`);
+      }
+      // The page as the session left it is made Markdown by the service,
+      // from its text and not from its address: nothing is opened for it,
+      // no script of the page runs and no request leaves.
+      const made = await browse(
+        browser,
+        "markdown",
+        { html: done.html, setJavaScriptEnabled: false, rejectRequestPattern: ["^https?:"] },
+        PAGE_LIMIT,
+      );
+      if (!made.response.ok) return browserFailure(made.response, made.bytes);
+      if (made.more) throw new ToolError("result_too_large", `the page is more than ${PAGE_LIMIT >> 20} MiB of text`);
+      let markdown = decoder.decode(made.bytes);
       try {
         // The service may wrap the text as {success, result, meta}.
         const json = JSON.parse(markdown);
         if (json && typeof json.result === "string") {
-          if (json.success === false) return browserFailure(response, bytes);
+          if (json.success === false) return browserFailure(made.response, made.bytes);
           markdown = json.result;
-          if (typeof json.meta?.finalUrl === "string") finalUrl = json.meta.finalUrl;
         }
       } catch {
         // Plain text.
-      }
-      // A page that sent the browser on to a host off the list is not returned.
-      try {
-        pageAddress(browser, finalUrl);
-      } catch {
-        throw new ToolError("host_not_allowed", "the page led to a host the browser may not open");
       }
       const text = clip(markdown);
       return {
         ok: true,
         status: 200,
-        body: { url: finalUrl, markdown: text.text, truncated: text.truncated, browserMs: ms },
+        body: { url: done.page.url, markdown: text.text, truncated: text.truncated, browserMs: ms + made.ms },
         // What the guest's command prints: the text itself.
         plain: text.text.endsWith("\n") ? text.text : `${text.text}\n`,
       };
@@ -581,7 +622,7 @@ const BROWSER_TOOLS = [
     parameters: object(
       {
         url: string("Address of the page", { maxLength: 2000 }),
-        full_page: { type: "boolean", description: "The whole page, not only the first screen" },
+        full_page: { type: "boolean", description: "The whole page, not only the first screen: its first 4096 pixels of height" },
         width: integer("Width of the window in pixels (default 1280)", 320, 1920),
         height: integer("Height of the window in pixels (default 800)", 240, 1920),
         wait: string('"load" (default) or "network" to wait until the page stops loading data'),
@@ -590,18 +631,27 @@ const BROWSER_TOOLS = [
     ),
     run: async (browser, a) => {
       const url = pageAddress(browser, a.url);
-      const { response, bytes, ms } = await browse(browser, "screenshot", {
+      const { done, ms } = await visit(
+        browser,
         url,
-        ...pageOptions(a),
-        viewport: { width: a.width ?? 1280, height: a.height ?? 800 },
-        screenshotOptions: { type: "png", fullPage: a.full_page === true },
-      });
-      const png = [0x89, 0x50, 0x4e, 0x47].every((b, i) => bytes[i] === b);
-      if (!response.ok || !png) return browserFailure(response, bytes);
-      if (bytes.length > IMAGE_LIMIT) {
-        throw new ToolError("result_too_large", `the picture is ${bytes.length} bytes; try without full_page`);
+        [],
+        {
+          picture: true,
+          width: a.width,
+          height: a.height,
+          fullPage: a.full_page === true,
+          loadMs: LOAD_MS,
+          network: a.wait === "network",
+        },
+        "the page",
+      );
+      if (done.failed) return { ok: false, status: 502, body: { url: done.page.url, failed: done.failed, browserMs: ms } };
+      const png = [0x89, 0x50, 0x4e, 0x47].every((b, i) => done.picture[i] === b);
+      if (!png) return { ok: false, status: 502, body: { message: "the browser gave no picture" } };
+      if (done.picture.length > IMAGE_LIMIT) {
+        throw new ToolError("result_too_large", `the picture is ${done.picture.length} bytes; try without full_page`);
       }
-      return { ok: true, status: 200, body: { url, bytes: bytes.length, browserMs: ms }, binary: bytes };
+      return { ok: true, status: 200, body: { url: done.page.url, bytes: done.picture.length, browserMs: ms }, binary: done.picture };
     },
   },
 ];
@@ -644,12 +694,52 @@ const IN_PAGE = {
   })()`,
   exists: (selector) => `!!document.querySelector(${JSON.stringify(selector)})`,
   state: `document.readyState`,
+  html: `document.documentElement ? document.documentElement.outerHTML : ""`,
   page: `({ url: location.href, title: document.title, text: document.body ? document.body.innerText : "" })`,
 };
 
+// Opens `url` in a session of its own and carries out `steps` there (`act`),
+// with the time counted against the budget and the session closed whatever
+// comes of it. Every page a tool shows is opened this way: a session may
+// reach only the hosts of the list (its guardrails, `browserSession` in
+// index.js), also when a page sends it on, which the service's quick
+// actions do not hold a page to. Where it ended must be a page of the list
+// too. `what` names what led there, for the refusal.
+async function visit(browser, url, steps, want, what) {
+  if ((await browser.meter.used()) >= browser.budgetMs) {
+    throw new ToolError("browser_budget_spent", "this month's browser time is used up");
+  }
+  const started = browser.now();
+  let cdp;
+  let done;
+  try {
+    cdp = await browser.session();
+    done = await act(cdp, browser.sleep, browser.now, url, steps, want);
+  } catch (e) {
+    if (e instanceof ToolError) throw e;
+    throw new ToolError("provider_unreachable", `the browser failed: ${e.message}`);
+  } finally {
+    // The session is billed until it is closed.
+    await cdp?.close().catch(() => {});
+    await browser.meter.add(Math.max(0, browser.now() - started));
+  }
+  try {
+    // Where the page was when its content was taken, and where it is after.
+    for (const address of [done.from ?? done.page.url, done.page.url]) pageAddress(browser, address);
+  } catch {
+    throw new ToolError("host_not_allowed", `${what} led to a host the browser may not open`);
+  }
+  return { done, ms: browser.now() - started };
+}
+
 // Carries out the steps in an open browser session. `cdp.send(method, params)`
-// is the Chrome DevTools Protocol; `sleep(ms)` waits.
-async function act(cdp, sleep, clock, url, steps, wantPicture) {
+// is the Chrome DevTools Protocol; `sleep(ms)` waits. `want` says what is
+// returned besides the page's address, title and text: `picture` (of the
+// window of `width` by `height`, or with `fullPage` of the whole page) and
+// `html`; with `loadMs`, that a page which has not loaded in that time is a
+// failure; and with `network`, that the page is then given time to end its
+// requests.
+async function act(cdp, sleep, clock, url, steps, want) {
   const deadline = clock() + ACT_MS;
   const evaluate = async (expression) => {
     const r = await cdp.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
@@ -658,16 +748,17 @@ async function act(cdp, sleep, clock, url, steps, wantPicture) {
   };
   // Waits until the page has finished loading. While a new page is coming the
   // old one cannot be asked, which shows as an error: ask again.
-  const settle = async () => {
+  // Whether it has, within `most` milliseconds.
+  const settle = async (most = SETTLE_MS) => {
     await sleep(300);
-    const until = Math.min(deadline, clock() + SETTLE_MS);
+    const until = Math.min(deadline, clock() + most);
     for (;;) {
       try {
-        if ((await evaluate(IN_PAGE.state)) === "complete") return;
+        if ((await evaluate(IN_PAGE.state)) === "complete") return true;
       } catch {
         // Between two pages.
       }
-      if (clock() >= until) return;
+      if (clock() >= until) return false;
       await sleep(200);
     }
   };
@@ -677,10 +768,49 @@ async function act(cdp, sleep, clock, url, steps, wantPicture) {
     await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: k.key, code: k.code, windowsVirtualKeyCode: k.windowsVirtualKeyCode });
   };
 
-  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  // The requests of the page that are under way, by the browser's own
+  // word: one that has no answer yet is in no list the page could be asked.
+  const under = new Set();
+  if (want.network) {
+    cdp.on("Network.requestWillBeSent", (e) => void under.add(e.requestId));
+    for (const over of ["Network.loadingFinished", "Network.loadingFailed"]) {
+      cdp.on(over, (e) => void under.delete(e.requestId));
+    }
+    await cdp.send("Network.enable");
+  }
+  // Waits until at most two requests have been under way for half a second.
+  const quiet = async () => {
+    const until = Math.min(deadline, clock() + SETTLE_MS);
+    let since = null;
+    for (;;) {
+      const now = clock();
+      since = under.size > 2 ? null : (since ?? now);
+      if ((since !== null && now - since >= 500) || now >= until) return;
+      await sleep(100);
+    }
+  };
+
+  await cdp.send("Emulation.setDeviceMetricsOverride", {
+    width: want.width ?? 1280,
+    height: want.height ?? 800,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
   const gone = await cdp.send("Page.navigate", { url });
-  if (gone.errorText) return { failed: { step: 0, error: `the page did not open: ${gone.errorText}` } };
-  await settle();
+  if (gone.errorText) {
+    // No page came of it: what is said of the page is the address asked for.
+    return { failed: { step: 0, error: `the page did not open: ${gone.errorText}` }, page: { url, title: "", text: "" } };
+  }
+  // A page that is read is read whole: one that has not loaded in the time
+  // a page is given is no result. Steps go on with what there is.
+  const loaded = await settle(want.loadMs);
+  if (!loaded && want.loadMs) {
+    return {
+      failed: { step: 0, error: `the page did not finish loading in ${want.loadMs / 1000} s` },
+      page: { url, title: "", text: "" },
+    };
+  }
+  if (want.network) await quiet();
 
   let failed = null;
   for (let i = 0; i < steps.length && !failed; i++) {
@@ -723,13 +853,41 @@ async function act(cdp, sleep, clock, url, steps, wantPicture) {
       await sleep(Math.min(step.ms ?? 1000, 5000));
     }
   }
-  const page = await evaluate(IN_PAGE.page).catch(() => ({ url, title: "", text: "" }));
+  // Where the page is before anything of it is taken, and again after it
+  // (below): what is returned is of a page between the two.
+  const before = await evaluate(IN_PAGE.page).catch(() => ({ url, title: "", text: "" }));
   let picture;
-  if (wantPicture && !failed) {
-    const shot = await cdp.send("Page.captureScreenshot", { format: "png" });
+  if (want.picture && !failed) {
+    if (want.fullPage) {
+      // The whole page: the window is made as high as the page, to a height
+      // that keeps the picture within reason.
+      const layout = await cdp.send("Page.getLayoutMetrics");
+      const size = layout.cssContentSize ?? layout.contentSize;
+      if (size) {
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width: want.width ?? 1280,
+          height: Math.max(1, Math.min(Math.ceil(size.height), FULL_PAGE_PX)),
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        await sleep(200);
+      }
+    }
+    let shot;
+    try {
+      shot = await cdp.send("Page.captureScreenshot", { format: "png" });
+    } catch (e) {
+      // A picture of a megabyte or so does not come back over the session's
+      // connection: the browser makes none, or its answer is lost (measured
+      // on Cloudflare, 31 December 2026, with long pages).
+      if (!want.fullPage) throw e;
+      throw new ToolError("result_too_large", "the picture of the whole page is too large for the browser to hand over; try without full_page, or a smaller width");
+    }
     picture = fromBase64(shot.data);
   }
-  return { failed, page, picture };
+  const html = want.html && !failed ? String(await evaluate(IN_PAGE.html)) : undefined;
+  const page = want.picture || want.html ? await evaluate(IN_PAGE.page).catch(() => before) : before;
+  return { failed, page: { ...before, url: page.url }, from: before.url, picture, html };
 }
 
 const STEP = {
@@ -766,30 +924,7 @@ BROWSER_TOOLS.push({
         throw new ToolError("invalid_arguments", `args.steps[${i}] needs "${needs}"`);
       }
     });
-    if ((await browser.meter.used()) >= browser.budgetMs) {
-      throw new ToolError("browser_budget_spent", "this month's browser time is used up");
-    }
-    const started = browser.now();
-    let cdp;
-    let done;
-    try {
-      cdp = await browser.session();
-      done = await act(cdp, browser.sleep, browser.now, url, a.steps, a.output === "screenshot");
-    } catch (e) {
-      if (e instanceof ToolError) throw e;
-      throw new ToolError("provider_unreachable", `the browser failed: ${e.message}`);
-    } finally {
-      // The session is billed until it is closed.
-      await cdp?.close().catch(() => {});
-      await browser.meter.add(Math.max(0, browser.now() - started));
-    }
-    const ms = browser.now() - started;
-    // Where the steps led must be a page the browser may show.
-    try {
-      pageAddress(browser, done.page.url);
-    } catch {
-      throw new ToolError("host_not_allowed", "the steps led to a host the browser may not open");
-    }
+    const { done, ms } = await visit(browser, url, a.steps, { picture: a.output === "screenshot" }, "the steps");
     const text = clip(done.page.text ?? "");
     const body = { url: done.page.url, title: done.page.title, browserMs: ms };
     if (done.failed) {
@@ -824,19 +959,26 @@ const SEARCH_TOOLS = [
       ["q"],
     ),
     run: async (search, a) => {
-      if ((await search.meter.used()) >= search.budget) {
-        throw new ToolError("search_budget_spent", "this month's searches are used up");
-      }
+      // The search is counted before it is made, in the step that looks
+      // whether there is one left: searches at the same time cannot all
+      // take the last. Every request the service answered stays counted,
+      // whatever the answer, also one that cannot be read; one the service
+      // did not answer is given back.
+      const counted = await search.meter.take(search.budget);
+      if (!counted) throw new ToolError("search_budget_spent", "this month's searches are used up");
       let response;
-      let json;
       try {
         response = await search.websearch(a.q, a.count ?? 5);
-        json = await response.json();
       } catch (e) {
+        await search.meter.give(counted);
         throw new ToolError("provider_unreachable", `the search service failed: ${e.message}`);
       }
-      // Every request the service answered is counted, whatever the answer.
-      await search.meter.add(1);
+      let json;
+      try {
+        json = await response.json();
+      } catch (e) {
+        throw new ToolError("provider_unreachable", `the search service's answer was not understood: ${e.message}`);
+      }
       if (!response.ok || !Array.isArray(json?.items)) {
         const error = json?.error?.message ?? json?.errors?.[0]?.message ?? "refused";
         return { ok: false, status: response.ok ? 502 : response.status, body: { error: String(error) } };
@@ -974,9 +1116,14 @@ export class Tools {
     } catch {
       throw new ToolError("provider_unreachable", `${url.hostname} did not answer`);
     }
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    const truncated = bytes.length > limit;
-    const text = decoder.decode(truncated ? bytes.subarray(0, limit) : bytes);
+    let read;
+    try {
+      read = await bodyOf(response, limit);
+    } catch {
+      throw new ToolError("provider_unreachable", `the answer of ${url.hostname} broke off`);
+    }
+    const truncated = read.more;
+    const text = decoder.decode(read.bytes);
     const result = { ok: response.ok, status: response.status };
     if (raw || truncated) return { ...result, text, truncated };
     try {

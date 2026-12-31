@@ -433,6 +433,20 @@ test("a backup that was changed or cut short is refused, and takes nothing in", 
     refuses(() => b.checkpoints.importPart(new Uint8Array(bytes)), "invalid_backup");
   }
 
+  // A manifest that counts more than its parts hold, or that lists none.
+  store.objects.set(partKey, good);
+  const manifestKey = `sandboxes/box-a/${backup}/manifest.json`;
+  const manifest = JSON.parse(new TextDecoder().decode(store.objects.get(manifestKey)));
+  for (const more of [{ inodes: manifest.inodes + 1 }, { bytes: manifest.bytes - 1 }]) {
+    store.objects.set(manifestKey, new TextEncoder().encode(JSON.stringify({ ...manifest, ...more })));
+    await rejects(fetchBackup(b, backups, "box-a", backup), "invalid_backup");
+  }
+  assert.deepEqual(b.checkpoints.list(), []);
+  store.objects.set(manifestKey, new TextEncoder().encode(JSON.stringify({ ...manifest, parts: [] })));
+  await rejects(backups.manifest("box-a", backup), "invalid_backup");
+  store.objects.set(manifestKey, new TextEncoder().encode(JSON.stringify(manifest)));
+  assert.equal((await fetchBackup(b, backups, "box-a", backup)).inodes, manifest.inodes);
+
   store.objects.set(`sandboxes/box-a/${backup}/manifest.json`, new TextEncoder().encode("{}"));
   await rejects(backups.manifest("box-a", backup), "invalid_backup");
   assert.deepEqual(await backups.list("box-a"), []);

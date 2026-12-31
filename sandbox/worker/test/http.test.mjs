@@ -148,6 +148,7 @@ test("a redirect is followed to an allowed host only, and a change is not sent o
     "https://api.example.com/out": moved("https://evil.example.org/"),
     "https://api.example.com/in": moved("https://127.0.0.1/admin"),
     "https://api.example.com/loop": moved("/loop"),
+    "https://api.example.com/odd": moved("https://["),
   });
   const secrets = { "api.example.com": { authorization: "Bearer k" } };
   const s = () => state({ hosts: ["api.example.com", "cdn.example.net"], secrets, allowWrites: true });
@@ -155,7 +156,7 @@ test("a redirect is followed to an allowed host only, and a change is not sent o
   assert.deepEqual([code, text(out)], [0, '{"at":"c"}']);
   // The caller's header did not follow to the other host.
   assert.deepEqual(asked.map((a) => a.headers.authorization), ["Bearer k", "Bearer k", undefined]);
-  for (const [path, why] of [["out", /redirected to what is not allowed/], ["in", /redirected to what is not allowed/], ["loop", /more than 5 redirects/]]) {
+  for (const [path, why] of [["out", /redirected to what is not allowed/], ["in", /redirected to what is not allowed/], ["loop", /more than 5 redirects/], ["odd", /redirected to what is not an address/]]) {
     const [c, , err] = await httpCommand(["http", `https://api.example.com/${path}`], "", s(), doFetch);
     assert.equal(c, 1);
     assert.match(err, why);

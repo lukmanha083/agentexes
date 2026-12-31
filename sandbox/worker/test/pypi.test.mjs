@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { holds, pick, pypiCommand } from "../src/pypi.js";
+import { holds, pick, pypiCommand, runs } from "../src/pypi.js";
 
 const SUM = "a".repeat(64);
 const wheel = (filename, more = {}) => ({
@@ -106,4 +106,25 @@ test("the command refuses a name that is not one, and a deployment without PyPI"
   const [code, , err] = await pypiCommand(["pypi", "six"], state({ hosts: ["api.example.com"] }), never);
   assert.deepEqual([code, err], [1, "pypi: pypi.org is not an allowed host\n"]);
   assert.equal((await pypiCommand(["pypi", "six"], state({ hosts: [] }), never))[0], 1);
+});
+
+test("a wheel is taken only for the Python of the image", () => {
+  for (const requires of [undefined, null, "", ">=3.8", ">=3.8,", ">=3.9,<4", ">= 3.12", "~=3.12", "!=3.0.*,>=3", "==3.12.*", "<3.13"]) {
+    assert.equal(runs(requires), true, String(requires));
+  }
+  // A clause that does not hold decides, also beside one that is not understood.
+  for (const requires of [">=3.13", "<3.12", "==3.11.*", "~=3.11.0", ">=2.7,<3", ">=3.8.0rc1,>=3.13", ">=3.13,>=3.8.0rc1"]) {
+    assert.equal(runs(requires), false, requires);
+  }
+  for (const requires of ["3.12", ">=3.8 or <2", ">=3.8rc1", 7]) assert.throws(() => runs(requires), undefined, String(requires));
+
+  const any = "p-2.0-py3-none-any.whl";
+  assert.equal(pick({ info: { requires_python: ">=3.13" }, urls: [wheel(any)] }), "python\t>=3.13\n\n\n");
+  // What the file says of itself counts before what the release says.
+  assert.equal(pick({ info: { requires_python: ">=3.8" }, urls: [wheel(any, { requires_python: ">= 3.13, <4" })] }), "python\t>=3.13,<4\n\n\n");
+  assert.match(pick({ info: { requires_python: ">=3.13" }, urls: [wheel(any, { requires_python: ">=3.8" })] }), /^ok\t/);
+  // What is not understood refuses nothing.
+  for (const requires of ["whatever", ">=3.8.0rc1", ">=3.6.*"]) assert.match(pick({ urls: [wheel(any, { requires_python: requires })] }), /^ok\t/, requires);
+  // Of several, the one that runs here.
+  assert.match(pick({ urls: [wheel(any, { requires_python: ">=3.13" }), wheel("p-2.0-py2.py3-none-any.whl", { requires_python: ">=3.6" })] }), /^ok\t\S+py2\.py3-none-any\.whl\t/);
 });
