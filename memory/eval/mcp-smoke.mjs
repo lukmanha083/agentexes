@@ -84,7 +84,7 @@ for (const [k, [mode, version]] of [["auto", "2026-07-28"], ["legacy", "2025-11-
   const { client, use, json } = await connect("mcp?zone=Asia/Jakarta", lena, mode);
   check("version", client.getNegotiatedProtocolVersion() === version, client.getNegotiatedProtocolVersion());
   const { tools } = await client.listTools();
-  check("nine tools", tools.length === 9, tools.map((t) => t.name));
+  check("ten tools", tools.length === 10, tools.map((t) => t.name));
   let r = await json("find_entity", { type: "customer", name: "Maria Chen" });
   check("find_entity", r.id === "cust-42", r);
   r = await json("find_entity", { type: "order", name: "Maria Chen", path: "last_order" });
@@ -106,6 +106,8 @@ for (const [k, [mode, version]] of [["auto", "2026-07-28"], ["legacy", "2025-11-
   check("save_note", r.text === "Saved.", r);
   r = await use("search_memory", { query: `${lamp} lamp` });
   check("search_memory finds the note", r.text.includes("Okafor"), r);
+  r = await use("list_mentions", { question: "Which lamps are to be left where?", about: ["lamp", "delivery"] });
+  check("list_mentions has the note", r.text.includes(`${lamp} lamp`), r);
   const target = `order-${k + 1}`;
   r = await json("do_action", { action: "ship", target, effects: write(target, "shipped") });
   check("do_action, allowed", r.outcome === "allowed", r);
@@ -163,6 +165,7 @@ if (args.model) {
     ["Which item was in order-3? Look up the exact fact.", ["look_up"], /coffee/i],
     ["Keep for later: Maria Chen is away until the 9th of March.", ["save_note"], /./],
     ["Until when is Maria Chen away?", ["search_memory"], /9/],
+    ["On how many days, and which, is something noted of Maria Chen? Go through all notes.", ["list_mentions"], /\b(1|one)\b/i],
     ["Ship order-4 and mark its status as shipped.", ["do_action"], /ship/i],
     ["Ship order-7 and mark its status as shipped.", ["do_action"], /den|not allow|could ?n.t|cannot|can.t|not ship/i],
     ["Refund order-5, 900 euro, and mark its status as refunded.", ["do_action"], /den|not allow|could ?n.t|cannot|can.t|not/i],
@@ -173,7 +176,7 @@ if (args.model) {
     names.forEach((n) => used.add(n));
     check(`${task} [${names.join(", ")}]`, wanted.every((w) => names.includes(w)) && right.test(reply.text), reply.text);
   }
-  check(`all nine tools were chosen (${used.size})`, used.size === 9, [...used]);
+  check(`all ten tools were chosen (${used.size})`, used.size === 10, [...used]);
   const status = async (id) => (await admin("recall", { subject: id, predicate: "status" }))[0].value;
   const after = [await status("order-4"), await status("order-7"), await status("order-5"), await status("order-8")];
   check("the store holds what the rules allow, and no more", after.join() === "shipped,paid,paid,paid", after);
