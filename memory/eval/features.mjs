@@ -220,7 +220,12 @@ await feature("Runs, steps and skills", async () => {
   const { id: run } = await call("startRun", { actor: "bot", goal: "Fix the login of the shop" });
   const step = () => call("addStep", { actor: "bot", run, tool: "test", input: { file: "login" }, error: "timeout" });
   check("the first step was not done before", (await step()).before === null);
-  check("the same step again is noticed", (await step()).before?.times === 1);
+  const again = await step();
+  check("the same step again is noticed", again.before?.times === 1);
+  check("a step that fails is told that its tool failed so before", again.seen?.times === 1 && again.seen.last.n === 1, again);
+  await call("addStep", { actor: "bot", run, tool: "test", input: { file: "login", wait: 60 } });
+  const { troubles } = await call("troubles", { actor: "bot" });
+  check("the troubles of its tools are counted, with what then worked", troubles.length === 1 && troubles[0].times === 2 && troubles[0].then?.n === 3, troubles);
   const skill = await call("proposeSkill", { actor: "bot", name: "fix-login", when: "Fix a problem with the login", how: "1. Run the login test. 2. Read the session code.", for: [{ type: "agent" }], runs: [run] });
   check("a skill begins on trial", skill.state === "trial", skill);
   check("another agent is not given it", (await call("skills", { like: "login" }, { actor: "rob" })).length === 0);
@@ -234,7 +239,7 @@ await feature("Runs, steps and skills", async () => {
   const [given] = await call("skills", { like: "login" }, { actor: "rob" });
   check("then another agent is given it, with its record", given?.state === "active" && given.record.reached === 1, given);
   const kept = await call("run", { id: run });
-  check("the trace is kept", kept.trace.length === 2 && kept.skills.length === 1, kept);
+  check("the trace is kept", kept.trace.length === 3 && kept.skills.length === 1, kept);
   check("runs with a goal like it", (await call("runs", { like: "login broken", reached: true })).length === 1);
 });
 

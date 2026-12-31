@@ -1,5 +1,5 @@
 import { approvals, countUnclear, countWaiting, decided, decisionOf, giveApproval, keepUnclear, revokeApproval, settled, unclear, unclearEvent, useApproval, wait, waiting, waitingAction, type Approval, type Decided, type DecideInput, type Inbox, type SettleInput, type Waiting } from "./approvals";
-import { addStep, endRun, getRun, judgeable, judged, listRuns, RESULTS, rowOf, startRun, stepsOf, type Added, type EndRun, type JudgeRun, type Run, type RunQuery, type RunsQuery, type StartRun, type Step, type StepInput } from "./runs";
+import { addStep, endRun, getRun, judgeable, judged, listRuns, RESULTS, rowOf, startRun, stepsOf, troubles, type Added, type EndRun, type JudgeRun, type Run, type RunQuery, type RunsQuery, type StartRun, type Step, type StepInput, type Troubles, type TroublesQuery } from "./runs";
 import { countProposed, getSkill, listSkills, proposeSkill, readerOf, reviewable, reviewed, SKILL_STATES, skillFor, skillsOf, usable, useSkill, type ProposeSkill, type ReviewSkill, type Skill, type SkillsQuery, type UseSkill } from "./skills";
 import { LAYERS, offer, toCompact, turnContext, type Compactable, type ContextInput, type Near, type Offer, type ToCompact, type TurnContext } from "./layers";
 import { addToBase, baseHead, baseSince, countUse, deletingSpace, forgetSpace, isShared, listSpaces, openSpace, placeOf, reported, setReported, setShared, settleIn, shareable, usedCommon, waitsIn, type BaseEntry, type Place, type SpaceInfo, type SpacesQuery } from "./spaces";
@@ -917,6 +917,16 @@ export class Memory {
   runsOf(q: RunsQuery = {}, reader?: string): Run[] {
     valid.runsQuery(q, RESULTS);
     return listRuns(this.sql, q, this.keptTo(reader));
+  }
+
+  /** The ways in which tools failed in the late runs, the most frequent first. */
+  troubles(q: TroublesQuery = {}): Troubles {
+    return this.troublesOf(q);
+  }
+
+  troublesOf(q: TroublesQuery = {}, reader?: string): Troubles {
+    valid.troublesQuery(q);
+    return troubles(this.sql, q, this.keptTo(reader));
   }
 
   /** Whose runs a reader is kept to: their own, unless a policy allows them "readRuns". */
