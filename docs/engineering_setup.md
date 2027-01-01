@@ -21,7 +21,7 @@
 | Dependency updates | `.github/dependabot.yml` | Weekly |
 | Git repository | — | `github.com/lukmanha083/agentexes`, public for now |
 | GitHub settings and templates | `SECURITY.md`, `.github/` | See §6.4 |
-| Licence | `LICENSE` | MIT |
+| Licence | `LICENSE` | AGPL-3.0-only (MIT up to the release `ravm-v0.8.0`) |
 | Edge runtime (second component) | `edge/`, `docs/edge/`, `crates/edge-*` | ESP32 firmware and its test containers, each a workspace of its own (Xtensa toolchain, `build-std`, `unsafe` FFI), with their own `[lints]`, lock files and `deny.toml`; WAMR as a submodule (`.gitmodules`). Setup and status in `edge/README.md`. What runs on a laptop is in the workspace, under its rules: `edge-core` (the image store, over a flash the firmware supplies, tested with power cuts at every byte; a running container's handles, timers, pins, events, compute time and exit codes; the manifest of contract C1 with its rules, in the data model of C3 §2; and the grants a manifest makes, as each host call asks them), `edge-proto` (the development channel's request signing and announcement), both of which the firmware also builds on, and `edge-cli` (the `edge` command, with the JSON form of a manifest; its JSON reader is written by hand, as the CBOR of `edge-core` is) |
 | Sandbox (third component) | `sandbox/` | A Linux user space for an agent's shell commands, in a Durable Object: a Cargo workspace of its own with its guide, documents and Worker, which is deployed by hand. Its one dependency is `libm` (floating point without `std`, for the emulator), declared in its own `[workspace.dependencies]` |
 | Sandbox CI | `.github/workflows/sandbox.yml` | Runs when `sandbox/` changes; see §6.1 |

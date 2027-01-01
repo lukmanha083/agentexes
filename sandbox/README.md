@@ -256,4 +256,4 @@ To try other Alpine packages, unpack their `.apk` files (they are tar archives) 
 
 ## Licence
 
-MIT. BusyBox, which the tests and the default image use as a guest program, is GPL-2.0: it is fetched, not stored here, and it is not linked into the sandbox.
+AGPL-3.0-only, as the repository (`../LICENSE`). BusyBox, which the tests and the default image use as a guest program, is GPL-2.0: it is fetched, not stored here, and it is not linked into the sandbox.
