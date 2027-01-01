@@ -163,7 +163,7 @@ pub enum Outcome {
     /// a process run by a shard.
     Wants,
     /// The process is in front of a call of introspection (contract 10
-    /// §4), and says what it asks ([`Process::asks`]). It stays in
+    /// §4), and says what it asks (`Process::asks`). It stays in
     /// front of the instruction, in its turn. Run it again when it was
     /// answered. Only from a process run by a shard.
     Asks,
@@ -205,7 +205,7 @@ enum Stop {
     /// done nothing, and runs again.
     Wants,
     /// The shard is asked what an actor or itself is
-    /// ([`Process::asks`]): the instruction runs again with the answer.
+    /// (`Process::asks`): the instruction runs again with the answer.
     Asks,
 }
 

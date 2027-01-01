@@ -4371,6 +4371,12 @@ impl Shard {
                     if let Some(actor) = self.actors.get_mut(&serial) {
                         actor.process.tell(told);
                     }
+                    // One that was read for the question need not stay
+                    // until the slice of the shard ends (contract 06
+                    // §8.1): an actor may ask about many.
+                    if self.actors.len() > self.config.max_loaded || self.pressed() {
+                        self.relieve();
+                    }
                     match budget.left() {
                         0 => self.queues[priority.queue()].push_back((serial, self.now)),
                         rest => {
