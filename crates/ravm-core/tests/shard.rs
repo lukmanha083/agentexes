@@ -5,7 +5,9 @@ mod common;
 
 use common::vm::*;
 use ravm_core::interp::{Class, Process};
-use ravm_core::shard::{Config, Exit, HIGH_RUN, Priority, Progress, Record, Shard, SpawnError};
+use ravm_core::shard::{
+    Busy, Config, Exit, HIGH_RUN, Priority, Progress, Record, Shard, SpawnError,
+};
 use ravm_format::instr::Opcode;
 use ravm_format::term::{Id, Term};
 
@@ -639,6 +641,55 @@ fn an_actor_that_never_yields_does_not_stop_the_others() {
     assert_eq!(end_of(&shard, &records, counter), End::Normal);
     assert!(ends(&shard, &records).iter().all(|(pid, _)| *pid != stuck));
     assert_eq!(shard.actors(), 1);
+}
+
+#[test]
+fn a_shard_says_how_many_are_runnable_and_since_when_without_a_slice() {
+    let mut shard = shard();
+    let none = Busy {
+        runnable: 0,
+        since: None,
+        requests: 0,
+    };
+    assert_eq!(shard.busy(), none);
+    shard.advance(10);
+    spawn(&mut shard, "forever", &[], Priority::Normal);
+    shard.advance(30);
+    spawn(&mut shard, "forever", &[], Priority::Normal);
+    let counter = spawn(&mut shard, "count", &[int(20_000)], Priority::Normal);
+    // Runnable since they were made, the first of them longest.
+    assert_eq!(
+        shard.busy(),
+        Busy {
+            runnable: 3,
+            since: Some(10),
+            requests: 0
+        }
+    );
+    // It is said, not changed, by the asking.
+    assert_eq!(shard.busy(), shard.busy());
+    // An actor that had a slice is runnable since then: the time the
+    // shard was told last.
+    shard.advance(70);
+    let mut records = Vec::new();
+    for _ in 0..10 {
+        assert_eq!(shard.run(), Progress::More);
+        records.extend(shard.take_records());
+    }
+    assert_eq!(end_of(&shard, &records, counter), End::Normal);
+    assert_eq!(
+        shard.busy(),
+        Busy {
+            runnable: 2,
+            since: Some(70),
+            requests: 0
+        }
+    );
+    // One that waits is not runnable.
+    let mut shard = self::shard();
+    spawn(&mut shard, "count", &[int(3)], Priority::Normal);
+    settle(&mut shard, 10);
+    assert_eq!(shard.busy(), none);
 }
 
 #[test]

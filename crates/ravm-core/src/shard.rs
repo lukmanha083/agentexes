@@ -1119,6 +1119,18 @@ enum Until {
     Never,
 }
 
+/// What a shard says of its load ([`Shard::busy`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Busy {
+    /// The actors that are runnable.
+    pub runnable: usize,
+    /// The shard's time since which the actor that has been runnable
+    /// longest without a slice has been so; none when none is runnable.
+    pub since: Option<u64>,
+    /// The requests of host calls that are unanswered.
+    pub requests: usize,
+}
+
 /// What a search of the mailbox came to.
 enum Looked {
     Found(usize),
@@ -1994,7 +2006,9 @@ pub struct Shard {
     /// Live actors by Pid serial.
     actors: BTreeMap<NonZeroU64, Actor>,
     /// Runnable actors: `max`, `high`, `normal`.
-    queues: [VecDeque<NonZeroU64>; 3],
+    /// Each with the shard's time when it joined its queue, which it
+    /// has been runnable without a slice since (contract 10 §3.1).
+    queues: [VecDeque<(NonZeroU64, u64)>; 3],
     /// The registry of names (contract 05 §6): atom to actor.
     names: BTreeMap<u32, NonZeroU64>,
     /// The same, by actor.
@@ -2519,7 +2533,7 @@ impl Shard {
         for (serial, actor) in &mut self.actors {
             if actor.process.wants() == Some(hash) {
                 actor.process.roused();
-                self.queues[actor.priority.queue()].push_back(*serial);
+                self.queues[actor.priority.queue()].push_back((*serial, self.now));
             }
         }
     }
@@ -3020,7 +3034,7 @@ impl Shard {
         self.recount(serial);
         self.live.insert(serial);
         self.count += 1;
-        self.queues[priority.queue()].push_back(serial);
+        self.queues[priority.queue()].push_back((serial, self.now));
         self.records.push(Record::Spawned {
             pid: self.pid(serial),
             parent: parent.map(|parent| self.pid(parent)),
@@ -3270,7 +3284,7 @@ impl Shard {
         }
         let priority = Priority::of(priority);
         if starts && !roused {
-            self.queues[priority.queue()].push_back(serial);
+            self.queues[priority.queue()].push_back((serial, self.now));
         }
         let place = restored.place;
         self.actors.insert(
@@ -3875,7 +3889,7 @@ impl Shard {
                 // was spawned during it is in its queue already.
                 if let Phase::Parked { place } = actor.phase {
                     actor.rouse(place, self.id, issued);
-                    self.queues[actor.priority.queue()].push_back(serial);
+                    self.queues[actor.priority.queue()].push_back((serial, self.now));
                     self.recount(serial);
                 }
                 continue;
@@ -3886,7 +3900,7 @@ impl Shard {
             match row.as_deref().map(rows::read_actor) {
                 Some(Some((priority, _, _))) => {
                     self.roused.0.insert(serial);
-                    self.queues[Priority::of(priority).queue()].push_back(serial);
+                    self.queues[Priority::of(priority).queue()].push_back((serial, self.now));
                 }
                 // Its row cannot be read: it exits here (§9.3).
                 Some(None) => {
@@ -3911,7 +3925,7 @@ impl Shard {
                 Place::Start => {
                     // At its start and without its `due` row.
                     actor.phase = Phase::Running;
-                    self.queues[actor.priority.queue()].push_back(serial);
+                    self.queues[actor.priority.queue()].push_back((serial, self.now));
                     continue;
                 }
                 Place::Receive => None,
@@ -3936,21 +3950,19 @@ impl Shard {
     /// The actor that runs next, taken out of its queue.
     fn pick(&mut self) -> Option<NonZeroU64> {
         let [max, high, normal] = &mut self.queues;
-        if let Some(serial) = max.pop_front() {
-            return Some(serial);
-        }
-        if normal.is_empty() {
+        let next = if !max.is_empty() {
+            max.pop_front()
+        } else if normal.is_empty() {
             self.high_run = 0;
-            return high.pop_front();
-        }
-        if self.high_run < HIGH_RUN
-            && let Some(serial) = high.pop_front()
-        {
+            high.pop_front()
+        } else if self.high_run < HIGH_RUN && !high.is_empty() {
             self.high_run += 1;
-            return Some(serial);
-        }
-        self.high_run = 0;
-        normal.pop_front()
+            high.pop_front()
+        } else {
+            self.high_run = 0;
+            normal.pop_front()
+        };
+        next.map(|(serial, _)| serial)
     }
 
     /// One shard slice: runs actors until the slice's reductions are spent
@@ -4258,7 +4270,7 @@ impl Shard {
             if let Some(settled) = settled {
                 match settled {
                     None if turn_reductions >= ceiling => self.exit(serial, Exit::TurnLimit),
-                    None => self.queues[priority.queue()].push_back(serial),
+                    None => self.queues[priority.queue()].push_back((serial, self.now)),
                     Some(Ok(_)) if turn_reductions > ceiling => self.exit(serial, Exit::TurnLimit),
                     Some(Ok((reference, timeout))) => self.end_turn(serial, reference, timeout),
                     // As for any other end of a turn: over its ceiling, it
@@ -4278,7 +4290,7 @@ impl Shard {
                 if turn_reductions >= ceiling {
                     self.exit(serial, Exit::TurnLimit);
                 } else if let Phase::Looking { .. } = phase {
-                    self.queues[priority.queue()].push_back(serial);
+                    self.queues[priority.queue()].push_back((serial, self.now));
                 }
                 continue;
             };
@@ -4290,7 +4302,7 @@ impl Shard {
                     if let Some(actor) = self.actors.get_mut(&serial) {
                         actor.settling = Some(Box::new((reference, timeout, settle)));
                     }
-                    self.queues[priority.queue()].push_back(serial);
+                    self.queues[priority.queue()].push_back((serial, self.now));
                     continue;
                 }
                 Outcome::Receive { reference, timeout } => {
@@ -4301,7 +4313,7 @@ impl Shard {
                 // it may have.
                 Outcome::Paused | Outcome::Yielded if turn_reductions >= ceiling => Exit::TurnLimit,
                 Outcome::Paused | Outcome::Yielded => {
-                    self.queues[priority.queue()].push_back(serial);
+                    self.queues[priority.queue()].push_back((serial, self.now));
                     continue;
                 }
                 // A module its host may have: the actor waits in its
@@ -4453,7 +4465,7 @@ impl Shard {
             until,
             next: actor.first_candidate(reference, self.id, self.serials.next_reference()),
         };
-        self.queues[actor.priority.queue()].push_back(serial);
+        self.queues[actor.priority.queue()].push_back((serial, self.now));
         self.recount(serial);
     }
 
@@ -5697,7 +5709,7 @@ impl Shard {
                     until: Until::Never,
                     next: actor.mailbox.len() - 1,
                 };
-                self.queues[actor.priority.queue()].push_back(serial);
+                self.queues[actor.priority.queue()].push_back((serial, self.now));
             } else {
                 actor.unpaid += 1;
             }
@@ -6068,6 +6080,30 @@ impl Shard {
             records: read.records.into(),
         });
         Ok(())
+    }
+
+    /// What the shard says of its load (contract 10 §3.1): how many
+    /// actors are runnable, the time since which the one that has been
+    /// so longest has had no slice, and the requests of host calls that
+    /// are unanswered. It follows from what the shard was given and the
+    /// times it was told, and not from what it has in memory.
+    #[must_use]
+    pub fn busy(&self) -> Busy {
+        // One that a signal ended in its queue is there until its turn
+        // comes: it is counted, and waits for no slice.
+        let waits = |(serial, _): &&(NonZeroU64, u64)| {
+            self.actors.contains_key(serial) || self.roused.0.contains(serial)
+        };
+        Busy {
+            runnable: self.queues.iter().map(VecDeque::len).sum(),
+            since: self
+                .queues
+                .iter()
+                .filter_map(|queue| queue.iter().find(waits))
+                .map(|(_, since)| *since)
+                .min(),
+            requests: self.requests.len(),
+        }
     }
 
     /// How many messages of other shards were dropped since the shard
@@ -6465,7 +6501,7 @@ impl Shard {
                 actor.process.time_out();
                 actor.clean = false;
                 actor.phase = Phase::Running;
-                self.queues[actor.priority.queue()].push_back(serial);
+                self.queues[actor.priority.queue()].push_back((serial, self.now));
                 self.recount(serial);
                 fired += 1;
             }
@@ -6732,9 +6768,23 @@ impl Shard {
             "the set of serials is not the actors in memory",
         )?;
         holds(
+            self.queues.iter().all(|queue| {
+                queue
+                    .iter()
+                    .zip(queue.iter().skip(1))
+                    .all(|((_, one), (_, next))| one <= next)
+                    && queue.back().is_none_or(|(_, since)| *since <= self.now)
+            }),
+            "an actor joined a queue before the one ahead of it, or at a time the shard was not told",
+        )?;
+        holds(
             self.roused.0.iter().all(|serial| {
                 !self.actors.contains_key(serial)
-                    && self.queues.iter().flatten().any(|queued| queued == serial)
+                    && self
+                        .queues
+                        .iter()
+                        .flatten()
+                        .any(|(queued, _)| queued == serial)
             }),
             "an actor a recovery roused is in memory, or in no queue",
         )?;
@@ -6835,8 +6885,8 @@ impl Shard {
                 actor.mailbox_bytes == bytes,
                 "the size of a mailbox is not that of its messages",
             )?;
-            let queued = |queue: &VecDeque<NonZeroU64>| {
-                queue.iter().filter(|queued| *queued == serial).count()
+            let queued = |queue: &VecDeque<(NonZeroU64, u64)>| {
+                queue.iter().filter(|(queued, _)| queued == serial).count()
             };
             holds(
                 actor.process.wants().is_none_or(|hash| {
@@ -7999,7 +8049,7 @@ end
                 abroad: None,
             });
         }
-        let cases: [(&str, Damage); 31] = [
+        let cases: [(&str, Damage); 32] = [
             ("a serial without an actor", |shard, _, _| {
                 shard.live.insert(nobody());
             }),
@@ -8015,7 +8065,7 @@ end
             }),
             ("one that was roused and is in memory", |shard, a, _| {
                 shard.roused.0.insert(a);
-                shard.queues[Priority::High.queue()].push_back(a);
+                shard.queues[Priority::High.queue()].push_back((a, 0));
             }),
             ("a name in one map only", |shard, a, _| {
                 shard.named.insert(a, 5);
@@ -8076,11 +8126,19 @@ end
             (
                 "one that waits in a queue that is not its own",
                 |shard, a, _| {
-                    shard.queues[Priority::High.queue()].push_back(a);
+                    shard.queues[Priority::High.queue()].push_back((a, 0));
+                },
+            ),
+            (
+                "one that joined a queue at a time to come",
+                |shard, a, _| {
+                    let later = shard.now + 1;
+                    shard.queues[Priority::Normal.queue()].push_back((a, later));
+                    actor(shard, a).phase = Phase::Running;
                 },
             ),
             ("one that waits in its own queue", |shard, a, _| {
-                shard.queues[Priority::Normal.queue()].push_back(a);
+                shard.queues[Priority::Normal.queue()].push_back((a, 0));
             }),
             ("a timer that is nobody's", |shard, a, _| {
                 shard.timers.insert((5, a));

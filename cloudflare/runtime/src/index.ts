@@ -87,6 +87,7 @@ const CALLS: readonly string[] = [...TAKES.filter((name) => name !== "retire" &&
  *    POST /shard/NAME/watch          the alarms of its memory, for a test
  *    POST /shard/NAME/ring           `?in=`: arms the alarm by hand, for a test
  *    POST /shard/NAME/mark           `?floor=&ratio=`: when the object ends itself to give its memory back, for a test
+ *    POST /shard/NAME/strain         `?wait=&clear=&runnable=`: the marks the shard is overloaded by, two in milliseconds and a count of actors, for a test
  *    POST /shard/NAME/bloat          `?mib=`: has the object take memory until the platform resets it, for a test
  *    POST /shard/NAME/peers          `{"INDEX": "NAME", …}`: which object is which shard of the namespace
  *    POST /shard/NAME/deliver        a batch of another shard, answered with the mark when it is applied (contract 08 §11.2)
@@ -310,7 +311,7 @@ export default {
       }
     }
 
-    const asked = /^\/shard\/([a-z0-9_-]{1,64})\/((?:call|give)\/([a-z_]+)|request|settle|script|measure|fuse|watch|ring|mark|bloat|module|release|follow|retire|peers|deliver|network|bind|resources|mishaps|rows|end|clear)$/.exec(url.pathname);
+    const asked = /^\/shard\/([a-z0-9_-]{1,64})\/((?:call|give)\/([a-z_]+)|request|settle|script|measure|fuse|watch|ring|mark|strain|bloat|module|release|follow|retire|peers|deliver|network|bind|resources|mishaps|rows|end|clear)$/.exec(url.pathname);
     if (asked === null) return answer(404, { error: "POST /shard/NAME/call/EXPORT" });
     const [, name, what, call] = asked;
     const shard = env.SHARD.get(env.SHARD.idFromName(name!));
@@ -410,6 +411,16 @@ export default {
         const mib = Number(url.searchParams.get("mib"));
         if (!Number.isSafeInteger(mib) || mib < 8 || mib > 512) return answer(400, { error: "mib must be a whole number from 8 to 512" });
         return answer(200, await shard.bloat(mib));
+      }
+      if (what === "strain") {
+        const wait = Number(url.searchParams.get("wait"));
+        const clear = Number(url.searchParams.get("clear"));
+        const runnable = Number(url.searchParams.get("runnable"));
+        if (!Number.isSafeInteger(wait) || !Number.isSafeInteger(clear) || !Number.isSafeInteger(runnable) || clear < 0 || wait < clear || runnable < 1) {
+          return answer(400, { error: "wait and clear are whole numbers of milliseconds, clear from 0 up and wait no less, and runnable a whole number from 1 up" });
+        }
+        await shard.strain({ wait, clear, runnable });
+        return answer(200, { wait, clear, runnable });
       }
       if (what === "mark") {
         const floor = Number(url.searchParams.get("floor"));

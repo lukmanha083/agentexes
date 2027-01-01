@@ -38,6 +38,9 @@ export interface Rows {
 export interface Given {
   result: number;
   output: Uint8Array;
+  /** The shard is overloaded (contract 10 §3.4): said to the gateway
+   *  with what it asked. */
+  busy?: true;
 }
 
 /** How an actor ended (contract 07 §3.6): `how`, and the reason as a
@@ -59,6 +62,8 @@ export interface Asked extends Ended {
   /** The mark of the memory that answered: another mark is another
    *  life of the object. */
   memory: string;
+  /** The shard is overloaded (contract 10 §3.4). */
+  busy?: true;
 }
 
 /** What an alarm found and did, for a test to read. */
@@ -407,6 +412,33 @@ const FILL = "h_fill";
 /** The answer of [`Shard.place`] of a shard at its mark: not a result of
  *  the module (contract 07 §3.7), which has no such number. */
 export const FULL = -100;
+/** The answer of a shard that is overloaded to what the gateway asks
+ *  (contract 10 §3.3): not a result of the module either. */
+export const LOADED = -101;
+
+/** When a shard is overloaded (contract 10 §3.2). By how long the actor
+ *  that has been runnable longest has had no slice: from `wait` on it
+ *  is, and below `clear` it is no more. And by how many are runnable:
+ *  it is when they were `runnable` or more for all of `clear`, and no
+ *  more when they are fewer. */
+export interface Strain {
+  wait: number;
+  clear: number;
+  runnable: number;
+}
+const STRAIN: Strain = { wait: 2_000, clear: 500, runnable: 16 };
+
+/** What a shard says of its load (contract 10 §3.1). */
+export interface Load {
+  runnable: number;
+  /** The time since which an actor has been runnable without a slice,
+   *  -1 when none is. */
+  since: number;
+  requests: number;
+  refused: number;
+  dropped_full: number;
+  dropped_bad: number;
+}
 
 /** What a shard says of its fill: the thousandths, and what they are of. */
 export interface Fill {
@@ -600,6 +632,15 @@ export class Shard extends DurableObject<Env> {
   #scripted: Runtime | null = null;
   /** When the object ends itself, and whether it is to. */
   #mark: Mark = MARK;
+  #strain: Strain = STRAIN;
+  /** Whether the shard was overloaded when that was last looked at:
+   *  between the two marks it stays what it was. Of this memory only. */
+  #overloaded = false;
+  /** Since when the runnable actors have been as many as the mark,
+   *  whenever that was looked at; null when they were fewer last. */
+  #crowded: number | null = null;
+  /** What of the gateway's was refused for overload, in this memory. */
+  turned = 0;
   #restart = false;
   /** The fill this shard last said to the registry: null for none, and
    *  undefined before it is read from the object's database. */
@@ -1579,6 +1620,7 @@ export class Shard extends DurableObject<Env> {
           result = Math.min(runtime.persist(), 0);
         }
         if (result === 0) timer = runtime.next_timer();
+        this.#crowd(this.#load(), Date.now());
         // After the commit, and after `stopped` too: what was committed
         // before may leave (contract 07 §3.6).
         this.#news(runtime);
@@ -1968,16 +2010,79 @@ export class Shard extends DurableObject<Env> {
     return null;
   }
 
+  /** What the shard says of its load, if there is one in memory that
+   *  can say. Nothing is activated for it. */
+  #load(): Load | null {
+    const runtime = this.#runtime;
+    if (runtime === null) return null;
+    let result: number;
+    let output: Uint8Array;
+    try {
+      [result, output] = runtime.gives("busy");
+    } catch {
+      return null;
+    }
+    if (result < 0) return null;
+    const [runnable, after] = uleb(output, 0);
+    const since = Number(new DataView(output.buffer, output.byteOffset + after, 8).getBigInt64(0, true));
+    let at = after + 8;
+    const count = (): number => {
+      const [value, next] = uleb(output, at);
+      at = next;
+      return Number(value);
+    };
+    return { runnable: Number(runnable), since, requests: count(), refused: count(), dropped_full: count(), dropped_bad: count() };
+  }
+
+  /** Whether the shard is overloaded (contract 10 §3.2): the actor
+   *  that has been runnable longest has had no slice for `wait`, and
+   *  until that is less than `clear`. A shard that is not in memory is
+   *  not, and is not woken to say so. No state of it is stored. */
+  #strained(): boolean {
+    const load = this.#load();
+    const now = Date.now();
+    this.#crowd(load, now);
+    const since = load?.since ?? -1;
+    const lag = since < 0 ? -1 : now - since;
+    const crowded = this.#crowded !== null && now - this.#crowded >= this.#strain.clear;
+    if (lag > this.#strain.wait || crowded) this.#overloaded = true;
+    else if (lag < this.#strain.clear && this.#crowded === null) this.#overloaded = false;
+    return this.#overloaded;
+  }
+
+  /** Notes whether the runnable actors are as many as the mark: the
+   *  pump looks after every slice, so that "for all of `clear`" is of
+   *  every slice in it. */
+  #crowd(load: Load | null, now: number): void {
+    if (load === null || load.runnable < this.#strain.runnable) this.#crowded = null;
+    else this.#crowded ??= now;
+  }
+
+  /** An answer to the gateway, with whether the shard is overloaded. */
+  #saying<T extends object>(answer: T, outside: boolean): T & { busy?: true } {
+    return outside && this.#strained() ? { ...answer, busy: true } : answer;
+  }
+
+  /** The answer to what the gateway asks of a shard that is overloaded
+   *  (contract 10 §3.3), or null: nothing was done, and no row made. */
+  #turn(outside: boolean): Given | null {
+    if (!outside || !this.#strained()) return null;
+    this.turned += 1;
+    return { result: LOADED, output: new Uint8Array(), busy: true };
+  }
+
   /** `spawn`, `send` or `whereis` of a shard that the pump runs. It is
    *  answered when the transaction that holds the input is committed,
    *  and not before: nobody is told of an input that may be lost
    *  (contract 07 §6.2). The gate of the object holds the answer until
    *  that commit is durable (`platform.md` §7.1). */
-  async give(name: "spawn" | "start" | "send" | "whereis", input: Uint8Array, end = false, release = 0): Promise<Given> {
+  async give(name: "spawn" | "start" | "send" | "whereis", input: Uint8Array, end = false, release = 0, outside = false): Promise<Given> {
+    const turned = this.#turn(outside);
+    if (turned !== null) return turned;
     await this.#toward(release);
     let answer: Given | undefined;
     const output = this.#input(name, input, (refused) => (answer = refused));
-    if (output === null) return answer!;
+    if (output === null) return this.#saying(answer!, outside);
     await this.#wait<void>((waiter) => this.#committed.push(waiter));
     // For a test: the object is ended as soon as the input is
     // committed, with what was written waited for.
@@ -1986,7 +2091,7 @@ export class Shard extends DurableObject<Env> {
       await this.ctx.storage.sync();
       this.ctx.abort("ended by a test");
     }
-    return { result: output.length, output };
+    return this.#saying({ result: output.length, output }, outside);
   }
 
   /** A root actor without a name, placed here by the gateway (the input
@@ -1995,6 +2100,8 @@ export class Shard extends DurableObject<Env> {
    *  actor that is spawned by another, or started under a name, is not
    *  asked this. */
   async place(input: Uint8Array, by: "spawn" | "start" = "spawn", release = 0): Promise<Given> {
+    const turned = this.#turn(true);
+    if (turned !== null) return turned;
     await this.#toward(release);
     // An activation that fails has spawned nothing, and says so: a call
     // that fails at the gateway is one that may have.
@@ -2017,26 +2124,28 @@ export class Shard extends DurableObject<Env> {
         return { result: FULL, output: new Uint8Array() };
       }
     }
-    return this.give(by, input);
+    return this.give(by, input, false, 0, true);
   }
 
   /** A request: an actor is spawned from outside (the input of
    *  `ravm_spawn`), and the answer is how it ended, which is told when
    *  the transaction it ended in is committed. With it, how many slices
    *  the shard ran meanwhile and how long that took by the clock. */
-  async request(input: Uint8Array, by: "spawn" | "start" = "spawn", release = 0): Promise<Given | Asked> {
+  async request(input: Uint8Array, by: "spawn" | "start" = "spawn", release = 0, outside = false): Promise<Given | Asked> {
+    const turned = this.#turn(outside);
+    if (turned !== null) return turned;
     await this.#toward(release);
     let answer: Given | undefined;
     const began = Date.now();
     const slices = this.slices;
     const output = this.#input(by, input, (refused) => (answer = refused));
-    if (output === null) return answer!;
+    if (output === null) return this.#saying(answer!, outside);
     // The store of the instance that took the request: the instance may
     // be dropped before the answer is put together.
     const store = this.#runtime?.store;
     const serial = new DataView(output.buffer, output.byteOffset).getBigUint64(0, true);
     const ended = await this.#wait<Ended>((waiter) => this.#asked.set(serial, waiter));
-    return {
+    const asked: Asked = {
       result: 0,
       serial: serial.toString(),
       ...ended,
@@ -2045,6 +2154,7 @@ export class Shard extends DurableObject<Env> {
       fuse: store?.probe?.fuse ?? null,
       memory: this.memory,
     };
+    return this.#saying(asked, outside);
   }
 
   /** Waits until no actor of the shard is runnable: whether it came to
@@ -2148,6 +2258,7 @@ export class Shard extends DurableObject<Env> {
     restart: boolean;
     carried: Carried;
     made: Made;
+    load: (Load & { overloaded: boolean; turned: number; crowded_ms: number | null; marks: Strain }) | null;
     channels: { dropped: string; rejected: string; peers: number[]; guards: number; stalled: { peer: number; since: number; failures: number }[]; unknown: number[] };
     written: { rows_written: number; rows_read: number; commits: number } | null;
   }> {
@@ -2170,6 +2281,10 @@ export class Shard extends DurableObject<Env> {
       restart: this.#restart,
       carried: this.carried,
       made: this.made,
+      // What the shard says of its load, and what this memory refused
+      // of the gateway's for it (contract 10 §3).
+      load: ((load) =>
+        load === null ? null : { ...load, overloaded: this.#strained(), turned: this.turned, crowded_ms: this.#crowded === null ? null : Date.now() - this.#crowded, marks: this.#strain })(this.#load()),
       channels: {
         dropped: this.#dropped[0].toString(),
         rejected: this.#dropped[1].toString(),
@@ -2205,6 +2320,11 @@ export class Shard extends DurableObject<Env> {
   /** For a test: when the object ends itself to give its memory back. */
   async mark(mark: Mark): Promise<void> {
     this.#mark = mark;
+  }
+
+  /** For a test: the marks a shard is overloaded by. */
+  async strain(strain: Strain): Promise<void> {
+    this.#strain = strain;
   }
 
   /** For a test: arms the alarm for `ms` from now, whatever the shard

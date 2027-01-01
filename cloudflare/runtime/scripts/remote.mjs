@@ -51,6 +51,10 @@
 //                 the gateway, many at once too, host calls over theirs
 //                 are answered and not made, and the count holds when
 //                 the object of the counter or of a shard is ended
+//   overload      a shard that is held overloaded refuses what the
+//                 gateway asks and nothing else, another shard answers
+//                 meanwhile, and a shard given four times what it does
+//                 answers or refuses, and is as before afterwards
 //   sandbox       commands and files of a sandbox through a capability,
 //                 against the stand-in of the Worker: the sandbox lost
 //                 under a call, the object of the shard ended while a
@@ -78,7 +82,7 @@
 // Every part is run, also after one that failed. With --save the result
 // is kept as results/remote.json, and those of the conformance run, of
 // the clients and of the losses as results/conformance.json,
-// clients.json, clients-lose.json, clients-upgrade.json, plans.json, names.json, place.json, channels.json, channels-deploy.json, hosts.json, releases.json, follow.json, keys.json, quotas.json, sandbox.json, containers.json, sandbox-real.json, handover.json and losses.json. The clients need the
+// clients.json, clients-lose.json, clients-upgrade.json, plans.json, names.json, place.json, channels.json, channels-deploy.json, hosts.json, releases.json, follow.json, keys.json, quotas.json, overload.json, sandbox.json, containers.json, sandbox-real.json, handover.json and losses.json. The clients need the
 // deployment's shard open with its modules (`npm run bootstrap`).
 import { spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
@@ -118,6 +122,8 @@ const PARTS = [
   ["follow", ["follow.mjs", ...(save ? ["--save"] : [])]],
   ["keys", ["keys.mjs", ...(save ? ["--save"] : [])]],
   ["quotas", ["quotas.mjs", ...(save ? ["--save"] : [])]],
+  // At a small size: one load, for three seconds.
+  ["overload", ["overload.mjs", "--seconds=3", "--times=4", ...(save ? ["--save"] : [])]],
   ["sandbox", ["sandbox.mjs", ...(save ? ["--save"] : [])]],
   ["containers", ["containers.mjs", ...(save ? ["--save"] : [])]],
   ["sandbox-real", ["sandbox.mjs", "--binding=SANDBOX", "--real", ...(save ? ["--save=sandbox-real"] : [])]],
