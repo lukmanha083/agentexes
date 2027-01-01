@@ -72,6 +72,9 @@ export class Holder {
       let want = 1;
       if (share !== undefined) want = share.left === 0 && share.again === 0 ? Math.min(share.want * 2, MOST_WANTED) : Math.max(1, share.used);
       const ask = (async () => {
+        // The share ends by when it was asked for: what the call took
+        // is not added to its time.
+        const at = Date.now();
         let given: Share;
         try {
           given = await counter.take(quota, key, want);
@@ -82,7 +85,6 @@ export class Holder {
           if (share?.free !== true) throw error;
           given = { given: 1, for_ms: FREE_MS, free: true, retry: 0 };
         }
-        const at = Date.now();
         this.#shares.set(id, {
           left: given.free ? Number.MAX_SAFE_INTEGER : given.given,
           until: at + given.for_ms,
@@ -103,10 +105,11 @@ export class Holder {
   async name(counter: DurableObjectStub<Quotas>, quota: string, name: string): Promise<Over | null> {
     const id = `${quota}|${name}`;
     if ((this.#names.get(id) ?? 0) > Date.now()) return null;
+    const at = Date.now();
     const given = await counter.named(quota, name);
     if (given.given === 0) return await this.#over(counter, quota, "", given.retry);
     if (this.#names.size >= MOST_NAMES) this.#names.clear();
-    this.#names.set(id, Date.now() + given.for_ms);
+    this.#names.set(id, at + given.for_ms);
     return null;
   }
 

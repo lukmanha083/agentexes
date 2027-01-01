@@ -62,31 +62,36 @@ export class Quotas extends DurableObject<Env> {
     return { window, ends: (window + 1) * length };
   }
 
-  /** The amount of `quota` for `key` in this window, and what is used
-   *  of it; null if it is not declared. The amount of a window that
-   *  has begun is the one it began with. */
-  async #state(quota: string, key: string, window: number): Promise<{ used: number; amount: number; lent: number } | null> {
+  /** The window of `quota` now, with the amount of `key` in it and
+   *  what is used of it; `state` is null if the quota is not declared.
+   *  The amount of a window that has begun is the one it began with.
+   *  Nothing is waited for between the last look at the clock and at
+   *  the row and what this gives, so a caller that writes at once
+   *  counts from a number no other call has. */
+  async #state(quota: string, key: string): Promise<{ state: { used: number; amount: number; lent: number } | null; now: number; window: number; ends: number }> {
     const row = (): { window: number; used: number; amount: number; lent: number } | undefined =>
       this.ctx.storage.sql.exec<{ window: number; used: number; amount: number; lent: number }>("SELECT window, used, amount, lent FROM counts WHERE quota = ?1 AND key = ?2", quota, key).toArray()[0];
-    let has = row();
-    if (has !== undefined && has.window === window) return has;
-    const amount = (await quotasOf(this.env.REGISTRY)).get(`${quota}|${key}`);
-    // Another call may have begun the window while the registry was
-    // read: the row is read again, and nothing is waited for between
-    // this and the write of the caller, or two would count from the
-    // same number.
-    has = row();
-    if (has !== undefined && has.window === window) return has;
-    return amount === undefined ? null : { used: 0, amount, lent: 0 };
+    for (;;) {
+      const has = row();
+      const now = Date.now();
+      const { window, ends } = this.#window(quota, now);
+      if (has !== undefined && has.window === window) return { state: has, now, window, ends };
+      const amount = (await quotasOf(this.env.REGISTRY)).get(`${quota}|${key}`);
+      // The registry was waited for: the window may have ended, and
+      // another call may have begun this one.
+      const after = Date.now();
+      if (this.#window(quota, after).window !== window) continue;
+      const begun = row();
+      if (begun !== undefined && begun.window === window) return { state: begun, now: after, window, ends };
+      return { state: amount === undefined ? null : { used: 0, amount, lent: 0 }, now: after, window, ends };
+    }
   }
 
   /** A share of the rate `quota` of `key` (the namespace's, if that is
    *  empty): at most `want` uses, and at most a sixteenth of what is
    *  left of the window, rounded up. */
   async take(quota: string, key: string, want: number): Promise<Share> {
-    const now = Date.now();
-    const { window, ends } = this.#window(quota, now);
-    const state = await this.#state(quota, key, window);
+    const { state, now, window, ends } = await this.#state(quota, key);
     if (state === null) return { given: Math.max(1, want), for_ms: SHARE_MS, free: true, retry: 0 };
     const left = state.amount - state.used;
     if (left <= 0) {
@@ -114,18 +119,12 @@ export class Quotas extends DurableObject<Env> {
    *  names `quota`: a name the window has is counted once (contract 10
    *  §2.3). The answer holds to the end of the window. */
   async named(quota: string, name: string): Promise<Share> {
-    const now = Date.now();
-    const { window, ends } = this.#window(quota, now);
     const sql = this.ctx.storage.sql;
-    const row = sql.exec<{ window: number; amount: number }>("SELECT window, amount FROM counts WHERE quota = ?1 AND key = ''", quota).toArray()[0];
-    let amount: number;
-    if (row !== undefined && row.window === window) amount = row.amount;
-    else {
-      const declared = (await quotasOf(this.env.REGISTRY)).get(`${quota}|`);
-      if (declared === undefined) return { given: 1, for_ms: SHARE_MS, free: true, retry: 0 };
-      amount = declared;
-      sql.exec("DELETE FROM names WHERE quota = ?1 AND window <> ?2", quota, window);
-    }
+    const { state, now, window, ends } = await this.#state(quota, "");
+    if (state === null) return { given: 1, for_ms: SHARE_MS, free: true, retry: 0 };
+    const { amount } = state;
+    const row = sql.exec<{ window: number }>("SELECT window FROM counts WHERE quota = ?1 AND key = ''", quota).toArray()[0];
+    if (row?.window !== window) sql.exec("DELETE FROM names WHERE quota = ?1 AND window <> ?2", quota, window);
     const known = sql.exec("SELECT 1 FROM names WHERE quota = ?1 AND name = ?2 AND window = ?3", quota, name, window).toArray().length > 0;
     const used = sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM names WHERE quota = ?1 AND window = ?2", quota, window).one().n;
     if (!known && used >= amount) return { given: 0, for_ms: ends - now, free: false, retry: Math.max(1, Math.ceil((ends - now) / 1000)) };

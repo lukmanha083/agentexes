@@ -1760,7 +1760,8 @@ export class Shard extends DurableObject<Env> {
    *  reason it is answered with otherwise, `unavailable` when the
    *  counter was not reached. */
   async #counted(call: Call): Promise<"quota" | "unavailable" | null> {
-    const as = countedAs(call, this.#table.get(call.name), this.#bound[call.name]?.binding !== undefined);
+    const binding = this.#bound[call.name]?.binding;
+    const as = countedAs(call, this.#table.get(call.name), binding !== undefined && (this.env as unknown as Record<string, unknown>)[binding] !== undefined);
     if (as === null) return null;
     const counter = this.env.QUOTAS.get(this.env.QUOTAS.idFromName(NAMESPACE));
     try {

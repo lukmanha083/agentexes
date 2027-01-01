@@ -166,8 +166,6 @@ try {
     "a field it has not": await quota({ name: "requests", amount: 1, window: 5 }),
   };
   for (const [what, answered] of Object.entries(none)) expect(answered.status === 400, `${what} is refused: ${answered.status}`);
-  const beyond = await call(secrets.user, "/quotas", null, "GET");
-  expect(beyond.status === 401 || beyond.status === 403, `the quotas are not read by a key of a caller: ${beyond.status}`);
 
   for (const name of Object.keys(secrets)) {
     const made = await call(ADMIN, "/keys", { name: key(name), digest: createHash("sha256").update(secrets[name]).digest("hex"), rights });
@@ -187,6 +185,8 @@ try {
   // Every place the gateway answers from has the quotas and the keys
   // after the time it keeps its copies (`KEYS_AGE_MS`).
   await sleep(11_000);
+  const beyond = await call(secrets.user, "/quotas", null, "GET");
+  expect(beyond.status === 403, `the quotas are not read by a key of a caller: ${beyond.status}`);
 
   // An amount: the namespace has more actors than none.
   const full = await call(secrets.free, "/gateway/start", { entry: "keeper-anon" });

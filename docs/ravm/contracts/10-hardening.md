@@ -324,7 +324,7 @@ The level of a deployment is in its registry, and is 1 until it is raised.
 4. The level is raised in the registry, by the key with `admin`. The registry refuses a level that is not the next, and one that a shard which reported cannot run at.
 5. Every shard learns of the level as it learns of a release (specification §11): it is told with every request of the gateway and every batch. It does not come to it as to a release, on the instance that runs: a shard that is opened at a lesser level ends its instance when it is settled and is opened again at the new one. **That costs the shard its memory and its volatile actors, as a deploy does** (specification §11), a second time after the deploy that brought the build; a shard that sleeps pays nothing, and wakes at the new level. A shard that runs and is neither asked by the gateway nor sent a batch is told nothing, and stays at its level until the first of those or its next opening; meanwhile it writes what every build of the deployment reads, so nothing waits for it. Nothing of a shard is rewritten for it: the new forms are written as the rows that need them are next written.
 
-A shard says its build, the level it is opened at and its `oldest` and `newest` with the report of its fill.
+A shard says its build, the level it is opened at and its `oldest` and `newest` with the report of its fill, and whenever one of them is not what it last said, whether its fill has changed or not: so a shard that is opened with a new build says so in that life.
 
 ### 6.4 What is refused
 
