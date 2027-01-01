@@ -1854,13 +1854,13 @@ Under `npx wrangler dev` (1 January 2027), every expectation held:
 
 The same request of a keeper through the gateway, 30 rounds, by the token, by a key without a quota and by a key with one it does not come near:
 
-| | Median | Ninth decile |
+| | Under `wrangler dev`: median, ninth decile | On Cloudflare: median, ninth decile |
 |---|---|---|
-| The token | 10.1 ms | 11.3 ms |
-| A key without a quota | 10.0 ms | 11.2 ms |
-| A key with a quota of its requests | 10.2 ms | 12.3 ms |
+| The token | 10.1 ms, 11.3 ms | 54.2 ms, 69.8 ms |
+| A key without a quota | 10.0 ms, 11.2 ms | 54.6 ms, 60.7 ms |
+| A key with a quota of its requests | 10.2 ms, 12.3 ms | 58.2 ms, 104.7 ms |
 
-Under `npx wrangler dev`, one run: no cost is seen beside a request. A key that is asked one request after the other asks the counter for 1, 2, 4 and so on, so 30 requests in a row take five calls of the counter and five rows, by how a holder asks (not counted in the run). **Not measured on Cloudflare**, where a call of another object is some tens of milliseconds (§36.3): the first request of a key in ten seconds pays one such call for each quota it is held against, and the others none.
+One run each (1 January 2027; on Cloudflare the preview of pull request #289, whose run of `quotas` held every expectation). Under `wrangler dev` no cost is seen. On Cloudflare the key with a quota is 4 ms slower in the median and 35 to 44 ms in the ninth decile: a key that is asked one request after the other asks the counter for 1, 2, 4 and so on, so 30 requests in a row take five calls of the counter and five rows, by how a holder asks (not counted in the run), and those few requests pay a call of another object each. The first request of a key in ten seconds pays one such call for each quota it is held against, and the others none.
 
 ### 37.4 What is not there yet
 
