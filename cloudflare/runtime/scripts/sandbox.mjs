@@ -276,7 +276,11 @@ try {
       const entry = { resource, troubles, back_ms: Date.now() - began, replies: [waited, counted, file].map(shown) };
       expect(same(waited, resource === "box" ? error("interrupted") : ran(0, WAITED)), `${resource}: a command the shard was lost under: ${entry.replies[0]}`);
       expect(same(counted, reply) || resource === "box", `${resource}: the next command: ${entry.replies[1]}`);
-      expect(same(file, ok(utf8("1"))), `${resource}: the next command ran once: ${entry.replies[2]}`);
+      // Once, or not at all when the object was lost before the
+      // command was made: it was begun then, and is answered
+      // `interrupted` and not made again (contract 09 §5.3).
+      const never = resource === "box" && same(counted, error("interrupted")) && same(file, error("not_found"));
+      expect(same(file, ok(utf8("1"))) || never, `${resource}: the next command ran once: ${entry.replies[2]}`);
       ends.push(entry);
     }
     result.ends = ends;
