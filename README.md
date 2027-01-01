@@ -6,7 +6,7 @@
 | Durable workflow engine | Timers, retries and recovery on top of RAVM actors | Planned, not started |
 | Agent harness | Persistent, supervised AI agents and tool orchestration on top of workflows | Planned, not started |
 
-Licensed under the [MIT licence](LICENSE).
+Licensed under the [GNU Affero General Public License, version 3](LICENSE) (AGPL-3.0-only). Versions up to the release `ravm-v0.8.0` were published under the MIT licence.
 
 ## Documents
 
