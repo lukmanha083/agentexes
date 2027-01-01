@@ -1846,6 +1846,12 @@ fn word(name: &str) -> Term {
     Term::atom(name).unwrap_or(Term::Nil)
 }
 
+/// Whether `result` says that the host did not make the request: for a
+/// quota, or since what counts it was not reached (contract 10 §2.4).
+fn unmade(result: &Term) -> bool {
+    *result == failure(word("quota")) || *result == failure(word("unavailable"))
+}
+
 /// `{error, Reason}`: a result the shard gives itself (contract 09 §3.4).
 fn failure(reason: Term) -> Term {
     Term::tuple(alloc::vec![word("error"), reason]).unwrap_or(Term::Nil)
@@ -5316,7 +5322,9 @@ impl Shard {
         else {
             return Ok(false);
         };
-        if held.request.class == host::Class::Once && !held.request.begun {
+        // One that is made once has a result when the host said that it
+        // makes it, but for the two that say it did not (contract 10 §8).
+        if held.request.class == host::Class::Once && !held.request.begun && !unmade(result) {
             return Err(ResultError::BadInput);
         }
         let fits = encode_document(result, Context::Storage, self.config.max_message_bytes).is_ok();

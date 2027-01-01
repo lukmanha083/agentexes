@@ -59,14 +59,14 @@ A deployment declares quotas for its namespace and for single keys (09 §8). One
 
 | Quota | Of | Counts | Kind |
 |---|---|---|---|
-| `requests` | A key, and the namespace | Every request to the gateway that carries a key and is within its rights (09 §8), whatever a shard then answers | Rate, a minute |
+| `requests` | A key, and the namespace | Every request to the gateway that carries a key, is within its rights (09 §8) and is one the gateway takes (a body it can read, an entry it has), whatever a shard then answers | Rate, a minute |
 | `starts` | A key, and the namespace | Starts of root actors that a shard is asked for (`start` with and without a name), whatever it answers. A placement that asks several shards is one | Rate, a minute |
 | `actors` | The namespace | The actors that are alive in its shards, as they last said (specification §10.6) | Amount |
 | `stored` | The namespace | The bytes its shards store, as they last said | Amount |
 | `calls.http`, `calls.r2`, `calls.d1`, `calls.sandbox`, `calls.container` | The namespace | The requests of asynchronous host calls of that kind that a host is about to act on (09 §9.4, steps 3 and 4), whatever comes of them. A request that a later life is given again (09 §9.3) is counted again | Rate, a day |
 | `names.sandbox`, `names.container` | The namespace | The different names of sandboxes, and of Containers, that a host is about to act on a request for. A name counts once in a window, however many requests name it | Rate, a day |
 
-- A request is counted against its key first and then against the namespace, and refused if either is used up. One that its key refuses is not counted against the namespace; one that the namespace refuses stays counted against its key. A start is a request too, and is counted as both.
+- A request is counted against its key first and then against the namespace, and refused if either is used up. One that its key refuses is not counted against the namespace; one that the namespace refuses stays counted against its key. A start is a request too, and is counted as both: as a request first, and as a start when the amounts let it through, since a start they refuse asks no shard.
 - An amount is read from what the shards reported, so it is as old as a report is (specification §10.6). It is held at a start only: a namespace over `actors` or `stored` takes no new root actor, and its actors go on, spawn and store as their shards let them. What bounds a shard is the shard's (specification §7.6).
 - A sandbox and a Container are made by the first request that names them (09 §4.5, §4.6), and are billed while they run and for what they keep, not by the request. So their names are counted beside their requests: `names.*` bounds how many of them a namespace has at work in a day. What a sandbox keeps after its day is not bounded here: nothing in version 1 of the host ABI deletes one, and a deployment that makes them removes them (§11).
 - A quota of host calls counts requests, not what they cost: a deployment that must bound cost declares the resource narrowly (09 §2.1) and the quota of its kind.
@@ -85,11 +85,12 @@ A shard knows nothing of quotas. It is given no quota, counts none and raises no
 
 A rate is counted by one counter of the namespace. A place that holds the quota asks the counter for every use, or holds a **share**: a number of uses it may give out without asking again. **Proposed:**
 
-- A share is a sixteenth of what is left of the window when it is asked for, rounded up to a whole number: so 1 while anything is left, and never more than what is left. Of a quota of 0, and of a window that is used up, there is none.
+- A holder asks for a number of uses, and a share is that number at most, and at most a sixteenth of what is left of the window when it is asked for, rounded up to a whole number: so 1 at least while anything is left, and never more than what is left. Of a quota of 0, and of a window that is used up, there is none. A holder that asks for what it used of late holds little that it does not make.
 - A name (`names.*`) is not shared out: the counter keeps the names of its window, at most as many as the quota, and is asked for every name a host has not asked it for in this window and this life. A name it has is counted once, whoever asks.
 - A share is counted as used when it is given, and is given for at most 10 seconds and never beyond its window. Within that time its holder may give back what it did not use, which the counter then has again. A share that is not given back is spent whole: the counter cannot know what a holder that was lost had used of it, and takes the most.
 - So a rate is never passed: the counter counts every use it gave out and did not get back, used or not. What that costs is uses that were held and not made, which the size of a share and its time bound: a holder that lives gives its rest back, and one that is lost loses its share at most: a sixteenth of what was left, rounded up, so a whole use when few are left.
 - Who holds a share is the host's to choose with its platform, and is written where the host is described: a place that lives for one request asks for each use.
+- A quota that was not declared when a place last asked bounds nothing, and stays so for that place while the counter cannot be reached: a deployment without quotas does not depend on their counter.
 - A counter that cannot be reached gives no share. The gateway then refuses with `503` `no_quota` and `Retry-After: 1`, as it does without its registry; a host of a shard answers its request `{error, unavailable}` (09 §3.4), for the class Once before `ravm_begun` as for `quota` (§8). Neither lets a use through uncounted.
 - An amount is held against what the shards last said, and a shard says its fill when it has changed by a step, not at intervals (specification §10.6). So an amount has no bound on how far it is passed: the actors a namespace has may spawn, and a shard whose fill is led by another of its shares may gain actors without a report. A deployment that needs a bound on actors has it in the `max_actors` of its shards and their number.
 
@@ -105,12 +106,12 @@ A counter loses nothing a caller was answered for: a share is stored before it i
 
 `quota` is a reason like `unavailable` (09 §3.4): a program that asks again at once is refused again until the window ends, and is charged for each call as for any.
 
-A refusal for a quota is counted, by quota and by key, and can be read by the key with `admin`. It is not written to the log of a program.
+A refusal for a quota is counted, by quota and by key, and can be read by the key with `admin`. The count is a lower bound: a place that refuses tells its counter now and then, and what it had not told when it ended is not counted. It is not written to the log of a program.
 
 ### 2.5 Declaring
 
 - The quotas are a part of the deployment, declared with its keys and entries (09 §8), and kept in its registry. A quota is a name of §2.1, a whole number from 0 to 2⁵³, and for `requests` and `starts` the key it is of, if any. A quota of 0 refuses everything it counts.
-- A change holds from the next window for a rate, and from the next start for an amount. It needs no deploy and no shard is told.
+- A change holds from the next window for a rate, and from the next start for an amount. A quota that is declared where none was holds as soon as the places that hold it know of it, and counts from then; one that is taken away bounds no more from then on. It needs no deploy and no shard is told.
 - A name that is not in §2.1 is refused when it is declared.
 
 ---
@@ -323,7 +324,7 @@ The level of a deployment is in its registry, and is 1 until it is raised.
 4. The level is raised in the registry, by the key with `admin`. The registry refuses a level that is not the next, and one that a shard which reported cannot run at.
 5. Every shard learns of the level as it learns of a release (specification §11): it is told with every request of the gateway and every batch. It does not come to it as to a release, on the instance that runs: a shard that is opened at a lesser level ends its instance when it is settled and is opened again at the new one. **That costs the shard its memory and its volatile actors, as a deploy does** (specification §11), a second time after the deploy that brought the build; a shard that sleeps pays nothing, and wakes at the new level. A shard that runs and is neither asked by the gateway nor sent a batch is told nothing, and stays at its level until the first of those or its next opening; meanwhile it writes what every build of the deployment reads, so nothing waits for it. Nothing of a shard is rewritten for it: the new forms are written as the rows that need them are next written.
 
-A shard says its build, the level it is opened at and its `oldest` and `newest` with the report of its fill.
+A shard says its build, the level it is opened at and its `oldest` and `newest` with the report of its fill, and whenever one of them is not what it last said, whether its fill has changed or not: so a shard that is opened with a new build says so in that life.
 
 ### 6.4 What is refused
 
@@ -402,7 +403,7 @@ Pre-registered in every shard with the code of this contract (05 §11):
 
 Some of these are pre-registered already (`status`, `priority`, `durable`, `high`, `normal` and others): the code adds those that are not, after the atoms it has.
 
-An atom that is pre-registered is one more in every shard's table, in every life, and adding one moves no atom a store holds: the code checks that, as for the atoms of contract 09.
+An atom that is pre-registered is one more in every shard's table, in every life, so a store that already holds as many atoms as `max_atoms` allows has no room for one and is not opened by the build that adds it: a deployment keeps that many free before it takes such a build. Adding one moves no atom a store holds: the code checks that, as for the atoms of contract 09.
 
 ---
 

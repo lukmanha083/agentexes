@@ -1816,3 +1816,58 @@ The limits that were driven to in an object: six requests of a shard under way a
 - **The limits that are held natively only**: the 1,024 releases a shard is declared (`MAX_RELEASES`), the 1,024 modules it remembers as absent, the bounds of the arguments of a host call (contract 09 §4, `tests/requests.rs`), and a result that is too large for its actor. `d1.query` has no bound on what it reads (§28.3).
 - **The time of an immediate call is a difference of two times of a script** (§28.2), so no better than some hundred nanoseconds, and a line of the log is the time of the console it is written to, which is not the platform's under `wrangler dev`.
 - A request that is under way when a release of actor code comes to its shard is answered as before: a release changes no request. It was not looked for one that failed because of it.
+
+---
+
+## 37. Quotas (issue #277)
+
+What contract 10 §2 fixes, as the Worker has it.
+
+### 37.1 How it is built
+
+**Declared.** A quota is a row of the registry (`migrations/0005_quotas.sql`): its name, the key it is of or nothing for the namespace, and the amount. `POST /quotas` writes one and takes one away, `GET /quotas` gives them with what the counter has, all by the key that may do everything (`limit`, `declaredQuotas` of `registry.ts`). They are not in `deployment.json`: a bootstrap leaves them as they are, as it leaves the keys.
+
+**The counter** is one Durable Object of the namespace (`src/quotas.ts`, the class `Quotas`, the binding `QUOTAS`). It has a row for each rate that was asked for: the window, what is used of it, and the amount the window began with, which is why a change holds from the next window. `take` gives a share and writes the row before it answers; `named` keeps the names of sandboxes and of Containers of a day. It reads the quotas from the registry itself, a copy of ten seconds, so a place that asks says a name and a number and no amount.
+
+**The holders** (`src/share.ts`) are the gateway, in the memory of its isolate, and the object of a shard, in the memory of its life. A holder asks for one use the first time, for twice as many when its share was used up before its ten seconds, and for what it used when the share ended with some left. It gives nothing back: what an isolate or an object held when it ended is spent, which the contract allows, and is little by how it asks. A quota that is not declared costs a shard one call of the counter in ten seconds for each kind of host call it makes, and the gateway none: it knows the quotas by its copy of the registry.
+
+**The gateway** holds a request after its key and what that allows are settled and before a shard is asked (`bounded` of `gateway.ts`): `requests` of the key and of the namespace, then for a start `actors` and `stored` against the sum of what the shards last said, and `starts` of both when those let it through (`amountsOf` of `registry.ts`, the copy of ten seconds the placement has). **A shard's object** holds a host call after `ravm_take` gave it and before `ravm_begun` (`#counted` of `shard.ts`, `countedAs` of `calls.ts`): a request of a resource it has not, or of another kind, is refused as before and counts for nothing, and so does one of a resource with nothing behind it, for a key its service does not know any more, or for a name that is not the resource's. Over a quota it gives `{error, quota}` as the result, and `{error, unavailable}` when the counter was not reached; the module takes both for a request of the class Once that is not begun from the boundary 11 on (`Shard::result`).
+
+**Refusals** are counted by the holder and told to the counter once a second at most, so a caller that is refused again and again writes one row a second, not one a request. What a holder had not told when it ended is lost: the count is a lower bound.
+
+**A counter that is not reached** refuses what is counted (`503` `no_quota` at the gateway, `{error, unavailable}` for a host call). A kind of host call that had no quota when the shard last asked stays free for it meanwhile.
+
+### 37.2 What was seen
+
+`npm run quotas -- [--save[=AS]]`, against `npx wrangler dev` or a deployment that was bootstrapped with `--test-shards`; it is a part of `npm run remote`. It forgets the counts before and after, so it is for a deployment of tests.
+
+Under `npx wrangler dev` (1 January 2027), every expectation held:
+
+- A name that is no quota's, a quota of the namespace for a key, and an amount that is no whole number from 0 are refused when declared.
+- With `actors` at 0 a key starts no root actor and is answered `429` without `Retry-After`; its actors are asked as before, and the key that may do everything starts one.
+- A key with `starts` at 2 and `requests` at 5 starts two actors and is refused the third, with `Retry-After`. Of 20 requests at once it is then answered 2, which is what the three starts left of its requests, and the other 18 are refused for `requests` of the key. A key without a quota is answered all 20.
+- After the object of the counter was ended it has the 5 as used, and the refusals by quota and by key.
+- With `calls.d1` at 3, two statements are made; the object of the shard is ended; of three more the first is made and two are answered `{error, quota}`; the object of the counter is ended, and the next is answered `{error, quota}`. A statement is of the class Once, so these are answered before `ravm_begun`.
+- With `names.sandbox` at 1, a command in one sandbox runs, one in a second is answered `{error, quota}`, and one more in the first runs.
+
+### 37.3 What a quota costs a request
+
+The same request of a keeper through the gateway, 30 rounds, by the token, by a key without a quota and by a key with one it does not come near:
+
+| | Under `wrangler dev`: median, ninth decile | On Cloudflare: median, ninth decile |
+|---|---|---|
+| The token | 10.1 ms, 11.3 ms | 54.2 ms, 69.8 ms |
+| A key without a quota | 10.0 ms, 11.2 ms | 54.6 ms, 60.7 ms |
+| A key with a quota of its requests | 10.2 ms, 12.3 ms | 58.2 ms, 104.7 ms |
+
+One run each (1 January 2027; on Cloudflare the preview of pull request #289, whose run of `quotas` held every expectation). Under `wrangler dev` no cost is seen. On Cloudflare the key with a quota is 4 ms slower in the median and 35 to 44 ms in the ninth decile: a key that is asked one request after the other asks the counter for 1, 2, 4 and so on, so 30 requests in a row take five calls of the counter and five rows, by how a holder asks (not counted in the run), and those few requests pay a call of another object each. The first request of a key in ten seconds pays one such call for each quota it is held against, and the others none.
+
+### 37.4 What is not there yet
+
+- **No share is given back.** The contract lets a holder give back what it did not use; these holders do not, and the counter has no call for it. `Retry-After` is still 10 at most while a share is out.
+- **Two isolates of the gateway** each hold shares. The rate is not passed, since every share is counted when given, but a key whose requests come to many isolates may be refused with some uses held elsewhere and not made. Not seen under `wrangler dev`, which has one.
+- **The amounts are as old as the fill**: ten seconds of the gateway's copy, on what the shards said when their fill changed by a step (§25).
+- **`clear` and `end` of `POST /quotas` are for tests**, and are the token's alone like the rest of that door.
+- **The gateway's copy of the quotas is not gone by when it is old** (`quotasOf` of `registry.ts`): a registry that fails answers every request of a key `503` `no_quota` after ten seconds, also with no quota declared, where the keys go on for a minute. Every request that finds the copy old reads it for itself.
+- **A shard whose store has as many atoms as it may** (`max_atoms`) is not opened by a build that registers one atom more, as this one does with `quota` (contract 10 §10). Not seen: the default is 65,536.
+- The counter is one object: every share of a namespace is a call to it. How many a second it gives was not driven to.

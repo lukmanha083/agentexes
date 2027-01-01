@@ -175,6 +175,7 @@ For every request exactly one message arrives at the actor that made it, if it s
 | `not_found` | The thing asked for is not there: an object, a file |
 | `too_large` | The result does not fit `max_message_bytes` (05 §9) |
 | `unavailable` | The service could not be reached, or refused for a reason that is not the request's: it was not acted on |
+| `quota` | The namespace is over a quota of this kind of call, or of the names it reaches (contract 10 §2.4): the host did not make the request in this life |
 | `invalid` | The host cannot make the request as it was asked: a header or a method its platform does not send, a value it cannot give a service. It was not acted on |
 | `{failed, Text}` | The service acted and reports a failure, or gave what is no term (a number that is no Float of contract 01): `Text` is a Binary of at most 1,024 bytes that says what, for a person to read. The shard gives `{failed, <<"atom_limit">>}` itself for a result with more new atoms than its table has room for (02 §7.5) |
 
@@ -460,7 +461,7 @@ New records of `ravm_take` (07 §3.6), given like the others only for what is co
 | Export | Input | |
 |---|---|---|
 | `ravm_begun(len: i32) → i32` | `ref: u64` | Marks a request of the class Once begun (§5.3). An input (07 §3.4): the host follows it with `ravm_run` or `ravm_persist` and acts only when nothing is left open. Output `there: u8`: 0 if there is no such request any more (it timed out, or its actor ended), and the host then does not act; 1 otherwise, of any class |
-| `ravm_result(len: i32) → i32` | `ref: u64`, `term` | The result, `{ok, Value}` or `{error, Reason}`, decoded as input from outside (02 §5): what does not decode is `bad_term`, so an atom of a result is one of §11 or one the shard knows. Output `delivered: u8`: 1 if the reply was delivered, 0 if the request is not there any more. A term that is neither of the two, and a result for a request of the class Once that is not begun, is `bad_input`. A `term` longer than `max_message_bytes` is taken as `{error, too_large}` (§3.4), whatever it holds |
+| `ravm_result(len: i32) → i32` | `ref: u64`, `term` | The result, `{ok, Value}` or `{error, Reason}`, decoded as input from outside (02 §5): what does not decode is `bad_term`, so an atom of a result is one of §11 or one the shard knows. Output `delivered: u8`: 1 if the reply was delivered, 0 if the request is not there any more. A term that is neither of the two, and a result for a request of the class Once that is not begun, is `bad_input`: but `{error, quota}` and `{error, unavailable}` are taken for one that is not begun, since they say that the host did not make it (contract 10 §8; from the boundary 11). A `term` longer than `max_message_bytes` is taken as `{error, too_large}` (§3.4), whatever it holds |
 
 A request the host of this life was not given is not there for it: one whose time had passed when the shard recovered (§5.4), and one of the class Once that was begun in an earlier life (§5.3).
 
@@ -503,7 +504,7 @@ Pre-registered in every shard with the code of this contract (05 §11), so that 
 |---|---|
 | Functions, in the order of their numbers | `clock.now`, `random.bytes`, `log.write`, `http.fetch`, `r2.get`, `r2.put`, `r2.delete`, `r2.list`, `d1.query`, `sandbox.exec`, `sandbox.read`, `sandbox.write`, `container.request` |
 | Raised | `denied` |
-| Reasons | `interrupted`, `not_found`, `unavailable`, `invalid`, `failed` (with `timeout` and `too_large`, which are there) |
+| Reasons | `interrupted`, `not_found`, `unavailable`, `invalid`, `failed` (with `timeout` and `too_large`, which are there); and `quota`, with contract 10, after every atom of this table |
 | Keys | `method`, `url`, `path`, `headers`, `body`, `status`, `offset`, `length`, `from`, `limit`, `keys`, `more`, `columns`, `rows`, `changes`, `cmd`, `stdin`, `stdout`, `stderr`, `code`, `truncated` |
 | Values | `debug`, `info`, `warn`, `blob`, `exited`, `signaled`, `deadlock` |
 

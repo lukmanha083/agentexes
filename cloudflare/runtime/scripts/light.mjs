@@ -53,7 +53,7 @@ const CONFORMANCE = [...SHARD, /^cloudflare\/runtime\/src\/terms\.ts$/, /^cloudf
 const CHANNELS = [...SHARD, /^cloudflare\/runtime\/modules\/far\.rasm$/, /^cloudflare\/runtime\/scripts\/channels\.mjs$/];
 
 /** The parts of the suite, in the order `remote.mjs` runs them. */
-export const PARTS = ["conformance", "replay", "sim", "plans", "pump", "clients", "clients-lose", "clients-upgrade", "names", "place", "channels", "hosts", "releases", "follow", "keys", "sandbox", "containers", "sandbox-real", "handover", "losses"];
+export const PARTS = ["conformance", "replay", "sim", "plans", "pump", "clients", "clients-lose", "clients-upgrade", "names", "place", "channels", "hosts", "releases", "follow", "keys", "quotas", "sandbox", "containers", "sandbox-real", "handover", "losses"];
 
 /** The parts a word `--without=PART,…` names, or null for one that
  *  names none or one that is none. */

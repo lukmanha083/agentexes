@@ -473,6 +473,80 @@ export async function unkeyed(db: D1Database, name: string): Promise<boolean> {
   return meta.changes > 0;
 }
 
+/** The quotas a deployment may declare (contract 10 §2.1): whether one
+ *  may be of a key, and whether it is a rate of a minute or of a day,
+ *  or an amount. */
+export const QUOTAS: Record<string, { keyed: boolean; kind: "minute" | "day" | "amount" }> = {
+  requests: { keyed: true, kind: "minute" },
+  starts: { keyed: true, kind: "minute" },
+  actors: { keyed: false, kind: "amount" },
+  stored: { keyed: false, kind: "amount" },
+  "calls.http": { keyed: false, kind: "day" },
+  "calls.r2": { keyed: false, kind: "day" },
+  "calls.d1": { keyed: false, kind: "day" },
+  "calls.sandbox": { keyed: false, kind: "day" },
+  "calls.container": { keyed: false, kind: "day" },
+  "names.sandbox": { keyed: false, kind: "day" },
+  "names.container": { keyed: false, kind: "day" },
+};
+
+/** The quotas of this isolate, each under its name, `|` and its key
+ *  (nothing for the namespace), and when they were read. */
+let quotas: { amounts: Map<string, number>; at: number } | null = null;
+
+/** The quotas of the deployment: a copy in memory that is read again
+ *  when it is older than `age`. A database that fails, fails this: a
+ *  quota is not held against a copy that may be old for long. */
+export async function quotasOf(db: D1Database, age = KEYS_AGE_MS): Promise<Map<string, number>> {
+  const now = Date.now();
+  if (quotas === null || now - quotas.at >= age) {
+    const { results } = await db.prepare("SELECT name, key, amount FROM quotas WHERE namespace = ?1").bind(NAMESPACE).all<{ name: string; key: string; amount: number }>();
+    quotas = { amounts: new Map(results.map(({ name, key, amount }) => [`${name}|${key}`, amount])), at: now };
+  }
+  return quotas.amounts;
+}
+
+/** The quotas as they are declared, by their names and keys. */
+export async function declaredQuotas(db: D1Database): Promise<{ name: string; key: string; amount: number; changed_at: number }[]> {
+  const { results } = await db.prepare("SELECT name, key, amount, changed_at FROM quotas WHERE namespace = ?1 ORDER BY name, key").bind(NAMESPACE).all<{ name: string; key: string; amount: number; changed_at: number }>();
+  return results;
+}
+
+/** Declares the quota `name`, of the key `key` or of the namespace when
+ *  that is not given, in the place of one that was declared; with
+ *  `amount` null, takes it away (contract 10 §2.5). */
+export async function limit(db: D1Database, name: unknown, key: unknown, amount: unknown): Promise<void> {
+  const quota = typeof name === "string" && Object.hasOwn(QUOTAS, name) ? QUOTAS[name]! : null;
+  if (quota === null) throw new Refused(400, `a quota is one of ${Object.keys(QUOTAS).join(", ")}`);
+  if (key !== undefined && (typeof key !== "string" || !LABEL.test(key))) throw new Refused(400, "the key of a quota is the name of a key");
+  if (key !== undefined && !quota.keyed) throw new Refused(400, `the quota ${name as string} is of the namespace, and of no key`);
+  if (amount !== null && (typeof amount !== "number" || !Number.isInteger(amount) || amount < 0 || amount > 2 ** 53)) throw new Refused(400, "a quota is a whole number from 0 to 2 to the 53");
+  if ((await db.prepare("SELECT 1 FROM namespaces WHERE name = ?1").bind(NAMESPACE).first()) === null) throw new Refused(409, "the deployment has no namespace yet");
+  if (amount === null) await db.prepare("DELETE FROM quotas WHERE namespace = ?1 AND name = ?2 AND key = ?3").bind(NAMESPACE, name, key ?? "").run();
+  else {
+    await db
+      .prepare("INSERT INTO quotas (namespace, name, key, amount, changed_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (namespace, name, key) DO UPDATE SET amount = excluded.amount, changed_at = excluded.changed_at")
+      .bind(NAMESPACE, name, key ?? "", amount, Date.now())
+      .run();
+  }
+  quotas = null;
+}
+
+/** What the shards of the namespace last said they hold (specification
+ *  §10.6), for the quotas that are amounts, and when it was read. */
+let amounts: { actors: number; stored: number; at: number } | null = null;
+
+/** The actors and the stored bytes of the namespace, as its shards last
+ *  said: a copy in memory, as old as the fill the gateway places by. */
+export async function amountsOf(db: D1Database): Promise<{ actors: number; stored: number }> {
+  const now = Date.now();
+  if (amounts === null || now - amounts.at >= FILL_AGE_MS) {
+    const row = await db.prepare("SELECT COALESCE(SUM(actors), 0) AS actors, COALESCE(SUM(stored), 0) AS stored FROM fill WHERE namespace = ?1").bind(NAMESPACE).first<{ actors: number; stored: number }>();
+    amounts = { actors: row?.actors ?? 0, stored: row?.stored ?? 0, at: now };
+  }
+  return amounts;
+}
+
 /** Records a module file that was kept in R2 under `key`. */
 export async function keep(db: D1Database, identity: string, bytes: number, key: string): Promise<void> {
   await db

@@ -47,7 +47,8 @@
       { "name": "SANDBOX", "class_name": "Sandbox", "script_name": "agentexes-sandbox" },
       // The Containers (contract 09 §4.6): an object for each name, which
       // starts the instance of its image (src/vessel.ts).
-      { "name": "VESSEL", "class_name": "Vessel" }
+      { "name": "VESSEL", "class_name": "Vessel" },
+      { "name": "QUOTAS", "class_name": "Quotas" }
     ]
   },
   // The image is built by `wrangler deploy` and by `wrangler dev`, which
@@ -58,6 +59,7 @@
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["Shard"] },
     { "tag": "v2", "new_sqlite_classes": ["Stand"] },
-    { "tag": "v3", "new_sqlite_classes": ["Vessel"] }
+    { "tag": "v3", "new_sqlite_classes": ["Vessel"] },
+    { "tag": "v4", "new_sqlite_classes": ["Quotas"] }
   ]
 }

@@ -1920,6 +1920,35 @@ fn a_request_leaves_the_shard_when_it_is_committed_and_its_result_is_the_one_rep
 }
 
 #[test]
+fn a_request_the_host_did_not_make_is_answered_before_it_is_begun() {
+    // For a quota, and when what counts it is not reached (contract 10
+    // §8): the two results a statement takes that was not begun.
+    for reason in ["quota", "unavailable"] {
+        let host = Fake::default();
+        let mut runtime = equipped(&host);
+        let (serial, _) = start(&mut runtime, "write", false);
+        rest(&mut runtime);
+        let reference = requested_last(&mut runtime);
+        let unmade = pair("error", atom(reason));
+        assert_eq!(
+            runtime.result(&resulting(reference, &pair("error", atom("failed")))),
+            Err(Refusal::BadInput)
+        );
+        assert_eq!(runtime.result(&resulting(reference, &unmade)), Ok(vec![1]));
+        rest(&mut runtime);
+        assert_eq!(
+            news(&mut runtime),
+            [News::Ended {
+                serial,
+                how: 2,
+                reason: Some(pair("wrote", unmade)),
+            }]
+        );
+        assert_eq!(runtime.begun(&reference.to_le_bytes()), Ok(vec![0]));
+    }
+}
+
+#[test]
 fn a_request_that_is_not_answered_in_its_time_is_no_longer_wanted() {
     let host = Fake::default();
     let mut runtime = equipped(&host);

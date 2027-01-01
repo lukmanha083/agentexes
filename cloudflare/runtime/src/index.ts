@@ -4,8 +4,8 @@ import { COUNTS, GIVES, TAKES } from "./module";
 
 import { answer, body, said } from "./http";
 import { cleared } from "./files";
-import { gateway, place } from "./gateway";
-import { keep, keyed, keyOf, keys, Refused, register, registered, releaseOf, releases, rightsOf, unkeyed, wanted, write, type Key } from "./registry";
+import { gateway, holder, place } from "./gateway";
+import { declaredQuotas, keep, keyed, keyOf, keys, limit, NAMESPACE, Refused, register, registered, releaseOf, releases, rightsOf, unkeyed, wanted, write, type Key } from "./registry";
 import { FAULTS, hex, MISHAPS, MODULE_BYTES, moduleKey, RELEASE_MODULES, type Fault, type Mishap, type Step } from "./shard";
 
 import { TROUBLES, type Trouble } from "./stand";
@@ -13,6 +13,7 @@ import { TROUBLES, type Trouble } from "./stand";
 export { Shard } from "./shard";
 export { Stand } from "./stand";
 export { Vessel } from "./vessel";
+export { Quotas } from "./quotas";
 export { Files } from "./files";
 
 /** A service for the tests of `http.fetch`, which a resource names by
@@ -63,6 +64,8 @@ const CALLS: readonly string[] = [...TAKES.filter((name) => name !== "retire" &&
  *    POST /registry                  `{"shards": […], "modules": […]}`, and `"slots": […]` for a slot table, `"resources": […]` and `"entries": […]` (contract 09 §2): a deployment, written to the registry
  *    GET  /keys                      the keys of callers from outside (contract 09 §8): their names and rights
  *    POST /keys                      `{"name", "digest", "rights"}`: a key, by the SHA-256 of its secret; `{"name", "remove": true}` takes one away
+ *    GET  /quotas                    the quotas of the deployment (contract 10 §2), what the counter has of each, and what was refused
+ *    POST /quotas                    `{"name", "amount"}` and `"key"` for one of a key: a quota; `{"name", "remove": true}` takes one away; for a test, `{"clear": true}` forgets the counts and `{"end": true}` ends the counter's object
  *    POST /shard/NAME/resources      gives the shard the resources of the registry, for its lives from the next on
  *
  *  All of it is for the key that may do everything, which is the token
@@ -187,6 +190,30 @@ export default {
         return answer(500, { error: said(error) });
       }
     }
+    if (url.pathname === "/quotas" && (request.method === "GET" || request.method === "POST")) {
+      const counter = env.QUOTAS.get(env.QUOTAS.idFromName(NAMESPACE));
+      try {
+        if (request.method === "GET") return answer(200, { quotas: await declaredQuotas(env.REGISTRY), ...(await counter.read()) });
+        const { name, key: of, amount, remove, clear, end, ...rest } = ((await request.json().catch(() => null)) ?? {}) as Record<string, unknown>;
+        if (Object.keys(rest).length > 0) return answer(400, { error: "a quota is name, amount and for one of a key its key, or name and remove" });
+        // For a test: the counts forgotten, with what this isolate
+        // holds of them, and the object of the counter ended.
+        if (clear === true) {
+          await counter.clear();
+          holder.clear();
+          return answer(200, { cleared: true });
+        }
+        if (end === true) {
+          await counter.end().catch(() => undefined);
+          return answer(200, { ended: true });
+        }
+        await limit(env.REGISTRY, name, of, remove === true ? null : amount);
+        return answer(200, { quota: name });
+      } catch (error) {
+        if (error instanceof Refused) return answer(error.status, { error: error.message });
+        return answer(500, { error: said(error) });
+      }
+    }
     if (request.method !== "POST") return answer(404, { error: "POST /shard/NAME/call/EXPORT" });
 
     if (url.pathname === "/check") {
@@ -204,7 +231,7 @@ export default {
 
     if (url.pathname === "/gateway/start") {
       try {
-        return await place(request, env.SHARD, env.REGISTRY, key);
+        return await place(request, env.SHARD, env.REGISTRY, key, env.QUOTAS);
       } catch (error) {
         return answer(500, { error: said(error) });
       }
@@ -213,7 +240,7 @@ export default {
     const gate = /^\/gateway\/([^/]+)\/(start|send|request)$/.exec(url.pathname);
     if (gate !== null) {
       try {
-        return await gateway(request, gate[1]!, gate[2]!, env.SHARD, env.REGISTRY, key);
+        return await gateway(request, gate[1]!, gate[2]!, env.SHARD, env.REGISTRY, key, env.QUOTAS);
       } catch (error) {
         return answer(500, { error: said(error) });
       }
