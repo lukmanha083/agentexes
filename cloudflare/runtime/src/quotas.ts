@@ -76,14 +76,30 @@ export class Quotas extends DurableObject<Env> {
       const now = Date.now();
       const { window, ends } = this.#window(quota, now);
       if (has !== undefined && has.window === window) return { state: has, now, window, ends };
-      const amount = (await quotasOf(this.env.REGISTRY)).get(`${quota}|${key}`);
+      // A window keeps the amount it begins with, so it begins with
+      // the registry as it is now and not with a copy.
+      const amount = (await quotasOf(this.env.REGISTRY, 0)).get(`${quota}|${key}`);
       // The registry was waited for: the window may have ended, and
       // another call may have begun this one.
       const after = Date.now();
       if (this.#window(quota, after).window !== window) continue;
       const begun = row();
       if (begun !== undefined && begun.window === window) return { state: begun, now: after, window, ends };
-      return { state: amount === undefined ? null : { used: 0, amount, lent: 0 }, now: after, window, ends };
+      if (amount === undefined) return { state: null, now: after, window, ends };
+      // The window begins: its row is written now, so that it keeps
+      // this amount also when nothing of it is given, and the names of
+      // the window before are no names of this one.
+      const sql = this.ctx.storage.sql;
+      sql.exec(
+        "INSERT INTO counts (quota, key, window, used, amount, lent) VALUES (?1, ?2, ?3, 0, ?4, 0) " +
+          "ON CONFLICT (quota, key) DO UPDATE SET window = excluded.window, used = 0, amount = excluded.amount, lent = 0",
+        quota,
+        key,
+        window,
+        amount,
+      );
+      sql.exec("DELETE FROM names WHERE quota = ?1 AND window <> ?2", quota, window);
+      return { state: { used: 0, amount, lent: 0 }, now: after, window, ends };
     }
   }
 
@@ -122,22 +138,13 @@ export class Quotas extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const { state, now, window, ends } = await this.#state(quota, "");
     if (state === null) return { given: 1, for_ms: SHARE_MS, free: true, retry: 0 };
-    const { amount } = state;
-    const row = sql.exec<{ window: number }>("SELECT window FROM counts WHERE quota = ?1 AND key = ''", quota).toArray()[0];
-    if (row?.window !== window) sql.exec("DELETE FROM names WHERE quota = ?1 AND window <> ?2", quota, window);
+    // What is used of the window is how many names it has.
+    const { used, amount } = state;
     const known = sql.exec("SELECT 1 FROM names WHERE quota = ?1 AND name = ?2 AND window = ?3", quota, name, window).toArray().length > 0;
-    const used = sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM names WHERE quota = ?1 AND window = ?2", quota, window).one().n;
     if (!known && used >= amount) return { given: 0, for_ms: ends - now, free: false, retry: Math.max(1, Math.ceil((ends - now) / 1000)) };
-    if (!known) sql.exec("INSERT INTO names (quota, window, name) VALUES (?1, ?2, ?3)", quota, window, name);
-    if (!known || row?.window !== window) {
-      sql.exec(
-        "INSERT INTO counts (quota, key, window, used, amount, lent) VALUES (?1, '', ?2, ?3, ?4, 0) " +
-          "ON CONFLICT (quota, key) DO UPDATE SET window = excluded.window, used = excluded.used, amount = excluded.amount",
-        quota,
-        window,
-        used + (known ? 0 : 1),
-        amount,
-      );
+    if (!known) {
+      sql.exec("INSERT INTO names (quota, window, name) VALUES (?1, ?2, ?3)", quota, window, name);
+      sql.exec("UPDATE counts SET used = ?3 WHERE quota = ?1 AND key = '' AND window = ?2", quota, window, used + 1);
     }
     return { given: 1, for_ms: ends - now, free: false, retry: 0 };
   }

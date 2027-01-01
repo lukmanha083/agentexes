@@ -18,6 +18,10 @@ const MOST_NAMES = 4096;
  *  the counter is not reached. */
 const FREE_MS = 10_000;
 
+/** How long an ask of the counter is waited for by others that need
+ *  the same share. */
+const ASK_MS = 5_000;
+
 /** Not more often than this are refusals told to the counter. */
 const TELL_MS = 1_000;
 
@@ -40,7 +44,11 @@ export interface Over {
 
 export class Holder {
   #shares = new Map<string, Held>();
-  #asking = new Map<string, Promise<void>>();
+  /** The asks that are under way, each with when it began. */
+  #asking = new Map<string, { ask: Promise<void>; at: number }>();
+  /** The quotas of names that were not declared when last asked, each
+   *  with the time until which that is gone by. */
+  #free = new Map<string, number>();
   /** The names that are counted, each with the time until which. */
   #names = new Map<string, number>();
   #refused = new Map<string, number>();
@@ -62,9 +70,11 @@ export class Holder {
         }
         if (share.again > 0) return await this.#over(counter, quota, key, Math.max(1, Math.ceil((share.again - now) / 1000)));
       }
+      // An ask of a request that was ended before it was answered is
+      // never answered: one that is old is not waited for.
       const asking = this.#asking.get(id);
-      if (asking !== undefined) {
-        await asking;
+      if (asking !== undefined && now - asking.at < ASK_MS) {
+        await asking.ask;
         continue;
       }
       // Used up before its time: twice as many. Ended with some left,
@@ -93,8 +103,10 @@ export class Holder {
           again: given.given === 0 ? at + given.retry * 1000 : 0,
           free: given.free,
         });
-      })().finally(() => this.#asking.delete(id));
-      this.#asking.set(id, ask);
+      })().finally(() => {
+        if (this.#asking.get(id)?.ask === ask) this.#asking.delete(id);
+      });
+      this.#asking.set(id, { ask, at: now });
       await ask;
     }
   }
@@ -106,7 +118,21 @@ export class Holder {
     const id = `${quota}|${name}`;
     if ((this.#names.get(id) ?? 0) > Date.now()) return null;
     const at = Date.now();
-    const given = await counter.named(quota, name);
+    if ((this.#free.get(quota) ?? 0) > at) return null;
+    let given: Share;
+    try {
+      given = await counter.named(quota, name);
+    } catch (error) {
+      // As of a rate: what was not declared is not made a quota by a
+      // counter that is not reached.
+      if (!this.#free.has(quota)) throw error;
+      given = { given: 1, for_ms: FREE_MS, free: true, retry: 0 };
+    }
+    if (given.free) {
+      this.#free.set(quota, at + given.for_ms);
+      return null;
+    }
+    this.#free.delete(quota);
     if (given.given === 0) return await this.#over(counter, quota, "", given.retry);
     if (this.#names.size >= MOST_NAMES) this.#names.clear();
     this.#names.set(id, at + given.for_ms);
@@ -146,5 +172,6 @@ export class Holder {
   clear(): void {
     this.#shares.clear();
     this.#names.clear();
+    this.#free.clear();
   }
 }

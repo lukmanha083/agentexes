@@ -66,7 +66,7 @@ A deployment declares quotas for its namespace and for single keys (09 §8). One
 | `calls.http`, `calls.r2`, `calls.d1`, `calls.sandbox`, `calls.container` | The namespace | The requests of asynchronous host calls of that kind that a host is about to act on (09 §9.4, steps 3 and 4), whatever comes of them. A request that a later life is given again (09 §9.3) is counted again | Rate, a day |
 | `names.sandbox`, `names.container` | The namespace | The different names of sandboxes, and of Containers, that a host is about to act on a request for. A name counts once in a window, however many requests name it | Rate, a day |
 
-- A request is counted against its key first and then against the namespace, and refused if either is used up. One that its key refuses is not counted against the namespace; one that the namespace refuses stays counted against its key. A start is a request too, and is counted as both.
+- A request is counted against its key first and then against the namespace, and refused if either is used up. One that its key refuses is not counted against the namespace; one that the namespace refuses stays counted against its key. A start is a request too, and is counted as both: as a request first, and as a start when the amounts let it through, since a start they refuse asks no shard.
 - An amount is read from what the shards reported, so it is as old as a report is (specification §10.6). It is held at a start only: a namespace over `actors` or `stored` takes no new root actor, and its actors go on, spawn and store as their shards let them. What bounds a shard is the shard's (specification §7.6).
 - A sandbox and a Container are made by the first request that names them (09 §4.5, §4.6), and are billed while they run and for what they keep, not by the request. So their names are counted beside their requests: `names.*` bounds how many of them a namespace has at work in a day. What a sandbox keeps after its day is not bounded here: nothing in version 1 of the host ABI deletes one, and a deployment that makes them removes them (§11).
 - A quota of host calls counts requests, not what they cost: a deployment that must bound cost declares the resource narrowly (09 §2.1) and the quota of its kind.
@@ -111,7 +111,7 @@ A refusal for a quota is counted, by quota and by key, and can be read by the ke
 ### 2.5 Declaring
 
 - The quotas are a part of the deployment, declared with its keys and entries (09 §8), and kept in its registry. A quota is a name of §2.1, a whole number from 0 to 2⁵³, and for `requests` and `starts` the key it is of, if any. A quota of 0 refuses everything it counts.
-- A change holds from the next window for a rate, and from the next start for an amount. A quota that is declared where none was holds as soon as the places that hold it know of it, and counts from then. It needs no deploy and no shard is told.
+- A change holds from the next window for a rate, and from the next start for an amount. A quota that is declared where none was holds as soon as the places that hold it know of it, and counts from then; one that is taken away bounds no more from then on. It needs no deploy and no shard is told.
 - A name that is not in §2.1 is refused when it is declared.
 
 ---
@@ -403,7 +403,7 @@ Pre-registered in every shard with the code of this contract (05 §11):
 
 Some of these are pre-registered already (`status`, `priority`, `durable`, `high`, `normal` and others): the code adds those that are not, after the atoms it has.
 
-An atom that is pre-registered is one more in every shard's table, in every life, and adding one moves no atom a store holds: the code checks that, as for the atoms of contract 09.
+An atom that is pre-registered is one more in every shard's table, in every life, so a store that already holds as many atoms as `max_atoms` allows has no room for one and is not opened by the build that adds it: a deployment keeps that many free before it takes such a build. Adding one moves no atom a store holds: the code checks that, as for the atoms of contract 09.
 
 ---
 

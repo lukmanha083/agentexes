@@ -45,8 +45,8 @@ export const holder = new Holder();
 
 /** Holds a request that is within its key's rights against the quotas
  *  (contract 10 §2.1, §2.2), before a shard is asked: against its key
- *  first and then against the namespace, a start as a request and as a
- *  start, and a start against the amounts the shards last said. Null
+ *  first and then against the namespace, as a request, and a start then
+ *  against the amounts the shards last said and as a start. Null
  *  if the request may go on, and the answer that refuses it otherwise.
  *  The key that may do everything is bound by none. */
 export async function bounded(quotas: DurableObjectNamespace<Quotas>, registry: D1Database, key: Key, start: boolean): Promise<Response | null> {
@@ -55,14 +55,19 @@ export async function bounded(quotas: DurableObjectNamespace<Quotas>, registry: 
     const declared = await quotasOf(registry);
     if (declared.size === 0) return null;
     const counter = quotas.get(quotas.idFromName(NAMESPACE));
-    for (const quota of start ? ["requests", "starts"] : ["requests"]) {
+    /** One use of the rate `quota`, of the key and then of the namespace. */
+    const rate = async (quota: string): Promise<Response | null> => {
       for (const of of [key.name, ""]) {
         if (!declared.has(`${quota}|${of}`)) continue;
         const over = await holder.use(counter, quota, of);
         if (over !== null) return answer(429, { error: "quota", quota, of: of === "" ? "namespace" : "key" }, { "Retry-After": String(over.retry) });
       }
-    }
-    if (!start) return null;
+      return null;
+    };
+    const asked = await rate("requests");
+    if (asked !== null || !start) return asked;
+    // The amounts before the starts: a start they refuse asks no shard,
+    // and is no start of the quota (contract 10 §2.1).
     for (const quota of ["actors", "stored"] as const) {
       const amount = declared.get(`${quota}|`);
       if (amount === undefined || (await amountsOf(registry))[quota] < amount) continue;
@@ -70,7 +75,7 @@ export async function bounded(quotas: DurableObjectNamespace<Quotas>, registry: 
       await holder.refused(counter, quota, "");
       return answer(429, { error: "quota", quota, of: "namespace" });
     }
-    return null;
+    return await rate("starts");
   } catch (error) {
     // No use is let through uncounted (contract 10 §2.3).
     return answer(503, { error: "no_quota", message: said(error) }, { "Retry-After": "1" });
