@@ -66,9 +66,17 @@ export class Quotas extends DurableObject<Env> {
    *  of it; null if it is not declared. The amount of a window that
    *  has begun is the one it began with. */
   async #state(quota: string, key: string, window: number): Promise<{ used: number; amount: number; lent: number } | null> {
-    const row = this.ctx.storage.sql.exec<{ window: number; used: number; amount: number; lent: number }>("SELECT window, used, amount, lent FROM counts WHERE quota = ?1 AND key = ?2", quota, key).toArray()[0];
-    if (row !== undefined && row.window === window) return row;
+    const row = (): { window: number; used: number; amount: number; lent: number } | undefined =>
+      this.ctx.storage.sql.exec<{ window: number; used: number; amount: number; lent: number }>("SELECT window, used, amount, lent FROM counts WHERE quota = ?1 AND key = ?2", quota, key).toArray()[0];
+    let has = row();
+    if (has !== undefined && has.window === window) return has;
     const amount = (await quotasOf(this.env.REGISTRY)).get(`${quota}|${key}`);
+    // Another call may have begun the window while the registry was
+    // read: the row is read again, and nothing is waited for between
+    // this and the write of the caller, or two would count from the
+    // same number.
+    has = row();
+    if (has !== undefined && has.window === window) return has;
     return amount === undefined ? null : { used: 0, amount, lent: 0 };
   }
 
@@ -138,7 +146,7 @@ export class Quotas extends DurableObject<Env> {
   /** Counts refusals that places made without asking (contract 10
    *  §2.4): `[quota, key, how many]` each. */
   async refusals(list: [string, string, number][]): Promise<void> {
-    for (const [quota, key, count] of list.slice(0, 64)) {
+    for (const [quota, key, count] of list) {
       this.ctx.storage.sql.exec("INSERT INTO refused (quota, key, count) VALUES (?1, ?2, ?3) ON CONFLICT (quota, key) DO UPDATE SET count = count + excluded.count", quota, key, count);
     }
   }

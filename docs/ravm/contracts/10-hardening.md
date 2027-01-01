@@ -59,7 +59,7 @@ A deployment declares quotas for its namespace and for single keys (09 §8). One
 
 | Quota | Of | Counts | Kind |
 |---|---|---|---|
-| `requests` | A key, and the namespace | Every request to the gateway that carries a key and is within its rights (09 §8), whatever a shard then answers | Rate, a minute |
+| `requests` | A key, and the namespace | Every request to the gateway that carries a key, is within its rights (09 §8) and is one the gateway takes (a body it can read, an entry it has), whatever a shard then answers | Rate, a minute |
 | `starts` | A key, and the namespace | Starts of root actors that a shard is asked for (`start` with and without a name), whatever it answers. A placement that asks several shards is one | Rate, a minute |
 | `actors` | The namespace | The actors that are alive in its shards, as they last said (specification §10.6) | Amount |
 | `stored` | The namespace | The bytes its shards store, as they last said | Amount |
@@ -90,6 +90,7 @@ A rate is counted by one counter of the namespace. A place that holds the quota 
 - A share is counted as used when it is given, and is given for at most 10 seconds and never beyond its window. Within that time its holder may give back what it did not use, which the counter then has again. A share that is not given back is spent whole: the counter cannot know what a holder that was lost had used of it, and takes the most.
 - So a rate is never passed: the counter counts every use it gave out and did not get back, used or not. What that costs is uses that were held and not made, which the size of a share and its time bound: a holder that lives gives its rest back, and one that is lost loses its share at most: a sixteenth of what was left, rounded up, so a whole use when few are left.
 - Who holds a share is the host's to choose with its platform, and is written where the host is described: a place that lives for one request asks for each use.
+- A quota that was not declared when a place last asked bounds nothing, and stays so for that place while the counter cannot be reached: a deployment without quotas does not depend on their counter.
 - A counter that cannot be reached gives no share. The gateway then refuses with `503` `no_quota` and `Retry-After: 1`, as it does without its registry; a host of a shard answers its request `{error, unavailable}` (09 §3.4), for the class Once before `ravm_begun` as for `quota` (§8). Neither lets a use through uncounted.
 - An amount is held against what the shards last said, and a shard says its fill when it has changed by a step, not at intervals (specification §10.6). So an amount has no bound on how far it is passed: the actors a namespace has may spawn, and a shard whose fill is led by another of its shares may gain actors without a report. A deployment that needs a bound on actors has it in the `max_actors` of its shards and their number.
 
@@ -105,7 +106,7 @@ A counter loses nothing a caller was answered for: a share is stored before it i
 
 `quota` is a reason like `unavailable` (09 §3.4): a program that asks again at once is refused again until the window ends, and is charged for each call as for any.
 
-A refusal for a quota is counted, by quota and by key, and can be read by the key with `admin`. It is not written to the log of a program.
+A refusal for a quota is counted, by quota and by key, and can be read by the key with `admin`. The count is a lower bound: a place that refuses tells its counter now and then, and what it had not told when it ended is not counted. It is not written to the log of a program.
 
 ### 2.5 Declaring
 

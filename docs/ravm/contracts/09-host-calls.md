@@ -175,6 +175,7 @@ For every request exactly one message arrives at the actor that made it, if it s
 | `not_found` | The thing asked for is not there: an object, a file |
 | `too_large` | The result does not fit `max_message_bytes` (05 §9) |
 | `unavailable` | The service could not be reached, or refused for a reason that is not the request's: it was not acted on |
+| `quota` | The namespace is over a quota of this kind of call, or of the names it reaches (contract 10 §2.4): the host did not make the request in this life |
 | `invalid` | The host cannot make the request as it was asked: a header or a method its platform does not send, a value it cannot give a service. It was not acted on |
 | `{failed, Text}` | The service acted and reports a failure, or gave what is no term (a number that is no Float of contract 01): `Text` is a Binary of at most 1,024 bytes that says what, for a person to read. The shard gives `{failed, <<"atom_limit">>}` itself for a result with more new atoms than its table has room for (02 §7.5) |
 
@@ -503,7 +504,7 @@ Pre-registered in every shard with the code of this contract (05 §11), so that 
 |---|---|
 | Functions, in the order of their numbers | `clock.now`, `random.bytes`, `log.write`, `http.fetch`, `r2.get`, `r2.put`, `r2.delete`, `r2.list`, `d1.query`, `sandbox.exec`, `sandbox.read`, `sandbox.write`, `container.request` |
 | Raised | `denied` |
-| Reasons | `interrupted`, `not_found`, `unavailable`, `invalid`, `failed` (with `timeout` and `too_large`, which are there) |
+| Reasons | `interrupted`, `not_found`, `unavailable`, `invalid`, `failed` (with `timeout` and `too_large`, which are there); and `quota`, with contract 10, after every atom of this table |
 | Keys | `method`, `url`, `path`, `headers`, `body`, `status`, `offset`, `length`, `from`, `limit`, `keys`, `more`, `columns`, `rows`, `changes`, `cmd`, `stdin`, `stdout`, `stderr`, `code`, `truncated` |
 | Values | `debug`, `info`, `warn`, `blob`, `exited`, `signaled`, `deadlock` |
 

@@ -197,9 +197,10 @@ export async function gateway(
     if (found instanceof Response) return found;
     of = found;
   }
-  // Within its rights: counted from here (contract 10 §2.1). A start of
-  // an address is no start, and is refused below.
-  const over = await bounded(quotas, registry, key, what === "start" && address === null);
+  if (address !== null && what === "start") return answer(400, { error: "an address is of an actor that was started: POST /gateway/start starts one" });
+  // Within its rights, and a request the gateway takes: counted from
+  // here (contract 10 §2.1).
+  const over = await bounded(quotas, registry, key, what === "start");
   if (over !== null) return over;
   if (address !== null) return addressed(Number(address[1]), BigInt(address[2]!), what, fields, of, shards, registry);
   // The shard of the name, by the slot table of the registry

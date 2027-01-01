@@ -771,6 +771,8 @@ The gateway is the Worker in front of the shards (`cloudflare/runtime/src/gatewa
 
 A message, or the arguments of a request or a start, that holds a Pid, a reference, a capability or a closure is refused, as is a request with a field it does not have: `400` `bad_term`. A float and a map are terms of a request (contract 02 §10): a map's pairs in any order, which the gateway puts in the order of terms. A term of more than 1 MiB is `413`. An answer is given in the JSON form whatever it holds (contract 02 §10).
 
+**Quotas.** A request that is over a quota of its key or of the namespace is refused before a shard is asked, with `429` and the body `{"error": "quota", "quota": NAME, "of": "key" or "namespace"}`, and `Retry-After` when waiting helps; when the counter of the quotas is not reached, with `503`, `no_quota` and `Retry-After: 1` (`contracts/10-hardening.md` §2.4). This is apart from `overloaded` below, which is a shard's.
+
 **Refusals.** The shard's answer of a refusal (contract 07 §3.7) is given as:
 
 | Refusal | Status | Body |

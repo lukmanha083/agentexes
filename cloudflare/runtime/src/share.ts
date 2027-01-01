@@ -14,6 +14,10 @@ const MOST_WANTED = 4096;
 /** The most names a place remembers as counted. */
 const MOST_NAMES = 4096;
 
+/** For how long a quota that was not declared is taken as such when
+ *  the counter is not reached. */
+const FREE_MS = 10_000;
+
 /** Not more often than this are refusals told to the counter. */
 const TELL_MS = 1_000;
 
@@ -25,6 +29,8 @@ interface Held {
   used: number;
   /** Of a share of nothing: when one may be asked for again, as a time. */
   again: number;
+  /** Whether the quota was not declared, so that nothing bounds. */
+  free: boolean;
 }
 
 /** A quota that refused: after how many seconds to ask again. */
@@ -66,7 +72,16 @@ export class Holder {
       let want = 1;
       if (share !== undefined) want = share.left === 0 && share.again === 0 ? Math.min(share.want * 2, MOST_WANTED) : Math.max(1, share.used);
       const ask = (async () => {
-        const given: Share = await counter.take(quota, key, want);
+        let given: Share;
+        try {
+          given = await counter.take(quota, key, want);
+        } catch (error) {
+          // A quota that was not declared when it was last asked for
+          // bounds nothing, and a counter that is not reached does not
+          // make it one: only what is counted waits for the counter.
+          if (share?.free !== true) throw error;
+          given = { given: 1, for_ms: FREE_MS, free: true, retry: 0 };
+        }
         const at = Date.now();
         this.#shares.set(id, {
           left: given.free ? Number.MAX_SAFE_INTEGER : given.given,
@@ -74,6 +89,7 @@ export class Holder {
           want,
           used: 0,
           again: given.given === 0 ? at + given.retry * 1000 : 0,
+          free: given.free,
         });
       })().finally(() => this.#asking.delete(id));
       this.#asking.set(id, ask);

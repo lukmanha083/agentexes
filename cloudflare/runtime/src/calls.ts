@@ -694,10 +694,15 @@ async function contained(call: Call, args: unknown[], resource: Resource, bound:
  *  act on it (contract 10 §2.1): that of its kind, and for a sandbox
  *  and a Container the quota of names with the name it is for. Null
  *  for a request the host does not act on: one of a resource it has
- *  not, or of another kind. */
-export function countedAs(call: Call, resource: Resource | undefined): { calls: string; names: [string, string] | null } | null {
+ *  not, of another kind or with nothing behind it, and one for a name
+ *  that is none or not the resource's. What a right refuses is
+ *  counted: it is known where the request is made. */
+export function countedAs(call: Call, resource: Resource | undefined, bound: boolean): { calls: string; names: [string, string] | null } | null {
   const kind = KINDS[call.function];
   if (resource === undefined || kind === undefined || resource.kind !== kind) return null;
+  // What `make` answers without a service: a key the service does not
+  // know any more, and a resource with nothing behind it.
+  if ((call.class === KEYED && !resource.keyed) || (kind !== KIND_HTTP && !bound)) return null;
   const word = { [KIND_HTTP]: "http", [KIND_R2]: "r2", [KIND_D1]: "d1", [KIND_SANDBOX]: "sandbox", [KIND_CONTAINER]: "container" }[kind]!;
   let names: [string, string] | null = null;
   if (kind === KIND_SANDBOX || kind === KIND_CONTAINER) {
@@ -706,11 +711,14 @@ export function countedAs(call: Call, resource: Resource | undefined): { calls: 
       document.set([0x01, 0x08, call.count]);
       document.set(call.arguments, 3);
       const first = (decode(document, true) as { tuple: unknown[] }).tuple[0];
-      // A name the request is refused for is the name of nothing.
-      const name = first instanceof Uint8Array ? textual(first) : "";
-      if (/^[A-Za-z0-9_-]{1,64}$/.test(name)) names = [`names.${word}`, name];
+      // A request that is refused for its name reaches nothing, and
+      // is counted as nothing.
+      if (!(first instanceof Uint8Array) || !within(first, resource.scope)) return null;
+      const name = textual(first);
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(name)) return null;
+      names = [`names.${word}`, name];
     } catch {
-      names = null;
+      return null;
     }
   }
   return { calls: `calls.${word}`, names };
