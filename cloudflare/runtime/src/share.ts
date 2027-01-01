@@ -81,7 +81,8 @@ export class Holder {
       // or with none asked: what was used.
       let want = 1;
       if (share !== undefined) want = share.left === 0 && share.again === 0 ? Math.min(share.want * 2, MOST_WANTED) : Math.max(1, share.used);
-      const ask = (async () => {
+      const mine = { at: now } as { ask: Promise<void>; at: number };
+      mine.ask = (async () => {
         // The share ends by when it was asked for: what the call took
         // is not added to its time.
         const at = Date.now();
@@ -92,7 +93,8 @@ export class Holder {
           // A quota that was not declared when it was last asked for
           // bounds nothing, and a counter that is not reached does not
           // make it one: only what is counted waits for the counter.
-          if (share?.free !== true) throw error;
+          // An ask that a later one took the place of says nothing.
+          if (share?.free !== true || this.#asking.get(id) !== mine) throw error;
           given = { given: 1, for_ms: FREE_MS, free: true, retry: 0 };
         }
         this.#shares.set(id, {
@@ -104,10 +106,10 @@ export class Holder {
           free: given.free,
         });
       })().finally(() => {
-        if (this.#asking.get(id)?.ask === ask) this.#asking.delete(id);
+        if (this.#asking.get(id) === mine) this.#asking.delete(id);
       });
-      this.#asking.set(id, { ask, at: now });
-      await ask;
+      this.#asking.set(id, mine);
+      await mine.ask;
     }
   }
 

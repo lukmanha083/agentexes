@@ -75,7 +75,22 @@ export class Quotas extends DurableObject<Env> {
       const has = row();
       const now = Date.now();
       const { window, ends } = this.#window(quota, now);
-      if (has !== undefined && has.window === window) return { state: has, now, window, ends };
+      if (has !== undefined && has.window === window) {
+        // A quota that was taken away bounds no more once this place
+        // knows of it (contract 10 §2.5), which the copy of the registry
+        // says, and that copy is no older than the window's row. Its row
+        // goes, so that one declared again counts from then.
+        if ((await quotasOf(this.env.REGISTRY)).has(`${quota}|${key}`)) {
+          // The copy may have been read: the clock and the row again.
+          const at = Date.now();
+          const still = row();
+          if (still !== undefined && still.window === window && this.#window(quota, at).window === window) return { state: still, now: at, window, ends };
+          continue;
+        }
+        this.ctx.storage.sql.exec("DELETE FROM counts WHERE quota = ?1 AND key = ?2", quota, key);
+        if (key === "") this.ctx.storage.sql.exec("DELETE FROM names WHERE quota = ?1", quota);
+        return { state: null, now, window, ends };
+      }
       // A window keeps the amount it begins with, so it begins with
       // the registry as it is now and not with a copy.
       const amount = (await quotasOf(this.env.REGISTRY, 0)).get(`${quota}|${key}`);
