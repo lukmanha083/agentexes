@@ -1212,6 +1212,26 @@ fn a_statement_is_made_once_at_most_and_only_when_the_host_said_so() {
     assert!(world.shard.requests().all(|request| request.begun));
     assert_eq!(world.shard.result(asked.reference, &result), Ok(true));
     assert!(!world.shard.begun(asked.reference));
+    // But the two that say the host did not make it (contract 10 §8),
+    // and no other failure.
+    for reason in ["quota", "unavailable"] {
+        let asked = world
+            .ask("query", &[sql.clone(), Term::Nil, none()])
+            .expect("asked");
+        for other in [
+            pair("error", atom("failed")),
+            pair("error", pair(reason, Term::Nil)),
+            pair("ok", atom(reason)),
+        ] {
+            assert_eq!(
+                world.shard.result(asked.reference, &other),
+                Err(ResultError::BadInput)
+            );
+        }
+        let unmade = pair("error", atom(reason));
+        assert_eq!(world.shard.result(asked.reference, &unmade), Ok(true));
+        assert!(!world.shard.begun(asked.reference));
+    }
 
     let hundred = Term::list(vec![Term::Integer(0); 100]);
     assert!(world.ask("query", &[sql.clone(), hundred, none()]).is_ok());

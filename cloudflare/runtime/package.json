@@ -32,6 +32,7 @@
     "names": "node scripts/names.mjs",
     "hosts": "node scripts/hosts.mjs",
     "keys": "node scripts/keys.mjs",
+    "quotas": "node scripts/quotas.mjs",
     "sandbox": "node scripts/sandbox.mjs",
     "containers": "node scripts/containers.mjs",
     "handover": "node scripts/handover.mjs",

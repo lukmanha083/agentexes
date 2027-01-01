@@ -85,7 +85,7 @@ A shard knows nothing of quotas. It is given no quota, counts none and raises no
 
 A rate is counted by one counter of the namespace. A place that holds the quota asks the counter for every use, or holds a **share**: a number of uses it may give out without asking again. **Proposed:**
 
-- A share is a sixteenth of what is left of the window when it is asked for, rounded up to a whole number: so 1 while anything is left, and never more than what is left. Of a quota of 0, and of a window that is used up, there is none.
+- A holder asks for a number of uses, and a share is that number at most, and at most a sixteenth of what is left of the window when it is asked for, rounded up to a whole number: so 1 at least while anything is left, and never more than what is left. Of a quota of 0, and of a window that is used up, there is none. A holder that asks for what it used of late holds little that it does not make.
 - A name (`names.*`) is not shared out: the counter keeps the names of its window, at most as many as the quota, and is asked for every name a host has not asked it for in this window and this life. A name it has is counted once, whoever asks.
 - A share is counted as used when it is given, and is given for at most 10 seconds and never beyond its window. Within that time its holder may give back what it did not use, which the counter then has again. A share that is not given back is spent whole: the counter cannot know what a holder that was lost had used of it, and takes the most.
 - So a rate is never passed: the counter counts every use it gave out and did not get back, used or not. What that costs is uses that were held and not made, which the size of a share and its time bound: a holder that lives gives its rest back, and one that is lost loses its share at most: a sixteenth of what was left, rounded up, so a whole use when few are left.
@@ -110,7 +110,7 @@ A refusal for a quota is counted, by quota and by key, and can be read by the ke
 ### 2.5 Declaring
 
 - The quotas are a part of the deployment, declared with its keys and entries (09 §8), and kept in its registry. A quota is a name of §2.1, a whole number from 0 to 2⁵³, and for `requests` and `starts` the key it is of, if any. A quota of 0 refuses everything it counts.
-- A change holds from the next window for a rate, and from the next start for an amount. It needs no deploy and no shard is told.
+- A change holds from the next window for a rate, and from the next start for an amount. A quota that is declared where none was holds as soon as the places that hold it know of it, and counts from then. It needs no deploy and no shard is told.
 - A name that is not in §2.1 is refused when it is declared.
 
 ---

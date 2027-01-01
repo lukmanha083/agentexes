@@ -20,7 +20,9 @@
 import { FULL, MODULE_BYTES, ROOM, type Asked, type Given, type Shard } from "./shard";
 import { answer, body, said } from "./http";
 import { append, bytesOf, decode, encode, TermError, textOf, uleb } from "./terms";
-import { entryNamed, full, releaseNow, shardOf, shardsOf, type Entry, type Key } from "./registry";
+import { amountsOf, entryNamed, full, NAMESPACE, quotasOf, releaseNow, shardOf, shardsOf, type Entry, type Key } from "./registry";
+import type { Quotas } from "./quotas";
+import { Holder } from "./share";
 
 /** The most a request or an answer may hold: one message (contract 02 §6.2). */
 const REQUEST_BYTES = MODULE_BYTES;
@@ -35,6 +37,45 @@ const ADDRESS = /^([1-9][0-9]{0,9})\.([1-9][0-9]{0,19})$/;
 
 /** The name of an entry. */
 const ENTRY = /^[a-z0-9_-]{1,64}$/;
+
+/** The shares this isolate holds of the quotas (contract 10 §2.3): an
+ *  isolate that ends loses what is left of them, which the counter
+ *  counted as used when it gave them. */
+export const holder = new Holder();
+
+/** Holds a request that is within its key's rights against the quotas
+ *  (contract 10 §2.1, §2.2), before a shard is asked: against its key
+ *  first and then against the namespace, a start as a request and as a
+ *  start, and a start against the amounts the shards last said. Null
+ *  if the request may go on, and the answer that refuses it otherwise.
+ *  The key that may do everything is bound by none. */
+export async function bounded(quotas: DurableObjectNamespace<Quotas>, registry: D1Database, key: Key, start: boolean): Promise<Response | null> {
+  if (key.rights.admin === true) return null;
+  try {
+    const declared = await quotasOf(registry);
+    if (declared.size === 0) return null;
+    const counter = quotas.get(quotas.idFromName(NAMESPACE));
+    for (const quota of start ? ["requests", "starts"] : ["requests"]) {
+      for (const of of [key.name, ""]) {
+        if (!declared.has(`${quota}|${of}`)) continue;
+        const over = await holder.use(counter, quota, of);
+        if (over !== null) return answer(429, { error: "quota", quota, of: of === "" ? "namespace" : "key" }, { "Retry-After": String(over.retry) });
+      }
+    }
+    if (!start) return null;
+    for (const quota of ["actors", "stored"] as const) {
+      const amount = declared.get(`${quota}|`);
+      if (amount === undefined || (await amountsOf(registry))[quota] < amount) continue;
+      // Waiting does not help: an actor must end, or the quota be raised.
+      await holder.refused(counter, quota, "");
+      return answer(429, { error: "quota", quota, of: "namespace" });
+    }
+    return null;
+  } catch (error) {
+    // No use is let through uncounted (contract 10 §2.3).
+    return answer(503, { error: "no_quota", message: said(error) }, { "Retry-After": "1" });
+  }
+}
 
 /** The most shards one placement asks. */
 const MOST_ASKED = 8;
@@ -71,7 +112,7 @@ function failure(error: unknown): Response {
  *  A call to a shard that fails is not known to have placed nothing,
  *  so no other shard is asked after it. A request that is sent again
  *  after such an answer may still start a second actor. */
-export async function place(request: Request, shards: DurableObjectNamespace<Shard>, registry: D1Database, key: Key): Promise<Response> {
+export async function place(request: Request, shards: DurableObjectNamespace<Shard>, registry: D1Database, key: Key, quotas: DurableObjectNamespace<Quotas>): Promise<Response> {
   const fields = await fieldsIn(request);
   if (fields instanceof Response) return fields;
   const what = await target(fields, "start", null, key, registry);
@@ -82,6 +123,8 @@ export async function place(request: Request, shards: DurableObjectNamespace<Sha
   } catch (error) {
     return failure(error);
   }
+  const over = await bounded(quotas, registry, key, true);
+  if (over !== null) return over;
   let known;
   try {
     known = await shardsOf(registry);
@@ -135,6 +178,7 @@ export async function gateway(
   shards: DurableObjectNamespace<Shard>,
   registry: D1Database,
   key: Key,
+  quotas: DurableObjectNamespace<Quotas>,
 ): Promise<Response> {
   const address = ADDRESS.exec(name);
   if (address === null && !NAME.test(name)) return answer(400, { error: "a name is 1 to 64 of a-z, 0-9, _ and -, and an address a shard and a serial" });
@@ -153,6 +197,10 @@ export async function gateway(
     if (found instanceof Response) return found;
     of = found;
   }
+  // Within its rights: counted from here (contract 10 §2.1). A start of
+  // an address is no start, and is refused below.
+  const over = await bounded(quotas, registry, key, what === "start" && address === null);
+  if (over !== null) return over;
   if (address !== null) return addressed(Number(address[1]), BigInt(address[2]!), what, fields, of, shards, registry);
   // The shard of the name, by the slot table of the registry
   // (specification §10.3): a copy in memory, held against D1 now and then.

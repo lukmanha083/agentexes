@@ -151,6 +151,8 @@ known_atoms! {
     EXITED = "exited",
     SIGNALED = "signaled",
     DEADLOCK = "deadlock",
+    // What contract 10 adds (§10), after the atoms before it: a reason.
+    QUOTA = "quota",
 }
 
 /// The atoms of one shard.

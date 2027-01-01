@@ -1,7 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import module from "./built/ravm_cf.wasm";
 import { BAD_BATCH, BAD_INPUT, BAD_MODULE, BAD_RELEASE, BAD_STATE, BUSY, Failed, GIVES, Runtime, STOPPED, TAKES } from "./module";
-import { type Bound, type Call, ONCE, type Resource, failed, keyOf, make, refused, requested, resources as resourcesOf } from "./calls";
+import { type Bound, type Call, ONCE, type Resource, countedAs, failed, keyOf, make, refused, requested, resources as resourcesOf } from "./calls";
+import { Holder } from "./share";
 import { deployed, NAMESPACE, releaseOf } from "./registry";
 import { encode } from "./terms";
 import { probe } from "./store";
@@ -220,6 +221,8 @@ export interface Made {
   /** Results nobody wanted any more, and requests that were dropped
    *  before they were made. */
   late: number;
+  /** Answered for a quota, or since its counter was not reached, and not made (contract 10 §2.4). */
+  over: number;
   unwanted: number;
   /** The most that were under way at once, and that waited for it. */
   most: number;
@@ -525,11 +528,13 @@ export class Shard extends DurableObject<Env> {
   /** The requests of actors that are not answered: those under way,
    *  each with what ends it, and those that wait for their turn. */
   #requests = new Map<bigint, { call: Call; abort: AbortController; under_way: boolean }>();
+  /** The shares of the quotas of host calls that this life holds. */
+  #shares = new Holder();
   #under_way = 0;
   /** By when the object must be awake for the requests under way. */
   #calling: number | null = null;
   #mishaps: Mishap[] = [];
-  readonly made: Made = { taken: 0, begun: 0, asked: 0, answered: 0, late: 0, unwanted: 0, most: 0, waited: 0 };
+  readonly made: Made = { taken: 0, begun: 0, asked: 0, answered: 0, late: 0, unwanted: 0, most: 0, waited: 0, over: 0 };
   /** Whether the instance in memory has opened its shard: one that a
    *  test or a caller made has not until its `open`. */
   #opened = false;
@@ -1750,6 +1755,23 @@ export class Shard extends DurableObject<Env> {
     this.made.waited = Math.max(this.made.waited, waits);
   }
 
+  /** Counts a request the host is about to act on under the quotas of
+   *  its namespace (contract 10 §2.1): null if it may be made, and the
+   *  reason it is answered with otherwise, `unavailable` when the
+   *  counter was not reached. */
+  async #counted(call: Call): Promise<"quota" | "unavailable" | null> {
+    const as = countedAs(call, this.#table.get(call.name));
+    if (as === null) return null;
+    const counter = this.env.QUOTAS.get(this.env.QUOTAS.idFromName(NAMESPACE));
+    try {
+      if ((await this.#shares.use(counter, as.calls, "")) !== null) return "quota";
+      if (as.names !== null && (await this.#shares.name(counter, ...as.names)) !== null) return "quota";
+      return null;
+    } catch {
+      return "unavailable";
+    }
+  }
+
   /** For a test: whether the next mishap is `step`, which is then done
    *  with; and the end of the object at a step. */
   #mishap(step: Mishap): boolean {
@@ -1801,7 +1823,11 @@ export class Shard extends DurableObject<Env> {
       if (by !== null && (this.#armed == null || this.#armed > by)) await this.#arm(by);
       await this.#end("end-taken");
       if (!wanted()) return;
-      if (call.class === ONCE) {
+      // The quotas, before the host acts, and for a request that is
+      // made once before it says that it makes it (contract 10 §2.2).
+      const over = await this.#counted(call);
+      if (!wanted()) return;
+      if (over === null && call.class === ONCE) {
         const there = await input("begun", reference);
         if (there === null || there[0] !== 1 || !wanted()) return;
         this.made.begun += 1;
@@ -1810,7 +1836,10 @@ export class Shard extends DurableObject<Env> {
       // What was waited for may have ended the request.
       if (!wanted()) return;
       let result: unknown;
-      if (this.#mishap("fail")) result = refused("unavailable");
+      if (over !== null) {
+        this.made.over += 1;
+        result = refused(over);
+      } else if (this.#mishap("fail")) result = refused("unavailable");
       else {
         if (this.#mishap("slow")) {
           await scheduler.wait(SLOW_MS);
