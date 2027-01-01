@@ -173,6 +173,9 @@ pub struct Runtime<H> {
     /// The records of transactions that are committed, which
     /// `ravm_take` has not given yet.
     ready: Vec<u8>,
+    /// The inputs from outside that were refused with `system_limit` or
+    /// `mailbox_full` (contract 10 §3.1).
+    refused: u64,
 }
 
 /// A read of an input that fails is an input that is not the layout.
@@ -455,6 +458,7 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
             state: State::Before(Vec::new(), Vec::new(), Staged::default()),
             held: Vec::new(),
             ready: Vec::new(),
+            refused: 0,
         }
     }
 
@@ -935,6 +939,7 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
         };
         let made = shard.spawn_durable(module, function, &arguments, priority, durable);
         self.stopped()?;
+        self.refused += u64::from(matches!(made, Err(SpawnError::SystemLimit)));
         // A durable spawn is committed, so its record is taken now.
         if durable && made.is_ok() {
             self.news()?;
@@ -985,6 +990,7 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
             module, function, about, &arguments, priority, durable, &names,
         );
         self.stopped()?;
+        self.refused += u64::from(matches!(made, Err(SpawnError::SystemLimit)));
         // A durable start is committed, so its record is taken now.
         if durable && made.is_ok() {
             self.news()?;
@@ -1069,6 +1075,10 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
         };
         let sent = shard.send(to, &message);
         self.stopped()?;
+        self.refused += u64::from(matches!(
+            sent,
+            Err(SendError::SystemLimit | SendError::MailboxFull)
+        ));
         match sent {
             Ok(()) => Ok(Vec::new()),
             Err(SendError::SystemLimit) => Err(Refusal::SystemLimit),
@@ -1119,6 +1129,31 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
         write_uleb(&mut output, max_actors as u64);
         write_uleb(&mut output, shard_bytes);
         write_uleb(&mut output, u64::from(shard.id()));
+        Ok(output)
+    }
+
+    /// `ravm_busy`: what the shard says of its load (contract 10 §3.1).
+    /// It changes nothing and reads no row.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::BadState`] before `ravm_open`, and
+    /// [`Refusal::Stopped`].
+    pub fn busy(&mut self) -> Result<Vec<u8>, Refusal> {
+        let refused = self.refused;
+        let (shard, _) = self.shard()?;
+        let busy = shard.busy();
+        let (full, bad) = shard.dropped();
+        let mut output = Vec::new();
+        write_uleb(&mut output, busy.runnable as u64);
+        let since = busy
+            .since
+            .map_or(-1, |since| i64::try_from(since).unwrap_or(i64::MAX));
+        output.extend_from_slice(&since.to_le_bytes());
+        write_uleb(&mut output, busy.requests as u64);
+        write_uleb(&mut output, refused);
+        write_uleb(&mut output, full);
+        write_uleb(&mut output, bad);
         Ok(output)
     }
 

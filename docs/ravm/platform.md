@@ -1871,3 +1871,56 @@ One run each (1 January 2027; on Cloudflare the preview of pull request #289, wh
 - **The gateway's copy of the quotas is not gone by when it is old** (`quotasOf` of `registry.ts`): a registry that fails answers every request of a key `503` `no_quota` after ten seconds, also with no quota declared, where the keys go on for a minute. Every request that finds the copy old reads it for itself.
 - **A shard whose store has as many atoms as it may** (`max_atoms`) is not opened by a build that registers one atom more, as this one does with `quota` (contract 10 §10). Not seen: the default is 65,536.
 - The counter is one object: every share of a namespace is a call to it. How many a second it gives was not driven to.
+
+---
+
+## 38. Overload (issue #278)
+
+What contract 10 §3 fixes, as the runtime and the Worker have it.
+
+### 38.1 How it is built
+
+- **The shard says its load** (`Shard::busy` of `ravm-core`, `ravm_busy` of the boundary, whose number is 12 with it): how many actors are runnable, the time since which the one that has waited longest has had no slice, and how many requests of host calls are unanswered. An actor is in its run queue with the shard's time when it joined it, and the queues are in the order in which they were joined, so the three come from the heads of the queues and a count, and are the same whatever the shard has in memory: the simulation records them after every step, and the replays through the boundary hold them between the runtime without Wasm, the module in Wasmtime and an object. What was refused from outside for the budget or a full mailbox is counted by the runtime behind the boundary (`Runtime::busy` of `ravm-cf`), and the two counts of what was dropped are those the shard had.
+- **The object decides** (`#strained` of `shard.ts`) when something of the gateway's is asked of it, by its clock and the marks of contract 10 §3.2: the actor that waited longest has had no slice for two seconds, or sixteen or more have been runnable at every slice of the pump for half a second (`#crowd`, which the pump calls after each slice). Then a start, a send, a request and a placement of the gateway are answered with a result of its own (`LOADED`, −101, no result of the module) before the shard is told the time, follows a release or is given anything: no row is made. What the door is asked, a batch of another shard, a result, a timeout and the alarm do not go that way.
+- **It says so with every answer to the gateway** (`busy` of an answer), and the gateway (`overloaded`, `heard` of `gateway.ts`) goes by that for a second, in a table of the isolate by the object of the shard, and answers `503` `overloaded` with `Retry-After: 1` without asking. A placement leaves out the shards that said so and asks the next when one says so now; when none is left for that reason it is answered the same. A message `{upgrade, Release}`, which the gateway lets only the key with `admin` send, is given to the shard whatever was said, and the shard takes it.
+- **Nothing of it is stored**: the marks, what was last decided and how many were turned away are of the memory of the object. `POST /shard/NAME/watch` gives the load, whether the shard is overloaded, how many of the gateway's requests this memory refused for it (`turned`), and the counts of what was refused and dropped; `POST /shard/NAME/strain` sets the marks, for a test.
+
+### 38.2 What was seen
+
+`npm run overload` (`scripts/overload.mjs`), under `wrangler dev` on 1 January 2027, one run (`results/overload-local.json`); every expectation held. A request of the test computes 200,000 steps (`work/1` of `modules/room.rasm`) and takes 45 ms alone, through the gateway.
+
+**A shard held overloaded** by an actor of the priority `max` that computes, beside one of the priority `normal` that so gets no slice, with the marks at 300 ms and 100 ms:
+
+| | |
+|---|---|
+| A request, a send and a start by a name, six of each kind and of an addition to a tally | Every one `503` `overloaded`, `Retry-After: 1`; 15.2 ms in the median, 16.9 ms in the ninth decile |
+| Of those 24, asked of the shard itself | 2: the others were refused by the gateway from what it was told |
+| Three placements | All on another shard |
+| A request of another shard meanwhile | 86 ms in the median; 46 ms before. The two objects share one thread under `wrangler dev`, which computes for the first |
+| A call at the door, and `{upgrade, Release}` through the gateway to the two actors | Taken; the two ended by the message |
+| Until a request is answered again, after the message | 283 ms |
+| The tally of the shard afterwards | What the answered requests added, and nothing of those refused |
+
+**A shard given more than it does**, requests at a rate for six seconds each, by how many times the rate at which it answers them one after the other:
+
+| Marks | Rate | Asked | Answered | Median, ninth decile of those | Refused | Median of those | Most runnable |
+|---|---|---|---|---|---|---|---|
+| 2,000 ms, 500 ms, 16 | 2 times | 266 | 88 | 2.2 s, 2.5 s | 178 | 29 ms | 38 |
+| | 8 times | 1,064 | 104 | 7.8 s, 7.8 s | 960 | 39 ms | 104 |
+| 300 ms, 100 ms, 16 | 2 times | 266 | 85 | 1.5 s, 1.5 s | 181 | 29 ms | 20 |
+| | 8 times | 1,064 | 60 | 4.0 s, 4.3 s | 1,004 | 40 ms | 34 |
+
+Nothing else was answered: no failure, and none of another kind of refusal. After each the shard came to rest, a request took 44.5 ms in the median again, and the tally had every addition that was answered, once.
+
+- **How long an actor waits for a slice does not show this load.** Before the mark on the runnable actors was there, 32 requests under way at once took 1.9 s each in the median, forty times what one takes, and the longest an actor had waited for a slice was 44 ms, as the script saw it; with 4 under way it was 31 ms. Actors take their slices in turn, so each is served soon and all end late. So the first mark of the contract alone never refused anything here, and the third was added (contract 10 §3.2). The first still shows what the third does not: an actor that gets no slice at all.
+- **What is taken is answered late all the same.** A shard refuses when sixteen have been runnable for half a second, and in that half second it takes what comes: at 8 times its rate some 90 requests, which then share the shard and end together, after 7.8 s. With the marks of time lower it took 60 and answered in 4 s. The bound on an answer is so what is taken before the mark, times what one request computes; a shard does not know the second.
+- **A refusal costs the shard nothing once the gateway knows**: 960 refusals in six seconds beside 104 answers, 39 ms each under `wrangler dev`, where the gateway shares the machine with the shard that computes.
+
+### 38.3 What is not there yet
+
+- **On Cloudflare it ran once, at a small size** (the preview of #297, 1 January 2027; every expectation held). Held overloaded: 24 refusals, 13.6 ms in the median and 321 ms in the ninth decile, 4 of them by the shard itself; the other shard answered in 112 ms, as before (114 ms); a request was answered again 300 ms after the message. A request that computes takes 128 ms alone there, most of it the way to the object, so requests at 4 times that rate for three seconds were all answered (94, 222 ms in the median) and none refused: at most one actor was runnable when the shard was asked. So the rate of the script is by the time of an answer and not by what a request computes, and a shard was not given more than it does there: that is left to #295. In the preview before, the part ended at its first call at the door, which found an object that a deploy of a part before it had replaced (§9.2); the script makes such a call again now.
+- **The marks are proposed, not tuned** (#295, with a bound on what a shard takes before it refuses). Sixteen runnable for half a second refuses a shard whose actors compute for long by their nature, and lets a burst of many short requests in. What a deployment wants depends on what its requests compute; the marks are constants of the Worker (`STRAIN` of `shard.ts`) and not yet a parameter of a deployment.
+- **One key can have a shard refuse the others** (#294). Sixteen requests that compute, kept under way by one key, have the shard refuse what every key asks of it for as long; before, the others were slowed and not refused. A quota of requests is a rate and bounds no such number (contract 10 §2.1). A request through the gateway is of the priority `normal`, so no key can keep an actor from its slices as the test does through the door.
+- **The requests under way and the channels are no mark** (contract 10 §3.2): the shard says its unanswered requests, and nothing is decided from them. A mailbox that fills from another shard, and a channel at its limit while its peer is slow, were not driven here: the channels part of the suite holds them (§24), without the gateway.
+- **An inspection through the gateway** (contract 10 §3.3) is refused with the rest when it is built (#279).
+- **The counts begin at nothing in every life** of the object, and the gateway's own refusals are counted nowhere: a host that wants them over lives adds them up itself (contract 10 §3.1).

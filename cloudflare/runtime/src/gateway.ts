@@ -17,7 +17,7 @@
  *
  *  Each body is JSON, in the JSON form of terms (`terms.ts`). */
 
-import { FULL, MODULE_BYTES, ROOM, type Asked, type Given, type Shard } from "./shard";
+import { FULL, LOADED, MODULE_BYTES, ROOM, type Asked, type Given, type Shard } from "./shard";
 import { answer, body, said } from "./http";
 import { append, bytesOf, decode, encode, TermError, textOf, uleb } from "./terms";
 import { amountsOf, entryNamed, full, NAMESPACE, quotasOf, releaseNow, shardOf, shardsOf, type Entry, type Key } from "./registry";
@@ -82,6 +82,36 @@ export async function bounded(quotas: DurableObjectNamespace<Quotas>, registry: 
   }
 }
 
+/** For how long the gateway goes by what a shard's answer said of its
+ *  overload (contract 10 §3.4). */
+const OVERLOAD_TRUST_MS = 1_000;
+/** The shards that said they are overloaded, by their objects, each
+ *  with the time until which that is gone by. */
+const strained = new Map<string, number>();
+
+/** Whether the shard of `object` is taken as overloaded without asking it. */
+function overloaded(object: string): boolean {
+  const until = strained.get(object);
+  if (until === undefined) return false;
+  if (Date.now() < until) return true;
+  strained.delete(object);
+  return false;
+}
+
+/** Notes what an answer of the shard of `object` said of its overload,
+ *  and gives the answer. */
+function heard<T extends { busy?: true }>(object: string, given: T): T {
+  if (given.busy === true) strained.set(object, Date.now() + OVERLOAD_TRUST_MS);
+  else strained.delete(object);
+  return given;
+}
+
+/** The answer to what is refused for overload (contract 10 §3.3), as a
+ *  shard at its budget is answered. */
+function busy(): Response {
+  return answer(503, { error: "overloaded" }, { "Retry-After": "1" });
+}
+
 /** The most shards one placement asks. */
 const MOST_ASKED = 8;
 
@@ -143,10 +173,14 @@ export async function place(request: Request, shards: DurableObjectNamespace<Sha
   const saidFull = known.filter(({ fill }) => fill >= ROOM).sort((one, other) => one.fill - other.fill || byNumber(one, other));
   /** Whether a shard said that it is full: the others did not answer. */
   let refused = false;
-  for (const shard of [...roomy, ...saidFull].slice(0, MOST_ASKED)) {
+  // A shard that is overloaded takes no placement (contract 10 §3.3):
+  // one that said so is not asked, and the next is.
+  const asking = [...roomy, ...saidFull].filter(({ object }) => !overloaded(object));
+  let loaded = asking.length < known.length;
+  for (const shard of asking.slice(0, MOST_ASKED)) {
     let given: Given;
     try {
-      given = await shards.get(shards.idFromName(shard.object)).place(input, what.by, release);
+      given = heard(shard.object, await shards.get(shards.idFromName(shard.object)).place(input, what.by, release));
     } catch (error) {
       // The object may have spawned the actor before it failed: no
       // other shard is asked, which would start a second.
@@ -161,6 +195,10 @@ export async function place(request: Request, shards: DurableObjectNamespace<Sha
       full(shard.number);
       continue;
     }
+    if (given.result === LOADED) {
+      loaded = true;
+      continue;
+    }
     // Not opened: not a shard to place on. One that stopped may have
     // spawned the actor first, and ends the placement (`-1`, below).
     if (given.result === -2) continue;
@@ -169,6 +207,7 @@ export async function place(request: Request, shards: DurableObjectNamespace<Sha
     const pid = serial(given.output);
     return answer(200, { pid, shard: shard.number, address: `${shard.number}.${pid}`, ...leftOut(given.output, what) }, { "Ravm-Shard": shard.object });
   }
+  if (loaded) return busy();
   if (!refused) return answer(503, { error: "no_shard", message: "no shard of the namespace took the request: none is open, or none answered" }, { "Retry-After": "1" });
   return answer(503, { error: "no_room", message: "no shard of the namespace has room for a root actor" }, { "Retry-After": "10" });
 }
@@ -217,7 +256,7 @@ export async function gateway(
     return answer(503, { error: "no_registry", message: said(error) }, { "Retry-After": "1" });
   }
   if (object === null) return answer(503, { error: "no_namespace", message: "the deployment has no slot table yet" });
-  const response = await asked(shards.get(shards.idFromName(object)), name, what, fields, of, null, await releaseNow(registry));
+  const response = await asked(shards.get(shards.idFromName(object)), object, name, what, fields, of, null, await releaseNow(registry));
   // Which object the slot table chose, for whoever looks into a request.
   response.headers.set("Ravm-Shard", object);
   return response;
@@ -247,7 +286,7 @@ async function addressed(
     return answer(503, { error: "no_registry", message: said(error) }, { "Retry-After": "1" });
   }
   if (object === undefined) return answer(404, { error: "no_shard", shard: number });
-  const response = await asked(shards.get(shards.idFromName(object)), `${number}.${pid}`, what, fields, of, pid, await releaseNow(registry));
+  const response = await asked(shards.get(shards.idFromName(object)), object, `${number}.${pid}`, what, fields, of, pid, await releaseNow(registry));
   response.headers.set("Ravm-Shard", object);
   return response;
 }
@@ -256,19 +295,27 @@ async function addressed(
  *  an address, when `pid` is the serial of its actor. The shard is told
  *  the release of the deployment with the first call, and comes to it
  *  before it does what is asked (specification §11). */
-async function asked(shard: DurableObjectStub<Shard>, name: string, what: string, fields: Record<string, unknown>, of: Target | null, pid: bigint | null, release: number): Promise<Response> {
+async function asked(shard: DurableObjectStub<Shard>, object: string, name: string, what: string, fields: Record<string, unknown>, of: Target | null, pid: bigint | null, release: number): Promise<Response> {
   // An address whose actor is not there, as a name that nobody holds.
   const none = (result: number): Response => (pid !== null && result === -6 ? answer(404, { error: "no_actor", name }) : refusal(result));
+  // A message that has an actor go to another release is taken by a
+  // shard that is overloaded too (contract 10 §3.3): the gateway let
+  // only the key with `admin` send it.
+  const outside = !(of === null && upgrades(fields.message));
+  // What the shard said of its overload is gone by, and it is not asked.
+  if (outside && overloaded(object)) return busy();
+  // An answer to what is taken whatever the load says nothing of it.
+  const noted = <T extends { busy?: true }>(given: T): T => (outside ? heard(object, given) : given);
   try {
     if (of !== null && what === "start") {
-      const given = await shard.give(of.by, of.input(null), false, release);
+      const given = heard(object, await shard.give(of.by, of.input(null), false, release, true));
       if (given.result < 0) return refusal(given.result);
       return answer(200, { pid: serial(given.output), ...leftOut(given.output, of) });
     }
     if (of !== null) {
       // For an address the request actor is about its actor, whose Pid
       // is its first argument (contract 07 §3.4).
-      const given = await shard.request(of.input(pid), of.by, release);
+      const given = heard(object, await shard.request(of.input(pid), of.by, release, true));
       if (given.result < 0) return none(given.result);
       const ended = given as Asked;
       return answer(200, { how: ended.how, reason: ended.reason.length > 0 ? decode(ended.reason) : null });
@@ -279,12 +326,12 @@ async function asked(shard: DurableObjectStub<Shard>, name: string, what: string
     const document = encodeTerm(message);
     let to = pid;
     if (to === null) {
-      const found = await shard.give("whereis", Uint8Array.from(textOf(name)), false, release);
+      const found = noted(await shard.give("whereis", Uint8Array.from(textOf(name)), false, release, outside));
       if (found.result < 0) return refusal(found.result);
       to = BigInt(serial(found.output));
       if (to === 0n) return answer(404, { error: "no_actor", name });
     }
-    const sent = await shard.give("send", sending(to, document), false, pid === null ? 0 : release);
+    const sent = noted(await shard.give("send", sending(to, document), false, pid === null ? 0 : release, outside));
     if (sent.result < 0) return none(sent.result);
     return answer(200, { sent: true });
   } catch (error) {
@@ -469,6 +516,8 @@ function refusal(result: number): Response {
       return answer(503, { error: "mailbox_full" }, { "Retry-After": "1" });
     case -8:
       return answer(400, { error: "bad_term" });
+    case LOADED:
+      return busy();
     default:
       return answer(500, { error: `refused with ${result}` });
   }

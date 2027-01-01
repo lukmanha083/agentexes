@@ -311,6 +311,12 @@ pub extern "C" fn ravm_status() -> i32 {
     gives(Runtime::status)
 }
 
+/// What the shard says of its load (contract 10 §3.1).
+#[unsafe(no_mangle)]
+pub extern "C" fn ravm_busy() -> i32 {
+    gives(Runtime::busy)
+}
+
 /// What the shard has for others (contract 08 §10.1).
 #[unsafe(no_mangle)]
 pub extern "C" fn ravm_channels() -> i32 {

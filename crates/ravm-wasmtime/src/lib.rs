@@ -169,6 +169,12 @@ pub trait Boundary {
     ///
     /// As [`Boundary::load`].
     fn channels(&mut self) -> Result<Vec<u8>>;
+    /// `ravm_busy`: what the shard says of its load (contract 10 §3.1).
+    ///
+    /// # Errors
+    ///
+    /// As [`Boundary::load`].
+    fn busy(&mut self) -> Result<Vec<u8>>;
     /// `ravm_batch`: the batch for the shard `peer`, or no bytes.
     ///
     /// # Errors

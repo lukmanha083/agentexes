@@ -118,7 +118,7 @@ A refusal for a quota is counted, by quota and by key, and can be read by the ke
 
 ## 3. Overload
 
-Built by issue #278.
+Built by issue #278; what was measured, and what is not there yet, is `platform.md` §38.
 
 ### 3.1 What a shard says
 
@@ -126,8 +126,8 @@ Built by issue #278.
 
 | Field | |
 |---|---|
-| `runnable` | The actors that are runnable now |
-| `since` | The time, as the shard was told it (05 §3.4), since which the actor that has been runnable longest without a slice has been so; −1 when none is runnable |
+| `runnable` | The actors that are runnable now. One that a signal ended while it was runnable is counted until its turn would have come (specification §9.2) |
+| `since` | The time, as the shard was told it (05 §3.4), since which the actor that has been runnable longest without a slice has been so; −1 when none is runnable. An actor that ended while it was runnable is none of them |
 | `requests` | The requests of host calls that are unanswered (09 §6) |
 | `refused` | Inputs from outside refused with `system_limit` or `mailbox_full` since the shard was opened (07 §3.7) |
 | `dropped_full`, `dropped_bad` | The messages of other shards dropped since the shard was opened: at a full mailbox or budget, and because they did not decode (08 §6.3; they are the two counts of `ravm_channels`) |
@@ -138,12 +138,15 @@ The counts since the opening begin at 0 in every life. A host that wants them ov
 
 ### 3.2 When a shard is overloaded
 
-The host decides, from the load and the time it last told the shard. **Proposed**, as parameters of the host and not of a shard:
+The host decides, from the load and its clock. **Proposed**, as parameters of the host and not of a shard:
 
 | Mark | Default |
 |---|---|
 | `overload_wait`: the shard is overloaded when `since` is not −1 and the time is more than this after it | 2,000 ms |
-| `overload_clear`: it is overloaded no more when `since` is −1, or the time is less than this after it | 500 ms |
+| `overload_clear`: it is overloaded no more when `since` is −1, or the time is less than this after it, and the runnable actors are fewer than `overload_runnable` | 500 ms |
+| `overload_runnable`: the shard is overloaded when its runnable actors have been this many or more at every slice for `overload_clear` | 16 |
+
+The third mark came with the code, as the paragraph below left open. Actors take their slices in turn, so that of many that compute each has one soon and none waits long: with 32 requests that compute under way a request took forty times as long as alone, and the actor that had waited longest for a slice had waited 44 ms (`platform.md` §38.2). `since` shows an actor that gets no slice at all, behind one of a higher priority that computes; how many are runnable shows a shard that is given more than it does. Between the two marks of time a shard stays what it was.
 
 A shard that is at its budget (specification §7.6) is full, not overloaded: it refuses by itself, and says so with its fill. The two are told apart to an operator and answered alike to a caller (§3.3).
 
@@ -166,12 +169,15 @@ While a shard is overloaded:
 
 So an overloaded shard is relieved of new work from outside and of nothing else. What it was told before, it does.
 
+A request that is refused for overload was counted against the quotas of its key and of the namespace before (§2.1), as one a shard refuses at its budget is: a quota is of what the gateway takes, and not of what a shard does.
+
 ### 3.4 How the gateway knows
 
 - A shard's host says whether the shard is overloaded with every answer it gives the gateway, and nowhere else: not with the report of its fill, which is written when the fill changes and may be old (specification §10.6).
 - The gateway holds what an answer told it for at most `overload_trust`, **1,000 ms, Proposed**, from when the answer came, and refuses without asking the shard while it holds "overloaded". After that it asks again: the next request goes to the shard, which refuses it itself if it is still overloaded.
 - So a shard that was overloaded and is not any more takes requests again within `overload_trust`, with no call of its own; and one that sleeps is not woken to say that it is well.
 - The shard's host refuses by the marks of §3.2 whatever the gateway knew, as a shard holds a placement against its mark of fill itself.
+- A message `{upgrade, Release}` is not held against what the gateway was told: it is given to the shard, which takes it (§3.3).
 
 ### 3.5 What must hold
 

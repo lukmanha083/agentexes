@@ -51,3 +51,55 @@ late:
     ATOM timeout
     RAISE exit
 end
+
+; Computes until a message comes, and ends with it: what keeps a shard
+; busy for the overload test (`scripts/overload.mjs`, contract 10 §3).
+; It looks for a message every two hundred thousand steps, and ends
+; with `timeout` after three thousand looks, so that what a run that
+; died has left is gone by itself.
+func hog/0 export locals 2 stack 2
+    INT 3000
+    STORE_LOCAL 0
+turn:
+    LOAD_LOCAL 0
+    INT 0
+    GT
+    JUMP_IF_FALSE @over
+    INT 200000
+    STORE_LOCAL 1
+step:
+    LOAD_LOCAL 1
+    INT -1
+    ADD
+    STORE_LOCAL 1
+    LOAD_LOCAL 1
+    INT 0
+    GT
+    JUMP_IF_TRUE @step
+    LOAD_LOCAL 0
+    INT -1
+    ADD
+    STORE_LOCAL 0
+    INT 0
+    RECEIVE @turn
+    RAISE exit
+over:
+    ATOM timeout
+    RAISE exit
+end
+
+; A request that computes: Steps steps, and ends with `done`. What the
+; overload test loads a shard with.
+func work/1 export locals 1 stack 2
+step:
+    LOAD_LOCAL 0
+    INT -1
+    ADD
+    STORE_LOCAL 0
+    LOAD_LOCAL 0
+    INT 0
+    GT
+    JUMP_IF_TRUE @step
+    ATOM done
+    RAISE exit
+end

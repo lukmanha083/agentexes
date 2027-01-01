@@ -1,0 +1,148 @@
+{
+  "ran_at": "2027-01-01T15:28:41.250Z",
+  "compatibility_date": "2026-12-01",
+  "version": "96f60560-f18f-4dea-802f-ec01547dbf79",
+  "shards": {
+    "loaded": "/shard/1",
+    "other": "/shard/0"
+  },
+  "held": {
+    "marks": {
+      "wait": 300,
+      "clear": 100,
+      "runnable": 16
+    },
+    "refused": 24,
+    "refusal_ms": {
+      "median": 15.2,
+      "ninth_decile": 16.9
+    },
+    "by_the_shard": 2,
+    "other_shard_ms": {
+      "alone": 45.7,
+      "beside": 86.3
+    },
+    "answers_again_ms": 283
+  },
+  "alone_ms": {
+    "median": 45.1,
+    "ninth_decile": 51.6
+  },
+  "loaded": [
+    {
+      "marks": {
+        "wait": 2000,
+        "clear": 500,
+        "runnable": 16
+      },
+      "times": 2,
+      "seconds": 6,
+      "asked": 266,
+      "answered": 88,
+      "refused": 178,
+      "answered_ms": {
+        "median": 2239.8,
+        "ninth_decile": 2505.1
+      },
+      "refused_ms": {
+        "median": 28.9,
+        "ninth_decile": 36.8
+      },
+      "other_shard_ms": {
+        "median": 116.2,
+        "ninth_decile": 133
+      },
+      "longest_without_a_slice_ms": 30,
+      "most_runnable": 38
+    },
+    {
+      "marks": {
+        "wait": 2000,
+        "clear": 500,
+        "runnable": 16
+      },
+      "times": 8,
+      "seconds": 6,
+      "asked": 1064,
+      "answered": 104,
+      "refused": 960,
+      "answered_ms": {
+        "median": 7784.6,
+        "ninth_decile": 7830.2
+      },
+      "refused_ms": {
+        "median": 39,
+        "ninth_decile": 48.1
+      },
+      "other_shard_ms": {
+        "median": 162.1,
+        "ninth_decile": 191.4
+      },
+      "longest_without_a_slice_ms": 60,
+      "most_runnable": 104
+    },
+    {
+      "marks": {
+        "wait": 300,
+        "clear": 100,
+        "runnable": 16
+      },
+      "times": 2,
+      "seconds": 6,
+      "asked": 266,
+      "answered": 85,
+      "refused": 181,
+      "answered_ms": {
+        "median": 1461.8,
+        "ninth_decile": 1522.9
+      },
+      "refused_ms": {
+        "median": 29.1,
+        "ninth_decile": 38.3
+      },
+      "other_shard_ms": {
+        "median": 115.1,
+        "ninth_decile": 137.2
+      },
+      "longest_without_a_slice_ms": 29,
+      "most_runnable": 20
+    },
+    {
+      "marks": {
+        "wait": 300,
+        "clear": 100,
+        "runnable": 16
+      },
+      "times": 8,
+      "seconds": 6,
+      "asked": 1064,
+      "answered": 60,
+      "refused": 1004,
+      "answered_ms": {
+        "median": 4043.7,
+        "ninth_decile": 4295.8
+      },
+      "refused_ms": {
+        "median": 39.6,
+        "ninth_decile": 54.5
+      },
+      "other_shard_ms": {
+        "median": 164.8,
+        "ninth_decile": 188.8
+      },
+      "longest_without_a_slice_ms": 54,
+      "most_runnable": 34
+    }
+  ],
+  "after_ms": {
+    "median": 44.5,
+    "ninth_decile": 59.1
+  },
+  "counted": {
+    "refused": 0,
+    "dropped_full": 0,
+    "dropped_bad": 0,
+    "turned": 48
+  },
+  "wrong": []
+}

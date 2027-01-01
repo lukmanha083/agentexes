@@ -386,6 +386,11 @@ impl Boundary for Taped {
         self.bytes("channels", None, result)
     }
 
+    fn busy(&mut self) -> Result<Vec<u8>, Error> {
+        let result = self.inner.busy();
+        self.bytes("busy", None, result)
+    }
+
     fn batch(&mut self, peer: u32) -> Result<Vec<u8>, Error> {
         // The peer as an input: an index of 32 bits, little-endian.
         let result = self.inner.batch(peer);
@@ -1542,6 +1547,10 @@ impl<'a> Replay<'a> {
                 let now = self.now.cast_signed();
                 let result = self.instance().advance(now);
                 self.counted(result);
+                // What the shard says of its load, at a time it was told
+                // (contract 10 §3.1).
+                let result = self.instance().busy();
+                self.came_to(result);
             }
             Event::Run(slices) => {
                 for _ in 0..*slices {
@@ -1626,6 +1635,8 @@ impl<'a> Replay<'a> {
         self.sequence.push(u8::from(rested));
         let status = self.instance().status().expect("is answered");
         self.output(&status);
+        let busy = self.instance().busy().expect("is answered");
+        self.output(&busy);
         let now = self.now;
         self.number(now);
         self.asked();

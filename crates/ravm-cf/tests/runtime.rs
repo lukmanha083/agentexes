@@ -842,6 +842,53 @@ fn an_actor_from_outside_has_the_priority_it_is_given_and_255_arguments_at_most(
     assert_eq!(runtime.spawn(&input(2, 256)), Err(Refusal::BadInput));
 }
 
+/// The output of `ravm_busy` (contract 10 §3.1): the runnable actors,
+/// since when, the unanswered requests, what was refused, and the two
+/// counts of what was dropped.
+fn busy(runtime: &mut Runtime<Fake>) -> (u64, i64, [u64; 4]) {
+    let output = runtime.busy().expect("gives");
+    let mut input = Reader::new(&output);
+    let runnable = input.uleb64().expect("a count");
+    let since = i64::from_le_bytes(input.array().expect("a time"));
+    let rest = [(); 4].map(|()| input.uleb64().expect("a count"));
+    assert_eq!(input.remaining(), 0, "the layout has no more");
+    (runnable, since, rest)
+}
+
+#[test]
+fn a_shard_says_its_load_and_what_it_refused() {
+    let (mut runtime, _) = opened(&Fake::default(), &[(15, 4_096)]);
+    assert_eq!(busy(&mut runtime), (0, -1, [0; 4]));
+    assert_eq!(runtime.advance(40), Ok(0));
+    spawn(&mut runtime, "durable_counter", "main", &[]);
+    // Runnable since the time the shard was told last.
+    assert_eq!(busy(&mut runtime), (1, 40, [0; 4]));
+    rest(&mut runtime);
+    assert_eq!(busy(&mut runtime), (0, -1, [0; 4]));
+    // An input that is refused for the budget is counted, and one that
+    // is refused for what it is, is not.
+    let counter = whereis(&mut runtime, "counter");
+    let large = Term::binary(vec![0; 8_192]).expect("a binary");
+    assert_eq!(
+        runtime.send(&sending(counter, &large)),
+        Err(Refusal::SystemLimit)
+    );
+    assert_eq!(
+        runtime.send(&sending(99, &atom("inc"))),
+        Err(Refusal::NoProc)
+    );
+    assert_eq!(busy(&mut runtime), (0, -1, [0, 1, 0, 0]));
+    assert_eq!(runtime.send(&sending(counter, &atom("inc"))), Ok(vec![]));
+    assert_eq!(busy(&mut runtime), (1, 40, [0, 1, 0, 0]));
+    // A spawn that the budget refuses, in a shard with no room.
+    let (mut runtime, _) = opened(&Fake::default(), &[(15, 1)]);
+    assert_eq!(
+        runtime.spawn(&spawning("durable_counter", "main", &[])),
+        Err(Refusal::SystemLimit)
+    );
+    assert_eq!(busy(&mut runtime), (0, -1, [0, 1, 0, 0]));
+}
+
 #[test]
 fn what_is_not_the_call_is_refused_and_changes_nothing() {
     let host = Fake::default();
@@ -856,6 +903,7 @@ fn what_is_not_the_call_is_refused_and_changes_nothing() {
     assert_eq!(runtime.send(&[]), Err(Refusal::BadState));
     assert_eq!(runtime.whereis(&[]), Err(Refusal::BadState));
     assert_eq!(runtime.channels(), Err(Refusal::BadState));
+    assert_eq!(runtime.busy(), Err(Refusal::BadState));
     assert_eq!(runtime.batch(2), Err(Refusal::BadState));
     assert_eq!(runtime.acked(&[]), Err(Refusal::BadState));
     assert_eq!(runtime.deliver(&[]), Err(Refusal::BadState));

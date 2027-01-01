@@ -116,6 +116,10 @@ impl Boundary for Native {
         refused(self.runtime.channels())
     }
 
+    fn busy(&mut self) -> Result<Vec<u8>> {
+        refused(self.runtime.busy())
+    }
+
     fn batch(&mut self, peer: u32) -> Result<Vec<u8>> {
         refused(self.runtime.batch(peer))
     }

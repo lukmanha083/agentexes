@@ -2040,6 +2040,11 @@ impl Replay {
         // What admission counts is the same whatever is in memory, with
         // a store or without one (specification §7.6).
         self.number(self.shard.memory().0);
+        // And so is what the shard says of its load (contract 10 §3.1).
+        let busy = self.shard.busy();
+        self.number(busy.runnable as u64);
+        self.number(busy.since.map_or(0, |since| since + 1));
+        self.number(busy.requests as u64);
     }
 
     /// The actors that began and have not ended, in the order of their
