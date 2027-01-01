@@ -1,7 +1,7 @@
 import { Store } from "./store";
 
 /** The number of the boundary this host is written for (contract 07 §1.2). */
-export const ABI = 12;
+export const ABI = 13;
 
 /** A result that ends the life of an instance: an operation of the store
  *  failed (contract 07 §3.7). */
@@ -13,6 +13,8 @@ export const BAD_INPUT = -3;
 /** `ravm_deliver`: another batch is not yet applied, or the shard
  *  recovers (contract 08 §10.3). */
 export const BUSY = -10;
+/** `ravm_send`, `ravm_inspect`: no such actor is alive. */
+export const NOPROC = -6;
 /** `ravm_deliver`: the bytes are not a batch. */
 export const BAD_BATCH = -11;
 /** The result of a module the runtime does not take (contract 07 §3.7). */
@@ -22,7 +24,7 @@ export const BAD_MODULE = -9;
 export const BAD_RELEASE = -13;
 
 /** The exports that take the bytes of the input buffer and give bytes. */
-export const TAKES = ["load", "hold", "release", "resources", "open", "spawn", "start", "send", "whereis", "acked", "deliver", "begun", "result", "fetching", "absent", "retire"] as const;
+export const TAKES = ["load", "hold", "release", "resources", "open", "spawn", "start", "send", "whereis", "inspect", "acked", "deliver", "begun", "result", "fetching", "absent", "retire"] as const;
 /** The exports that take nothing and give bytes. */
 export const GIVES = ["status", "take", "channels", "busy", "check_store"] as const;
 /** The exports that give a number. */

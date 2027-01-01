@@ -650,7 +650,7 @@ Contract 01 §1.2 pre-registers some atoms in every shard and refers here for th
 | Message tags | `EXIT`, `DOWN`, `host_reply`, `too_large`, `invalid_reason` |
 | Spawn options | `durable`, `priority`, `high` |
 
-They count against `max_atoms` like any other atom. The host ABI adds the names of its functions and the atoms of its results, with its code (contract 09 §11).
+They count against `max_atoms` like any other atom. The host ABI adds the names of its functions and the atoms of its results, with its code (contract 09 §11), and contract 10 the reason `quota` and the functions, keys and values of introspection, after those (contract 10 §10).
 
 ---
 

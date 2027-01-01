@@ -21,6 +21,7 @@ const <<114,97,110,100,111,109>>        ; random
 const <<97,32,108,105,110,101>>         ; a line
 const <<48,49,50,51,52,53,54,55,56,57,48,49,50,51,52,53,54,55,56,57,48,49,50,51,52,53,54,55,56,57,48,49,50,51,52,53,54,55,56,57,48,49,50,51,52,53,54,55,56,57,48,49,50,51,52,53,54,55,56,57,48,49,50,51>>
 const <<>>
+const <<105,110,115,112,101,99,116>>    ; inspect
 
 ; Ends with the capability of `clock`.
 func gives/1 export locals 0 stack 2
@@ -56,6 +57,19 @@ none:
     RAISE exit
 end
 
+; Ends with what the shard says of the actor it is given.
+func looks/2 export locals 0 stack 2
+    LOAD_LOCAL 0
+    CONST 6
+    MAP_GET @none
+    LOAD_LOCAL 1
+    HOST_CALL inspect.actor 2
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+
 ; Writes two lines.
 func writes/1 export locals 0 stack 3
     LOAD_LOCAL 0
@@ -78,7 +92,7 @@ none:
 end
 ";
 
-const NAMES: [&str; 3] = ["clock", "log", "random"];
+const NAMES: [&str; 4] = ["clock", "log", "random", "inspect"];
 
 /// A function `name/2` that takes the capability under constant `key`
 /// of its first argument and does `body` as many times as its second
@@ -138,6 +152,21 @@ fn programs() -> String {
             2,
             "    LOAD_LOCAL 2\n    INT 128\n    HOST_CALL random.bytes 2\n    POP",
         ),
+        looping(
+            "drops_a_pid",
+            6,
+            "    LOAD_LOCAL 2\n    SELF\n    POP\n    POP",
+        ),
+        looping(
+            "asks_of_itself",
+            6,
+            "    LOAD_LOCAL 2\n    SELF\n    HOST_CALL inspect.actor 2\n    POP",
+        ),
+        looping(
+            "asks_of_the_shard",
+            6,
+            "    LOAD_LOCAL 2\n    HOST_CALL inspect.shard 1\n    POP",
+        ),
         looping("drops_nothing", 1, &line(5, false)),
         looping("writes_nothing", 1, &line(5, true)),
         looping("drops_a_line", 1, &line(4, false)),
@@ -153,6 +182,7 @@ fn resources(names: &[&str]) -> Vec<Resource> {
             let kind = match *name {
                 "clock" => Kind::Clock,
                 "random" => Kind::Random,
+                "inspect" => Kind::Inspect,
                 _ => Kind::Log,
             };
             Resource::plain(name, kind)
@@ -403,7 +433,16 @@ fn a_list_that_is_none_is_refused_and_the_one_before_stays() {
         service.scope = scope.as_bytes().to_vec();
         assert_eq!(bad(service, &mut shard), malformed, "{scope}");
     }
-    for kind in [Kind::Clock, Kind::Random, Kind::Log, Kind::D1] {
+    let mut rights = Resource::plain("a", Kind::Inspect);
+    rights.rights = 1;
+    assert_eq!(bad(rights, &mut shard), malformed);
+    for kind in [
+        Kind::Clock,
+        Kind::Random,
+        Kind::Log,
+        Kind::D1,
+        Kind::Inspect,
+    ] {
         let mut scoped = Resource::plain("a", kind);
         scoped.scope = b"k".to_vec();
         assert_eq!(bad(scoped, &mut shard), malformed);
@@ -525,6 +564,65 @@ fn a_host_call_costs_four_and_one_for_every_sixty_four_bytes() {
     assert_eq!(each("writes_nothing") + 1, each("drops_nothing") + 4);
     // And one for the 64 bytes of a line.
     assert_eq!(each("writes_a_line") + 1, each("drops_a_line") + 4 + 1);
+    // A call of introspection is charged as one that is immediate
+    // (contract 10 §4.4), though its shard answers it: in the place of a
+    // `POP`, and between the two instructions of `holds`.
+    assert_eq!(first("asks_of_itself"), first("drops_a_pid") + 4);
+    assert_eq!(first("asks_of_the_shard"), first("holds") + 1 + 4);
+}
+
+#[test]
+fn an_actor_that_asks_its_shard_has_one_slice_as_any_other() {
+    // Each question ends a run of the actor, which goes on with what is
+    // left of its slice: it has no more between two slices of another
+    // than one that asks nothing.
+    let (mut shard, _) = shard();
+    let rounds = [Term::Integer(2_000)];
+    let (asker, _) = start(&mut shard, "asks_of_the_shard", &rounds, &NAMES);
+    let (other, _) = start(&mut shard, "holds", &rounds, &NAMES);
+    shard.trace_slices(true);
+    let mut slices: Vec<(Id, u64)> = Vec::new();
+    while shard.run() == Progress::More {
+        shard.check().expect("a sound shard");
+    }
+    for record in shard.take_records() {
+        if let Record::Slice {
+            pid, reductions, ..
+        } = record
+        {
+            match slices.last_mut() {
+                Some((last, sum)) if *last == pid => *sum += reductions,
+                _ => slices.push((pid, reductions)),
+            }
+        }
+    }
+    let slice = Config::default().actor_slice;
+    let turns = |pid: Id| slices.iter().filter(|(of, _)| *of == pid).count();
+    assert!(turns(asker) > 3 && turns(other) > 3);
+    // But for the last, when it is alone.
+    slices.pop();
+    let turns = |pid: Id| slices.iter().filter(move |(of, _)| *of == pid);
+    assert!(turns(asker).all(|(_, sum)| *sum <= slice), "{slices:?}");
+    assert_eq!(shard.actors(), 0);
+}
+
+#[test]
+fn a_pid_of_another_shard_is_no_actor_to_ask_about() {
+    let (mut shard, _) = shard();
+    let far = Term::Pid(Id::new(SHARD + 1, 1).expect("a serial"));
+    let (actor, _) = start(&mut shard, "looks", &[far], &NAMES);
+    assert_eq!(
+        ended(&mut shard, actor).0,
+        Err((Class::Error, atom("badarg")))
+    );
+    // One of this shard that never was is `undefined`.
+    let none = Term::Pid(Id::new(SHARD, 999).expect("a serial"));
+    let (actor, _) = start(&mut shard, "looks", &[none], &NAMES);
+    assert_eq!(ended(&mut shard, actor).0, Ok(atom("undefined")));
+    assert_eq!(
+        shard.inspect(Id::new(SHARD, 999).expect("a serial").serial),
+        None
+    );
 }
 
 /// A module whose `f/1` writes a text of `bytes` bytes through the

@@ -62,7 +62,7 @@ A deployment declares a list of resources. Each has:
 
 | Kind | Scope | A call is inside it when |
 |---|---|---|
-| `clock`, `random`, `log`, `d1` | Empty | Always |
+| `clock`, `random`, `log`, `d1`, `inspect` | Empty | Always |
 | `http` | A URL: `https://`, a host in lower case, and a path that ends with `/`, without a query and without an upper-case letter anywhere | The URL of the request begins with the scope's bytes. A URL of a request is absolute, is `https`, has no user part and no fragment, is at most 8,192 bytes, and its path has no segment that is `.` or `..`, no backslash, and none of `%2e`, `%2f` and `%5c` in any case of their letters: nothing a service could decode into a dot segment or into another boundary of the path. A URL that is not so is `badarg` |
 | `r2` | A prefix of keys, which may be empty | The key begins with it |
 | `sandbox`, `container` | A prefix of names, which may be empty | The name begins with it |
@@ -202,6 +202,8 @@ When an actor exits, its requests end with it: nothing arrives for them (05 §4.
 | `log.write` | `Cap`, `Level`: `debug`, `info`, `warn` or `error`; `Text`: a Binary of text, at most 4,096 bytes | `ok` | — | A line for the operator. It is written when the instruction runs, so a turn that aborts leaves its lines, and a turn that runs again writes them again. Nothing of it can be read back by a program. A host keeps `Text` as data of the line and never as lines of its own: a program cannot write what looks like the line of another |
 
 The clock is the shard's own time, so a log of events replays it without a record of its own. The other two reach the host during the instruction (§9.2) and are what a deterministic host records.
+
+Contract 10 §4 adds two more, of a resource of the kind `inspect`: `inspect.actor` and `inspect.shard`, which give what an actor of the shard and the shard are. Their result follows from the shard and its inputs, as the clock's does, and reaches no host.
 
 ### 4.2 `http`
 
@@ -407,7 +409,8 @@ Until M8 one bearer token opens everything (specification §10.7). In its place 
 | `start` | Starting a root actor through the entries it lists (§2.6) |
 | `reach` | Sending to the actors under the names that begin with the prefixes it lists, and a request of them through the entries it lists |
 | `address` | The same of an actor by its address (specification §10.6) |
-| `admin` | Everything: what the three rights above allow, for every entry, name and address, and the door of a shard, the registry, the modules, and a start without an entry |
+| `inspect` | Being told what the actors under the names that begin with the prefixes it lists are, and with `shards` what the shards are, and with `addresses` what an actor is by its address (contract 10 §4.5). It allows nothing else: a key that sends to an actor is not told what it is by that |
+| `admin` | Everything: what the rights above allow, for every entry, name and address, and the door of a shard, the registry, the modules, and a start without an entry |
 
 - A key that may send to an actor may send it any message but `{upgrade, Release}` (specification §11), which the gateway takes from `admin` alone: a release is declared to a shard by `admin`, and when an actor goes there is the deployment's to say too. An actor of the shard can still send it, as any message.
 - A request is held against the key whose secret it carries, in the gateway, before any shard is asked. One that goes beyond the key is answered `403` and reaches no shard.
@@ -417,7 +420,7 @@ Until M8 one bearer token opens everything (specification §10.7). In its place 
 - A key says nothing of resources. What a root actor may reach is its entry's (A9): a caller chooses among the entries its key lists and gets what those grant.
 - The token of the deployment as it is today is the key with `admin`, and stays the one the scripts and the pipeline use.
 
-As built, in the gateway of the Durable Objects: the registry has a key's name, the SHA-256 of its secret and its rights, and the secret is made by whoever makes the key, of 32 to 512 printable bytes, random ones. The rights are `{"admin": true}`, or any of `"start": [entries]`, `"reach": {"names": [prefixes], "entries": [entries]}` and `"address": {"entries": [entries]}`; a prefix that is empty is every name. A start or a request names its entry in its body (`"entry"`, in place of `"module"` and `"function"`), and one that names a module and a function is the `admin` key's. The gateway reads the keys and the entries from a copy that it holds for 10 seconds, and looks for one it does not have at most once a second: a key that is taken away, or given other rights, is so everywhere within 10 seconds, or within a minute while the registry is not reached, after which nothing is answered by a copy; and a new one is found within one second. A request without a key is `401`, one beyond its key `403`, and an entry the deployment does not have `404` `no_entry`; a key other than `admin` reaches nothing but the gateway.
+As built, in the gateway of the Durable Objects: the registry has a key's name, the SHA-256 of its secret and its rights, and the secret is made by whoever makes the key, of 32 to 512 printable bytes, random ones. The rights are `{"admin": true}`, or any of `"start": [entries]`, `"reach": {"names": [prefixes], "entries": [entries]}`, `"address": {"entries": [entries]}` and `"inspect": {"names": [prefixes], "shards": true, "addresses": true}`, of which `shards` and `addresses` are left out when they are not given; a prefix that is empty is every name. A start or a request names its entry in its body (`"entry"`, in place of `"module"` and `"function"`), and one that names a module and a function is the `admin` key's. The gateway reads the keys and the entries from a copy that it holds for 10 seconds, and looks for one it does not have at most once a second: a key that is taken away, or given other rights, is so everywhere within 10 seconds, or within a minute while the registry is not reached, after which nothing is answered by a copy; and a new one is found within one second. A request without a key is `401`, one beyond its key `403`, and an entry the deployment does not have `404` `no_entry`; a key other than `admin` reaches nothing but the gateway.
 
 What a caller sends and is given is unchanged: terms without identity (02 §5). A capability that is in an answer is of no use to a caller: nothing a caller sends can hold one (02 §5).
 
@@ -434,7 +437,7 @@ What contract 07 has for this contract (07 §3.9, §4.4), which raised the numbe
 | `ravm_resources(len: i32) → i32` | A `uleb` count, and for each: `name: text`, `kind: u8`, `rights: u8`, `keyed: u8`, `scope: bytes`, a `uleb` count of at most 16 and that many `text`: the names of the headers the resource adds | Before `ravm_open`, like the modules (07 §3.1), and refused after it (`bad_state`). Names in ascending order, each once. A second call replaces the first |
 | `ravm_start(len: i32) → i32` | `module: text`, `function: text`, `priority: u8`, `durable: u8`, a `uleb` count of at most 253 and that many `term`, a `uleb` count of at most 32 and that many `name: text`, and it may end with `about: u64` (all as of `ravm_spawn`, 07 §3.4) | A root actor, or the actor of a request through an entry (§8), whose function is given: the Pid of `about` if there is one, then the map of §2.6, then the terms. Output as of `ravm_spawn`, then `left_out: uleb`: how many of the names are not in the map. A name that is there twice is granted once. Refused as `ravm_spawn` is (07 §3.7); a capability that was made for a name by a start that is then refused stays the name's, with its row (§7.1), which is the one thing such a start leaves |
 
-`kind` is 1 `clock`, 2 `random`, 3 `log`, 4 `http`, 5 `r2`, 6 `d1`, 7 `sandbox`, 8 `container`. `rights` is 1 for `read`, 2 for `write`, 3 for both, and 0 for a kind that needs none. `keyed` is 0 or 1. A list that is not well formed (§2.1) is `bad_input`, and the list before it stays. A shard that is opened without the call has no resources: a capability it granted in an earlier life names nothing (§2.4).
+`kind` is 1 `clock`, 2 `random`, 3 `log`, 4 `http`, 5 `r2`, 6 `d1`, 7 `sandbox`, 8 `container`, 9 `inspect` (contract 10 §8: with `rights` 0, `keyed` 0 and an empty scope). `rights` is 1 for `read`, 2 for `write`, 3 for both, and 0 for a kind that needs none. `keyed` is 0 or 1. A list that is not well formed (§2.1) is `bad_input`, and the list before it stays. A shard that is opened without the call has no resources: a capability it granted in an earlier life names nothing (§2.4).
 
 The entries and the keys of §8 are the host's and the gateway's and do not cross the boundary: a host turns an entry into a call of `ravm_start`.
 
@@ -502,7 +505,7 @@ Pre-registered in every shard with the code of this contract (05 §11), so that 
 
 | Group | Atoms |
 |---|---|
-| Functions, in the order of their numbers | `clock.now`, `random.bytes`, `log.write`, `http.fetch`, `r2.get`, `r2.put`, `r2.delete`, `r2.list`, `d1.query`, `sandbox.exec`, `sandbox.read`, `sandbox.write`, `container.request` |
+| Functions, in the order of their numbers | `clock.now`, `random.bytes`, `log.write`, `http.fetch`, `r2.get`, `r2.put`, `r2.delete`, `r2.list`, `d1.query`, `sandbox.exec`, `sandbox.read`, `sandbox.write`, `container.request`; and `inspect.actor` and `inspect.shard`, the numbers 14 and 15, with contract 10, whose atoms are after every atom of this table (10 §10) |
 | Raised | `denied` |
 | Reasons | `interrupted`, `not_found`, `unavailable`, `invalid`, `failed` (with `timeout` and `too_large`, which are there); and `quota`, with contract 10, after every atom of this table |
 | Keys | `method`, `url`, `path`, `headers`, `body`, `status`, `offset`, `length`, `from`, `limit`, `keys`, `more`, `columns`, `rows`, `changes`, `cmd`, `stdin`, `stdout`, `stderr`, `code`, `truncated` |
@@ -518,7 +521,7 @@ Pre-registered in every shard with the code of this contract (05 §11), so that 
 | A capability that allows less than another, made by a program | It would need rows that are made at run time and a rule for when one is dropped. A deployment narrows by declaring another resource |
 | A capability in a message to another shard | §2.5 |
 | The tables of programs (06 §2.6): how a program reads and writes them | A contract of its own, after M8 |
-| Introspection as a host function (specification §12.1) | Contract 10 §4 (M9): a resource of the kind `inspect` and two immediate functions |
+| Introspection as a host function (specification §12.1) | Built with contract 10 §4 (M9): a resource of the kind `inspect` and two immediate functions |
 | A call to an AI model | A resource of kind `http` reaches one today; a kind of its own when what it needs beyond that is known |
 | A stream as a result, and a result larger than a message | `r2.get` reads a part; otherwise later |
 | A request that a program takes back | Later. An actor that ends takes its requests with it (§3.5) |

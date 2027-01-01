@@ -67,7 +67,7 @@ export interface Wanted {
 
 /** The kinds of a resource, by their numbers at the boundary (contract
  *  09 §9.1). */
-export const KINDS: Record<string, number> = { clock: 1, random: 2, log: 3, http: 4, r2: 5, d1: 6, sandbox: 7, container: 8 };
+export const KINDS: Record<string, number> = { clock: 1, random: 2, log: 3, http: 4, r2: 5, d1: 6, sandbox: 7, container: 8, inspect: 9 };
 
 /** A resource as a deployment declares it (contract 09 §2.1), with
  *  what stands behind its name: the binding of the Worker, and the
@@ -97,12 +97,16 @@ export interface Entry {
  *  the entries of `start`, messages to the names that begin with a
  *  prefix of `reach.names` and requests of them through the entries of
  *  `reach.entries`, and the same of every address through the entries
- *  of `address.entries`. */
+ *  of `address.entries`; and to be told what the actors under the
+ *  names that begin with a prefix of `inspect.names` are, the shards
+ *  with `inspect.shards`, and an actor by its address with
+ *  `inspect.addresses` (contract 10 §4.5). */
 export interface Rights {
   admin?: true;
   start?: string[];
   reach?: { names: string[]; entries: string[] };
   address?: { entries: string[] };
+  inspect?: { names: string[]; shards?: true; addresses?: true };
 }
 
 /** A key as the registry has it: never its secret. */
@@ -429,9 +433,9 @@ export function rightsOf(value: unknown): Rights {
     if (typeof given !== "object" || given === null || Array.isArray(given) || Object.keys(given).some((field) => !fields.includes(field))) bad(`${what} is an object of ${fields.join(", ")}`);
     return given as Record<string, unknown>;
   };
-  const { admin, start, reach, address } = object(value, ["admin", "start", "reach", "address"], "the rights of a key");
+  const { admin, start, reach, address, inspect } = object(value, ["admin", "start", "reach", "address", "inspect"], "the rights of a key");
   if (admin !== undefined) {
-    if (admin !== true || start !== undefined || reach !== undefined || address !== undefined) bad("admin is true, and alone");
+    if (admin !== true || start !== undefined || reach !== undefined || address !== undefined || inspect !== undefined) bad("admin is true, and alone");
     return { admin: true };
   }
   const rights: Rights = {};
@@ -441,6 +445,11 @@ export function rightsOf(value: unknown): Rights {
     rights.reach = { names: list(names, PREFIX, "the prefixes of names"), entries: list(entries, LABEL, "the entries of reach") };
   }
   if (address !== undefined) rights.address = { entries: list(object(address, ["entries"], "address").entries, LABEL, "the entries of address") };
+  if (inspect !== undefined) {
+    const { names, shards, addresses } = object(inspect, ["names", "shards", "addresses"], "inspect");
+    if ((shards !== undefined && shards !== true) || (addresses !== undefined && addresses !== true)) bad("shards and addresses of inspect are true, or left out");
+    rights.inspect = { names: list(names, PREFIX, "the prefixes of names"), ...(shards === true ? { shards } : {}), ...(addresses === true ? { addresses } : {}) };
+  }
   return rights;
 }
 
@@ -645,6 +654,11 @@ function declared(value: unknown, bad: (message: string) => never): Declared[] {
       if (!/^[A-Za-z0-9-]{1,64}$/.test(header) || typeof secret !== "string" || !/^[A-Z_][A-Z0-9_]{0,63}$/.test(secret) || typeof prefix !== "string" || prefix.length > 64 || Object.keys(more).length > 0) {
         bad("a header of a resource is its name, and the name of a secret of the Worker with a prefix");
       }
+    }
+    // Introspection is of the shard itself (contract 10 §4.1): it has no
+    // right, no scope and nothing behind it.
+    if (kind === "inspect" && ((rights as unknown[]).length > 0 || scope !== "" || keyed || binding !== null || Object.keys(headers as object).length > 0)) {
+      bad("a resource of the kind inspect has a name and nothing else");
     }
     if (list.some((other) => other.name === name)) bad(`two resources have the name ${name as string}`);
     list.push({

@@ -175,6 +175,13 @@ pub trait Boundary {
     ///
     /// As [`Boundary::load`].
     fn busy(&mut self) -> Result<Vec<u8>>;
+    /// `ravm_inspect`: what an actor of the shard, or with the serial 0
+    /// the shard, is (contract 10 §4.5).
+    ///
+    /// # Errors
+    ///
+    /// As [`Boundary::load`].
+    fn inspect(&mut self, input: &[u8]) -> Result<Vec<u8>>;
     /// `ravm_batch`: the batch for the shard `peer`, or no bytes.
     ///
     /// # Errors

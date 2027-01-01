@@ -15,6 +15,8 @@
 // - A resource the deployment takes away is refused by the host at
 //   once, and by the shard from its next life; declared again, it is
 //   good again.
+// - What an actor and a shard are is told to the keys that may be told
+//   it (contract 10 §4.5): by names, by addresses, of the shards.
 // - A key that is taken away is refused within the time the gateway
 //   keeps its copy.
 // - What a key costs a request.
@@ -41,10 +43,15 @@ async function call(secret, path, json, method = "POST") {
   const response = await reach(new URL(path, url), {
     method,
     headers: { ...(secret === null ? {} : { Authorization: `Bearer ${secret}` }), "Content-Type": "application/json" },
-    ...(method === "GET" ? {} : { body: JSON.stringify(json ?? {}) }),
+    ...(method === "GET" ? {} : { body: json === NOTHING ? "" : JSON.stringify(json ?? {}) }),
   });
   return { status: response.status, answer: await response.json().catch(() => null) };
 }
+
+/** A body that is empty. */
+const NOTHING = Symbol("nothing");
+/** What the actor under a name or an address is, as `secret` is told it. */
+const look = (secret, of) => call(secret, `/gateway/${of}/inspect`, NOTHING);
 
 /** A request until it is answered 200: an object that is ending fails
  *  the calls that find it so. */
@@ -80,6 +87,8 @@ const keys = {
   starter: { start: ["keeper", "keeper-anon"] },
   user: { reach: { names: ["k0"], entries: ["keeper-put", "keeper-get"] } },
   addresser: { address: { entries: ["keeper-fetch"] } },
+  watcher: { inspect: { names: ["k0"] } },
+  overseer: { inspect: { names: [], shards: true, addresses: true } },
   idle: {},
 };
 const secrets = Object.fromEntries(Object.keys(keys).map((name) => [name, randomBytes(32).toString("hex")]));
@@ -112,11 +121,12 @@ try {
   const twice = await call(ADMIN, "/keys", { name: named("twice"), digest: createHash("sha256").update(secrets.user).digest("hex"), rights: {} });
   expect(twice.status === 409, "one secret is one key's");
   const odd = await call(ADMIN, "/keys", { name: named("odd"), digest: "0".repeat(64), rights: { start: ["keeper"], admin: true } });
-  expect(odd.status === 400, "rights that are none are refused");
+  const odder = await call(ADMIN, "/keys", { name: named("odd"), digest: "1".repeat(64), rights: { inspect: { names: ["k0"], shards: false } } });
+  expect(odd.status === 400 && odder.status === 400, "rights that are none are refused");
   // A key that is new is found within a second by every place the
   // gateway answers from.
   await sleep(1_200);
-  const { starter, user, addresser, idle } = secrets;
+  const { starter, user, addresser, watcher, overseer, idle } = secrets;
 
   // Who is not answered at all.
   const starting = { entry: "keeper", args: [atom("k0")] };
@@ -178,8 +188,58 @@ try {
   const other = await call(addresser, `/gateway/${address}/request`, { entry: "keeper-get", args: [atom("k0"), note] });
   expect(forbidden(other), "and not through an entry the key does not list");
 
-  // The next life of the keeper has its capability.
+  // What an actor and a shard are (contract 10 §4.5), to the keys that
+  // may be told: by the names of a key, by addresses, and the shards.
+  const shard = Number(String(address).split(".")[0]);
+  const seen = await look(ADMIN, "k0");
+  expect(
+    seen.status === 200 && seen.answer.status === "waiting" && seen.answer.priority === "normal" && seen.answer.name === "k0" && seen.answer.mailbox === 0 && seen.answer.words > 0 && seen.answer.trap_exit === false,
+    `the keeper is said to wait under its name: ${seen.status} ${JSON.stringify(seen.answer)}`,
+  );
+  const watched = await look(watcher, "k0");
+  expect(watched.status === 200 && JSON.stringify(watched.answer) === JSON.stringify(seen.answer), `a key is told the same of a name it lists: ${watched.status} ${JSON.stringify(watched.answer)}`);
+  const anonymous = await look(overseer, address);
+  expect(anonymous.status === 200 && anonymous.answer.status === "waiting" && anonymous.answer.name === null, `an actor is told of by its address: ${anonymous.status} ${JSON.stringify(anonymous.answer)}`);
+  const whole = await call(overseer, "/gateway/inspect", { shard });
+  expect(
+    whole.status === 200 && whole.answer.shard === shard && whole.answer.actors >= 1 && whole.answer.max_actors >= whole.answer.actors && whole.answer.shard_bytes >= whole.answer.admitted,
+    `a shard is told of: ${whole.status} ${JSON.stringify(whole.answer)}`,
+  );
+  const untold = {
+    "a name the key does not list": await look(watcher, "k1"),
+    "an address by a key of names": await look(watcher, address),
+    "a shard by a key of names": await call(watcher, "/gateway/inspect", { shard }),
+    "a name by a key of addresses and shards": await look(overseer, "k0"),
+    "an actor by a key that reaches it": await look(user, "k0"),
+    "a shard by a key that allows nothing": await call(idle, "/gateway/inspect", { shard }),
+  };
+  for (const [what, answered] of Object.entries(untold)) expect(forbidden(answered), `what ${what} is, is beyond the key: ${answered.status}`);
+  const nobody = await look(ADMIN, "k9");
+  const never = await look(ADMIN, `${shard}.999999999`);
+  const nowhere = await call(ADMIN, "/gateway/inspect", { shard: 999_999 });
+  expect(
+    nobody.status === 404 && nobody.answer.error === "no_actor" && never.status === 404 && never.answer.error === "no_actor" && nowhere.status === 404 && nowhere.answer.error === "no_shard",
+    `an actor and a shard that are none are said: ${nobody.status} ${never.status} ${nowhere.status}`,
+  );
+  const wordy = await call(ADMIN, "/gateway/k0/inspect", {});
+  const bare_shard = await call(ADMIN, "/gateway/inspect", { shard, more: 1 });
+  expect(wordy.status === 400 && bare_shard.status === 400, `a question that is none is refused: ${wordy.status} ${bare_shard.status}`);
+  result.inspected = { actor: seen.answer, shard: whole.answer, beyond: Object.fromEntries(Object.entries(untold).map(([what, { status }]) => [what, status])) };
+
+  // The next life of the keeper has its capability, and the keeper is
+  // said to be what it was, read from its rows.
+  // First by its address and of its shard, which look no name up: an
+  // object that was ended recovers for the question.
+  const home = registry.shards.find(({ name }) => HOME === `/shard/${name}`)?.number;
   await call(ADMIN, `${HOME}/end`);
+  const cold = await settled(ADMIN, `/gateway/${home}.${started.answer?.pid}/inspect`, NOTHING);
+  expect(cold.status === 200 && JSON.stringify(cold.answer) === JSON.stringify(seen.answer), `the keeper is told of by its address when its object was ended: ${cold.status} ${JSON.stringify(cold.answer)}`);
+  await call(ADMIN, `${HOME}/end`);
+  const coldest = await settled(ADMIN, "/gateway/inspect", { shard: home });
+  expect(coldest.status === 200 && coldest.answer.shard === home, `and its shard: ${coldest.status} ${JSON.stringify(coldest.answer)}`);
+  await call(ADMIN, `${HOME}/end`);
+  const reseen = await settled(watcher, "/gateway/k0/inspect", NOTHING);
+  expect(reseen.status === 200 && JSON.stringify(reseen.answer) === JSON.stringify(seen.answer), `the keeper is the same in its next life: ${JSON.stringify(reseen.answer)}`);
   const next = await settled(user, "/gateway/k0/request", { entry: "keeper-get", args: [atom("k0"), note] });
   expect(ok(next) && said(next).includes('"one"'), `the keeper has its capability in its next life: ${said(next)}`);
   const more = await call(user, "/gateway/k0/request", { entry: "keeper-put", args: [atom("k0"), `keys/${run}/b`, "two"] });
@@ -219,6 +279,19 @@ try {
     }
   }
   result.request_ms = { rounds: 30, key: spread(times.key), token: spread(times.token) };
+
+  // What it costs to be told what an actor is, under its name (a
+  // lookup of the name and the question) and of the shard.
+  const looks = { actor: [], shard: [] };
+  for (let round = 0; round < 30; round += 1) {
+    for (const [what, asks] of [["actor", () => look(ADMIN, "k0")], ["shard", () => call(ADMIN, "/gateway/inspect", { shard })]]) {
+      const began = performance.now();
+      const answered = await asks();
+      looks[what].push(performance.now() - began);
+      expect(answered.status === 200, `round ${round}: what the ${what} is, is answered: ${answered.status}`);
+    }
+  }
+  result.inspect_ms = { rounds: 30, actor: spread(looks.actor), shard: spread(looks.shard) };
 
   // A key that is taken away is refused once the copies of the gateway
   // are past their time (`KEYS_AGE_MS` of `src/registry.ts`).

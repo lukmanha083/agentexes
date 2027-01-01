@@ -85,7 +85,7 @@ const HOSTS: &[(&str, &str)] = &[(
 
 /// What a shard of those cases is given, as in `ravm-core`'s
 /// `tests/semantic.rs`: the name, the kind, the rights and the scope.
-const RESOURCES: [(&str, Kind, u8, &str); 8] = [
+const RESOURCES: [(&str, Kind, u8, &str); 9] = [
     ("clock", Kind::Clock, 0, ""),
     ("random", Kind::Random, 0, ""),
     ("log", Kind::Log, 0, ""),
@@ -94,12 +94,13 @@ const RESOURCES: [(&str, Kind, u8, &str); 8] = [
     ("web", Kind::Http, 3, "https://api.example/v1/"),
     ("box", Kind::Sandbox, 3, "t-"),
     ("tank", Kind::Container, 3, "t-"),
+    ("inspect", Kind::Inspect, 0, ""),
 ];
 
 /// What a case of arity 1 is started with: the resources, and a name
 /// that is left out.
-const GRANTS: [&str; 9] = [
-    "clock", "random", "log", "bucket", "base", "web", "box", "tank", "absent",
+const GRANTS: [&str; 10] = [
+    "clock", "random", "log", "bucket", "base", "web", "box", "tank", "inspect", "absent",
 ];
 
 /// The suite of the standard library, which the runtime holds itself.
@@ -266,7 +267,11 @@ fn functions(source: &str, granted: bool) -> Vec<(&str, &str, bool)> {
             .next()
             .and_then(|word| word.split_once('/'))
             .expect("name/arity");
-        let takes = arity == "1" && granted;
+        // One of arity 1 that does not say what it does is what a
+        // case spawns, and no case.
+        let takes = arity == "1"
+            && granted
+            && comment.is_some_and(|comment| comment.starts_with(['=', '!']));
         if !(arity == "0" || takes) || words.next() != Some("export") {
             continue;
         }

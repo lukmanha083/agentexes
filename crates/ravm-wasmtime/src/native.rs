@@ -120,6 +120,10 @@ impl Boundary for Native {
         refused(self.runtime.busy())
     }
 
+    fn inspect(&mut self, input: &[u8]) -> Result<Vec<u8>> {
+        refused(self.runtime.inspect(input))
+    }
+
     fn batch(&mut self, peer: u32) -> Result<Vec<u8>> {
         refused(self.runtime.batch(peer))
     }

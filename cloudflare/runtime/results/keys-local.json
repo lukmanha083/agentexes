@@ -1,0 +1,91 @@
+{
+  "ran_at": "2027-01-01T23:27:34.759Z",
+  "compatibility_date": "2026-12-01",
+  "version": "37df5015-e041-45ee-8fe8-fe31c3270248",
+  "refused": {
+    "without": 401,
+    "unknown": 401,
+    "beyond": {
+      "the registry": 403,
+      "the keys": 403,
+      "the door of a shard": 403,
+      "a start by a module and a function": 403,
+      "a start through an entry it does not list": 403,
+      "a start by a key that starts nothing": 403,
+      "a placement by a key that starts nothing": 403,
+      "a message to a name it does not list": 403,
+      "a message that asks an actor it reaches to go to another release": 403,
+      "a request of a name it does not list": 403,
+      "a request through an entry it does not list": 403,
+      "a request by a module and a function": 403,
+      "a name by a key of addresses": 403,
+      "an address by a key of names": 403,
+      "anything by a key that allows nothing": 403
+    }
+  },
+  "inspected": {
+    "actor": {
+      "status": "waiting",
+      "priority": "normal",
+      "durable": true,
+      "release": 102,
+      "mailbox": 0,
+      "mailbox_bytes": 0,
+      "words": 21,
+      "links": 0,
+      "monitors": 0,
+      "name": "k0",
+      "requests": 0,
+      "trap_exit": false
+    },
+    "shard": {
+      "shard": 1,
+      "actors": 2,
+      "max_actors": 16384,
+      "admitted": 0,
+      "shard_bytes": 50331648,
+      "runnable": 0,
+      "requests": 0,
+      "release": 102
+    },
+    "beyond": {
+      "a name the key does not list": 403,
+      "an address by a key of names": 403,
+      "a shard by a key of names": 403,
+      "a name by a key of addresses and shards": 403,
+      "an actor by a key that reaches it": 403,
+      "a shard by a key that allows nothing": 403
+    }
+  },
+  "revoked": {
+    "at_once": "{\"tuple\":[{\"atom\":\"error\"},{\"atom\":\"denied\"}]}",
+    "next_life": "{\"tuple\":[{\"atom\":\"DOWN\"},{\"reference\":{\"shard\":2,\"serial\":\"548865\"}},{\"pid\":{\"shard\":2,\"serial\":\"532481\"}},{\"atom\":\"denied\"}]}"
+  },
+  "request_ms": {
+    "rounds": 30,
+    "key": {
+      "least": 17.6,
+      "median": 19,
+      "p90": 21.8
+    },
+    "token": {
+      "least": 17.7,
+      "median": 18.9,
+      "p90": 20.3
+    }
+  },
+  "inspect_ms": {
+    "rounds": 30,
+    "actor": {
+      "least": 12.7,
+      "median": 15.8,
+      "p90": 18.5
+    },
+    "shard": {
+      "least": 10.9,
+      "median": 11.9,
+      "p90": 13.5
+    }
+  },
+  "wrong": []
+}

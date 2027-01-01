@@ -29,12 +29,14 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::fmt::Debug;
+use core::num::NonZeroU64;
 
 use ravm_format::term::Id;
 use ravm_format::wire::{Reader, write_uleb};
 
 use crate::arena::{Arena, BinaryView, View};
 use crate::atoms::known;
+use crate::shard::Priority;
 use crate::word::Word;
 
 /// The version of the host ABI a module names in its Meta section
@@ -108,6 +110,8 @@ pub enum Kind {
     Sandbox = 7,
     /// Containers of one class, by a prefix of their names.
     Container = 8,
+    /// What the actors of the shard and the shard are (contract 10 §4).
+    Inspect = 9,
 }
 
 impl Kind {
@@ -123,6 +127,7 @@ impl Kind {
             6 => Self::D1,
             7 => Self::Sandbox,
             8 => Self::Container,
+            9 => Self::Inspect,
             _ => return None,
         })
     }
@@ -172,6 +177,8 @@ impl Resource {
             && self.scope.len() <= MAX_SCOPE_BYTES
             && self.headers.len() <= MAX_HEADERS
             && (has_key || !self.keyed)
+            // No right, no scope (10 §8).
+            && (self.kind != Kind::Inspect || self.rights == 0)
             // A prefix of URLs that cannot be continued into another
             // host or another directory (09 §2.1).
             && match self.kind {
@@ -182,7 +189,9 @@ impl Resource {
                         && !self.scope.iter().any(u8::is_ascii_uppercase)
                 }
                 // Kinds that have no scope.
-                Kind::Clock | Kind::Random | Kind::Log | Kind::D1 => self.scope.is_empty(),
+                Kind::Clock | Kind::Random | Kind::Log | Kind::D1 | Kind::Inspect => {
+                    self.scope.is_empty()
+                }
                 _ => true,
             }
     }
@@ -243,6 +252,10 @@ pub(crate) enum Function {
     SandboxWrite = 12,
     /// A request to a Container, as one of HTTP (09 §4.6).
     ContainerRequest = 13,
+    /// What an actor of the shard is (contract 10 §4).
+    InspectActor = 14,
+    /// What the shard is.
+    InspectShard = 15,
 }
 
 impl Function {
@@ -263,6 +276,8 @@ impl Function {
             "sandbox.read" => Self::SandboxRead,
             "sandbox.write" => Self::SandboxWrite,
             "container.request" => Self::ContainerRequest,
+            "inspect.actor" => Self::InspectActor,
+            "inspect.shard" => Self::InspectShard,
             _ => return None,
         })
     }
@@ -283,6 +298,8 @@ impl Function {
             11 => Self::SandboxRead,
             12 => Self::SandboxWrite,
             13 => Self::ContainerRequest,
+            14 => Self::InspectActor,
+            15 => Self::InspectShard,
             _ => return None,
         })
     }
@@ -290,8 +307,8 @@ impl Function {
     /// How many arguments it takes, the capability among them.
     pub(crate) fn arity(self) -> u32 {
         match self {
-            Self::ClockNow => 1,
-            Self::RandomBytes => 2,
+            Self::ClockNow | Self::InspectShard => 1,
+            Self::RandomBytes | Self::InspectActor => 2,
             Self::LogWrite | Self::HttpFetch | Self::R2Get | Self::R2Delete | Self::R2List => 3,
             Self::R2Put
             | Self::D1Query
@@ -313,14 +330,103 @@ impl Function {
             Self::D1Query => Kind::D1,
             Self::SandboxExec | Self::SandboxRead | Self::SandboxWrite => Kind::Sandbox,
             Self::ContainerRequest => Kind::Container,
+            Self::InspectActor | Self::InspectShard => Kind::Inspect,
         }
     }
 
     /// Whether its result is the term the instruction pushes (09 §3.3):
     /// the others give a Reference and reply by a message (§3.4).
     pub(crate) fn is_immediate(self) -> bool {
-        matches!(self, Self::ClockNow | Self::RandomBytes | Self::LogWrite)
+        matches!(
+            self,
+            Self::ClockNow
+                | Self::RandomBytes
+                | Self::LogWrite
+                | Self::InspectActor
+                | Self::InspectShard
+        )
     }
+}
+
+/// Where an actor is in its shard's schedule (contract 10 §4.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// It is the actor that asks.
+    Running = 0,
+    /// It is in a run queue.
+    Runnable = 1,
+    /// It waits: in a receive, or for a module in its turn.
+    Waiting = 2,
+}
+
+/// What a shard says of one of its actors (contract 10 §4.2): counts,
+/// sizes and states, and nothing an actor holds. All of it follows from
+/// what the shard was given, and none of it from what is in memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Seen {
+    /// Where it is in the schedule.
+    pub status: Standing,
+    /// Its priority.
+    pub priority: Priority,
+    /// Whether it is durable.
+    pub durable: bool,
+    /// The release it was bound to at its last commit.
+    pub release: u32,
+    /// The messages that were sent to it and that no turn of its own
+    /// that committed has taken, and their bytes.
+    pub mailbox: u64,
+    /// See `mailbox`.
+    pub mailbox_bytes: u64,
+    /// The words of its terms and frames that are in use.
+    pub words: u64,
+    /// The actors it is linked with.
+    pub links: u64,
+    /// The monitors it holds.
+    pub monitors: u64,
+    /// The name it holds, an atom of the shard.
+    pub name: Option<u32>,
+    /// Its unanswered requests.
+    pub requests: u64,
+    /// Whether it traps exits.
+    pub trap_exit: bool,
+}
+
+/// What a shard says of itself (contract 10 §4.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Whole {
+    /// Its number.
+    pub shard: u32,
+    /// The actors that are alive, and the most it has.
+    pub actors: u64,
+    /// See `actors`.
+    pub max_actors: u64,
+    /// What spawning and sending are held against, in bytes, and the
+    /// most of it.
+    pub admitted: u64,
+    /// See `admitted`.
+    pub shard_bytes: u64,
+    /// The actors in its run queues.
+    pub runnable: u64,
+    /// The unanswered requests of host calls.
+    pub requests: u64,
+    /// The greatest release that is declared.
+    pub release: u32,
+}
+
+/// What a process in front of a call of introspection asks of its shard
+/// ([`crate::interp::Outcome::Asks`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ask {
+    Actor(NonZeroU64),
+    Shard,
+}
+
+/// What it is answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Told {
+    /// `None` when no such actor is alive.
+    Actor(Option<Seen>),
+    Shard(Whole),
 }
 
 /// What a shard has of the resources of its deployment: the list of this

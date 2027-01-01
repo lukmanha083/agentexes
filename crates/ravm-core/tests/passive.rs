@@ -8,6 +8,7 @@
 mod common;
 
 use common::vm::*;
+use ravm_core::host::{Kind, Resource, Seeded, Seen, Standing};
 use ravm_core::shard::{Config, Exit, Priority, Progress, Record, SendError, Shard};
 use ravm_core::store::{MemoryStore, Store, rows};
 use ravm_format::term::{Id, Term};
@@ -643,4 +644,152 @@ fn a_row_of_an_actor_that_is_not_in_memory_is_held_against_its_other_rows() {
     handle.put("due", &rows::due(11, own), &[]).expect("put");
     handle.commit().expect("commit");
     assert_eq!(shard.check_stored(), Ok(()));
+}
+
+/// An actor that ends with what the shard says of the actor it is given
+/// (contract 10 §4).
+const LOOKS: &str = "module i abi 1
+const <<105,110,115,112,101,99,116>>    ; inspect
+func looks/2 export locals 0 stack 2
+    LOAD_LOCAL 0
+    CONST 0
+    MAP_GET @none
+    LOAD_LOCAL 1
+    HOST_CALL inspect.actor 2
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+";
+
+/// A shard as [`open`] gives it, with the resource `inspect` and the
+/// module of [`LOOKS`].
+fn watched(store: &MemoryStore) -> Shard {
+    let Vm { atoms, release } = vm(&[SOURCE, LOOKS]);
+    let config = Config {
+        passivate_after: 5,
+        ..Config::default()
+    };
+    let mut shard =
+        Shard::open(SHARD, config, atoms, release, Box::new(store.clone())).expect("activates");
+    shard
+        .resources(
+            vec![Resource::plain("inspect", Kind::Inspect)],
+            Box::new(Seeded::new(1).0),
+        )
+        .expect("resources");
+    shard
+}
+
+/// What an actor of the shard is told of `pid`: it ends with it.
+fn looked(shard: &mut Shard, pid: Id) -> Term {
+    let module = shard.atoms().lookup("i").expect("module atom");
+    let function = shard.atoms().lookup("looks").expect("function atom");
+    let (looker, _) = shard
+        .start(
+            module,
+            function,
+            &[Term::Pid(pid)],
+            Priority::Normal,
+            false,
+            &["inspect"],
+        )
+        .expect("starts");
+    let records = settle(shard);
+    let ends = ends(shard, &records);
+    let (_, reason) = ends
+        .iter()
+        .find(|(ended, _)| *ended == looker)
+        .expect("it ended");
+    reason.clone()
+}
+
+#[test]
+fn what_is_said_of_an_actor_is_the_same_whether_it_is_in_memory_or_not() {
+    let store = MemoryStore::new();
+    let mut shard = watched(&store);
+    let keeper = child(&mut shard, "keeper", vec![list(vec![int(1)])], true);
+    let watcher = child(&mut shard, "watcher", vec![Term::Pid(keeper)], true);
+    shard.send(keeper, &atom("m")).expect("sent");
+    settle(&mut shard);
+    assert_eq!(shard.in_memory(), 2);
+    let here = [keeper, watcher].map(|pid| shard.inspect(pid.serial).expect("alive"));
+    let told = [keeper, watcher].map(|pid| looked(&mut shard, pid));
+    assert_eq!(
+        here[1],
+        Seen {
+            status: Standing::Waiting,
+            priority: Priority::Normal,
+            durable: true,
+            release: 0,
+            mailbox: 0,
+            mailbox_bytes: 0,
+            words: here[1].words,
+            links: 1,
+            monitors: 1,
+            name: None,
+            requests: 0,
+            trap_exit: true,
+        }
+    );
+    assert!(here[1].words > 0);
+
+    // Both are dropped, and each is read for the question: the answer
+    // is the same, to the host and to an actor.
+    pass(&mut shard, 10);
+    assert_eq!(shard.in_memory(), 0);
+    assert_eq!(shard.inspect(keeper.serial), Some(here[0]));
+    assert_eq!(shard.in_memory(), 1);
+    assert_eq!(shard.inspect(watcher.serial), Some(here[1]));
+    pass(&mut shard, 20);
+    assert_eq!(shard.in_memory(), 0);
+    assert_eq!([keeper, watcher].map(|pid| looked(&mut shard, pid)), told);
+    assert_eq!(shard.actors(), 2);
+}
+
+#[test]
+fn an_actor_that_cannot_be_read_for_a_question_is_none_and_exits() {
+    for inside in [false, true] {
+        let store = MemoryStore::new();
+        let mut shard = watched(&store);
+        let keeper = child(&mut shard, "keeper", vec![list(vec![])], true);
+        pass(&mut shard, 10);
+        assert_eq!(shard.in_memory(), 0);
+        assert!(shard.persist());
+        let mut handle = store.clone();
+        handle
+            .put("state", &rows::state(keeper.serial.get(), 0), &[0xff; 7])
+            .expect("put");
+        handle.commit().expect("commit");
+
+        if inside {
+            // The actor that asked goes on when the other has exited.
+            let module = shard.atoms().lookup("i").expect("module atom");
+            let function = shard.atoms().lookup("looks").expect("function atom");
+            let (looker, _) = shard
+                .start(
+                    module,
+                    function,
+                    &[Term::Pid(keeper)],
+                    Priority::Normal,
+                    false,
+                    &["inspect"],
+                )
+                .expect("starts");
+            let records = settle(&mut shard);
+            assert_eq!(
+                ends(&shard, &records),
+                [(keeper, atom("state_corrupt")), (looker, atom("undefined"))]
+            );
+        } else {
+            assert_eq!(shard.inspect(keeper.serial), None);
+            assert_eq!(shard.stopped(), None);
+            let records = settle(&mut shard);
+            assert_eq!(ends(&shard, &records), [(keeper, atom("state_corrupt"))]);
+        }
+        assert_eq!(shard.actors(), 0);
+        assert_eq!(table(&store, "quarantine").len(), 1);
+        assert_eq!(shard.inspect(keeper.serial), None);
+    }
 }

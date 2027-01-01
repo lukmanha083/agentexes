@@ -2094,6 +2094,33 @@ export class Shard extends DurableObject<Env> {
     return this.#saying({ result: output.length, output }, outside);
   }
 
+  /** What the actor `serial` of the shard is, or the shard with the
+   *  serial 0 (the output of `ravm_inspect`, contract 10 §4.5). It is
+   *  no input: nothing is waited for but a recovery. An actor that had to be read for
+   *  it and could not ends by that, and the transaction this leaves
+   *  open is the pump's (contract 07 §6.2). */
+  async inspect(serial: bigint, release = 0, outside = false): Promise<Given> {
+    const turned = this.#turn(outside);
+    if (turned !== null) return turned;
+    await this.#toward(release);
+    const input = new Uint8Array(8);
+    new DataView(input.buffer).setBigUint64(0, serial, true);
+    let answer: Given | undefined;
+    let output = this.#input("inspect", input, (refused) => (answer = refused));
+    // A shard that recovers says nothing yet: the pump brings it
+    // through, and it is asked once more.
+    if (output === null && answer!.result === BUSY && this.#runtime !== null) {
+      await this.#wait<void>((waiter) => this.#committed.push(waiter));
+      output = this.#input("inspect", input, (refused) => (answer = refused));
+    }
+    // An actor that was read for the question is dropped again by the
+    // rule of the shard, which its next slice applies (contract 06 §8);
+    // one that could not be read left a transaction open (07 §6.2).
+    if (this.#runtime !== null && (serial !== 0n || output === null)) void this.#pump();
+    if (output !== null) return this.#saying({ result: output.length, output }, outside);
+    return this.#saying(answer!, outside);
+  }
+
   /** A root actor without a name, placed here by the gateway (the input
    *  of `ravm_spawn`): refused with [`FULL`] from the mark on, whatever
    *  the gateway knew of this shard's fill (specification §10.6). An

@@ -317,6 +317,12 @@ pub extern "C" fn ravm_busy() -> i32 {
     gives(Runtime::busy)
 }
 
+/// What an actor of the shard, or the shard, is (contract 10 §4.5).
+#[unsafe(no_mangle)]
+pub extern "C" fn ravm_inspect(len: i32) -> i32 {
+    takes(len, Runtime::inspect)
+}
+
 /// What the shard has for others (contract 08 §10.1).
 #[unsafe(no_mangle)]
 pub extern "C" fn ravm_channels() -> i32 {

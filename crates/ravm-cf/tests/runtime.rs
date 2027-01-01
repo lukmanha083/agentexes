@@ -889,6 +889,105 @@ fn a_shard_says_its_load_and_what_it_refused() {
     assert_eq!(busy(&mut runtime), (0, -1, [0, 1, 0, 0]));
 }
 
+/// What `ravm_inspect` says of an actor (contract 10 §4.5): its status,
+/// priority and durability, six counts, its name, its requests, and
+/// whether it traps exits.
+fn seen(runtime: &mut Runtime<Fake>, serial: u64) -> ([u8; 3], [u64; 6], Option<String>, u64, u8) {
+    let output = runtime.inspect(&serial.to_le_bytes()).expect("answers");
+    let mut input = Reader::new(&output);
+    let head = input.array().expect("three");
+    let counts = [(); 6].map(|()| input.uleb64().expect("a count"));
+    let name = (input.u8().expect("a flag") == 1).then(|| {
+        let length = usize::try_from(input.uleb64().expect("a length")).expect("small");
+        String::from_utf8(input.bytes(length).expect("a name").to_vec()).expect("text")
+    });
+    let requests = input.uleb64().expect("a count");
+    let traps = input.u8().expect("a flag");
+    assert_eq!(input.remaining(), 0, "the layout has no more");
+    (head, counts, name, requests, traps)
+}
+
+#[test]
+fn a_shard_says_what_an_actor_and_what_itself_is() {
+    let host = Fake::default();
+    let (mut runtime, _) = opened(&host, &[]);
+    let whole = |runtime: &mut Runtime<Fake>| {
+        let output = runtime.inspect(&[0; 8]).expect("answers");
+        let mut input = Reader::new(&output);
+        let counts = [(); 8].map(|()| input.uleb64().expect("a count"));
+        assert_eq!(input.remaining(), 0, "the layout has no more");
+        counts
+    };
+    // The shard: its number, its actors and the most, what is admitted
+    // and the most, the runnable, the requests, and the release.
+    let [
+        shard,
+        actors,
+        max_actors,
+        admitted,
+        shard_bytes,
+        runnable,
+        requests,
+        release,
+    ] = whole(&mut runtime);
+    let rest_of = status(&mut runtime).1;
+    assert_eq!([admitted, max_actors, shard_bytes, shard], rest_of);
+    assert_eq!([actors, runnable, requests, release], [0; 4]);
+
+    // An actor that was spawned and has not run, and one that waits.
+    spawn(&mut runtime, "durable_counter", "main", &[]);
+    assert_eq!(whole(&mut runtime)[1], 1);
+    assert_eq!(whole(&mut runtime)[5], 1);
+    let fresh = seen(&mut runtime, 1);
+    assert_eq!(
+        (fresh.0, fresh.2),
+        ([1, 2, 0], None),
+        "runnable, normal, volatile"
+    );
+    rest(&mut runtime);
+    news(&mut runtime);
+    let counter = whereis(&mut runtime, "counter");
+    let waits = seen(&mut runtime, counter);
+    let [release, mailbox, mailbox_bytes, words, links, monitors] = waits.1;
+    assert_eq!(waits.0, [2, 2, 1], "waiting, normal, durable");
+    assert_eq!([release, mailbox, mailbox_bytes, links, monitors], [0; 5]);
+    assert!(words > 0);
+    assert_eq!(
+        (waits.2.as_deref(), waits.3, waits.4),
+        (Some("counter"), 0, 0)
+    );
+    // A message that no turn has taken is in its mailbox.
+    assert_eq!(runtime.send(&sending(counter, &atom("inc"))), Ok(vec![]));
+    let sent = seen(&mut runtime, counter);
+    assert_eq!((sent.0[0], sent.1[1]), (1, 1));
+    assert!(sent.1[2] > 0);
+    rest(&mut runtime);
+    news(&mut runtime);
+
+    // It changes nothing, and is the same of an actor that is in the
+    // store only, which it loads.
+    let before = status(&mut runtime);
+    let waits = seen(&mut runtime, counter);
+    assert_eq!(status(&mut runtime), before);
+    assert_eq!(runtime.persist(), Ok(1));
+    assert_eq!(news(&mut runtime), []);
+    drop(runtime);
+    let (mut runtime, _) = opened(&host, &[]);
+    rest(&mut runtime);
+    news(&mut runtime);
+    assert_eq!(status(&mut runtime).0[1], 0, "nothing is in memory");
+    assert_eq!(seen(&mut runtime, counter), waits);
+    assert_eq!(status(&mut runtime).0[1], 1);
+
+    // No such actor, and what is no input.
+    for none in [counter + 1, u64::MAX] {
+        assert_eq!(runtime.inspect(&none.to_le_bytes()), Err(Refusal::NoProc));
+    }
+    assert_eq!(runtime.inspect(&[0; 7]), Err(Refusal::BadInput));
+    assert_eq!(runtime.inspect(&[0; 9]), Err(Refusal::BadInput));
+    assert_eq!(runtime.inspect(&[]), Err(Refusal::BadInput));
+}
+
 #[test]
 fn what_is_not_the_call_is_refused_and_changes_nothing() {
     let host = Fake::default();
@@ -904,6 +1003,7 @@ fn what_is_not_the_call_is_refused_and_changes_nothing() {
     assert_eq!(runtime.whereis(&[]), Err(Refusal::BadState));
     assert_eq!(runtime.channels(), Err(Refusal::BadState));
     assert_eq!(runtime.busy(), Err(Refusal::BadState));
+    assert_eq!(runtime.inspect(&[0; 8]), Err(Refusal::BadState));
     assert_eq!(runtime.batch(2), Err(Refusal::BadState));
     assert_eq!(runtime.acked(&[]), Err(Refusal::BadState));
     assert_eq!(runtime.deliver(&[]), Err(Refusal::BadState));
@@ -1761,13 +1861,13 @@ fn a_list_of_resources_is_taken_before_the_opening_and_only_one_that_is_well_for
     );
     assert_eq!(runtime.resources(&resourcing(&[web])), Ok(vec![]));
     let many = ["x"; 17];
-    let refused: [&[Declared<'_>]; 9] = [
+    let refused: [&[Declared<'_>]; 12] = [
         // Not in the order of their names, and a name twice.
         &[("b", 3, 0, 0, "", &[]), ("a", 3, 0, 0, "", &[])],
         &[("a", 3, 0, 0, "", &[]), ("a", 2, 0, 0, "", &[])],
         // No name, no such kind, no such rights, a flag that is none.
         &[("", 3, 0, 0, "", &[])],
-        &[("a", 9, 0, 0, "", &[])],
+        &[("a", 10, 0, 0, "", &[])],
         &[("a", 5, 4, 0, "", &[])],
         &[("a", 4, 3, 2, "https://api.example/", &[])],
         // A key of a kind that has none, a scope of a kind that has
@@ -1775,6 +1875,10 @@ fn a_list_of_resources_is_taken_before_the_opening_and_only_one_that_is_well_for
         &[("a", 5, 3, 1, "", &[])],
         &[("a", 1, 0, 0, "x", &[])],
         &[("a", 4, 3, 0, "https://api.example", &[])],
+        // Introspection has no right, no key and no scope (10 §8).
+        &[("a", 9, 1, 0, "", &[])],
+        &[("a", 9, 0, 1, "", &[])],
+        &[("a", 9, 0, 0, "x", &[])],
     ];
     for list in refused {
         assert_eq!(
@@ -1783,6 +1887,8 @@ fn a_list_of_resources_is_taken_before_the_opening_and_only_one_that_is_well_for
             "{list:?}"
         );
     }
+    let inspect: Declared<'_> = ("a", 9, 0, 0, "", &[]);
+    assert_eq!(runtime.resources(&resourcing(&[inspect])), Ok(vec![]));
     let headers: Declared<'_> = ("a", 4, 3, 0, "https://api.example/", &many);
     assert_eq!(
         runtime.resources(&resourcing(&[headers])),

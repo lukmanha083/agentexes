@@ -153,6 +153,29 @@ known_atoms! {
     DEADLOCK = "deadlock",
     // What contract 10 adds (§10), after the atoms before it: a reason.
     QUOTA = "quota",
+    // Its functions of introspection (§4),
+    INSPECT_ACTOR = "inspect.actor",
+    INSPECT_SHARD = "inspect.shard",
+    // the keys of their maps that were not there,
+    RELEASE = "release",
+    MAILBOX = "mailbox",
+    MAILBOX_BYTES = "mailbox_bytes",
+    WORDS = "words",
+    LINKS = "links",
+    MONITORS = "monitors",
+    NAME = "name",
+    REQUESTS = "requests",
+    TRAP_EXIT = "trap_exit",
+    SHARD = "shard",
+    ACTORS = "actors",
+    MAX_ACTORS = "max_actors",
+    ADMITTED = "admitted",
+    SHARD_BYTES = "shard_bytes",
+    RUNNABLE = "runnable",
+    // and their values.
+    RUNNING = "running",
+    WAITING = "waiting",
+    MAX = "max",
 }
 
 /// The atoms of one shard.

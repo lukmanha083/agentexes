@@ -21,14 +21,16 @@ const <<111,116,104,101,114>>    ; "other"
 const <<116,97,110,107>>    ; "tank"
 const #{path => <<47,114,117,110>>}    ; the path "/run"
 const #{path => <<114,117,110>>}    ; "run", which is no path
+const <<105,110,115,112,101,99,116>>    ; "inspect"
 
 ; Host calls (contract 09). A case of arity 1 is started with a map from
 ; the names of the resources `clock`, `random` and `log` to their
 ; capabilities, and one of arity 0 with nothing. The map has `bucket` (a
 ; bucket of the keys that begin with `k`), `base` (a database), `web`
 ; (the service below `https://api.example/v1/`), `box` (the sandboxes
-; whose names begin with `t-`) and `tank` (the Containers of such names)
-; too. No host answers a
+; whose names begin with `t-`), `tank` (the Containers of such names) and
+; `inspect` (what the actors of the shard and the shard are, contract 10
+; §4) too. No host answers a
 ; request here: one that is waited for times out.
 
 ; The capability of the resource named by constant K of the map.
@@ -542,5 +544,328 @@ func a_request_badarg_comes_before_denied/1 export locals 0 stack 5   ; ! error 
     INT 3
     CONST 4
     HOST_CALL r2.get 3
+    RAISE exit
+end
+
+; Introspection (contract 10 §4). What the cases spawn takes an argument,
+; so that it is not a case.
+
+; Ends with the message that comes.
+func idles/1 export locals 0 stack 1
+    ATOM infinity
+    RECEIVE @none
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+; Ends with Reason.
+func fails/1 export locals 0 stack 1
+    LOAD_LOCAL 0
+    RAISE exit
+end
+; What is said of Pid, by the capabilities Caps: said(Caps, Pid).
+func said/2 locals 0 stack 2
+    LOAD_LOCAL 0
+    CONST 22
+    CALL cap/2
+    LOAD_LOCAL 1
+    HOST_CALL inspect.actor 2
+    RETURN
+end
+; What is said of Pid under Key.
+func said/3 locals 0 stack 2
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    CALL said/2
+    LOAD_LOCAL 2
+    MAP_GET @absent
+    RETURN
+absent:
+    ATOM absent
+    RAISE exit
+end
+; Ends the turn and goes on at once.
+func commits/0 locals 0 stack 1
+    INT 0
+    RECEIVE @on
+    RAISE exit
+on:
+    NIL
+    RETURN
+end
+; Waits for Ms milliseconds.
+func sleeps/1 locals 0 stack 1
+    LOAD_LOCAL 0
+    RECEIVE @on
+    RAISE exit
+on:
+    NIL
+    RETURN
+end
+
+func inspect_actor_says_what_an_actor_is_but_for_its_words/1 export locals 0 stack 3  ; ! exit #{durable => false, links => 0, mailbox => 0, mailbox_bytes => 0, monitors => 0, name => undefined, priority => normal, release => 0, requests => 0, status => running, trap_exit => false}
+    LOAD_LOCAL 0
+    SELF
+    CALL said/2
+    ATOM words
+    MAP_REMOVE
+    RAISE exit
+end
+func inspect_actor_counts_the_words_in_use/1 export locals 0 stack 3  ; ! exit true
+    LOAD_LOCAL 0
+    SELF
+    ATOM words
+    CALL said/3
+    INT 0
+    GT
+    RAISE exit
+end
+func inspect_actor_of_one_that_waits/1 export locals 1 stack 5   ; ! exit {waiting, 1, 0}
+    ATOM hosts
+    ATOM idles
+    NIL
+    NIL
+    CONS
+    CONST 4
+    SPAWN_LINK
+    STORE_LOCAL 1
+    INT 10
+    CALL sleeps/1
+    POP
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    ATOM status
+    CALL said/3
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    ATOM links
+    CALL said/3
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    ATOM mailbox
+    CALL said/3
+    MAKE_TUPLE 3
+    RAISE exit
+end
+func inspect_actor_of_a_child_before_the_commit_of_its_spawn/1 export locals 0 stack 5   ; ! exit undefined
+    LOAD_LOCAL 0
+    ATOM hosts
+    ATOM idles
+    NIL
+    NIL
+    CONS
+    CONST 4
+    SPAWN
+    CALL said/2
+    RAISE exit
+end
+func inspect_actor_of_one_that_has_ended/1 export locals 1 stack 5   ; ! exit undefined
+    ATOM hosts
+    ATOM fails
+    ATOM normal
+    NIL
+    CONS
+    CONST 4
+    SPAWN
+    STORE_LOCAL 1
+    INT 10
+    CALL sleeps/1
+    POP
+    LOAD_LOCAL 0
+    LOAD_LOCAL 1
+    CALL said/2
+    RAISE exit
+end
+func inspect_actor_says_what_a_turn_did_from_its_commit_on/1 export locals 0 stack 5   ; ! exit {{undefined, 0, false}, {a_name_of_the_suite, 1, true}}
+    ATOM a_name_of_the_suite
+    SELF
+    REGISTER
+    ATOM hosts
+    ATOM idles
+    NIL
+    NIL
+    CONS
+    CONST 4
+    SPAWN_LINK
+    POP
+    ATOM true
+    SET_TRAP_EXIT
+    LOAD_LOCAL 0
+    CALL told/1
+    CALL commits/0
+    POP
+    LOAD_LOCAL 0
+    CALL told/1
+    MAKE_TUPLE 2
+    RAISE exit
+end
+; The name, the links and whether it traps exits, of the actor itself.
+func told/1 locals 0 stack 5
+    LOAD_LOCAL 0
+    SELF
+    ATOM name
+    CALL said/3
+    LOAD_LOCAL 0
+    SELF
+    ATOM links
+    CALL said/3
+    LOAD_LOCAL 0
+    SELF
+    ATOM trap_exit
+    CALL said/3
+    MAKE_TUPLE 3
+    RETURN
+end
+func inspect_actor_counts_a_message_until_the_turn_that_took_it_commits/1 export locals 1 stack 4   ; ! exit {3, 2}
+    SELF
+    ATOM one
+    SEND
+    SELF
+    ATOM two
+    SEND
+    SELF
+    ATOM three
+    SEND
+    ATOM infinity
+    RECEIVE @none
+    POP
+    LOAD_LOCAL 0
+    SELF
+    ATOM mailbox
+    CALL said/3
+    STORE_LOCAL 1
+    ATOM infinity
+    RECEIVE @none
+    POP
+    LOAD_LOCAL 1
+    LOAD_LOCAL 0
+    SELF
+    ATOM mailbox
+    CALL said/3
+    MAKE_TUPLE 2
+    RAISE exit
+none:
+    ATOM none
+    RAISE exit
+end
+func inspect_actor_counts_the_requests_that_are_unanswered/1 export locals 0 stack 5   ; ! exit {0, 1}
+    LOAD_LOCAL 0
+    CONST 9
+    CALL cap/2
+    CONST 11
+    CONST 4
+    HOST_CALL http.fetch 3
+    POP
+    LOAD_LOCAL 0
+    SELF
+    ATOM requests
+    CALL said/3
+    CALL commits/0
+    POP
+    LOAD_LOCAL 0
+    SELF
+    ATOM requests
+    CALL said/3
+    MAKE_TUPLE 2
+    RAISE exit
+end
+func inspect_actor_of_what_is_no_pid/1 export locals 0 stack 3   ; ! error badarg
+    LOAD_LOCAL 0
+    CONST 22
+    CALL cap/2
+    INT 7
+    HOST_CALL inspect.actor 2
+    RAISE exit
+end
+func inspect_actor_without_a_capability/0 export locals 0 stack 2   ; ! error badarg
+    INT 7
+    SELF
+    HOST_CALL inspect.actor 2
+    RAISE exit
+end
+func inspect_actor_with_another_kind/1 export locals 0 stack 3   ; ! error denied
+    LOAD_LOCAL 0
+    CONST 0
+    CALL cap/2
+    SELF
+    HOST_CALL inspect.actor 2
+    RAISE exit
+end
+func inspect_actor_badarg_comes_before_denied/1 export locals 0 stack 3   ; ! error badarg
+    LOAD_LOCAL 0
+    CONST 0
+    CALL cap/2
+    ATOM nobody
+    HOST_CALL inspect.actor 2
+    RAISE exit
+end
+func inspect_shard_says_what_the_shard_is/1 export locals 1 stack 5   ; ! exit {1, 0, 0, 0}
+    LOAD_LOCAL 0
+    CONST 22
+    CALL cap/2
+    HOST_CALL inspect.shard 1
+    STORE_LOCAL 1
+    LOAD_LOCAL 1
+    ATOM actors
+    CALL cap/2
+    LOAD_LOCAL 1
+    ATOM runnable
+    CALL cap/2
+    LOAD_LOCAL 1
+    ATOM requests
+    CALL cap/2
+    LOAD_LOCAL 1
+    ATOM release
+    CALL cap/2
+    MAKE_TUPLE 4
+    RAISE exit
+end
+func inspect_shard_has_eight_keys/1 export locals 0 stack 2   ; ! exit 8
+    LOAD_LOCAL 0
+    CONST 22
+    CALL cap/2
+    HOST_CALL inspect.shard 1
+    SIZE
+    RAISE exit
+end
+func inspect_shard_counts_the_actors_that_are_alive/1 export locals 0 stack 5   ; ! exit {1, 2}
+    ATOM hosts
+    ATOM idles
+    NIL
+    NIL
+    CONS
+    CONST 4
+    SPAWN
+    POP
+    LOAD_LOCAL 0
+    CALL alive/1
+    CALL commits/0
+    POP
+    LOAD_LOCAL 0
+    CALL alive/1
+    MAKE_TUPLE 2
+    RAISE exit
+end
+; The actors of the shard.
+func alive/1 locals 0 stack 2
+    LOAD_LOCAL 0
+    CONST 22
+    CALL cap/2
+    HOST_CALL inspect.shard 1
+    ATOM actors
+    CALL cap/2
+    RETURN
+end
+func inspect_shard_without_a_capability/0 export locals 0 stack 1   ; ! error badarg
+    INT 7
+    HOST_CALL inspect.shard 1
+    RAISE exit
+end
+func inspect_shard_with_another_kind/1 export locals 0 stack 2   ; ! error denied
+    LOAD_LOCAL 0
+    CONST 0
+    CALL cap/2
+    HOST_CALL inspect.shard 1
     RAISE exit
 end
