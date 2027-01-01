@@ -23,7 +23,7 @@
 // It needs a deployment whose shards are open and have the modules
 // `modules/room.rasm` and `modules/tally.rasm` (`npm run bootstrap`).
 // What it starts ends by itself if the run dies.
-import { about, ask, homes, keep, reach, saving } from "./door.mjs";
+import { about, ask as asks, homes, keep, reach, saving } from "./door.mjs";
 
 const words = process.argv.slice(2);
 const as = saving(words, "overload");
@@ -49,6 +49,20 @@ const STEPS = 200_000;
 /** The tally of the test, and the shard that is loaded is the one of
  *  its name. */
 const TALLY = "c9";
+
+/** A call at the door. An object that a deploy of an earlier part of
+ *  the suite has replaced fails the call that finds it so, which then
+ *  did nothing (`platform.md` §9.2): it is made again. */
+async function ask(path, body) {
+  for (let tries = 0; ; tries += 1) {
+    try {
+      return await asks(path, body);
+    } catch (error) {
+      if (tries >= 20 || !/code was updated|Durable Object reset/.test(String(error))) throw error;
+      await sleep(250);
+    }
+  }
+}
 
 const wrong = [];
 const expect = (holds, what) => holds || wrong.push(what);
@@ -114,7 +128,12 @@ const watch = async () => (await ask(`${busy}/watch`)).load;
  *  memory says nothing, and has nothing runnable. */
 const atRest = (load) => load === null || load?.runnable === 0;
 const strain = ({ wait, clear, runnable }) => ask(`${busy}/strain?wait=${wait}&clear=${clear}&runnable=${runnable}`);
-const work = (name) => gateway(`${name}/request`, { module: "room", function: "work", args: [STEPS] });
+/** A request that computes. One that was answered and did not end as
+ *  it must is no answer: its status is 0, which no check takes. */
+const work = async (name) => {
+  const asked = await gateway(`${name}/request`, { module: "room", function: "work", args: [STEPS] });
+  return asked.status === 200 && asked.answer?.reason?.atom !== "done" ? { ...asked, status: 0 } : asked;
+};
 const add = (k) => gateway(`${TALLY}/request`, { module: "tally", function: "add", args: [{ atom: TALLY }, k] });
 const stop = (name) => gateway(`${name}/send`, { message: { atom: "stop" } });
 const serialOf = (given) => BigInt(`0x${given.output.match(/../g).reverse().join("")}`);
@@ -124,6 +143,9 @@ const started = [];
 let tallied = false;
 
 try {
+  // Both objects as they are now, after what the parts before did.
+  await ask(`${busy}/watch`);
+  await ask(`${home(calm)}/watch`);
   // What an earlier run left of the tally.
   await until(() => stop(TALLY), ({ status }) => status === 404, 40);
   await strain(MARKS);
