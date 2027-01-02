@@ -652,7 +652,13 @@ export async function keepBuild(db: D1Database, build: unknown, serving: string)
   const why = waited(last, shards, Date.now());
   if (why !== null) throw new Refused(409, why);
   last.kept_at = Date.now();
-  await db.prepare("UPDATE builds SET kept_at = ?3 WHERE namespace = ?1 AND n = ?2 AND kept_at IS NULL").bind(NAMESPACE, last.n, last.kept_at).run();
+  // Only while it is still the one deployed last, at the time that was
+  // held against: a deploy meanwhile is another build, or its time anew.
+  const kept = await db
+    .prepare("UPDATE builds SET kept_at = ?3 WHERE namespace = ?1 AND n = ?2 AND kept_at IS NULL AND deployed_at = ?4 AND n = (SELECT MAX(n) FROM builds WHERE namespace = ?1)")
+    .bind(NAMESPACE, last.n, last.kept_at, last.deployed_at)
+    .run();
+  if (kept.meta.changes !== 1) throw new Refused(409, "the deployment was given a build meanwhile");
   return last;
 }
 
@@ -676,10 +682,12 @@ export async function raiseLevel(db: D1Database, to: unknown, serving: string): 
   // Only from the level that was read: two that raise at once raise once.
   await db
     .prepare(
-      "INSERT INTO levels (namespace, level, raised_at) SELECT ?1, ?2, ?3 WHERE ?4 = 1 OR EXISTS (SELECT 1 FROM levels WHERE namespace = ?1 AND level = ?4) " +
+      "INSERT INTO levels (namespace, level, raised_at) SELECT ?1, ?2, ?3 WHERE (?4 = 1 OR EXISTS (SELECT 1 FROM levels WHERE namespace = ?1 AND level = ?4)) " +
+        // And only while the build that was held against it is the one deployed last, and kept.
+        "AND EXISTS (SELECT 1 FROM builds WHERE namespace = ?1 AND n = ?5 AND kept_at IS NOT NULL AND n = (SELECT MAX(n) FROM builds WHERE namespace = ?1)) " +
         "ON CONFLICT (namespace) DO UPDATE SET level = excluded.level, raised_at = excluded.raised_at WHERE levels.level = ?4",
     )
-    .bind(NAMESPACE, to, Date.now(), from)
+    .bind(NAMESPACE, to, Date.now(), from, last.n)
     .run();
   const now = (await db.prepare("SELECT level FROM levels WHERE namespace = ?1").bind(NAMESPACE).first<{ level: number }>())?.level ?? 1;
   if (now !== to) throw new Refused(409, `the deployment is at level ${now}`);

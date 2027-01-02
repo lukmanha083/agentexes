@@ -1,8 +1,8 @@
 {
-  "ran_at": "2027-01-02T16:02:13.754Z",
+  "ran_at": "2027-01-02T16:06:24.408Z",
   "compatibility_date": "2026-12-01",
-  "version": "38af8005-619e-480c-84d2-61554f39eed2",
-  "seed": 61,
+  "version": "307140d6-286e-4bba-884d-0a8e415a42ef",
+  "seed": 72,
   "wait_ms": 4000,
   "builds": {
     "before": {
@@ -20,6 +20,7 @@
     {
       "step": "deploy",
       "clients_hold": true,
+      "objects_ended": 9,
       "served": true,
       "noted": 200,
       "kept_at_once": 409,
@@ -42,6 +43,7 @@
     {
       "step": "rollback",
       "clients_hold": true,
+      "objects_ended": 9,
       "served": true,
       "noted": 200,
       "kept_another": 409,
@@ -63,6 +65,7 @@
     {
       "step": "deploy again",
       "clients_hold": true,
+      "objects_ended": 9,
       "served": true,
       "noted": 200,
       "shards": [
@@ -83,6 +86,7 @@
     {
       "step": "keep",
       "clients_hold": true,
+      "objects_ended": 9,
       "kept": 200,
       "raised_by_two": 409,
       "build_before": 409,
@@ -104,6 +108,7 @@
     {
       "step": "raise",
       "clients_hold": true,
+      "objects_ended": 9,
       "raised": 200,
       "shards": [
         {

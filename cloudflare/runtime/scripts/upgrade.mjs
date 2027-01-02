@@ -145,8 +145,13 @@ for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => process.exi
 const deploy = async (from, build) => {
   place(from);
   if (!local) {
-    const deployed = spawnSync("npx", ["wrangler", "deploy", "--name", worker, "--config", process.env.RUNTIME_CONFIG, "--containers-rollout=none"], { cwd: root, stdio: ["ignore", "ignore", "inherit"], timeout: 180_000 });
-    if (deployed.status !== 0) return { served: false, noted: null };
+    // Not waited for in one piece: the objects are ended meanwhile.
+    const code = await new Promise((resolve) => {
+      spawn("npx", ["wrangler", "deploy", "--name", worker, "--config", process.env.RUNTIME_CONFIG, "--containers-rollout=none"], { cwd: root, stdio: ["ignore", "ignore", "inherit"], timeout: 180_000 })
+        .on("error", () => resolve(1))
+        .on("close", resolve);
+    });
+    if (code !== 0) return { served: false, noted: null };
   }
   const served = await serves(build, local ? 60_000 : 420_000);
   return { served, noted: served ? (await level({ ...build, wait_ms: WAIT })).status : null };
@@ -173,8 +178,10 @@ run("node", ["scripts/bootstrap.mjs", "--test-shards"], "the bootstrap");
 const { registry } = await ask("/registry");
 const SHARDS = registry.shards.map(({ name }) => `/shard/${name}`);
 
-/** Ends the object of every shard of the deployment. */
-const end = () => Promise.all(SHARDS.map((shard) => ask(`${shard}/end`, undefined, 20_000).catch(() => null)));
+/** Ends the object of every shard of the deployment: how many said
+ *  that they ended. One that cannot be reached, as in the middle of a
+ *  deploy, is not counted. */
+const end = async () => (await Promise.all(SHARDS.map((shard) => ask(`${shard}/end`, undefined, 20_000).catch(() => null)))).filter((answer) => answer !== null && "ended" in answer).length;
 
 /** What the shards that are in memory say of their build, their level
  *  and the format of their stores. */
@@ -200,20 +207,28 @@ const clients = () =>
 /** One step, under the clients and with the objects ended before it,
  *  in the middle of it and after it. */
 const under = async (step, act) => {
-  const held = clients();
+  // Clients for as long as the step takes: one run after another.
+  let acted = false;
+  const held = (async () => {
+    let holds = true;
+    do holds = (await clients()) && holds;
+    while (!acted);
+    return holds;
+  })();
   await sleep(1_500);
-  await end();
-  const acting = act();
+  let ended = await end();
+  const acting = act().finally(() => (acted = true));
   await sleep(500);
-  await end();
+  ended += await end();
   const said = await acting;
-  await end();
+  ended += await end();
+  expect(ended >= SHARDS.length, `${step}: the objects were not ended`);
   const holds = await held;
   // And once more with nothing else under way, so that every shard the
   // clients use is in memory to be asked.
   const after = await clients();
   expect(holds && after, `${step}: the clients did not hold`);
-  steps.push({ step, clients_hold: holds && after, ...said, shards: await shards() });
+  steps.push({ step, clients_hold: holds && after, objects_ended: ended, ...said, shards: await shards() });
   console.error(`${step}: ${JSON.stringify(steps.at(-1))}`);
 };
 
