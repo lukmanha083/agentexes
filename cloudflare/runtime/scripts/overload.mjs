@@ -182,9 +182,15 @@ try {
     for (const given of [victim, tyrant]) if (given.result >= 0) started.push(`${number}.${serialOf(given)}`);
     held = await until(watch, (load) => load?.overloaded === true || (load?.runnable ?? 0) < 2, 10);
     if (held !== undefined && held !== null && held.runnable >= 2) break;
-    for (const address of started) await gateway(`${address}/send`, upgrade).catch(() => undefined);
-    started.length = 0;
-    await until(watch, atRest);
+    // One that was not told to end is kept, to be told at the end.
+    const left = [];
+    for (const address of started) {
+      const told = await gateway(`${address}/send`, upgrade);
+      if (told.status !== 200 && told.status !== 404) left.push(address);
+    }
+    started.splice(0, started.length, ...left);
+    const rest = await until(watch, atRest);
+    expect(atRest(rest), `the shard comes to rest before the two are started again: ${JSON.stringify(rest)}`);
   }
   held = await until(watch, (load) => load?.overloaded === true);
   expect(held?.overloaded === true && held.runnable >= 2 && held.since >= 0, `the shard says that it is overloaded: ${JSON.stringify(held)}`);
