@@ -376,6 +376,16 @@ impl Boundary for Taped {
         self.bytes("inspect", Some(input), result)
     }
 
+    fn tracing(&mut self, input: &[u8]) -> Result<Vec<u8>, Error> {
+        let result = self.inner.tracing(input);
+        self.bytes("tracing", Some(input), result)
+    }
+
+    fn trace(&mut self) -> Result<Vec<u8>, Error> {
+        let result = self.inner.trace();
+        self.bytes("trace", None, result)
+    }
+
     fn status(&mut self) -> Result<Vec<u8>, Error> {
         let result = self.inner.status();
         self.bytes("status", None, result)
@@ -1240,6 +1250,10 @@ impl<'a> Replay<'a> {
                 Ok(output) => {
                     self.sequence.push(4);
                     self.output(&output);
+                    // A trace of every kind, of every actor, in every
+                    // life: the flag is the host's (contract 10 §5.1).
+                    let traced = self.instance().tracing(&[31, 0]);
+                    assert_eq!(traced, Ok(Vec::new()));
                     break;
                 }
                 // The activation is a transaction too, and was cut off.
@@ -1562,6 +1576,9 @@ impl<'a> Replay<'a> {
                     let result = self.instance().inspect(&serial.to_le_bytes());
                     self.came_to(result);
                 }
+                // And the trace since the last time (§5.2).
+                let result = self.instance().trace();
+                self.came_to(result);
             }
             Event::Run(slices) => {
                 for _ in 0..*slices {

@@ -36,9 +36,11 @@ use sim::{Event, Replay};
 /// enough for some hundred replays each.
 const EVERY_WRITE: [u64; 3] = [1, 2, 3];
 
+/// A replay of `log` with lives, and with a trace of every kind on:
+/// a shard is lost at every write with it (contract 10 §5.3).
 fn replay_of(log: &sim::Log) -> impl Fn() -> Replay + use<> {
     let config = log.config;
-    move || Replay::with_lives(config)
+    move || Replay::with_lives(config).trace()
 }
 
 #[test]
@@ -86,6 +88,37 @@ fn an_actor_that_is_loaded_before_it_is_needed_is_as_one_that_is_not() {
     }
     // Lives were lost, and the eager replay did load more.
     assert!(lost > 150 && loaded > 100, "{lost} {loaded}");
+}
+
+#[test]
+fn a_shard_with_a_trace_on_does_what_it_does_with_it_off() {
+    // The same turns in the same order, the same rows at every commit
+    // and the same load (contract 10 §5.3): the commit sequence has
+    // them all. With the trace held at a few records too, which drops
+    // most of it.
+    let (mut kinds, mut records) = (0, 0);
+    let logs = (0..40).map(sim::generate_crashing).chain([
+        sim::channels(),
+        sim::requests(),
+        sim::signals(),
+    ]);
+    for (nth, log) in logs.enumerate() {
+        let plain = sim::run_lives(&log);
+        let traced = sim::run_in_replay(Replay::with_lives(log.config).trace(), &log);
+        assert!(plain.sequence == traced.sequence, "log {nth} differs");
+        assert_eq!(plain.kinds, (0, 0));
+        let small = Config {
+            max_trace_records: 3,
+            ..log.config
+        };
+        let dropping = sim::run_in_replay(Replay::with_lives(small).trace(), &log);
+        assert!(plain.sequence == dropping.sequence, "log {nth} differs");
+        kinds |= traced.kinds.0;
+        records += traced.kinds.1;
+    }
+    // Every kind of record was made, the time among them.
+    assert_eq!(kinds, 0b11_1111_1110, "{kinds:b}");
+    assert!(records > 10_000, "{records}");
 }
 
 #[test]

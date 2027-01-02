@@ -1593,7 +1593,7 @@ impl Process {
                 && turn.grants.allows(id.serial.get(), function.kind()))
         };
         let denied = error(known::DENIED);
-        match function {
+        let done = match function {
             host::Function::ClockNow => {
                 if !allowed(self, turn, self.one()?)? {
                     return Err(denied);
@@ -1676,7 +1676,13 @@ impl Process {
                 self.inspected(atoms, host::Ask::Shard, 1)
             }
             _ => Err(Stop::Fault("an asynchronous function among the immediate")),
+        };
+        if done.is_ok()
+            && let Some(calls) = turn.calls.as_deref_mut()
+        {
+            calls.push((function as u8, 0));
         }
+        done
     }
 
     /// The result of a call of introspection (contract 10 §4) of `count`
@@ -1881,6 +1887,9 @@ impl Process {
         turn.sent.0 += 1;
         turn.sent.1 = turn.sent.1.saturating_add(size);
         *turn.asking = (asking + 1, asking_bytes.saturating_add(size));
+        if let Some(calls) = turn.calls.as_deref_mut() {
+            calls.push((function as u8, reference.serial.get()));
+        }
         turn.effects.push(Effect::Request {
             reference,
             function,

@@ -287,6 +287,10 @@ pub struct ActorCost {
     pub actors: u64,
     /// The time the shard ran, without setting it up.
     pub time: Duration,
+    /// The records of a trace that were taken, and those the shard
+    /// dropped before they were.
+    pub traced: u64,
+    pub lost: u64,
 }
 
 /// The examples and the measuring programs, loaded.
@@ -319,8 +323,15 @@ impl World {
 
     /// Runs a workload until nothing is runnable.
     pub fn run(&self, workload: &ActorWorkload) -> ActorCost {
+        self.run_traced(workload, 0)
+    }
+
+    /// The same with a trace of the kinds `what` on (contract 10 §5),
+    /// taken after every shard slice as a host takes it.
+    pub fn run_traced(&self, workload: &ActorWorkload, what: u8) -> ActorCost {
         let mut shard = self.shard(Config::default());
         shard.trace_slices(true);
+        assert!(shard.tracing(what, &[]), "a set of kinds");
         let module = shard.atoms().lookup(workload.module).expect("the module");
         let function = shard.atoms().lookup(workload.function).expect("the name");
         let arguments: Vec<Term> = workload
@@ -364,6 +375,11 @@ impl World {
                         ended |= pid == root;
                     }
                 }
+            }
+            if what != 0 {
+                let (lost, records) = shard.traced();
+                cost.traced += records.len() as u64;
+                cost.lost += lost;
             }
             if progress == Progress::Idle {
                 break;

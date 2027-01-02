@@ -323,6 +323,18 @@ pub extern "C" fn ravm_inspect(len: i32) -> i32 {
     takes(len, Runtime::inspect)
 }
 
+/// Turns the trace on and off (contract 10 §5.1).
+#[unsafe(no_mangle)]
+pub extern "C" fn ravm_tracing(len: i32) -> i32 {
+    takes(len, Runtime::tracing)
+}
+
+/// The records of the trace since the last call (contract 10 §5.2).
+#[unsafe(no_mangle)]
+pub extern "C" fn ravm_trace() -> i32 {
+    gives(Runtime::trace)
+}
+
 /// What the shard has for others (contract 08 §10.1).
 #[unsafe(no_mangle)]
 pub extern "C" fn ravm_channels() -> i32 {

@@ -233,6 +233,7 @@ use crate::interp::{
 };
 use crate::rtf::{Encode, EncodeError};
 use crate::store::{Row, Store, StoreError, rows};
+use crate::trace::{self, Trace, Traced};
 use crate::word::{MAX_PAYLOAD, Word};
 
 /// Slices in a row that `high` may take while `normal` waits.
@@ -327,6 +328,9 @@ pub struct Config {
     /// The bytes the actors of the shard may hold together
     /// (specification §7.6), as [`Shard::memory`] counts them.
     pub shard_bytes: usize,
+    /// The most records of a trace the shard holds between two calls
+    /// of [`Shard::traced`] (contract 10 §5.3).
+    pub max_trace_records: usize,
     /// The most requests of one actor that are unanswered (contract 09
     /// §6).
     pub max_actor_requests: usize,
@@ -360,6 +364,7 @@ impl Default for Config {
             // Some 1.7 times as much was the size of the Wasm memory when
             // a shard was full (`platform.md` §15), within 128 MB.
             shard_bytes: 48 << 20,
+            max_trace_records: 1 << 15,
             max_actor_requests: 16,
             max_requests: 1024,
             max_request_bytes: 8 << 20,
@@ -873,6 +878,10 @@ pub(crate) struct Turn<'a> {
     /// and the most of each (contract 09 §6).
     pub(crate) asked: (usize, usize, usize),
     pub(crate) max_asked: (usize, usize, usize),
+    /// Where the host calls that pass their checks are noted, for a
+    /// trace of them (contract 10 §5.2): the function, and the
+    /// Reference of a request or 0.
+    pub(crate) calls: Option<&'a mut Vec<(u8, u64)>>,
 }
 
 /// The actors of a shard and its registry of names (contract 05 §6), in
@@ -1757,6 +1766,27 @@ pub enum Exit {
 }
 
 impl Exit {
+    /// How the actor ended, as a number (contract 07 §3.6).
+    #[must_use]
+    pub fn how(&self) -> u8 {
+        match self {
+            Self::Normal => 0,
+            Self::Raised { class, .. } => match class {
+                Class::Error => 1,
+                Class::Exit => 2,
+                Class::Throw => 3,
+            },
+            Self::HeapLimit => 4,
+            Self::TurnLimit => 5,
+            Self::MailboxFull => 6,
+            Self::NameConflict => 7,
+            Self::Signal(_) => 8,
+            Self::SystemLimit => 9,
+            Self::Unsupported(_) | Self::Fault(_) => 10,
+            Self::OutboxFull => 11,
+        }
+    }
+
     /// Whether the actor's last turn committed (contract 05 §2.5): it
     /// returned, or ended itself with an `exit`.
     #[must_use]
@@ -2079,6 +2109,10 @@ pub struct Shard {
     high_run: u32,
     records: Vec<Record>,
     trace: bool,
+    /// The trace of contract 10 §5, and the host calls of the slice
+    /// that runs, for it.
+    tracer: Trace,
+    calls: Vec<(u8, u64)>,
     /// Whether the host gives modules that are asked for
     /// ([`Shard::fetching`]).
     fetches: bool,
@@ -2153,6 +2187,8 @@ impl Shard {
             high_run: 0,
             records: Vec::new(),
             trace: false,
+            tracer: Trace::default(),
+            calls: Vec::new(),
             fetches: false,
             lacking: Vec::new(),
             storage: Storage::default(),
@@ -2688,6 +2724,73 @@ impl Shard {
     /// doing so.
     pub fn trace_slices(&mut self, trace: bool) {
         self.trace = trace;
+    }
+
+    /// Traces the kinds of record `what` (the sets of [`crate::trace`])
+    /// from now on, of the actors `only` alone when there are any, and
+    /// of at most [`trace::MAX_TRACED`]; 0 turns the trace off (contract
+    /// 10 §5.1). It changes nothing the shard does, and is of this
+    /// shard in memory: a host says it again after every opening.
+    /// `false` for more actors than a trace can be of.
+    pub fn tracing(&mut self, what: u8, only: &[NonZeroU64]) -> bool {
+        if only.len() > trace::MAX_TRACED {
+            return false;
+        }
+        self.tracer.set(what, only);
+        true
+    }
+
+    /// The records of the trace since the last call, in the order they
+    /// were made, which are forgotten; and before them how many were
+    /// dropped because the shard held its most (contract 10 §5.2).
+    /// They are of turns that did not commit too, which
+    /// [`Shard::take_records`] never gives.
+    pub fn traced(&mut self) -> (u64, Vec<Traced>) {
+        self.tracer.take()
+    }
+
+    /// The turn of `serial` that ended at a receive has committed.
+    fn turned(&mut self, serial: NonZeroU64) {
+        if !self.tracer.wants(trace::TURNS, serial) {
+            return;
+        }
+        if let Some(actor) = self.actors.get(&serial) {
+            let record = Traced::Turn {
+                serial,
+                turn: actor.turn,
+                outcome: 0,
+                reductions: actor.turn_reductions,
+            };
+            self.tracer
+                .push(self.now, self.config.max_trace_records, record);
+        }
+    }
+
+    /// The host calls of the slice of `serial`, which the instruction
+    /// noted (`Turn::calls`), as records.
+    #[cold]
+    fn called(&mut self, serial: NonZeroU64) {
+        for (function, reference) in core::mem::take(&mut self.calls) {
+            self.tracer.push(
+                self.now,
+                self.config.max_trace_records,
+                Traced::Call {
+                    serial,
+                    function,
+                    reference,
+                },
+            );
+        }
+    }
+
+    /// A record of the trace of the kind `kind` about `serial`, if such
+    /// are made.
+    #[inline]
+    fn note(&mut self, kind: u8, serial: NonZeroU64, record: Traced) {
+        if self.tracer.wants(kind, serial) {
+            self.tracer
+                .push(self.now, self.config.max_trace_records, record);
+        }
     }
 
     /// What has happened since the last call, oldest first.
@@ -4095,6 +4198,23 @@ impl Shard {
                         ));
                         if let Some(message) = actor.mailbox.remove(index) {
                             actor.taken = Some(message.size());
+                            if self.tracer.wants(trace::MESSAGES, serial) {
+                                self.tracer.push(
+                                    self.now,
+                                    self.config.max_trace_records,
+                                    Traced::Taken {
+                                        serial,
+                                        // With the reason an `'EXIT'`
+                                        // or a `'DOWN'` ends with.
+                                        bytes: message.bytes.len().saturating_add(
+                                            message
+                                                .reason
+                                                .as_ref()
+                                                .map_or(0, |reason| reason.0.len()),
+                                        ),
+                                    },
+                                );
+                            }
                             actor.consumed = actor.durable.then_some(message.arrival);
                             let mut document = message.bytes;
                             if let Some(reason) = message.reason {
@@ -4199,6 +4319,10 @@ impl Shard {
                     self.config.max_requests,
                     self.config.max_request_bytes,
                 ),
+                calls: self
+                    .tracer
+                    .wants(trace::CALLS, serial)
+                    .then_some(&mut self.calls),
             };
             // A durable actor whose turn has reached its receive writes its
             // continuation, which is still part of the turn.
@@ -4271,6 +4395,18 @@ impl Shard {
                 .saturating_add(spent)
                 .saturating_add(beyond);
             let turn_reductions = actor.turn_reductions;
+            if !self.calls.is_empty() {
+                self.called(serial);
+            }
+            self.note(
+                trace::SLICES,
+                serial,
+                Traced::Slice {
+                    serial,
+                    reductions: spent,
+                    beyond,
+                },
+            );
             if self.trace {
                 self.records.push(Record::Slice {
                     pid: self.pid(serial),
@@ -4652,6 +4788,21 @@ impl Shard {
             }
             self.idle.remove(&(since, serial));
         }
+        // One that ends in a turn ends that turn: one that looks for a
+        // message or waits for one has committed its last.
+        // One whose turn has committed and that has not come to its
+        // receive is ended by a signal that was held: that turn is told.
+        // A search that passed the ceiling of a turn is of the turn it
+        // would have begun.
+        let turn = match actor.phase {
+            Phase::Running => self
+                .commit
+                .as_ref()
+                .is_none_or(|commit| commit.serial != serial),
+            Phase::Looking { .. } => matches!(exit, Exit::TurnLimit),
+            _ => false,
+        }
+        .then_some((actor.turn, actor.turn_reductions));
         // From here on a signal finds nobody (§4.8).
         actor.phase = Phase::Ending;
         let effects = core::mem::take(&mut actor.effects);
@@ -4663,6 +4814,18 @@ impl Shard {
             None
         };
         let exit = refused.unwrap_or(exit);
+        if let Some((turn, reductions)) = turn {
+            self.note(
+                trace::TURNS,
+                serial,
+                Traced::Turn {
+                    serial,
+                    turn,
+                    outcome: if exit.committed() { 2 } else { 1 },
+                    reductions,
+                },
+            );
+        }
         // The record of the exit stands before those of what its last
         // turn did.
         let at = self.records.len();
@@ -4689,6 +4852,14 @@ impl Shard {
         let Some(actor) = self.actors.remove(&serial) else {
             return;
         };
+        self.note(
+            trace::EXITS,
+            serial,
+            Traced::Exit {
+                serial,
+                how: exit.how(),
+            },
+        );
         self.uncount(actor.counted);
         // A module that nobody waits for any more is not asked for.
         if let Some(hash) = actor.process.wants()
@@ -5001,7 +5172,13 @@ impl Shard {
         } else if commit.open {
             // The effects are all applied: now the actor's own signals.
             commit.open = false;
+            let committed = matches!(commit.after, After::Receive { .. });
             self.signals.extend(self.held.drain(..));
+            // The turn has committed, whatever a signal that was held
+            // does to its actor before it looks for a message.
+            if committed {
+                self.turned(serial);
+            }
         } else if let Some(commit) = self.commit.take() {
             match commit.after {
                 After::Receive { reference, timeout } => self.receive(serial, reference, timeout),
@@ -5083,6 +5260,16 @@ impl Shard {
                 }
             }
             Effect::Send { to, bytes, key } => {
+                self.note(
+                    trace::MESSAGES,
+                    serial,
+                    Traced::Sent {
+                        from: serial,
+                        shard: to.shard,
+                        to: to.serial,
+                        bytes: bytes.len(),
+                    },
+                );
                 if to.shard == self.id {
                     self.arrive(to.serial, bytes, None, key);
                 } else {
@@ -5323,6 +5510,16 @@ impl Shard {
         let Some(Held { request, .. }) = self.unhold(reference) else {
             return false;
         };
+        self.note(
+            trace::CALLS,
+            request.actor.serial,
+            Traced::Reply {
+                serial: request.actor.serial,
+                reference: request.reference.serial.get(),
+                ok: matches!(&result, Term::Tuple(tuple)
+                    if matches!(tuple.elements(), [tag, _] if *tag == word("ok"))),
+            },
+        );
         let reference = Term::Reference(request.reference);
         let message = Term::tuple(alloc::vec![word("host_reply"), reference, result]);
         let bytes = message
@@ -6291,7 +6488,7 @@ impl Shard {
         match body {
             Body::Message { to, document } => {
                 if let Some(to) = NonZeroU64::new(to) {
-                    self.take_in(to, document);
+                    self.take_in(from, to, document);
                 }
             }
             Body::Signal { from, to, reason } => {
@@ -6467,18 +6664,38 @@ impl Shard {
     /// 08 §4.2, §6.3): one that does not decode is dropped and counted,
     /// as is one the mailbox or the budget has no room for; one for an
     /// actor that is not there is dropped.
-    fn take_in(&mut self, to: NonZeroU64, document: &[u8]) {
+    fn take_in(&mut self, from: u32, to: NonZeroU64, document: &[u8]) {
         let options = DecodeOptions::new(Context::Channel, self.config.max_message_bytes);
         let Ok(message) = decode_document(document, &options) else {
             self.dropped.1 += 1;
+            self.arrived(from, to, document.len(), false);
             return;
         };
         self.present(to);
-        match self.accept(to, &message, document.to_vec()) {
+        let accepted = self.accept(to, &message, document.to_vec());
+        match accepted {
             Ok(()) | Err(Refused::NoActor | Refused::Stopped) => {}
             Err(Refused::MailboxFull | Refused::Budget) => self.dropped.0 += 1,
             Err(Refused::Atoms) => self.dropped.1 += 1,
         }
+        if !matches!(accepted, Err(Refused::Stopped)) {
+            self.arrived(from, to, document.len(), accepted.is_ok());
+        }
+    }
+
+    /// The record of a trace for a message of the shard `from` that a
+    /// batch brought (contract 10 §5.2).
+    fn arrived(&mut self, from: u32, to: NonZeroU64, bytes: usize, delivered: bool) {
+        self.note(
+            trace::MESSAGES,
+            to,
+            Traced::Arrived {
+                shard: from,
+                to,
+                bytes,
+                delivered,
+            },
+        );
     }
 
     /// The records that an earlier life stored for other shards are held
@@ -7967,6 +8184,7 @@ end
             asking: &mut (0, 0),
             asked: (0, 0, 0),
             max_asked: (usize::MAX, usize::MAX, usize::MAX),
+            calls: None,
         };
         let outcome = process.run_in(release, atoms, &mut Budget::new(1 << 20), &mut turn);
         match outcome {
@@ -8098,6 +8316,7 @@ end
                 asking: &mut (0, 0),
                 asked: (0, 0, 0),
                 max_asked: (usize::MAX, usize::MAX, usize::MAX),
+                calls: None,
             };
             let outcome = process.run_in(&release, &atoms, &mut Budget::new(1 << 20), &mut turn);
             (outcome, storage.stopped.get())

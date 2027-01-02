@@ -124,6 +124,14 @@ impl Boundary for Native {
         refused(self.runtime.inspect(input))
     }
 
+    fn tracing(&mut self, input: &[u8]) -> Result<Vec<u8>> {
+        refused(self.runtime.tracing(input))
+    }
+
+    fn trace(&mut self) -> Result<Vec<u8>> {
+        refused(self.runtime.trace())
+    }
+
     fn batch(&mut self, peer: u32) -> Result<Vec<u8>> {
         refused(self.runtime.batch(peer))
     }

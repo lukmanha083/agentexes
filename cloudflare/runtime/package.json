@@ -34,6 +34,7 @@
     "keys": "node scripts/keys.mjs",
     "quotas": "node scripts/quotas.mjs",
     "overload": "node scripts/overload.mjs",
+    "trace": "node scripts/trace.mjs",
     "sandbox": "node scripts/sandbox.mjs",
     "containers": "node scripts/containers.mjs",
     "handover": "node scripts/handover.mjs",

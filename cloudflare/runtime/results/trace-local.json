@@ -1,0 +1,138 @@
+{
+  "ran_at": "2027-01-02T11:11:38.276Z",
+  "compatibility_date": "2026-12-01",
+  "version": "612191db-57bb-4373-97b8-7c7f5d6c6622",
+  "shard": 1,
+  "followed": {
+    "request": "1.622594",
+    "waiting": "1.622593",
+    "records": 13,
+    "path": [
+      {
+        "record": "sent",
+        "from": "622594",
+        "shard": 1,
+        "to": "622593",
+        "bytes": 13
+      },
+      {
+        "record": "taken",
+        "serial": "622593",
+        "bytes": 13
+      },
+      {
+        "record": "sent",
+        "from": "622593",
+        "shard": 1,
+        "to": "622594",
+        "bytes": 7
+      },
+      {
+        "record": "taken",
+        "serial": "622594",
+        "bytes": 7
+      },
+      {
+        "record": "exit",
+        "serial": "622594",
+        "how": 2
+      }
+    ]
+  },
+  "request_ms": {
+    "rounds": 20,
+    "steps": 200000,
+    "off": 44.4,
+    "on": 45.3,
+    "records": 18280,
+    "lost": 0,
+    "lost_bytes": 0
+  },
+  "across": {
+    "from": "1.1",
+    "to": "2.1",
+    "sent": [
+      {
+        "record": "sent",
+        "from": "1",
+        "shard": 2,
+        "to": "1",
+        "bytes": 3
+      },
+      {
+        "record": "sent",
+        "from": "1",
+        "shard": 2,
+        "to": "1",
+        "bytes": 3
+      },
+      {
+        "record": "sent",
+        "from": "1",
+        "shard": 2,
+        "to": "1",
+        "bytes": 3
+      },
+      {
+        "record": "sent",
+        "from": "1",
+        "shard": 2,
+        "to": "1",
+        "bytes": 7
+      }
+    ],
+    "arrived": [
+      {
+        "record": "arrived",
+        "shard": 1,
+        "to": "1",
+        "bytes": 3,
+        "delivered": true
+      },
+      {
+        "record": "arrived",
+        "shard": 1,
+        "to": "1",
+        "bytes": 3,
+        "delivered": true
+      },
+      {
+        "record": "arrived",
+        "shard": 1,
+        "to": "1",
+        "bytes": 3,
+        "delivered": true
+      },
+      {
+        "record": "arrived",
+        "shard": 1,
+        "to": "1",
+        "bytes": 7,
+        "delivered": true
+      }
+    ],
+    "taken": [
+      {
+        "record": "taken",
+        "serial": "1",
+        "bytes": 3
+      },
+      {
+        "record": "taken",
+        "serial": "1",
+        "bytes": 3
+      },
+      {
+        "record": "taken",
+        "serial": "1",
+        "bytes": 3
+      },
+      {
+        "record": "taken",
+        "serial": "1",
+        "bytes": 7
+      }
+    ]
+  },
+  "wrong": []
+}

@@ -42,6 +42,7 @@ use ravm_core::shard::{
     SendError, Shard, SpawnError,
 };
 use ravm_core::store::{MemoryStore, Row, Store, StoreError, TableRow, rows};
+use ravm_core::trace::{self, Traced};
 use ravm_format::module::{DEFAULT_MAX_MODULE_BYTES, Module};
 use ravm_format::rasm::assemble;
 use ravm_format::rtf::{Context, encode_document};
@@ -1576,6 +1577,8 @@ fn log(seed: u64, durable: bool) -> Log {
         // sends are refused, enough that few are, or no limit. Not drawn
         // either, so that the events are what they were.
         shard_bytes: [4 << 10, 32 << 10, usize::MAX][(seed / 9 % 3) as usize],
+        // Not drawn: a trace changes nothing (contract 10 §5.3).
+        max_trace_records: 1 << 12,
         // Not drawn either: few logs ask the host.
         max_actor_requests: 16,
         max_requests: 1024,
@@ -1690,6 +1693,11 @@ pub struct Replay {
     /// it is needed for: a recovery then finds all of them in memory,
     /// and none stays out of it for long (contract 06 §8.3).
     pub eager: bool,
+    /// Whether every life of the shard has a trace of every kind on
+    /// (contract 10 §5.3): it does what it does without. The kinds of
+    /// record that were made, as a set, and how many records.
+    pub traced: bool,
+    pub kinds: (u16, usize),
     /// The answers the shard has recorded to batches, oldest first:
     /// the sender and the mark ([`Record::Applied`]). Whoever carries
     /// them takes them away, once the shard has committed.
@@ -1829,6 +1837,9 @@ impl Replay {
             }
         }
         self.shard.trace_slices(true);
+        if self.traced {
+            assert!(self.shard.tracing(trace::ALL, &[]));
+        }
         self.exited.clear();
         self.again = true;
         // The host has lost what it was asked with its shard.
@@ -1839,6 +1850,14 @@ impl Replay {
         let incarnation = self.shard.incarnation();
         self.number(incarnation);
         self.record();
+    }
+
+    /// The same replay with a trace of every kind on, in every life.
+    #[must_use]
+    pub fn trace(mut self) -> Self {
+        self.traced = true;
+        assert!(self.shard.tracing(trace::ALL, &[]));
+        self
     }
 
     /// Goes on with another shard if this one has stopped and the replay
@@ -1872,6 +1891,8 @@ impl Replay {
             lives: None,
             follow: false,
             eager: false,
+            traced: false,
+            kinds: (0, 0),
             again: false,
             sequence: Vec::new(),
             ends: [0; 11],
@@ -1897,6 +1918,22 @@ impl Replay {
     /// Adds what the shard has recorded to the sequence, and checks that
     /// the shard agrees with itself and with what it has recorded.
     fn record(&mut self) {
+        // A host takes the trace when it likes: here after every step.
+        for record in self.shard.traced().1 {
+            self.kinds.0 |= 1
+                << match record {
+                    Traced::Time(_) => 1,
+                    Traced::Slice { .. } => 2,
+                    Traced::Turn { .. } => 3,
+                    Traced::Sent { .. } => 4,
+                    Traced::Taken { .. } => 5,
+                    Traced::Arrived { .. } => 6,
+                    Traced::Call { .. } => 7,
+                    Traced::Reply { .. } => 8,
+                    Traced::Exit { .. } => 9,
+                };
+            self.kinds.1 += 1;
+        }
         for record in self.shard.take_records() {
             match record {
                 Record::Spawned {
