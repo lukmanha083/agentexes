@@ -1,6 +1,7 @@
 // Which parts of the remote suite a change does not call for
 // (docs/engineering_setup.md §7): `git diff --name-only … | node
-// scripts/light.mjs preview|staging [--since-passed] [--previewed]`
+// scripts/light.mjs preview|staging [--since-passed] [--previewed]
+// [--later=FILE]`
 // prints the words for a release (`--without=PART,…`, `--sample=N`), or
 // nothing when the whole suite is to run.
 //
@@ -17,7 +18,12 @@
 //   - staging runs no suite for a merge that changed nothing of the
 //     runtime, and for a merge whose tree a preview passed
 //     (`--previewed`) the conformance run alone, which the preview had
-//     a sample of.
+//     a sample of;
+//   - a pull request has two previews by itself (the job
+//     `preview-limit` of the deploy workflow), so the preview that
+//     passed may be that of an earlier commit: staging then runs beside
+//     the conformance run what the paths since that commit (`--later=`,
+//     a file of them) call for, as a preview of them would have.
 import { readFileSync } from "node:fs";
 
 /** How the module is built: the manifest of the workspace has its
@@ -66,8 +72,16 @@ export function named(word) {
 export const SAMPLE = 50;
 
 /** The parts left out for the paths that changed; with `previewed`,
- *  for a merge whose tree a preview passed. */
-export function without(kind, changed, previewed = false) {
+ *  for a merge whose tree a preview passed, or with `later`, the paths
+ *  since, one of whose commits a preview passed. */
+export function without(kind, changed, previewed = false, later = null) {
+  if (later !== null && later.length > 0) {
+    // What either calls for is run: the merge as one that was
+    // previewed, and the paths since as a preview of them.
+    const all = (parts) => (parts.includes("all") ? PARTS : parts);
+    const since = all(without("preview", later));
+    return all(without(kind, changed, previewed)).filter((part) => since.includes(part));
+  }
   const touches = (patterns) => changed.some((path) => patterns.some((pattern) => pattern.test(path)));
   if (!touches(RUNTIME)) return ["all"];
   const conformance = touches(CONFORMANCE) ? [] : ["conformance"];
@@ -78,20 +92,23 @@ export function without(kind, changed, previewed = false) {
 
 /** The words of a release for the paths that changed. `since`: the
  *  paths are those since a commit that passed, so none is no change. */
-export function words(kind, changed, { since = false, previewed = false } = {}) {
+export function words(kind, changed, { since = false, previewed = false, later = null } = {}) {
   // No list is no knowledge of the change: the whole suite.
   if (changed.length === 0 && !since) return [];
-  const left = without(kind, changed, previewed);
+  const every = without(kind, changed, previewed, later);
+  const left = PARTS.every((part) => every.includes(part)) ? ["all"] : every;
   const sampled = kind === "preview" && !left.includes("all") && !left.includes("conformance");
   return [...(left.length > 0 ? [`--without=${left.join(",")}`] : []), ...(sampled ? [`--sample=${SAMPLE}`] : [])];
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const [kind, ...flags] = process.argv.slice(2);
-  if ((kind !== "preview" && kind !== "staging") || flags.some((flag) => flag !== "--since-passed" && flag !== "--previewed")) {
-    console.error("usage: git diff --name-only … | node scripts/light.mjs preview|staging [--since-passed] [--previewed]");
+  const lines = (text) => text.split("\n").filter((line) => line !== "");
+  const file = flags.find((flag) => flag.startsWith("--later="))?.slice("--later=".length);
+  if ((kind !== "preview" && kind !== "staging") || flags.some((flag) => flag !== "--since-passed" && flag !== "--previewed" && !flag.startsWith("--later="))) {
+    console.error("usage: git diff --name-only … | node scripts/light.mjs preview|staging [--since-passed] [--previewed] [--later=FILE]");
     process.exit(2);
   }
-  const changed = readFileSync(0, "utf8").split("\n").filter((line) => line !== "");
-  console.log(words(kind, changed, { since: flags.includes("--since-passed"), previewed: flags.includes("--previewed") }).join(" "));
+  const later = file === undefined ? null : lines(readFileSync(file, "utf8"));
+  console.log(words(kind, lines(readFileSync(0, "utf8")), { since: flags.includes("--since-passed"), previewed: flags.includes("--previewed"), later }).join(" "));
 }

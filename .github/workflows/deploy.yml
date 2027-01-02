@@ -8,7 +8,8 @@ name: Deploy
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, closed]
+    # `labeled`: the label `preview` asks for one more (below).
+    types: [opened, synchronize, reopened, closed, labeled]
     paths: &paths
       - "crates/ravm-cf/**"
       - "crates/ravm-core/**"
@@ -41,12 +42,83 @@ jobs:
   # A pull request of Dependabot has none: its runs are given no secret of
   # the environment, so a release there fails before it begins. What it
   # changes is deployed and tried by the staging run after its merge.
-  preview:
-    name: Preview
+  #
+  # A pull request has two previews by itself: each releases a Worker
+  # and runs the suite, whose rows are billed, and what a later push
+  # changed is run by staging after the merge (below). The label
+  # `preview` asks for one more when it is put on, and for none by
+  # being there at a later push (it is taken off and put on again);
+  # `full-suite` has every push previewed, and `no-preview` none: for
+  # a change that staging is to try alone, as an update of a
+  # dependency.
+  preview-limit:
+    name: Preview limit
     if: >-
       github.event_name == 'pull_request' && github.event.action != 'closed' &&
+      (github.event.action != 'labeled' || github.event.label.name == 'preview') &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      # The runs before this one, to count the previews.
+      actions: read
+    outputs:
+      run: ${{ steps.limit.outputs.run }}
+    steps:
+      - name: Whether this push has a preview
+        id: limit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          ASKED: ${{ github.event.action == 'labeled' }}
+          FULL: ${{ contains(github.event.pull_request.labels.*.name, 'full-suite') }}
+          NONE: ${{ contains(github.event.pull_request.labels.*.name, 'no-preview') }}
+        run: |
+          if [ "$NONE" = true ]; then
+            echo "no preview, by the label"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$ASKED" = true ]; then
+            echo "asked for by the label"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$FULL" = true ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # The commits of this pull request, other than this one, whose
+          # job "Preview" ran: one that was skipped is none.
+          # All of them, page by page: a pull request of many pushes
+          # has its two previews far back.
+          runs=$(gh api --paginate --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs" \
+            -f event=pull_request -f branch="$HEAD_REF" -F per_page=100 \
+            --jq ".workflow_runs[] | select(.head_sha != \"$HEAD_SHA\") | select(any(.pull_requests[]?; .number == $PR_NUMBER)) | \"\(.id) \(.head_sha)\"")
+          had=
+          while read -r run sha; do
+            [ -n "$run" ] || continue
+            [ "$(printf '%s' "$had" | sort -u | grep -c . || true)" -lt 2 ] || break
+            job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs" \
+              --jq '[.jobs[] | select(.name == "Preview") | .conclusion] | if any(. == "success" or . == "failure") then "ran" else empty end')
+            if [ "$job" = ran ]; then had="$had$sha"$'\n'; fi
+          done <<< "$runs"
+          count=$(printf '%s' "$had" | sort -u | grep -c . || true)
+          echo "previews of other commits of this pull request: $count"
+          if [ "$count" -lt 2 ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "no preview: staging runs what this push changed; the label \`preview\` asks for one"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  preview:
+    name: Preview
+    needs: preview-limit
+    if: needs.preview-limit.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: preview
@@ -271,7 +343,10 @@ jobs:
         # runs the conformance run alone, of which a preview has a
         # sample. (The close of the pull request leaves a check
         # "Preview" that was skipped on the same commit: one that passed
-        # is looked for among them.)
+        # is looked for among them.) When the preview passed for an
+        # earlier commit of the pull request, and the later ones had
+        # none (`preview-limit` above), staging runs beside it what the
+        # paths since that commit call for, as a preview would have.
         env:
           GH_TOKEN: ${{ github.token }}
           FULL: ${{ github.event_name == 'workflow_dispatch' }}
@@ -295,9 +370,30 @@ jobs:
             # does not say it, of a main that was changed and changed
             # back meanwhile.)
             behind=$(gh api "repos/$GITHUB_REPOSITORY/compare/$(git rev-parse HEAD^1)...$head" --jq .behind_by || true)
-            if [ "$tree" = "$(git rev-parse 'HEAD^{tree}')" ] && [ "$behind" = 0 ] && [ "$passed" = success ]; then
-              previewed=--previewed
-              echo "the preview of $head passed for this tree"
+            if [ "$tree" = "$(git rev-parse 'HEAD^{tree}')" ] && [ "$behind" = 0 ]; then
+              if [ "$passed" = success ]; then
+                previewed=--previewed
+                echo "the preview of $head passed for this tree"
+              else
+                # The commits of the pull request, the newest first: the
+                # first whose preview passed, and the paths since it.
+                number=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+                  --jq '[.[] | select(.merged_at != null)][0].number // empty' || true)
+                commits=$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls/$number/commits" -F per_page=100 \
+                  --jq '[.[].sha] | reverse | .[]' || true)
+                while read -r commit; do
+                  [ -n "$commit" ] || continue
+                  ran=$(gh api --method GET "repos/$GITHUB_REPOSITORY/commits/$commit/check-runs" -f check_name=Preview \
+                    --jq 'if any(.check_runs[]; .conclusion == "success") then "success" else empty end' || true)
+                  [ "$ran" = success ] || continue
+                  if git fetch --quiet --depth=1 origin "$commit" && git diff --no-renames --name-only "$commit" HEAD > later.txt; then
+                    previewed="--previewed --later=later.txt"
+                    echo "the preview of $commit passed, and since it:"
+                    cat later.txt
+                  fi
+                  break
+                done <<< "$commits"
+              fi
             fi
           fi
           words=$(printf '%s\n' "$changed" | node cloudflare/runtime/scripts/light.mjs staging $previewed)
