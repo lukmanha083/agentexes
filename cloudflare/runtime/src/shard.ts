@@ -2108,8 +2108,9 @@ export class Shard extends DurableObject<Env> {
     let answer: Given | undefined;
     let output = this.#input("inspect", input, (refused) => (answer = refused));
     // A shard that recovers says nothing yet: the pump brings it
-    // through, and it is asked once more.
-    if (output === null && answer!.result === BUSY && this.#runtime !== null) {
+    // through, in a commit or in several, and it is asked again after
+    // each. One that does not come through in many says that it is busy.
+    for (let commits = 0; commits < 64 && output === null && answer!.result === BUSY && this.#runtime !== null; commits += 1) {
       await this.#wait<void>((waiter) => this.#committed.push(waiter));
       output = this.#input("inspect", input, (refused) => (answer = refused));
     }

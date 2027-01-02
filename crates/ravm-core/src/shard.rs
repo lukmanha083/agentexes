@@ -6769,7 +6769,9 @@ impl Shard {
 
     /// Asks the actor `pid` to collect before its next instruction, as a
     /// host that is short of memory does. A collection changes nothing an
-    /// actor can see. `false` if there is no such actor.
+    /// actor can see but the `words` it is told of (contract 10 §4.2),
+    /// so a host that replays asks for it again at the same place.
+    /// `false` if there is no such actor.
     pub fn request_collection(&mut self, pid: Id) -> bool {
         if pid.shard == self.id {
             self.present(pid.serial);
