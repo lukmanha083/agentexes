@@ -1660,6 +1660,7 @@ export class Shard extends DurableObject<Env> {
       this.#requests.size === 0 &&
       this.#wanted.size === 0 &&
       this.#following === null &&
+      this.#releasing === 0 &&
       this.#applied.length === 0 &&
       this.#answers.size === 0
     );

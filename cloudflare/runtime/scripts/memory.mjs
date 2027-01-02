@@ -184,12 +184,13 @@ if (doing("shapes")) {
     const said = { shape: name };
     /** A client that asks the counter, one request after another. */
     const client = { requests: 0, failed: 0, longest_ms: 0, stop: false };
-    const asks = async () => {
+    const asks = async (how) => {
       while (!client.stop) {
         const began = performance.now();
         try {
           const answer = await ask(`${shard}/request`, bytes(inputs.ask), 20_000);
-          if (answer.result !== 0) client.failed += 1;
+          // An actor that ended otherwise than the first did not answer.
+          if (answer.result !== 0 || answer.how !== how) client.failed += 1;
         } catch {
           client.failed += 1;
         }
@@ -202,7 +203,7 @@ if (doing("shapes")) {
     try {
       await activate(shard, open);
       const counted = await count(shard);
-      asking = asks();
+      asking = asks((await ask(`${shard}/request`, bytes(inputs.ask))).how);
       const serials = [];
       for (let nth = 0; nth < actors; nth += 1) {
         const answer = await ask(`${shard}/give/spawn`, bytes(spawn));
