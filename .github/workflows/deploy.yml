@@ -46,7 +46,8 @@ jobs:
   # A pull request has two previews by itself: each releases a Worker
   # and runs the suite, whose rows are billed, and what a later push
   # changed is run by staging after the merge (below). The label
-  # `preview` asks for one more, and is taken away by the one it gave;
+  # `preview` asks for one more when it is put on, and for none by
+  # being there at a later push (it is taken off and put on again);
   # `full-suite` has every push previewed, and `no-preview` none: for
   # a change that staging is to try alone, as an update of a
   # dependency.
@@ -62,8 +63,6 @@ jobs:
     permissions:
       # The runs before this one, to count the previews.
       actions: read
-      # To take the label away.
-      pull-requests: write
     outputs:
       run: ${{ steps.limit.outputs.run }}
     steps:
@@ -74,7 +73,7 @@ jobs:
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          ASKED: ${{ contains(github.event.pull_request.labels.*.name, 'preview') }}
+          ASKED: ${{ github.event.action == 'labeled' }}
           FULL: ${{ contains(github.event.pull_request.labels.*.name, 'full-suite') }}
           NONE: ${{ contains(github.event.pull_request.labels.*.name, 'no-preview') }}
         run: |
@@ -84,7 +83,6 @@ jobs:
             exit 0
           fi
           if [ "$ASKED" = true ]; then
-            gh api --method DELETE "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels/preview" > /dev/null || true
             echo "asked for by the label"
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -95,12 +93,15 @@ jobs:
           fi
           # The commits of this pull request, other than this one, whose
           # job "Preview" ran: one that was skipped is none.
-          runs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs" \
-            -f event=pull_request -f branch="$HEAD_REF" -F per_page=50 \
+          # All of them, page by page: a pull request of many pushes
+          # has its two previews far back.
+          runs=$(gh api --paginate --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs" \
+            -f event=pull_request -f branch="$HEAD_REF" -F per_page=100 \
             --jq ".workflow_runs[] | select(.head_sha != \"$HEAD_SHA\") | select(any(.pull_requests[]?; .number == $PR_NUMBER)) | \"\(.id) \(.head_sha)\"")
           had=
           while read -r run sha; do
             [ -n "$run" ] || continue
+            [ "$(printf '%s' "$had" | sort -u | grep -c . || true)" -lt 2 ] || break
             job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs" \
               --jq '[.jobs[] | select(.name == "Preview") | .conclusion] | if any(. == "success" or . == "failure") then "ran" else empty end')
             if [ "$job" = ran ]; then had="$had$sha"$'\n'; fi
