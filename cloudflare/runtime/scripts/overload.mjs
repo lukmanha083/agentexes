@@ -169,12 +169,24 @@ try {
 
   // Held overloaded: an actor that computes before all others, and one
   // that waits for a slice behind it.
-  await strain(LOW);
-  const victim = await ask(`${busy}/give/spawn`, hog(NORMAL));
-  const tyrant = await ask(`${busy}/give/spawn`, hog(MAX));
-  expect(victim.result >= 0 && tyrant.result >= 0, `the two actors are started through the door: ${victim.result} ${tyrant.result}`);
-  for (const given of [victim, tyrant]) if (given.result >= 0) started.push(`${number}.${serialOf(given)}`);
-  const held = await until(watch, (load) => load?.overloaded === true);
+  // An object that a deploy of an earlier part replaced between the
+  // two loses the first, which is volatile, and the second alone
+  // overloads nothing: what is left is ended, and both are started
+  // again.
+  let held;
+  for (let tries = 0; tries < 3; tries += 1) {
+    await strain(LOW);
+    const victim = await ask(`${busy}/give/spawn`, hog(NORMAL));
+    const tyrant = await ask(`${busy}/give/spawn`, hog(MAX));
+    expect(victim.result >= 0 && tyrant.result >= 0, `the two actors are started through the door: ${victim.result} ${tyrant.result}`);
+    for (const given of [victim, tyrant]) if (given.result >= 0) started.push(`${number}.${serialOf(given)}`);
+    held = await until(watch, (load) => load?.overloaded === true || (load?.runnable ?? 0) < 2, 10);
+    if (held !== undefined && held !== null && held.runnable >= 2) break;
+    for (const address of started) await gateway(`${address}/send`, upgrade).catch(() => undefined);
+    started.length = 0;
+    await until(watch, atRest);
+  }
+  held = await until(watch, (load) => load?.overloaded === true);
   expect(held?.overloaded === true && held.runnable >= 2 && held.since >= 0, `the shard says that it is overloaded: ${JSON.stringify(held)}`);
   const before = await ask(`${busy}/watch`);
 
