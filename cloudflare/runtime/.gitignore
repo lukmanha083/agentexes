@@ -5,3 +5,4 @@ worker-configuration.d.ts
 .runtime.env
 wrangler.release.json
 src/built/
+.builds/

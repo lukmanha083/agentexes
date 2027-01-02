@@ -280,6 +280,20 @@ impl Priority {
     }
 }
 
+/// The least format a store has once a shard has committed at a level.
+const fn of_level(level: u32) -> u64 {
+    #[cfg(feature = "rehearsal")]
+    if level > 1 {
+        return rows::FORMAT_REHEARSAL;
+    }
+    let _ = level;
+    rows::FORMAT_VERSION
+}
+
+/// The levels this build runs at, the oldest and the newest (contract
+/// 10 §6.2). Level 1 is what the release 0.8.0 writes.
+pub const LEVELS: (u32, u32) = (1, if cfg!(feature = "rehearsal") { 2 } else { 1 });
+
 /// The sizes a shard works with. All are counts: none is a time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Config {
@@ -331,6 +345,10 @@ pub struct Config {
     /// The most records of a trace the shard holds between two calls
     /// of [`Shard::traced`] (contract 10 §5.3).
     pub max_trace_records: usize,
+    /// The level of the deployment as its host says it at this opening
+    /// (contract 10 §6.2): the shard writes the forms of it and of none
+    /// after it. One of [`LEVELS`].
+    pub level: u32,
     /// The most requests of one actor that are unanswered (contract 09
     /// §6).
     pub max_actor_requests: usize,
@@ -365,6 +383,7 @@ impl Default for Config {
             // a shard was full (`platform.md` §15), within 128 MB.
             shard_bytes: 48 << 20,
             max_trace_records: 1 << 15,
+            level: LEVELS.0,
             max_actor_requests: 16,
             max_requests: 1024,
             max_request_bytes: 8 << 20,
@@ -1951,6 +1970,10 @@ pub enum OpenError {
     /// The store is of this format, which the build does not read.
     #[error("the store has format {0}")]
     Format(u32),
+    /// The level the shard is opened at is none of [`LEVELS`], or is
+    /// below one whose forms the store holds (contract 10 §6.2).
+    #[error("the shard cannot be opened at level {0}")]
+    Level(u32),
     /// The store is that of the shard with this index.
     #[error("the store is that of shard {0}")]
     Shard(u32),
@@ -2234,6 +2257,9 @@ impl Shard {
         release: Release,
         mut store: Box<dyn Store>,
     ) -> Result<Self, OpenError> {
+        if !(LEVELS.0..=LEVELS.1).contains(&config.level) {
+            return Err(OpenError::Level(config.level));
+        }
         let mut is_new = true;
         for table in rows::ALL {
             is_new &= store.next(table, &[])?.is_none();
@@ -2265,15 +2291,11 @@ impl Shard {
             let found = small(rows::FORMAT)?;
             format = u64::from(found);
             // With the rows of channels, and without (contract 08 §7.5).
-            if ![
-                rows::FORMAT_VERSION,
-                rows::FORMAT_CHANNELS,
-                rows::FORMAT_REQUESTS,
-                rows::FORMAT_RELEASES,
-            ]
-            .contains(&format)
-            {
-                return Err(OpenError::Format(found));
+            // A shard does not go back below a level it has stored at.
+            match rows::level_of(format) {
+                None => return Err(OpenError::Format(found)),
+                Some(level) if level > config.level => return Err(OpenError::Level(config.level)),
+                Some(_) => {}
             }
             let shard = small(rows::SHARD)?;
             if shard != id {
@@ -2420,7 +2442,9 @@ impl Shard {
             incarnation,
             atoms: shard.atoms.len(),
             clock: stored_clock,
-            format: (format, format),
+            // The format of a level is written with the first commit
+            // at it (contract 10 §6.3).
+            format: (format.max(of_level(config.level)), format),
             ..Storage::default()
         };
         Ok(shard)
@@ -6239,6 +6263,7 @@ impl Shard {
             return None;
         }
         let mut batch = channel::head(self.id, peer, count);
+        batch[0] = channel::version(self.config.level);
         for (position, body) in channel.records.iter().take(count) {
             channel::push(&mut batch, *position, body);
         }

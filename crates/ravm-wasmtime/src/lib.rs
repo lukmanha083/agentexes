@@ -169,6 +169,13 @@ pub trait Boundary {
     ///
     /// As [`Boundary::load`].
     fn channels(&mut self) -> Result<Vec<u8>>;
+    /// `ravm_levels`: the levels the build runs at (contract 10 §6.2).
+    ///
+    /// # Errors
+    ///
+    /// None of the runtime's.
+    fn levels(&mut self) -> Result<Vec<u8>>;
+
     /// `ravm_busy`: what the shard says of its load (contract 10 §3.1).
     ///
     /// # Errors

@@ -478,6 +478,22 @@ pub mod rows {
     /// The format of a store that holds an actor of a release that was
     /// declared (§5.3).
     pub const FORMAT_RELEASES: u64 = 4;
+    /// The format of the level of a rehearsal (contract 10 §6.5): the
+    /// rows of the format before it, and nothing else.
+    #[cfg(feature = "rehearsal")]
+    pub const FORMAT_REHEARSAL: u64 = 5;
+
+    /// The level a format is of (contract 10 §6.2), if this build reads
+    /// it.
+    #[must_use]
+    pub fn level_of(format: u64) -> Option<u32> {
+        match format {
+            FORMAT_VERSION..=FORMAT_RELEASES => Some(1),
+            #[cfg(feature = "rehearsal")]
+            FORMAT_REHEARSAL => Some(2),
+            _ => None,
+        }
+    }
     /// The index of the shard.
     pub const SHARD: &str = "shard";
     /// How often the shard has been activated.

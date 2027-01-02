@@ -160,6 +160,27 @@ let held: { table: Table | null; at: number } | null = null;
  *  forward only. */
 let latest = 0;
 
+/** The level of the deployment as this isolate last read it, with the
+ *  release: it goes up only (contract 10 §6.3). */
+let level = 1;
+
+/** What a release is counted up by for each level after the first, in
+ *  the one number a shard is told both by (contract 10 §6.3). */
+const LEVEL_STEP = 2 ** 32;
+
+/** The release and the level of a deployment as one number: what the
+ *  gateway tells a shard with a request, and a shard with a batch. At
+ *  level 1 it is the release, which is what a build before the levels
+ *  says and reads. */
+export function told(release: number, level: number): number {
+  return release + (Math.max(level, 1) - 1) * LEVEL_STEP;
+}
+
+/** The release and the level of [`told`]. */
+export function heard(word: number): { release: number; level: number } {
+  return { release: word % LEVEL_STEP, level: Math.floor(word / LEVEL_STEP) + 1 };
+}
+
 /** The slot of `name`: the top twelve bits of its SHA-256, which are not
  *  taken modulo the number of shards (§10.3). */
 export async function slotOf(name: string): Promise<number> {
@@ -175,9 +196,13 @@ export async function shardOf(db: D1Database, name: string): Promise<string | nu
   const now = Date.now();
   if (held === null || now - held.at >= TABLE_AGE_MS) {
     try {
-      const row = await db.prepare("SELECT table_version, release FROM namespaces WHERE name = ?1").bind(NAMESPACE).first<{ table_version: number; release: number }>();
+      const row = await db
+        .prepare("SELECT table_version, release, (SELECT level FROM levels WHERE namespace = ?1) AS level FROM namespaces WHERE name = ?1")
+        .bind(NAMESPACE)
+        .first<{ table_version: number; release: number; level: number | null }>();
       const version = row?.table_version ?? 0;
       latest = Math.max(latest, row?.release ?? 0);
+      level = Math.max(level, row?.level ?? 1);
       const read = (held?.table?.version ?? 0) === version ? (held?.table ?? null) : version === 0 ? null : await table(db, version);
       // A namespace without a table is asked again by the next request:
       // its first table is to be used as soon as it is written.
@@ -209,7 +234,7 @@ export async function releaseNow(db: D1Database): Promise<number> {
   } catch {
     // The copy there is, if there is one.
   }
-  return latest;
+  return told(latest, level);
 }
 
 /** Forgets the table of this isolate: the next name reads it again. */
@@ -519,6 +544,155 @@ export async function quotasOf(db: D1Database, age = KEYS_AGE_MS): Promise<Map<s
 export async function declaredQuotas(db: D1Database): Promise<{ name: string; key: string; amount: number; changed_at: number }[]> {
   const { results } = await db.prepare("SELECT name, key, amount, changed_at FROM quotas WHERE namespace = ?1 ORDER BY name, key").bind(NAMESPACE).all<{ name: string; key: string; amount: number; changed_at: number }>();
   return results;
+}
+
+/** How long after a deploy an object of the build before may still
+ *  run: three times what was measured (contract 10 §6.3, step 2). */
+const BUILD_WAIT_MS = 900_000;
+
+/** A deploy as the registry has it. */
+export interface Built {
+  n: number;
+  build: string;
+  oldest: number;
+  newest: number;
+  deployed_at: number;
+  wait_ms: number;
+  kept_at: number | null;
+}
+
+/** What a shard last said of its build, as the registry has it. */
+export interface Said {
+  shard: number;
+  build: string;
+  level: number;
+  oldest: number;
+  newest: number;
+  at: number;
+}
+
+/** The level of the deployment, its deploys, the newest first, and what
+ *  its shards last said of their builds (contract 10 §6.3). */
+export async function leveling(db: D1Database): Promise<{
+  level: number;
+  builds: Built[];
+  shards: Said[];
+}> {
+  const [levels, builds, shards] = await db.batch<Record<string, unknown>>([
+    db.prepare("SELECT level FROM levels WHERE namespace = ?1").bind(NAMESPACE),
+    db.prepare("SELECT n, build, oldest, newest, deployed_at, wait_ms, kept_at FROM builds WHERE namespace = ?1 ORDER BY n DESC LIMIT 8").bind(NAMESPACE),
+    db.prepare("SELECT shard, build, level, oldest, newest, at FROM shard_builds WHERE namespace = ?1 ORDER BY shard").bind(NAMESPACE),
+  ]);
+  return {
+    level: (levels!.results[0]?.level as number | undefined) ?? 1,
+    builds: builds!.results as unknown as Built[],
+    shards: shards!.results as unknown as Said[],
+  };
+}
+
+const whole = (value: unknown, least: number): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= least;
+
+/** Notes that the deployment was given the build `build`, which runs at
+ *  the levels `oldest` to `newest`: its versions change now (contract 10
+ *  §6.3, step 1). A build that cannot run at the level of the
+ *  deployment is refused, as its deploy is (§6.4), and so is one that
+ *  does not run to the newest level of a build that was kept. The
+ *  build that was noted last is not noted again. */
+export async function built(db: D1Database, build: unknown, oldest: unknown, newest: unknown, wait: unknown): Promise<Built> {
+  if (typeof build !== "string" || !/^[0-9a-f]{16}$/.test(build)) throw new Refused(400, "a build is sixteen digits of the hash of its module");
+  if (!whole(oldest, 1) || !whole(newest, oldest)) throw new Refused(400, "the levels of a build are its oldest and its newest");
+  if (wait !== undefined && !whole(wait, 0)) throw new Refused(400, "wait_ms is a number of milliseconds");
+  const { level, builds } = await leveling(db);
+  if (level < oldest || level > newest) throw new Refused(409, `the build runs at the levels ${oldest} to ${newest}, and the deployment is at ${level}`);
+  // A build that is kept is not gone back from (step 3): the deployment
+  // is to be raised to its newest level, which a build before cannot
+  // run at.
+  const kept = await db.prepare("SELECT MAX(newest) AS newest FROM builds WHERE namespace = ?1 AND kept_at IS NOT NULL").bind(NAMESPACE).first<{ newest: number | null }>();
+  if (newest < (kept?.newest ?? 1)) throw new Refused(409, `a build that runs to level ${kept!.newest} is kept, and this one runs to ${newest}`);
+  const last = builds[0];
+  if (last !== undefined && last.build === build && last.oldest === oldest && last.newest === newest) {
+    // Deployed again before it was kept, as after a release that was
+    // rolled back: the versions changed now, and the time runs anew.
+    if (last.kept_at === null) {
+      last.deployed_at = Date.now();
+      await db.prepare("UPDATE builds SET deployed_at = ?3 WHERE namespace = ?1 AND n = ?2 AND kept_at IS NULL").bind(NAMESPACE, last.n, last.deployed_at).run();
+    }
+    return last;
+  }
+  const row: Built = { n: (last?.n ?? 0) + 1, build, oldest, newest, deployed_at: Date.now(), wait_ms: wait ?? BUILD_WAIT_MS, kept_at: null };
+  await db
+    .prepare("INSERT INTO builds (namespace, n, build, oldest, newest, deployed_at, wait_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")
+    .bind(NAMESPACE, row.n, build, oldest, newest, row.deployed_at, row.wait_ms)
+    .run();
+  return row;
+}
+
+/** What stands against keeping the build that was deployed last, or
+ *  against raising the level with it: an object of the build before
+ *  may still run, or a shard has said another build since the deploy
+ *  (contract 10 §6.3, step 2). Null for nothing. */
+function waited(last: Built, shards: { shard: number; build: string; at: number }[], now: number): string | null {
+  const left = last.deployed_at + last.wait_ms - now;
+  if (left > 0) return `an object of the build before may run for ${Math.ceil(left / 1000)} s more`;
+  const behind = shards.filter((shard) => shard.at >= last.deployed_at && shard.build !== last.build).map((shard) => shard.shard);
+  return behind.length > 0 ? `the shards ${behind.join(", ")} said another build since the deploy` : null;
+}
+
+/** Keeps the build `build`, which must be the one deployed last: from
+ *  here a rollback to the build before is not made (contract 10 §6.3,
+ *  step 3). Refused while a shard may run the build before, and by a
+ *  Worker that is another build, `serving` being the one that answers. */
+export async function keepBuild(db: D1Database, build: unknown, serving: string): Promise<Built> {
+  const { builds, shards } = await leveling(db);
+  const last = builds[0];
+  if (last === undefined || last.build !== build) throw new Refused(409, "the build is not the one that was deployed last");
+  // A release that was rolled back leaves its build noted, and not served.
+  if (serving !== build) throw new Refused(409, "the Worker that serves is not the build");
+  if (last.kept_at !== null) return last;
+  const why = waited(last, shards, Date.now());
+  if (why !== null) throw new Refused(409, why);
+  last.kept_at = Date.now();
+  // Only while it is still the one deployed last, at the time that was
+  // held against: a deploy meanwhile is another build, or its time anew.
+  const kept = await db
+    .prepare("UPDATE builds SET kept_at = ?3 WHERE namespace = ?1 AND n = ?2 AND kept_at IS NULL AND deployed_at = ?4 AND n = (SELECT MAX(n) FROM builds WHERE namespace = ?1)")
+    .bind(NAMESPACE, last.n, last.kept_at, last.deployed_at)
+    .run();
+  if (kept.meta.changes !== 1) throw new Refused(409, "the deployment was given a build meanwhile");
+  return last;
+}
+
+/** Raises the level of the deployment to `to` (contract 10 §6.3, step
+ *  4): the next one, which the build that is kept runs at, and which no
+ *  shard that reported since its deploy cannot run at. There is no way
+ *  back (§6.4). */
+export async function raiseLevel(db: D1Database, to: unknown, serving: string): Promise<number> {
+  const { level: from, builds, shards } = await leveling(db);
+  if (!whole(to, 1)) throw new Refused(400, "a level is a whole number from 1");
+  if (to === from) return from;
+  if (to !== from + 1) throw new Refused(409, `the deployment is at level ${from}: the next is ${from + 1}, and a level is not lowered`);
+  const last = builds[0];
+  if (last === undefined || last.kept_at === null) throw new Refused(409, "the build that was deployed last is not kept");
+  if (serving !== last.build) throw new Refused(409, "the Worker that serves is not the build that is kept");
+  if (to > last.newest) throw new Refused(409, `the build that is kept runs at the levels ${last.oldest} to ${last.newest}`);
+  const why = waited(last, shards, Date.now());
+  if (why !== null) throw new Refused(409, why);
+  const behind = shards.filter((shard) => shard.at >= last.deployed_at && shard.newest < to).map((shard) => shard.shard);
+  if (behind.length > 0) throw new Refused(409, `the shards ${behind.join(", ")} cannot run at level ${to}`);
+  // Only from the level that was read: two that raise at once raise once.
+  await db
+    .prepare(
+      "INSERT INTO levels (namespace, level, raised_at) SELECT ?1, ?2, ?3 WHERE (?4 = 1 OR EXISTS (SELECT 1 FROM levels WHERE namespace = ?1 AND level = ?4)) " +
+        // And only while the build that was held against it is the one deployed last, and kept.
+        "AND EXISTS (SELECT 1 FROM builds WHERE namespace = ?1 AND n = ?5 AND kept_at IS NOT NULL AND n = (SELECT MAX(n) FROM builds WHERE namespace = ?1)) " +
+        "ON CONFLICT (namespace) DO UPDATE SET level = excluded.level, raised_at = excluded.raised_at WHERE levels.level = ?4",
+    )
+    .bind(NAMESPACE, to, Date.now(), from, last.n)
+    .run();
+  const now = (await db.prepare("SELECT level FROM levels WHERE namespace = ?1").bind(NAMESPACE).first<{ level: number }>())?.level ?? 1;
+  if (now !== to) throw new Refused(409, `the deployment is at level ${now}`);
+  level = Math.max(level, now);
+  return now;
 }
 
 /** Declares the quota `name`, of the key `key` or of the namespace when

@@ -608,8 +608,9 @@ fn a_store_that_cannot_be_the_shards_is_refused_and_not_written() {
     type Damage = fn(&mut MemoryStore);
     let cases: [(Damage, OpenError); 12] = [
         (
-            |store| store.put("meta", b"format", &[5]).expect("put"),
-            OpenError::Format(5),
+            // A format after the newest of any build of these tests.
+            |store| store.put("meta", b"format", &[6]).expect("put"),
+            OpenError::Format(6),
         ),
         (
             // A capability whose name is no text, and one of no name.

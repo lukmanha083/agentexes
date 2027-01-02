@@ -644,6 +644,43 @@ fn a_shard_says_how_many_of_its_actors_the_loss_of_its_memory_would_end() {
 }
 
 #[test]
+fn a_build_says_its_levels_and_opens_a_shard_at_one_of_them() {
+    let host = Fake::default();
+    // Before the opening and after it.
+    let mut runtime = Runtime::new(host.clone());
+    let levels = runtime.levels().expect("levels");
+    let newest = if cfg!(feature = "rehearsal") { 2 } else { 1 };
+    assert_eq!(levels, [1, newest]);
+    let (mut runtime, _) = opened(&host, &[(18, 1)]);
+    assert_eq!(runtime.levels(), Ok(levels));
+    spawn(&mut runtime, "durable_counter", "main", &[]);
+    rest(&mut runtime);
+    assert!(runtime.persist().is_ok());
+    drop(runtime);
+    // Without the parameter a shard is opened at the oldest.
+    let (runtime, _) = opened(&host, &[]);
+    drop(runtime);
+    #[cfg(feature = "rehearsal")]
+    {
+        // A store that was committed at a level is of it for good: a
+        // host that forgets the level is refused, and loses nothing.
+        let (mut runtime, _) = opened(&host, &[(18, 2)]);
+        rest(&mut runtime);
+        assert!(runtime.persist().is_ok());
+        drop(runtime);
+        for config in [&[][..], &[(18, 1)]] {
+            let mut runtime = Runtime::new(host.clone());
+            for source in [COUNTER, PROGRAM] {
+                runtime.load(module(source).as_bytes()).expect("loads");
+            }
+            assert_eq!(runtime.open(&opening(1, 0, config)), Err(Refusal::BadInput));
+        }
+        let (mut runtime, _) = opened(&host, &[(18, 2)]);
+        assert_ne!(whereis(&mut runtime, "counter"), 0);
+    }
+}
+
+#[test]
 fn a_shard_is_there_again_in_the_next_instance() {
     let host = Fake::default();
     let (mut runtime, _) = opened(&host, &[]);
@@ -1187,7 +1224,15 @@ fn what_is_not_the_call_is_refused_and_changes_nothing() {
         runtime.open(&input)
     };
     assert_eq!(refused(vec![1, 0, 0]), Err(Refusal::BadInput));
-    assert_eq!(refused(opening(1, 0, &[(18, 1)])), Err(Refusal::BadInput));
+    assert_eq!(refused(opening(1, 0, &[(20, 1)])), Err(Refusal::BadInput));
+    // The level is one the build runs at (contract 10 §6.2).
+    assert!(refused(opening(1, 0, &[(18, 1)])).is_ok());
+    for level in [0, 3, 1 << 32] {
+        assert_eq!(
+            refused(opening(1, 0, &[(18, level)])),
+            Err(Refusal::BadInput)
+        );
+    }
     // The limits of a channel are parameters (contract 08 §8).
     assert!(refused(opening(1, 0, &[(16, 1), (17, 1)])).is_ok());
     assert_eq!(

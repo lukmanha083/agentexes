@@ -49,6 +49,7 @@ struct Exports {
     take: Gives,
     channels: Gives,
     busy: Gives,
+    levels: Gives,
     inspect: Takes,
     tracing: Takes,
     trace: Gives,
@@ -291,6 +292,7 @@ impl Module {
             take: export!("ravm_take"),
             channels: export!("ravm_channels"),
             busy: export!("ravm_busy"),
+            levels: export!("ravm_levels"),
             inspect: export!("ravm_inspect"),
             tracing: export!("ravm_tracing"),
             trace: export!("ravm_trace"),
@@ -471,6 +473,10 @@ impl Boundary for Instance {
 
     fn channels(&mut self) -> Result<Vec<u8>> {
         self.gives(|exports| &exports.channels)
+    }
+
+    fn levels(&mut self) -> Result<Vec<u8>> {
+        self.gives(|exports| &exports.levels)
     }
 
     fn busy(&mut self) -> Result<Vec<u8>> {

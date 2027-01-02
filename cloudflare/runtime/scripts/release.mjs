@@ -1,6 +1,9 @@
 // Puts the runtime on one Worker and checks it through the gateway
 // (docs/engineering_setup.md §7): `npm run release -- NAME [--suite [--without=PART,…] [--sample=N]]`.
 // With --suite the remote suite is run against it too (`scripts/remote.mjs`).
+// With --rehearsal, for a Worker whose name ends in `-rehearsal` and that
+// is removed afterwards, the upgrade of the runtime is rehearsed on it
+// (`scripts/upgrade.mjs`), which leaves its level raised.
 //
 // Needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID (the pipeline's
 // secrets, or ~/.config/cloudflare/agentexes.env) and RUNTIME_TOKEN, which
@@ -11,6 +14,12 @@
 // written to the registry, and its shards are given their modules and
 // opened (`scripts/bootstrap.mjs`). A failed step rolls the Worker back to
 // the version before; the schema stays, which is why a migration only adds.
+//
+// A build that cannot run at the level of the deployment is not deployed
+// (contract 10 §6.4): the module is asked for its levels and the registry
+// for the level, before the deploy. That is the rollback that cannot be
+// made. After the deploy the registry is told the build, from which the
+// time runs until it may be kept (`POST /level`; docs/engineering_setup.md §7.2).
 
 import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -18,6 +27,7 @@ import { gzipSync } from "node:zlib";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { named } from "./light.mjs";
+import { levelsOf } from "./levels.mjs";
 
 // The most the module may weigh once compressed, as the Worker is sent.
 // Measured at 199,774 bytes in December 2026, and at 249,832 with the
@@ -29,6 +39,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..");
 const name = process.argv[2];
 const suite = process.argv.slice(3).includes("--suite");
+const rehearsal = process.argv.slice(3).includes("--rehearsal");
 /** The parts of the suite that are left out, as `scripts/light.mjs` says them. */
 const without = process.argv.slice(3).filter((word) => word.startsWith("--without="));
 /** How many cases of the conformance run, if not all (`--sample=N`). */
@@ -45,6 +56,7 @@ if (!name || !/^[a-z0-9][a-z0-9-]*$/.test(name)) fail("usage: npm run release --
 // whole suite run, or the release rolled back for it.
 for (const word of without) if (named(word) === null) fail(`no such part of the suite: ${word}`);
 if (process.argv.slice(3).some((word) => word.startsWith("--sample=") && !sample.includes(word))) fail("--sample=N, with N from 1");
+if (rehearsal && !name.endsWith("-rehearsal")) fail("--rehearsal is for a Worker whose name ends in -rehearsal: its level stays raised");
 if (!token) fail("RUNTIME_TOKEN is not set");
 if (!process.env.CLOUDFLARE_API_TOKEN || !process.env.CLOUDFLARE_ACCOUNT_ID) {
   fail("CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID are not set");
@@ -120,6 +132,28 @@ writeFileSync(join(root, CONFIG), `${JSON.stringify(config, null, 2)}\n`);
 const migrated = wrangler(["d1", "migrations", "apply", database, "--remote", "--config", CONFIG]);
 process.stdout.write(migrated.stdout ?? "");
 if (migrated.status !== 0) fail("the migrations were not applied: nothing is deployed");
+
+// The levels of the build against the level of the deployment, which a
+// namespace without a row of it is at the first of.
+const levels = await levelsOf(join(root, "src", "built", "ravm_cf.wasm"));
+// And against the newest level of a build that was kept: it is not gone
+// back from, whether the level was raised yet or not.
+const asked = wrangler([
+  "d1", "execute", database, "--remote", "--json", "--config", CONFIG, "--command",
+  "SELECT (SELECT level FROM levels WHERE namespace = 'default') AS level, (SELECT MAX(newest) FROM builds WHERE namespace = 'default' AND kept_at IS NOT NULL) AS kept",
+]);
+let level, kept;
+try {
+  // From the first bracket: a tool may say something before its answer.
+  const row = asked.status === 0 ? JSON.parse(asked.stdout.slice(asked.stdout.indexOf("[")))[0].results[0] : undefined;
+  [level, kept] = row === undefined ? [] : [row.level ?? 1, row.kept ?? 1];
+} catch {
+  level = undefined;
+}
+if (!Number.isSafeInteger(level) || !Number.isSafeInteger(kept)) fail("the level of the deployment cannot be read: nothing is deployed");
+console.log(`build ${levels.build}: levels ${levels.oldest} to ${levels.newest}; the deployment is at ${level}, and a build to ${kept} is kept`);
+if (level < levels.oldest || level > levels.newest) fail("the build cannot run at the level of the deployment: nothing is deployed");
+if (levels.newest < kept) fail("a build that runs to a later level is kept: nothing is deployed");
 
 // The version that serves now, to go back to when a release fails. Only a
 // Worker that does not exist yet has none (404 from the API); any other
@@ -230,6 +264,18 @@ if (!(await ready(url, before === undefined))) {
   fail("the Worker did not answer");
 }
 
+// The registry is told the build: its versions have changed now.
+const noted = await fetch(`${url}/level`, {
+  method: "POST",
+  headers: { Authorization: `Bearer ${token}`, "content-type": "application/json" },
+  body: JSON.stringify(levels),
+  signal: AbortSignal.timeout(20_000),
+}).catch(() => undefined);
+if (noted?.status !== 200) {
+  rollback("the registry did not take the build", before);
+  fail(`the registry did not take the build: ${noted?.status ?? "no answer"}`);
+}
+
 // The deployment's modules and its shards, opened (`deployment.json`),
 // then the check, which needs both.
 const against = { cwd: root, stdio: "inherit", env: { ...process.env, RUNTIME_URL: url, RUNTIME_TOKEN: token, RUNTIME_CONFIG: CONFIG } };
@@ -271,5 +317,11 @@ if (suite) {
     rollback("the remote suite failed", before);
     fail("the remote suite failed");
   }
+}
+// The rehearsal of an upgrade, which deploys the Worker several times.
+// Nothing is rolled back for it: the Worker is removed after it.
+if (rehearsal) {
+  const rehearsed = spawnSync("node", ["scripts/upgrade.mjs", "--save"], { ...against, env: { ...against.env, RUNTIME_WORKER: name } });
+  if (rehearsed.status !== 0) fail("the rehearsal of the upgrade failed");
 }
 console.log(`released ${name}`);

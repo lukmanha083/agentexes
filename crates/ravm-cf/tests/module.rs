@@ -26,7 +26,7 @@ const MAX_BYTES: usize = 840_000;
 
 /// The functions the module exports (contract 07 §2.1, §3, §5; contract
 /// 08 §10).
-const EXPORTS: [&str; 32] = [
+const EXPORTS: [&str; 33] = [
     "ravm_abi",
     "ravm_absent",
     "ravm_acked",
@@ -41,6 +41,7 @@ const EXPORTS: [&str; 32] = [
     "ravm_hold",
     "ravm_input",
     "ravm_inspect",
+    "ravm_levels",
     "ravm_load",
     "ravm_next_timer",
     "ravm_open",

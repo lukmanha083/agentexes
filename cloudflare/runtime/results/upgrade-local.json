@@ -1,0 +1,149 @@
+{
+  "ran_at": "2027-01-02T16:06:24.408Z",
+  "compatibility_date": "2026-12-01",
+  "version": "307140d6-286e-4bba-884d-0a8e415a42ef",
+  "seed": 72,
+  "wait_ms": 4000,
+  "builds": {
+    "before": {
+      "build": "e0af13062777ad74",
+      "oldest": 1,
+      "newest": 1
+    },
+    "next": {
+      "build": "c17271bbf3b1bb9c",
+      "oldest": 1,
+      "newest": 2
+    }
+  },
+  "steps": [
+    {
+      "step": "deploy",
+      "clients_hold": true,
+      "objects_ended": 9,
+      "served": true,
+      "noted": 200,
+      "kept_at_once": 409,
+      "raised_at_once": 409,
+      "shards": [
+        {
+          "build": "c17271bbf3b1bb9c",
+          "at": 1,
+          "told": 1,
+          "format": 4
+        },
+        {
+          "build": "c17271bbf3b1bb9c",
+          "at": 1,
+          "told": 1,
+          "format": 4
+        }
+      ]
+    },
+    {
+      "step": "rollback",
+      "clients_hold": true,
+      "objects_ended": 9,
+      "served": true,
+      "noted": 200,
+      "kept_another": 409,
+      "shards": [
+        {
+          "build": "e0af13062777ad74",
+          "at": 1,
+          "told": 1,
+          "format": 4
+        },
+        {
+          "build": "e0af13062777ad74",
+          "at": 1,
+          "told": 1,
+          "format": 4
+        }
+      ]
+    },
+    {
+      "step": "deploy again",
+      "clients_hold": true,
+      "objects_ended": 9,
+      "served": true,
+      "noted": 200,
+      "shards": [
+        {
+          "build": "c17271bbf3b1bb9c",
+          "at": 1,
+          "told": 1,
+          "format": 4
+        },
+        {
+          "build": "c17271bbf3b1bb9c",
+          "at": 1,
+          "told": 1,
+          "format": 4
+        }
+      ]
+    },
+    {
+      "step": "keep",
+      "clients_hold": true,
+      "objects_ended": 9,
+      "kept": 200,
+      "raised_by_two": 409,
+      "build_before": 409,
+      "shards": [
+        {
+          "build": "c17271bbf3b1bb9c",
+          "at": 1,
+          "told": 1,
+          "format": 4
+        },
+        {
+          "build": "c17271bbf3b1bb9c",
+          "at": 1,
+          "told": 1,
+          "format": 4
+        }
+      ]
+    },
+    {
+      "step": "raise",
+      "clients_hold": true,
+      "objects_ended": 9,
+      "raised": 200,
+      "shards": [
+        {
+          "build": "c17271bbf3b1bb9c",
+          "at": 2,
+          "told": 2,
+          "format": 5
+        },
+        {
+          "build": "c17271bbf3b1bb9c",
+          "at": 2,
+          "told": 2,
+          "format": 5
+        }
+      ]
+    }
+  ],
+  "refused": {
+    "lowered": 409,
+    "build_before": 409,
+    "registry_level": 2
+  },
+  "reported": [
+    {
+      "shard": 1,
+      "build": "c17271bbf3b1bb9c",
+      "at": 2,
+      "newest": 2
+    },
+    {
+      "shard": 2,
+      "build": "c17271bbf3b1bb9c",
+      "at": 2,
+      "newest": 2
+    }
+  ],
+  "wrong": []
+}
