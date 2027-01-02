@@ -224,7 +224,9 @@ use crate::atoms::{AtomError, AtomTable, known};
 use crate::budget::{Budget, Step};
 use crate::channel::{self, BatchError, Body, Position};
 use crate::code::{BASE, LoadError, LoadedModule, Release, ReleaseError};
-use crate::host::{self, Grants, Host, MAX_GRANTS, Request, Resource, ResourceError};
+use crate::host::{
+    self, Grants, Host, MAX_GRANTS, Request, Resource, ResourceError, Seen, Standing, Whole,
+};
 use crate::interp::{
     Class, Outcome, Persist, Place, Process, Restore, RestoreError, Restored, Settle, SettleError,
     Timeout, named as named_in,
@@ -1214,6 +1216,10 @@ struct Actor {
     spawned: u64,
     /// What [`Shard::memory`] counts of it.
     counted: (u64, u64),
+    /// What is left of the slice in which it asked the shard what an
+    /// actor or itself is: it has that, and no new slice, when it runs
+    /// again at the front of its queue (contract 10 §4).
+    rest: Option<u64>,
 }
 
 impl Actor {
@@ -3029,6 +3035,7 @@ impl Shard {
                 asking: (0, 0),
                 spawned: 0,
                 counted: (0, 0),
+                rest: None,
             },
         );
         self.recount(serial);
@@ -3326,6 +3333,7 @@ impl Shard {
                 asking: (0, 0),
                 spawned: 0,
                 counted: (0, 0),
+                rest: None,
             },
         );
         self.live.insert(serial);
@@ -3948,9 +3956,9 @@ impl Shard {
     }
 
     /// The actor that runs next, taken out of its queue.
-    fn pick(&mut self) -> Option<NonZeroU64> {
+    fn pick(&mut self) -> Option<(NonZeroU64, u64)> {
         let [max, high, normal] = &mut self.queues;
-        let next = if !max.is_empty() {
+        if !max.is_empty() {
             max.pop_front()
         } else if normal.is_empty() {
             self.high_run = 0;
@@ -3961,8 +3969,7 @@ impl Shard {
         } else {
             self.high_run = 0;
             normal.pop_front()
-        };
-        next.map(|(serial, _)| serial)
+        }
     }
 
     /// One shard slice: runs actors until the slice's reductions are spent
@@ -4036,7 +4043,8 @@ impl Shard {
                 left = left.saturating_sub(self.absorb());
                 continue;
             }
-            let Some(serial) = self.pick() else {
+            let high_run = self.high_run;
+            let Some((serial, joined)) = self.pick() else {
                 return Progress::Idle;
             };
             ran = Some(serial);
@@ -4063,6 +4071,9 @@ impl Shard {
                 .actor_slice
                 .clamp(1, left)
                 .min(ceiling.saturating_sub(actor.turn_reductions).max(1));
+            // One that asked the shard in its slice has what was left of
+            // that slice, and no new one.
+            let slice = actor.rest.take().map_or(slice, |rest| slice.min(rest));
             let mut budget = Budget::new(slice);
             // An actor in front of a receive first finds its message, at
             // its own cost, and runs only once it has one or has timed out.
@@ -4331,6 +4342,52 @@ impl Shard {
                     {
                         self.lacking.push(hash);
                         self.records.push(Record::Wanted { hash });
+                    }
+                    continue;
+                }
+                // What an actor or the shard is (contract 10 §4): the
+                // actor is answered and goes on with what is left of its
+                // slice, before the others of its queue. One that had
+                // to be read and could not be ends first.
+                Outcome::Asks if turn_reductions >= ceiling => Exit::TurnLimit,
+                Outcome::Asks => {
+                    // What the shard admits by is said with what the
+                    // actor holds at its call, wherever its slices fell.
+                    self.recount(serial);
+                    let asks = self
+                        .actors
+                        .get(&serial)
+                        .and_then(|actor| actor.process.asks());
+                    let told = match asks {
+                        Some(host::Ask::Actor(of)) => {
+                            host::Told::Actor(self.seen(of, Some(serial)))
+                        }
+                        Some(host::Ask::Shard) => host::Told::Shard(self.whole()),
+                        None => {
+                            self.exit(serial, Exit::Fault("an actor asks nothing"));
+                            continue;
+                        }
+                    };
+                    if let Some(actor) = self.actors.get_mut(&serial) {
+                        actor.process.tell(told);
+                    }
+                    // One that was read for the question need not stay
+                    // until the slice of the shard ends (contract 06
+                    // §8.1): an actor may ask about many.
+                    if self.actors.len() > self.config.max_loaded || self.pressed() {
+                        self.relieve();
+                    }
+                    match budget.left() {
+                        0 => self.queues[priority.queue()].push_back((serial, self.now)),
+                        rest => {
+                            if let Some(actor) = self.actors.get_mut(&serial) {
+                                actor.rest = Some(rest);
+                            }
+                            self.queues[priority.queue()].push_front((serial, joined));
+                            // Its slice goes on: it is no further one
+                            // of its priority.
+                            self.high_run = high_run;
+                        }
                     }
                     continue;
                 }
@@ -6106,6 +6163,66 @@ impl Shard {
         }
     }
 
+    /// What the shard says of its actor `serial` (contract 10 §4.2), or
+    /// `None` if no such actor is alive. One that is in the store only
+    /// is loaded for it, as for a message (contract 06 §8), so nothing of
+    /// the answer depends on what is in memory; one that cannot be read
+    /// is none from here on, and its exit is told by the
+    /// [`Shard::run`]s that follow. Otherwise it changes nothing.
+    pub fn inspect(&mut self, serial: NonZeroU64) -> Option<Seen> {
+        self.seen(serial, None)
+    }
+
+    /// The same, for the actor `asker` in its slice, which is the one
+    /// that is `running`.
+    fn seen(&mut self, serial: NonZeroU64, asker: Option<NonZeroU64>) -> Option<Seen> {
+        if !self.present(serial) || !self.alive(serial) {
+            return None;
+        }
+        let actor = self.actors.get(&serial)?;
+        let count = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
+        let status = match actor.phase {
+            // Its last turn is committing: it is gone already.
+            Phase::Ending => return None,
+            _ if asker == Some(serial) => Standing::Running,
+            Phase::Waiting { .. } | Phase::Parked { .. } => Standing::Waiting,
+            Phase::Running if actor.process.wants().is_some() => Standing::Waiting,
+            Phase::Running | Phase::Looking { .. } => Standing::Runnable,
+        };
+        Some(Seen {
+            status,
+            priority: actor.priority,
+            durable: actor.durable,
+            release: actor.process.bound(),
+            // The message its turn took is its own until that commits.
+            mailbox: count(actor.mailbox.len() + usize::from(actor.taken.is_some())),
+            mailbox_bytes: count(actor.mailbox_bytes),
+            words: count(actor.process.held_words()),
+            links: count(actor.links.len()),
+            monitors: count(actor.monitors.len()),
+            name: self.named.get(&serial).copied(),
+            requests: count(self.asked.get(&serial).map_or(0, BTreeSet::len)),
+            trap_exit: actor.trap_exit,
+        })
+    }
+
+    /// What the shard says of itself (contract 10 §4.3). Nothing of it
+    /// depends on what is in memory.
+    #[must_use]
+    pub fn whole(&self) -> Whole {
+        let count = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
+        Whole {
+            shard: self.id,
+            actors: count(self.count),
+            max_actors: count(self.config.max_actors),
+            admitted: self.memory.0,
+            shard_bytes: self.budget(),
+            runnable: count(self.queues.iter().map(VecDeque::len).sum()),
+            requests: count(self.requests.len()),
+            release: self.release.current(),
+        }
+    }
+
     /// How many messages of other shards were dropped since the shard
     /// was made: at a full mailbox or budget, and because they did not
     /// decode (contract 08 §6.3).
@@ -6652,7 +6769,9 @@ impl Shard {
 
     /// Asks the actor `pid` to collect before its next instruction, as a
     /// host that is short of memory does. A collection changes nothing an
-    /// actor can see. `false` if there is no such actor.
+    /// actor can see but the `words` it is told of (contract 10 §4.2),
+    /// so a host that replays asks for it again at the same place.
+    /// `false` if there is no such actor.
     pub fn request_collection(&mut self, pid: Id) -> bool {
         if pid.shard == self.id {
             self.present(pid.serial);

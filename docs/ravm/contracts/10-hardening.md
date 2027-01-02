@@ -9,7 +9,7 @@ Until M9 a namespace is bounded shard by shard: each has its limits (05 §3.5, 0
 
 Three of them were named as left out by the contracts before: the slices of a trace and reading what an actor is (07 §7), introspection as a host function (09 §12), and how a release learns that no shard of the release before it is left (08 §12). Each is an addition. No call, record, row or batch that is defined before this contract changes, with one exception that §8 states: `ravm_result` takes two results for a request that was not begun.
 
-The issues of M9 that build it are named where they begin. Nothing of it is built yet.
+The issues of M9 that build it are named where they begin: §2, §3 and §4 are built, §5 and §6 not yet.
 
 ---
 
@@ -189,7 +189,7 @@ A request that is refused for overload was counted against the quotas of its key
 
 ## 4. Introspection
 
-Built by issue #279.
+Built by issue #279; what was measured is `platform.md` §39.
 
 ### 4.1 The resource and the functions
 
@@ -211,8 +211,8 @@ An actor asks about itself with its own Pid. No function lists the actors of a s
 | `status` | `running` for the actor that asks; `runnable` for one that is in a run queue; `waiting` for every other: one in a receive, and one that waits for a module in its turn (05 §10) |
 | `priority` | `max`, `high` or `normal` |
 | `durable` | `true` or `false` |
-| `release` | The number of the release it is bound to (specification §11) |
-| `mailbox` | The messages in its mailbox |
+| `release` | The number of the release it was bound to at its last commit (specification §11) |
+| `mailbox` | The messages that were sent to it and that no turn of its own that committed has taken: the one its turn in progress took is counted until that turn commits, as its bytes are (05 §2.3) |
 | `mailbox_bytes` | Their bytes, as the limit counts them (05 §3.5) |
 | `words` | The words of its terms and frames that are in use now, as its limit counts them (`actor_words`) |
 | `links`, `monitors` | How many it has, with actors of any shard |
@@ -220,10 +220,10 @@ An actor asks about itself with its own Pid. No function lists the actors of a s
 | `requests` | Its unanswered requests (09 §6) |
 | `trap_exit` | `true` or `false` |
 
-- The values are those of the last commit of that actor, since what a turn does to its mailbox, its links and its name is held back until it commits (05 §2). Two are as the actor is now: `status`, and `words`, which grow and shrink within a turn and are of an actor whose turn was cut by its slice what it holds there. Both follow from the inputs of the shard and their order, as every schedule does (specification §9.7). For the actor that asks, all are as of its instruction.
+- The values are those of the last commit of that actor, since what a turn does to its links, its name and its requests is held back until it commits (05 §2). `mailbox` and `mailbox_bytes` count what has arrived, by the commits of others since then too, and the message its own turn took until that turn commits. Two are as the actor is now: `status`, and `words`, which grow and shrink within a turn and are of an actor whose turn was cut by its slice what it holds there. Both follow from the inputs of the shard and their order, as every schedule does (specification §9.7). The actor that asks is told the same of itself: what its turn has done so far is not in the answer but for its `words`, and the message it took is counted still. A name it registered, a link it made, a request it asked and a child it spawned are there from its commit on, and the Pid of that child is `undefined` until then. So no answer needs a walk over the effects of a turn, which would have to be charged by their number.
 - **Nothing depends on what is in memory.** A durable actor that waits is answered the same whether the shard holds it or reads it for the call. The shard loads it if it must, as a message to it would (06 §8), and one whose stored form cannot be read ends by that (06 §9.3) and is answered `undefined`.
 - **No content.** Not a message, not a term of the actor, not the function it stands in, not a capability. An actor that is to tell its state is asked by a message, which it may answer or not.
-- The result is not part of the committed state (05 §9): a turn that runs again asks again. It follows from the shard and its log of inputs alone, so a replay gives the same, and a deterministic host records nothing for it, as for `clock.now`.
+- The result is not part of the committed state (05 §9): a turn that runs again asks again. It follows from the shard and its log of inputs alone, of which a collection its host asked for is one (`words` are fewer after it), so a replay gives the same, and a deterministic host records nothing for it, as for `clock.now`.
 
 ### 4.3 What is said of the shard
 
@@ -231,13 +231,13 @@ An actor asks about itself with its own Pid. No function lists the actors of a s
 
 ### 4.4 Charges and limits
 
-`inspect.shard` is charged as an immediate call (09 §6): 4. `inspect.actor` is charged the same. Reading an actor from the store for it is charged to nobody and spends nothing of a slice, as every load (06 §8.3, P11): a charge for it would differ with what is in memory. The amounts are set with the code and written into specification §9.3.
+`inspect.shard` is charged as an immediate call (09 §6): 4. `inspect.actor` is charged the same. The shard answers both, not the instruction alone: the actor stops in front of its call, is answered, and goes on with what is left of its slice, before the others of its queue, so a question costs it no place in the schedule and gives it no more than its slice. `runnable` of §4.3 does not count the actor that asks, which is in no queue while it runs. Reading an actor from the store for it is charged to nobody and spends nothing of a slice, as every load (06 §8.3, P11): a charge for it would differ with what is in memory. The amounts are set with the code and written into specification §9.3.
 
-A load for introspection counts for `max_loaded` as any (07 §3.2, 06 §8): an actor that looks at many actors that wait brings them into memory one by one, as one that sends to them does, and the shard drops them again by its rule, at the latest when the slice of the actor that asked ends.
+A load for introspection counts for `max_loaded` as any (07 §3.2, 06 §8): an actor that looks at many actors that wait brings them into memory one by one, as one that sends to them does, and the shard drops them again by its rule (06 §8.1), as those a message loaded: one that has waited for its time, and the one that has waited longest while more are in memory than the shard keeps there, which it looks to after every answer. One that was loaded for a question from outside (§4.5) is dropped by the same rule in the next slice of the shard, which its host runs after the question.
 
 ### 4.5 From outside
 
-`ravm_inspect(len: i32) → i32` takes `serial: u64` and gives, for 0, the fields of §4.3, and for the serial of an actor the fields of §4.2, each in the order of its table, a count as `uleb`, an atom of a fixed set as `u8` from 0 in the order it is named (`false` 0, `true` 1), and `name` as `u8` 0 for none, or `u8` 1 and the name as `text`. It is refused with `noproc` when no such actor is alive, and while the shard recovers as an input is (07 §3.7). It is no input and writes nothing, with one exception, that of `ravm_spawn` with `about` (07 §3.4): an actor it had to load and that could not be read ends by that. The call then answers `noproc` and leaves a transaction open, so a host follows every `noproc` of it with `ravm_run` or `ravm_persist`, as after an input (07 §6.2).
+`ravm_inspect(len: i32) → i32` takes `serial: u64` and gives, for 0, the fields of §4.3, and for the serial of an actor the fields of §4.2, each in the order of its table, a count as `uleb`, an atom of a fixed set as `u8` from 0 in the order it is named (`false` 0, `true` 1), and `name` as `u8` 0 for none, or `u8` 1 and the name as `text`. It is refused with `noproc` when no such actor is alive (one whose last turn is committing is none already), and with `busy` while the shard recovers (07 §3.7). It is no input and writes nothing, with one exception, that of `ravm_spawn` with `about` (07 §3.4): an actor it had to load and that could not be read ends by that. The call then answers `noproc` and leaves a transaction open, so a host follows every `noproc` of it with `ravm_run` or `ravm_persist`, as after an input (07 §6.2).
 
 The gateway gives it as `POST /gateway/NAME/inspect` and `POST /gateway/SHARD.SERIAL/inspect`, with an empty body, and the shard's as `POST /gateway/inspect` with `{"shard": n}`. They are held against the key (09 §8):
 
@@ -245,6 +245,8 @@ The gateway gives it as `POST /gateway/NAME/inspect` and `POST /gateway/SHARD.SE
 |---|---|
 | `inspect` | With a list of prefixes of names: the actors under those names. With `"shards": true`: the shards. With `"addresses": true`: an actor by its address |
 | `admin` | All of it |
+
+The body of an inspection of an actor is empty. The answer is a JSON object with the keys of §4.2 or §4.3, a count as a number, an atom of a fixed set as a string, and `name` as a string or `null`. An actor that is not alive, and a name that nobody holds, is `404` `no_actor`; a shard the deployment has not is `404` `no_shard`; a shard that recovers is `503` `recovering`.
 
 A key without the right is answered `403`. An inspection counts for the quota `requests` and is refused while a shard is overloaded, but for `admin`.
 
@@ -407,7 +409,7 @@ Pre-registered in every shard with the code of this contract (05 §11):
 | Keys | `status`, `priority`, `durable`, `release`, `mailbox`, `mailbox_bytes`, `words`, `links`, `monitors`, `name`, `requests`, `trap_exit`, `shard`, `actors`, `max_actors`, `admitted`, `shard_bytes`, `runnable` |
 | Values | `running`, `runnable`, `waiting`, `max`, `high`, `normal`, `true`, `false`, `undefined` |
 
-Some of these are pre-registered already (`status`, `priority`, `durable`, `high`, `normal` and others): the code adds those that are not, after the atoms it has.
+Some of these are pre-registered already (`status`, `priority`, `durable`, `high`, `normal` and others): the code adds those that are not, after the atoms it has. As built, after `quota`: `inspect.actor`, `inspect.shard`, `release`, `mailbox`, `mailbox_bytes`, `words`, `links`, `monitors`, `name`, `requests`, `trap_exit`, `shard`, `actors`, `max_actors`, `admitted`, `shard_bytes`, `runnable`, `running`, `waiting`, `max`.
 
 An atom that is pre-registered is one more in every shard's table, in every life, so a store that already holds as many atoms as `max_atoms` allows has no room for one and is not opened by the build that adds it: a deployment keeps that many free before it takes such a build. Adding one moves no atom a store holds: the code checks that, as for the atoms of contract 09.
 

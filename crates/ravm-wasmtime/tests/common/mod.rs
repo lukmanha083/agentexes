@@ -371,6 +371,11 @@ impl Boundary for Taped {
         self.bytes("whereis", Some(input), result)
     }
 
+    fn inspect(&mut self, input: &[u8]) -> Result<Vec<u8>, Error> {
+        let result = self.inner.inspect(input);
+        self.bytes("inspect", Some(input), result)
+    }
+
     fn status(&mut self) -> Result<Vec<u8>, Error> {
         let result = self.inner.status();
         self.bytes("status", None, result)
@@ -1551,6 +1556,12 @@ impl<'a> Replay<'a> {
                 // (contract 10 §3.1).
                 let result = self.instance().busy();
                 self.came_to(result);
+                // And what it and its first actor are (§4.5): an actor
+                // that is in the store only is read for it.
+                for serial in [0u64, 1] {
+                    let result = self.instance().inspect(&serial.to_le_bytes());
+                    self.came_to(result);
+                }
             }
             Event::Run(slices) => {
                 for _ in 0..*slices {

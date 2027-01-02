@@ -8,6 +8,9 @@
  *    POST /gateway/start          spawns a root actor without a name on a shard that
  *                                 has room, and answers its address (§10.6)
  *    POST /gateway/ADDRESS/send, /request   the same for the actor of an address
+ *    POST /gateway/NAME/inspect   what the actor that holds NAME is, and of an
+ *                                 address; /gateway/inspect what a shard is
+ *                                 (contract 10 §4.5)
  *
  *  A start and a request name an entry of the deployment (`"entry"`),
  *  which fixes the module and the function and grants the actor its
@@ -18,6 +21,7 @@
  *  Each body is JSON, in the JSON form of terms (`terms.ts`). */
 
 import { FULL, LOADED, MODULE_BYTES, ROOM, type Asked, type Given, type Shard } from "./shard";
+import { BUSY, NOPROC } from "./module";
 import { answer, body, said } from "./http";
 import { append, bytesOf, decode, encode, TermError, textOf, uleb } from "./terms";
 import { amountsOf, entryNamed, full, NAMESPACE, quotasOf, releaseNow, shardOf, shardsOf, type Entry, type Key } from "./registry";
@@ -276,6 +280,16 @@ async function addressed(
 ): Promise<Response> {
   if (what === "start") return answer(400, { error: "an address is of an actor that was started: POST /gateway/start starts one" });
   if (pid >= 2n ** 64n) return answer(400, { error: "a serial is less than 2 to the 64" });
+  const object = await numbered(registry, number);
+  if (object instanceof Response) return object;
+  const response = await asked(shards.get(shards.idFromName(object)), object, `${number}.${pid}`, what, fields, of, pid, await releaseNow(registry));
+  response.headers.set("Ravm-Shard", object);
+  return response;
+}
+
+/** The object of the shard `number`, by the shards of the registry, or
+ *  the answer that there is none. */
+async function numbered(registry: D1Database, number: number): Promise<string | Response> {
   let object: string | undefined;
   try {
     // A shard this isolate does not know may have been added since: the
@@ -285,10 +299,112 @@ async function addressed(
   } catch (error) {
     return answer(503, { error: "no_registry", message: said(error) }, { "Retry-After": "1" });
   }
-  if (object === undefined) return answer(404, { error: "no_shard", shard: number });
-  const response = await asked(shards.get(shards.idFromName(object)), object, `${number}.${pid}`, what, fields, of, pid, await releaseNow(registry));
-  response.headers.set("Ravm-Shard", object);
-  return response;
+  return object ?? answer(404, { error: "no_shard", shard: number });
+}
+
+const STATUS = ["running", "runnable", "waiting"];
+const PRIORITY = ["max", "high", "normal"];
+
+/** The output of `ravm_inspect` (contract 10 §4.5) as the gateway
+ *  answers it: of the shard when `whole`, and of an actor otherwise. */
+function inspected(output: Uint8Array, whole: boolean): Record<string, unknown> {
+  let at = 0;
+  const byte = (): number => output[at++]!;
+  const count = (): number => {
+    let [value, shift] = [0, 0];
+    for (;;) {
+      const next = byte();
+      value += (next & 0x7f) * 2 ** shift;
+      shift += 7;
+      if (next < 0x80) return value;
+    }
+  };
+  if (whole) {
+    const [shard, actors, max_actors, admitted, shard_bytes, runnable, requests, release] = [count(), count(), count(), count(), count(), count(), count(), count()];
+    return { shard, actors, max_actors, admitted, shard_bytes, runnable, requests, release };
+  }
+  const [status, priority, durable] = [STATUS[byte()], PRIORITY[byte()], byte() === 1];
+  const [release, mailbox, mailbox_bytes, words, links, monitors] = [count(), count(), count(), count(), count(), count()];
+  let name: string | null = null;
+  if (byte() === 1) {
+    const length = count();
+    name = new TextDecoder().decode(output.subarray(at, at + length));
+    at += length;
+  }
+  const requests = count();
+  return { status, priority, durable, release, mailbox, mailbox_bytes, words, links, monitors, name, requests, trap_exit: byte() === 1 };
+}
+
+/** What an actor or a shard is (contract 10 §4.5): the actor that holds
+ *  `name`, or the one of an address, with an empty body, and with no
+ *  name the shard the body names (`{"shard": NUMBER}`). Held against the
+ *  key first, then a request of the quotas, and refused while the shard
+ *  is overloaded, but for the key that may do everything. */
+export async function inspect(
+  request: Request,
+  name: string | null,
+  shards: DurableObjectNamespace<Shard>,
+  registry: D1Database,
+  key: Key,
+  quotas: DurableObjectNamespace<Quotas>,
+): Promise<Response> {
+  const admin = key.rights.admin === true;
+  const allowed = key.rights.inspect;
+  const address = name === null ? null : ADDRESS.exec(name);
+  let number: number | null = null;
+  if (name === null) {
+    const fields = await fieldsIn(request);
+    if (fields instanceof Response) return fields;
+    const shard = fields.shard;
+    if (Object.keys(fields).length !== 1 || typeof shard !== "number" || !Number.isInteger(shard) || shard < 1 || shard > 0xffff_ffff) {
+      return answer(400, { error: "bad_input", message: "the body is {\"shard\": NUMBER}" });
+    }
+    if (!admin && allowed?.shards !== true) return forbidden();
+    number = shard;
+  } else {
+    if (address === null && !NAME.test(name)) return answer(400, { error: "a name is 1 to 64 of a-z, 0-9, _ and -, and an address a shard and a serial" });
+    const text = await body(request, REQUEST_BYTES);
+    if (text === null || text.length > 0) return answer(400, { error: "bad_input", message: "an inspection of an actor has no body" });
+    if (address !== null && BigInt(address[2]!) >= 2n ** 64n) return answer(400, { error: "a serial is less than 2 to the 64" });
+    const may = address === null ? allowed?.names.some((prefix) => name.startsWith(prefix)) : allowed?.addresses;
+    if (!admin && may !== true) return forbidden();
+    if (address !== null) number = Number(address[1]);
+  }
+  const over = await bounded(quotas, registry, key, false);
+  if (over !== null) return over;
+  let object: string | Response | null;
+  if (number !== null) object = await numbered(registry, number);
+  else {
+    try {
+      object = await shardOf(registry, name!);
+    } catch (error) {
+      return answer(503, { error: "no_registry", message: said(error) }, { "Retry-After": "1" });
+    }
+    if (object === null) return answer(503, { error: "no_namespace", message: "the deployment has no slot table yet" });
+  }
+  if (object instanceof Response) return object;
+  const of = object;
+  const outside = !admin;
+  if (outside && overloaded(of)) return busy();
+  const noted = <T extends { busy?: true }>(given: T): T => (outside ? heard(of, given) : given);
+  const shard = shards.get(shards.idFromName(of));
+  const release = await releaseNow(registry);
+  const none = answer(404, { error: "no_actor", name }, { "Ravm-Shard": of });
+  try {
+    let serial = address === null ? 0n : BigInt(address[2]!);
+    if (name !== null && address === null) {
+      const found = noted(await shard.give("whereis", Uint8Array.from(textOf(name)), false, release, outside));
+      if (found.result < 0) return refusal(found.result);
+      serial = new DataView(found.output.buffer, found.output.byteOffset, 8).getBigUint64(0, true);
+      if (serial === 0n) return none;
+    }
+    const given = noted(await shard.inspect(serial, release, outside));
+    if (given.result === NOPROC) return none;
+    if (given.result < 0) return refusal(given.result);
+    return answer(200, inspected(given.output, serial === 0n), { "Ravm-Shard": of });
+  } catch (error) {
+    return failure(error);
+  }
 }
 
 /** What the shard of a name answers a request of the gateway with; of
@@ -516,6 +632,8 @@ function refusal(result: number): Response {
       return answer(503, { error: "mailbox_full" }, { "Retry-After": "1" });
     case -8:
       return answer(400, { error: "bad_term" });
+    case BUSY:
+      return answer(503, { error: "recovering" }, { "Retry-After": "1" });
     case LOADED:
       return busy();
     default:

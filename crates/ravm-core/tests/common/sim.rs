@@ -2045,6 +2045,34 @@ impl Replay {
         self.number(busy.runnable as u64);
         self.number(busy.since.map_or(0, |since| since + 1));
         self.number(busy.requests as u64);
+        // And what it says of itself and of one of its actors, which is
+        // read for it if it is in the store only (contract 10 §4.2,
+        // §4.3). Which one follows from what the shard is, and not from
+        // how many steps led there: a run with a loss has others.
+        let whole = self.shard.whole();
+        for count in [whole.actors, whole.admitted, whole.runnable, whole.requests] {
+            self.number(count);
+        }
+        let alive = self.spawned.difference(&self.exited);
+        let count = alive.clone().count().max(1);
+        let which = usize::try_from(whole.admitted % count as u64).unwrap_or(0);
+        if let Some(pid) = alive.clone().nth(which) {
+            let seen = self.shard.inspect(pid.serial).expect("it is alive");
+            self.number(seen.status as u64);
+            self.number(u64::from(seen.durable) + 2 * u64::from(seen.trap_exit));
+            for count in [
+                u64::from(seen.release),
+                seen.mailbox,
+                seen.mailbox_bytes,
+                seen.words,
+                seen.links,
+                seen.monitors,
+                seen.requests,
+                seen.name.map_or(0, |name| u64::from(name) + 1),
+            ] {
+                self.number(count);
+            }
+        }
     }
 
     /// The actors that began and have not ended, in the order of their

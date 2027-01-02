@@ -49,6 +49,7 @@ struct Exports {
     take: Gives,
     channels: Gives,
     busy: Gives,
+    inspect: Takes,
     batch: Takes,
     acked: Takes,
     deliver: Takes,
@@ -288,6 +289,7 @@ impl Module {
             take: export!("ravm_take"),
             channels: export!("ravm_channels"),
             busy: export!("ravm_busy"),
+            inspect: export!("ravm_inspect"),
             batch: export!("ravm_batch"),
             acked: export!("ravm_acked"),
             deliver: export!("ravm_deliver"),
@@ -469,6 +471,10 @@ impl Boundary for Instance {
 
     fn busy(&mut self) -> Result<Vec<u8>> {
         self.gives(|exports| &exports.busy)
+    }
+
+    fn inspect(&mut self, input: &[u8]) -> Result<Vec<u8>> {
+        self.takes(|exports| &exports.inspect, input)
     }
 
     fn batch(&mut self, peer: u32) -> Result<Vec<u8>> {

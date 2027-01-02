@@ -138,6 +138,7 @@ impl Run<'_> {
                 // Only a process that a shard runs reaches a receive.
                 Outcome::Receive { .. } => panic!("a receive outside a shard"),
                 Outcome::Wants => panic!("a wait for a module outside a shard"),
+                Outcome::Asks => panic!("a question to a shard outside one"),
                 Outcome::Fault(what) => panic!("the runtime reports a fault: {what}"),
             };
         }

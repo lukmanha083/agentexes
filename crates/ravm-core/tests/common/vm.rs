@@ -171,6 +171,7 @@ impl Vm {
                 Outcome::Receive { .. } => Res::Fault("a receive outside a shard"),
                 // Nor waits for a module.
                 Outcome::Wants => Res::Fault("a wait for a module outside a shard"),
+                Outcome::Asks => Res::Fault("a question to a shard outside one"),
                 Outcome::Fault(what) => Res::Fault(what),
             };
             return (

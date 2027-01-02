@@ -162,6 +162,11 @@ pub enum Outcome {
     /// again when the module is held or is said to be absent. Only from
     /// a process run by a shard.
     Wants,
+    /// The process is in front of a call of introspection (contract 10
+    /// §4), and says what it asks (`Process::asks`). It stays in
+    /// front of the instruction, in its turn. Run it again when it was
+    /// answered. Only from a process run by a shard.
+    Asks,
     /// The next instruction is one this interpreter does not run yet. The
     /// process stays in front of it.
     Unsupported(Opcode),
@@ -199,6 +204,9 @@ enum Stop {
     /// A module is not held ([`Process::wants`]): the instruction has
     /// done nothing, and runs again.
     Wants,
+    /// The shard is asked what an actor or itself is
+    /// (`Process::asks`): the instruction runs again with the answer.
+    Asks,
 }
 
 /// Where to go after an instruction.
@@ -381,6 +389,10 @@ pub struct Process {
     finished: Option<Outcome>,
     /// The identity of the module it waits for ([`Outcome::Wants`]).
     wants: Option<Box<[u8; HASH_BYTES]>>,
+    /// What it asks of its shard ([`Outcome::Asks`]), and what it was
+    /// answered, until the instruction has made its result of it.
+    asks: Option<host::Ask>,
+    told: Option<host::Told>,
     /// Where the current turn's terms begin. A collection leaves the words
     /// below it as they are.
     floor: usize,
@@ -417,6 +429,8 @@ impl Process {
             scratch: Vec::new(),
             finished: None,
             wants: None,
+            asks: None,
+            told: None,
             floor: 0,
             collection: None,
             collect_at: MIN_YOUNG_WORDS,
@@ -609,6 +623,18 @@ impl Process {
         self.wants.as_deref()
     }
 
+    /// What it asks of its shard, in front of a call of introspection
+    /// (contract 10 §4).
+    pub(crate) fn asks(&self) -> Option<host::Ask> {
+        self.asks
+    }
+
+    /// The answer to what it asks: its instruction runs again with it.
+    pub(crate) fn tell(&mut self, told: host::Told) {
+        self.asks = None;
+        self.told = Some(told);
+    }
+
     /// For a test: it waits for the module of `hash`.
     #[cfg(test)]
     pub(crate) fn wanting(&mut self, hash: [u8; HASH_BYTES]) {
@@ -700,7 +726,8 @@ impl Process {
             // itself already; what is left to pay is the walk, which charges
             // as it goes. Charging again here would leave a walk nothing in
             // a budget of one reduction, and it would never end.
-            if self.walk.is_none() {
+            // Nor is one that runs again with the answer of its shard.
+            if self.walk.is_none() && self.told.is_none() {
                 budget.charge(1);
             }
             if let Some((class, reason)) = self.raising {
@@ -758,8 +785,12 @@ impl Process {
                 }
                 Err(Stop::Paused) => return Outcome::Paused,
                 Err(Stop::Wants) => return Outcome::Wants,
+                Err(Stop::Asks) => return Outcome::Asks,
                 Err(Stop::Raise(class, reason)) => {
                     self.walk = None;
+                    // An answer of the shard is of the instruction that
+                    // asked, and of no other.
+                    self.told = None;
                     self.raising = Some((class, reason));
                 }
                 Err(Stop::Unsupported(opcode)) => return Outcome::Unsupported(opcode),
@@ -1550,7 +1581,10 @@ impl Process {
         if !function.is_immediate() {
             return self.request(atoms, budget, function, turn);
         }
-        budget.charge(HOST_REDUCTIONS);
+        // A call that was answered by the shard has paid already.
+        if self.told.is_none() {
+            budget.charge(HOST_REDUCTIONS);
+        }
         let allowed = |process: &Self, turn: &Turn<'_>, capability: Word| {
             let View::Capability(id) = process.arena.view(capability) else {
                 return Err(error(known::BADARG));
@@ -1623,8 +1657,112 @@ impl Process {
                     .log(level, line);
                 self.replace(3, Word::atom(known::OK))
             }
+            host::Function::InspectActor => {
+                let (capability, pid) = self.two()?;
+                let allowed = allowed(self, turn, capability)?;
+                let serial = match self.arena.view(pid) {
+                    View::Pid(id) if id.shard == self.arena.shard() => id.serial,
+                    _ => return Err(error(known::BADARG)),
+                };
+                if !allowed {
+                    return Err(denied);
+                }
+                self.inspected(atoms, host::Ask::Actor(serial), 2)
+            }
+            host::Function::InspectShard => {
+                if !allowed(self, turn, self.one()?)? {
+                    return Err(denied);
+                }
+                self.inspected(atoms, host::Ask::Shard, 1)
+            }
             _ => Err(Stop::Fault("an asynchronous function among the immediate")),
         }
+    }
+
+    /// The result of a call of introspection (contract 10 §4) of `count`
+    /// operands, once the shard has answered: until then the process asks
+    /// it, and the instruction runs again. The answer is kept until the
+    /// result exists, for a run after a collection.
+    fn inspected(&mut self, atoms: &AtomTable, ask: host::Ask, count: usize) -> Result<Next, Stop> {
+        let Some(told) = self.told else {
+            self.asks = Some(ask);
+            return Err(Stop::Asks);
+        };
+        let word = match (told, ask) {
+            (host::Told::Actor(None), host::Ask::Actor(_)) => Word::atom(known::UNDEFINED),
+            (host::Told::Actor(Some(seen)), host::Ask::Actor(_)) => self.seen(atoms, &seen)?,
+            (host::Told::Shard(whole), host::Ask::Shard) => self.whole(atoms, &whole)?,
+            _ => return Err(Stop::Fault("an answer to another question")),
+        };
+        self.told = None;
+        self.replace(count, word)
+    }
+
+    /// The Map of contract 10 §4.2.
+    fn seen(&mut self, atoms: &AtomTable, seen: &host::Seen) -> Result<Word, Stop> {
+        let flag = |flag: bool| Word::atom(if flag { known::TRUE } else { known::FALSE });
+        let status = match seen.status {
+            host::Standing::Running => known::RUNNING,
+            host::Standing::Runnable => known::RUNNABLE,
+            host::Standing::Waiting => known::WAITING,
+        };
+        let priority = match seen.priority {
+            Priority::Max => known::MAX,
+            Priority::High => known::HIGH,
+            Priority::Normal => known::NORMAL,
+        };
+        let entries = [
+            (known::STATUS, Word::atom(status)),
+            (known::PRIORITY, Word::atom(priority)),
+            (known::DURABLE, flag(seen.durable)),
+            (known::RELEASE, self.count(u64::from(seen.release))?),
+            (known::MAILBOX, self.count(seen.mailbox)?),
+            (known::MAILBOX_BYTES, self.count(seen.mailbox_bytes)?),
+            (known::WORDS, self.count(seen.words)?),
+            (known::LINKS, self.count(seen.links)?),
+            (known::MONITORS, self.count(seen.monitors)?),
+            (
+                known::NAME,
+                Word::atom(seen.name.unwrap_or(known::UNDEFINED)),
+            ),
+            (known::REQUESTS, self.count(seen.requests)?),
+            (known::TRAP_EXIT, flag(seen.trap_exit)),
+        ];
+        self.entries(atoms, entries)
+    }
+
+    /// The Map of contract 10 §4.3.
+    fn whole(&mut self, atoms: &AtomTable, whole: &host::Whole) -> Result<Word, Stop> {
+        let entries = [
+            (known::SHARD, self.count(u64::from(whole.shard))?),
+            (known::ACTORS, self.count(whole.actors)?),
+            (known::MAX_ACTORS, self.count(whole.max_actors)?),
+            (known::ADMITTED, self.count(whole.admitted)?),
+            (known::SHARD_BYTES, self.count(whole.shard_bytes)?),
+            (known::RUNNABLE, self.count(whole.runnable)?),
+            (known::REQUESTS, self.count(whole.requests)?),
+            (known::RELEASE, self.count(u64::from(whole.release))?),
+        ];
+        self.entries(atoms, entries)
+    }
+
+    fn count(&mut self, count: u64) -> Result<Word, Stop> {
+        self.arena
+            .integer(i64::try_from(count).unwrap_or(i64::MAX))
+            .map_err(built)
+    }
+
+    /// A Map of entries whose keys are atoms that differ, in the order of
+    /// terms.
+    fn entries<const N: usize>(
+        &mut self,
+        atoms: &AtomTable,
+        mut entries: [(u32, Word); N],
+    ) -> Result<Word, Stop> {
+        entries.sort_unstable_by_key(|(key, _)| atoms.name(*key).map(str::as_bytes));
+        let keys = entries.map(|(key, _)| Word::atom(key));
+        let values = entries.map(|(_, value)| value);
+        self.arena.map_from_sorted(&keys, &values).map_err(built)
     }
 
     /// `HOST_CALL` of an asynchronous function (contract 09 §3.4): the

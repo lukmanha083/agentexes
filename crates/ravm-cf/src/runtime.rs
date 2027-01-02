@@ -1157,6 +1157,77 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
         Ok(output)
     }
 
+    /// `ravm_inspect`: what an actor of the shard is, or with the serial
+    /// 0 the shard (contract 10 §4.5). It is no input and writes
+    /// nothing, but that an actor it had to read and could not ends by
+    /// that: the call then answers [`Refusal::NoProc`].
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::BadInput`], [`Refusal::NoProc`] when no such actor is
+    /// alive, [`Refusal::Busy`] while the shard recovers, and those of
+    /// every call after `ravm_open`.
+    pub fn inspect(&mut self, input: &[u8]) -> Result<Vec<u8>, Refusal> {
+        let (shard, _) = self.shard()?;
+        let mut input = Reader::new(input);
+        let serial = number(&mut input)?;
+        ended(&input)?;
+        if shard.is_recovering() {
+            return Err(Refusal::Busy);
+        }
+        let mut output = Vec::new();
+        let Some(serial) = NonZeroU64::new(serial) else {
+            let whole = shard.whole();
+            for count in [
+                u64::from(whole.shard),
+                whole.actors,
+                whole.max_actors,
+                whole.admitted,
+                whole.shard_bytes,
+                whole.runnable,
+                whole.requests,
+                u64::from(whole.release),
+            ] {
+                write_uleb(&mut output, count);
+            }
+            return Ok(output);
+        };
+        let seen = shard.inspect(serial);
+        let name = seen
+            .and_then(|seen| seen.name)
+            .and_then(|name| shard.atoms().name(name))
+            .map(String::from);
+        self.stopped()?;
+        let seen = seen.ok_or(Refusal::NoProc)?;
+        let priority = match seen.priority {
+            Priority::Max => 0,
+            Priority::High => 1,
+            Priority::Normal => 2,
+        };
+        output.extend_from_slice(&[seen.status as u8, priority, u8::from(seen.durable)]);
+        for count in [
+            u64::from(seen.release),
+            seen.mailbox,
+            seen.mailbox_bytes,
+            seen.words,
+            seen.links,
+            seen.monitors,
+        ] {
+            write_uleb(&mut output, count);
+        }
+        match name {
+            None => output.push(0),
+            Some(name) => {
+                output.push(1);
+                write_uleb(&mut output, name.len() as u64);
+                output.extend_from_slice(name.as_bytes());
+            }
+        }
+        write_uleb(&mut output, seen.requests);
+        output.push(u8::from(seen.trap_exit));
+        Ok(output)
+    }
+
     /// `ravm_channels`: how many messages of other shards were dropped,
     /// and the shards the shard has a batch for (contract 08 §10.1).
     ///

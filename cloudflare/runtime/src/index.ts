@@ -4,7 +4,7 @@ import { COUNTS, GIVES, TAKES } from "./module";
 
 import { answer, body, said } from "./http";
 import { cleared } from "./files";
-import { gateway, holder, place } from "./gateway";
+import { gateway, holder, inspect, place } from "./gateway";
 import { declaredQuotas, keep, keyed, keyOf, keys, limit, NAMESPACE, Refused, register, registered, releaseOf, releases, rightsOf, unkeyed, wanted, write, type Key } from "./registry";
 import { FAULTS, hex, MISHAPS, MODULE_BYTES, moduleKey, RELEASE_MODULES, type Fault, type Mishap, type Step } from "./shard";
 
@@ -60,6 +60,7 @@ const CALLS: readonly string[] = [...TAKES.filter((name) => name !== "retire" &&
  *    POST /gateway/NAME/request      a request actor spawned, answered with how it ended
  *    POST /gateway/start             a root actor without a name, on a shard that has room: its address (specification §10.6)
  *    POST /gateway/ADDRESS/send      a message to the actor of an address, SHARD.SERIAL, and /request about it
+ *    POST /gateway/NAME/inspect      what the actor that holds NAME is, and /gateway/ADDRESS/inspect; /gateway/inspect with `{"shard": NUMBER}` what a shard is (contract 10 §4.5)
  *    GET  /registry                  what the registry has: the shards, the slot table, the modules (specification §10.3)
  *    POST /registry                  `{"shards": […], "modules": […]}`, and `"slots": […]` for a slot table, `"resources": […]` and `"entries": […]` (contract 09 §2): a deployment, written to the registry
  *    GET  /keys                      the keys of callers from outside (contract 09 §8): their names and rights
@@ -233,6 +234,15 @@ export default {
     if (url.pathname === "/gateway/start") {
       try {
         return await place(request, env.SHARD, env.REGISTRY, key, env.QUOTAS);
+      } catch (error) {
+        return answer(500, { error: said(error) });
+      }
+    }
+
+    const looks = /^\/gateway\/(?:([^/]+)\/)?inspect$/.exec(url.pathname);
+    if (looks !== null) {
+      try {
+        return await inspect(request, looks[1] ?? null, env.SHARD, env.REGISTRY, key, env.QUOTAS);
       } catch (error) {
         return answer(500, { error: said(error) });
       }

@@ -268,6 +268,7 @@ try {
       };
       // The tally is added to meanwhile, and another shard asked.
       let sum = 0;
+      let replaced = 0;
       const adder = async () => {
         while (Date.now() < ends) {
           const one = await add(1);
@@ -280,6 +281,9 @@ try {
         while (Date.now() < ends) {
           const there = await work(calm);
           if (there.status === 200) calmly.push(there.ms);
+          // An object a deploy of an earlier part replaced fails the
+          // request that finds it so, which did nothing (`ask` above).
+          else if (/code was updated|Durable Object reset/.test(JSON.stringify(there.answer))) replaced += 1;
           else others.push(`other shard: ${there.status} ${JSON.stringify(there.answer)}`);
           await sleep(50);
         }
@@ -294,6 +298,7 @@ try {
       };
       await Promise.all([clients(), adder(), beside(), watcher()]);
       added += sum;
+      expect(replaced <= 2, `the other shard was replaced under a request ${replaced} times`);
       expect(others.length === 0, `a loaded shard answers or refuses for overload, and the other answers: ${others.slice(0, 3).join("; ")} (${others.length})`);
       const settled = await until(watch, atRest, 300);
       expect(atRest(settled), `the shard comes to rest after ${times} times its load: ${JSON.stringify(settled)}`);
