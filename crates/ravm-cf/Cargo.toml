@@ -25,6 +25,10 @@ dbg_macro = "warn"
 todo = "warn"
 unwrap_used = "warn"
 
+[features]
+# The level of the rehearsal (`ravm-core`).
+rehearsal = ["ravm-core/rehearsal"]
+
 [dependencies]
 ravm-format.workspace = true
 ravm-core.workspace = true

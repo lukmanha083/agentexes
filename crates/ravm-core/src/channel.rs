@@ -11,6 +11,20 @@ use ravm_format::wire::{Reader, write_uleb};
 
 /// The version of the batch layout this build reads and sends (§9).
 pub const VERSION: u8 = 0x01;
+/// The newest version of a batch this build reads: that of the level of
+/// a rehearsal is laid out as the one before it (contract 10 §6.5).
+pub const NEWEST: u8 = if cfg!(feature = "rehearsal") {
+    0x02
+} else {
+    VERSION
+};
+
+/// The version of a batch that a shard of a level writes (contract 10
+/// §6.1).
+#[must_use]
+pub const fn version(level: u32) -> u8 {
+    if level > 1 { NEWEST } else { VERSION }
+}
 
 /// The most bytes a batch has (§5.3).
 pub const MAX_BATCH_BYTES: usize = 4 << 20;
@@ -330,7 +344,7 @@ pub fn read(bytes: &[u8]) -> Result<Batch, BatchError> {
         .u8()
         .and_then(|version| Ok((version, reader.u8()?)))
         .map_err(|_| BatchError::Malformed)?;
-    if versions != (VERSION, ravm_format::rtf::VERSION) {
+    if !(VERSION..=NEWEST).contains(&versions.0) || versions.1 != ravm_format::rtf::VERSION {
         return Err(BatchError::Version);
     }
     parse(&mut reader).ok_or(BatchError::Malformed)
@@ -487,7 +501,7 @@ mod tests {
         // Another version, of the batch or of its terms.
         for at in 0..2 {
             let mut other = good.clone();
-            other[at] = 2;
+            other[at] = NEWEST + 1;
             assert_eq!(read(&other), Err(BatchError::Version));
         }
         // Cut anywhere, or with a byte more.

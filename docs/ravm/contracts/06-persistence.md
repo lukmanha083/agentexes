@@ -602,6 +602,7 @@ A failure that comes again at the same place after an activation (a store that i
 | Found at activation | Result |
 |---|---|
 | `format` is not a version the build reads | The shard is not activated. Nothing is written |
+| `format` is of a level after the one the shard is opened at (contract 10 §6.2) | The same: a store does not go back below a level it was committed at |
 | `shard` is not the index the host gave | The same |
 | A row of `meta` is missing, `format` among them, in a store that is not new (§7.1), or one does not decode; a key of `atom` is not an atom's text; there are more atoms than `max_atoms` | The same |
 

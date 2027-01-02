@@ -1,7 +1,7 @@
 import { Store } from "./store";
 
 /** The number of the boundary this host is written for (contract 07 §1.2). */
-export const ABI = 15;
+export const ABI = 16;
 
 /** A result that ends the life of an instance: an operation of the store
  *  failed (contract 07 §3.7). */
@@ -26,7 +26,7 @@ export const BAD_RELEASE = -13;
 /** The exports that take the bytes of the input buffer and give bytes. */
 export const TAKES = ["load", "hold", "release", "resources", "open", "spawn", "start", "send", "whereis", "inspect", "tracing", "acked", "deliver", "begun", "result", "fetching", "absent", "retire"] as const;
 /** The exports that take nothing and give bytes. */
-export const GIVES = ["status", "take", "channels", "busy", "trace", "check_store"] as const;
+export const GIVES = ["status", "take", "channels", "busy", "trace", "levels", "check_store"] as const;
 /** The exports that give a number. */
 export const COUNTS = ["advance", "run", "persist", "next_timer"] as const;
 
@@ -172,6 +172,14 @@ export class Runtime {
    *  (`ravm_status`, contract 07 §3.5); null if it was refused. */
   held(): number | null {
     return this.counted()?.held ?? null;
+  }
+
+  /** The levels the build runs at, the oldest and the newest (contract
+   *  10 §6.2): before the opening and after it. */
+  levels(): { oldest: number; newest: number } {
+    const [result, output] = this.gives("levels");
+    if (result < 2) throw new Failed(`the build did not say its levels: ${result}`);
+    return { oldest: output[0]!, newest: output[1]! };
   }
 
   /** The counts of `ravm_status`: the actors that are alive, those in

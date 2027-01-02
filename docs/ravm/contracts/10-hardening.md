@@ -297,7 +297,7 @@ A trace is lost with its instance. What a host does with the records, and for ho
 
 ## 6. The upgrade of the runtime
 
-Built by issue #282. This section fixes the rule; the procedure of a deployment that follows it is written with the code (`engineering_setup.md` §7).
+Built by issue #282 (`platform.md` §42). This section fixes the rule; the procedure of a deployment that follows it is `engineering_setup.md` §7.2.
 
 ### 6.1 Reading and writing
 
@@ -313,6 +313,11 @@ A build has, for each thing that crosses between builds:
 ### 6.2 Levels
 
 A **level** is a whole number from 1. Level 1 is what the release `ravm-v0.8.0` writes: the formats 1 to 4 of the store, each by use, the version 1 of a continuation, and the batch `0x01` with RTF `0x01`.
+
+| Level | Brought by | What it writes that the level before does not |
+|---|---|---|
+| 1 | `ravm-v0.8.0` | |
+| 2, **of the rehearsal only** | No release: a build with the feature `rehearsal` of `ravm-core` | The format 5 of the store, with the first commit at the level, and the batch `0x02`; both are laid out as those before them. A build without the feature refuses both, as it refuses any later form |
 
 - A change after M8 to anything of §6.1 that a build before it cannot read is a new level, the next number, and is written into the table of levels of this section with the release that brings it. A change that a build before it reads (a new row it passes over, a new field a reader skips by its length) is no new level.
 - A build says the levels it can run at: `ravm_levels() → i32` gives `oldest: uleb` and `newest: uleb`, before `ravm_open` and after it. `oldest` is at most the `newest` of the release before it, so the two have a level in common. A deployment that is below the `oldest` of a build is raised first, under the build before (§6.3), or the deploy is refused (§6.4).
@@ -332,6 +337,8 @@ The level of a deployment is in its registry, and is 1 until it is raised.
 4. The level is raised in the registry, by the key with `admin`. The registry refuses a level that is not the next, and one that a shard which reported cannot run at.
 5. Every shard learns of the level as it learns of a release (specification §11): it is told with every request of the gateway and every batch. It does not come to it as to a release, on the instance that runs: a shard that is opened at a lesser level ends its instance when it is settled and is opened again at the new one. **That costs the shard its memory and its volatile actors, as a deploy does** (specification §11), a second time after the deploy that brought the build; a shard that sleeps pays nothing, and wakes at the new level. A shard that runs and is neither asked by the gateway nor sent a batch is told nothing, and stays at its level until the first of those or its next opening; meanwhile it writes what every build of the deployment reads, so nothing waits for it. Nothing of a shard is rewritten for it: the new forms are written as the rows that need them are next written.
 
+The level is said with the release of the deployment, as one number: the release, and 2³² more for each level after the first, so that at level 1 it is what a build before the levels says and reads.
+
 A shard says its build, the level it is opened at and its `oldest` and `newest` with the report of its fill, and whenever one of them is not what it last said, whether its fill has changed or not: so a shard that is opened with a new build says so in that life.
 
 ### 6.4 What is refused
@@ -347,7 +354,7 @@ Between two shards of one deployment at different levels, during step 5, nothing
 - At every step, with shards ended in the middle of it, every shard reads what any other wrote, and no answer that was given is lost.
 - A deployment that never raises its level can be rolled back to any build that runs at it.
 - Raising a level loses what a deploy loses and no more: the memory of every shard that runs, once.
-- The first level after 1 is brought by a release of M9 or later, and is rehearsed before it is kept (issue #282).
+- The first level after 1 is brought by a release of M9 or later, and is rehearsed before it is kept (issue #282): the procedure is rehearsed with the level 2 of the table of §6.2, which writes nothing new but two numbers, in a deployment that is made for it and removed (`npm run upgrade`, `engineering_setup.md` §7.2). A level that a release brings takes the number 2: the level of the rehearsal is of no deployment that is kept.
 
 ---
 

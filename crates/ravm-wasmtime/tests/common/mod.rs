@@ -401,6 +401,11 @@ impl Boundary for Taped {
         self.bytes("channels", None, result)
     }
 
+    // No replay asks for the levels: they are of the build, not of a run.
+    fn levels(&mut self) -> Result<Vec<u8>, Error> {
+        self.inner.levels()
+    }
+
     fn busy(&mut self) -> Result<Vec<u8>, Error> {
         let result = self.inner.busy();
         self.bytes("busy", None, result)

@@ -13,8 +13,8 @@ use ravm_core::host::{self, Kind, Level, Resource};
 use ravm_core::interp::Class;
 use ravm_core::pending::Pending;
 use ravm_core::shard::{
-    AckError, Config, DeliverError, Exit, OpenError, Priority, Progress, Record, ResultError,
-    SendError, Shard, SpawnError,
+    AckError, Config, DeliverError, Exit, LEVELS, OpenError, Priority, Progress, Record,
+    ResultError, SendError, Shard, SpawnError,
 };
 use ravm_core::store::{Store, StoreError};
 use ravm_core::trace::{self, Traced};
@@ -130,6 +130,7 @@ impl From<OpenError> for Refusal {
         match error {
             OpenError::Store(_) => Self::Stopped,
             OpenError::Format(_) => Self::Format,
+            OpenError::Level(_) => Self::BadInput,
             OpenError::Shard(_) => Self::Shard,
             OpenError::Meta(_) => Self::Meta,
             OpenError::Capability => Self::Capability,
@@ -320,8 +321,14 @@ fn config(input: &mut Reader<'_>) -> Result<Config, Refusal> {
             15 => config.shard_bytes = size?,
             16 => config.max_outbox_messages = size?,
             17 => config.max_outbox_bytes = size?,
-            // 18 is the level of a deployment (contract 10 §6.2), which
-            // this build does not take yet.
+            // One the build does not run at is refused here, and one
+            // below what the store holds at the opening.
+            18 => {
+                config.level = read(u32::try_from(value))?;
+                if !(LEVELS.0..=LEVELS.1).contains(&config.level) {
+                    return Err(Refusal::BadInput);
+                }
+            }
             19 => config.max_trace_records = size?,
             _ => return Err(Refusal::BadInput),
         }
@@ -1136,6 +1143,19 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
         // The actors a loss of the memory would end, for a host that
         // gives memory back by ending the instance (specification §7.6).
         write_uleb(&mut output, shard.volatile() as u64);
+        Ok(output)
+    }
+
+    /// `ravm_levels`: the levels the build runs at, the oldest and the
+    /// newest (contract 10 §6.2). Before `ravm_open` and after it.
+    ///
+    /// # Errors
+    ///
+    /// None.
+    pub fn levels(&mut self) -> Result<Vec<u8>, Refusal> {
+        let mut output = Vec::new();
+        write_uleb(&mut output, u64::from(LEVELS.0));
+        write_uleb(&mut output, u64::from(LEVELS.1));
         Ok(output)
     }
 

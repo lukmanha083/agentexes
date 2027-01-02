@@ -2030,3 +2030,42 @@ Wasm memory never shrinks, so the object of a shard ends itself to give it back 
 - **A channel that cannot be carried keeps it too**: an object whose peer is not reached holds its records, and does not end itself below the ceiling.
 - **The budget against the ceiling** is #166: what the budget does not count of small actors (some 23 MiB at `max_actors`) and of full durable mailboxes (2.2 times their count) can take a shard that refuses nothing past 120 MiB, and the ceiling then ends its volatile actors where a budget that counted them would have refused a spawn.
 - **The mark is of the build**, and for a test of an object's memory (`POST /shard/NAME/mark`): a deployment cannot set it.
+
+## 42. The upgrade of the runtime (issue #282)
+
+Contract 10 §6 fixed the rule: a build reads every form up to its newest level and writes those of the level its deployment is at. This is how it is built, and the rehearsal of it. The procedure is `engineering_setup.md` §7.2.
+
+### 42.1 How it is built
+
+- **A build says its levels** (`ravm_levels`, contract 07 §3.14; `LEVELS` of `shard.rs`): 1 to 1 for every build that is released so far. A shard is opened at one (`Config::level`, the parameter 18), writes the formats and the batch of it, and is refused below a level its store was committed at (`OpenError::Level`, `bad_input` at the boundary).
+- **The level of the rehearsal.** No release has a second level yet, and the machinery is not to wait for one to be tried: with the feature `rehearsal` of `ravm-core` a build runs at the levels 1 and 2, and at 2 writes the format 5 of the store with its first commit and the batch `0x02`, both laid out as those before them. It is 85 bytes of the module more. A build without the feature refuses both, as it refuses any form after its newest: that refusal is what the rollback that cannot be made would meet.
+- **The registry has the level** (the table `levels`, `migrations/0006_levels.sql`; 1 without a row), **the deploys** (`builds`: the build, its levels, when the versions changed, how long an object of the build before may run, and when it was kept) and **what each shard last said of its build** (`shard_builds`). `POST /level` notes a deploy, keeps a build and raises the level, each refused as contract 10 §6.4 says (`built`, `keepBuild`, `raiseLevel` of `registry.ts`); `GET /level` says all three and the build the Worker serves.
+- **A build is the first sixteen digits of the SHA-256 of its module**, written beside it when it is built (`src/built/build.ts`, `scripts/module.mjs`).
+- **The level is told with the release, as one number** (`told`, `heard` of `registry.ts`): the release, and 2³² more for each level after the first. So the gateway and a shard say it with every request and every batch without a new field, and at level 1 the number is what a Worker before the levels says and reads. The gateway reads the level with the slot table, within 30 seconds of the registry.
+- **The object of a shard keeps the level it was told** (`h_level`, `#raise` of `shard.ts`), which goes up only, and opens every instance at it, or at the newest level of its build when that is less (`#opening`, `leveled`). An instance that is opened below what it could be opened at ends when it is settled, by the alarm that gives memory back (`#behind`; §41), and the next is opened at the level. A build whose oldest level is after the level of the deployment is not opened at all.
+- **A shard says its build, the level its instance is opened at and the levels of its build** to the registry when one of them is not what it last said (`#say`), with the report of its fill and whether that has changed or not.
+- **A release refuses a build that cannot run at the level** (`scripts/release.mjs`, with `scripts/levels.mjs`, which asks the module as a host does), and one that does not run to the newest level of a build that is kept, before it deploys anything; and tells the registry the build after the deploy.
+
+### 42.2 The rehearsal
+
+`npm run upgrade`: the build of the rehearsal is deployed under the clients of `scripts/clients.mjs` (eight at once, with `--beset`: the losses are another's), with the object of every shard of the deployment ended before each step, half a second into it and after it. Under `wrangler dev` on 2 January 2027, over a Worker and a state of its own, where a deploy is the module put where the Worker is served from (`results/upgrade-local.json`; seeds 7, 8, 9 and 20 held):
+
+| Step | What was seen |
+|---|---|
+| The build of the rehearsal is deployed | The shards are of the new build, opened at level 1, and their stores of the format 4. Keeping the build at once is refused (409), and so is raising the level |
+| It is rolled back | The build before opens every shard the new one had committed in, at level 1: nothing of the new level was stored or sent. Keeping the build that is not deployed is refused |
+| It is deployed again | As the first time |
+| It is kept, after the time an object of the build before may run | Kept. Raising the level by two is refused, and so is the build before, though the level is still 1 |
+| The level is raised | The shards that run are opened at level 2 with the next request of the gateway, and their stores are of the format 5 |
+| After it | Lowering the level is refused, and the build before; both shards said the new build at level 2 to the registry |
+
+- **The clients held at every step**: no total that was answered was lost, with the objects ended three times in each.
+- **"A release that would store a new form before it is kept is refused by a test"** is three tests: a shard of the build of the rehearsal at level 1 writes no format after 4 and no batch after `0x01` (`tests/channels.rs` of `ravm-core`, which CI runs with the feature); a store that was committed at level 2 is not opened at level 1, natively and through the boundary (`tests/runtime.rs` of `ravm-cf`); and the rehearsal, where the build before opens what the new build left.
+
+### 42.3 What is not there yet
+
+- **It was not rehearsed on Cloudflare.** The workflow "Rehearsal" releases a Worker for it and removes it, and was not run: there a deploy leaves the objects that are busy on the build before for minutes, which `wrangler dev` does not, and the fifteen minutes of the contract are waited.
+- **The fifteen minutes are still Proposed**: three times the five that were measured once (§9.2).
+- **A shard that is asked nothing and sent nothing stays at its level**, as the contract says. Nothing lists the shards that are behind but `GET /level`, by what they last said.
+- **The build is of the module alone.** A release that changes the Worker and not the module is the same build to the registry, and its deploy is not noted again: the forms of the host are numbered with the level by rule, and nothing holds a Worker to it.
+- **The level of the rehearsal is not a level a release may take**: a release that brings the level 2 gives it what that release writes, and the feature goes to the level after it.

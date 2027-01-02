@@ -116,6 +116,10 @@ impl Boundary for Native {
         refused(self.runtime.channels())
     }
 
+    fn levels(&mut self) -> Result<Vec<u8>> {
+        refused(self.runtime.levels())
+    }
+
     fn busy(&mut self) -> Result<Vec<u8>> {
         refused(self.runtime.busy())
     }

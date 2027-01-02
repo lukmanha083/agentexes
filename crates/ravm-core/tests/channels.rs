@@ -541,7 +541,7 @@ fn a_batch_that_is_not_one_for_this_shard_is_refused() {
     assert_eq!(b.deliver(&batch(A, 3, (1, 1))), Err(DeliverError::BadBatch));
     assert_eq!(b.deliver(&[1, 1, 1]), Err(DeliverError::BadBatch));
     let mut other = batch(A, B, (1, 1));
-    other[0] = 2;
+    other[0] = channel::NEWEST + 1;
     assert_eq!(b.deliver(&other), Err(DeliverError::BadVersion));
     assert_eq!(
         b.deliver(&vec![1; MAX_BATCH_BYTES + 1]),
@@ -1005,4 +1005,130 @@ fn a_shard_that_is_built_again_counts_the_records_it_stored() {
     let records = settle(&mut a);
     assert_eq!(exit_of(&records, late), Some(&Exit::OutboxFull));
     assert_eq!(depth(&a, B), 4);
+}
+
+// The levels of a build (contract 10 §6).
+
+/// A durable feeder in a shard at `level` that sends five numbers to a
+/// durable collector of another: the two stores, and the first batch.
+fn fed_at(level: u32) -> (MemoryStore, MemoryStore, Vec<u8>) {
+    let config = Config {
+        level,
+        ..Config::default()
+    };
+    let (store_a, store_b) = (MemoryStore::new(), MemoryStore::new());
+    let mut a = shard_with(A, Some(&store_a), config);
+    // The other shard is of the oldest level: every build reads what a
+    // build of its deployment writes.
+    let mut b = shard(B, Some(&store_b));
+    let collector = spawn(&mut b, "collect", &[int(5)], true);
+    settle(&mut b);
+    spawn(&mut a, "feed", &[Term::Pid(collector), int(5)], true);
+    settle(&mut a);
+    let batch = a.batch(B).expect("a batch");
+    let records = carry(&mut a, &mut b);
+    assert_eq!(
+        reason(&b, &records, collector),
+        Some(list((1..=5).map(int).collect()))
+    );
+    (store_a, store_b, batch)
+}
+
+#[test]
+fn a_shard_is_opened_at_a_level_of_its_build_only() {
+    use ravm_core::shard::{LEVELS, OpenError};
+    for level in [0, LEVELS.1 + 1, u32::MAX] {
+        let (atoms, release) = parts(A);
+        let config = Config {
+            level,
+            ..Config::default()
+        };
+        let store = MemoryStore::new();
+        let opened = Shard::open(A, config, atoms, release, Box::new(store.clone()));
+        assert!(
+            matches!(opened, Err(OpenError::Level(refused)) if refused == level),
+            "{level}"
+        );
+        // Nothing was written for it.
+        assert_eq!(store.rows(), vec![]);
+    }
+    assert_eq!(Config::default().level, LEVELS.0);
+}
+
+/// What the release before a new level reads is all a shard at the
+/// level before it writes, whatever its build could write: a release
+/// stores and sends nothing new before it is kept (contract 10 §6.2).
+#[test]
+fn a_shard_at_the_first_level_writes_nothing_of_a_later_one() {
+    let (store_a, store_b, batch) = fed_at(1);
+    assert_eq!(batch[0], channel::VERSION);
+    for store in [&store_a, &store_b] {
+        let [format] = format(store)[..] else {
+            panic!("a small number");
+        };
+        assert!(u64::from(format) <= rows::FORMAT_RELEASES, "{format}");
+    }
+}
+
+#[cfg(not(feature = "rehearsal"))]
+#[test]
+fn a_build_refuses_the_forms_of_a_level_after_its_newest() {
+    use ravm_core::shard::{LEVELS, OpenError};
+    assert_eq!(LEVELS, (1, 1));
+    let (store_a, _, mut batch) = fed_at(1);
+    // The batch of a later level is refused, to be sent again.
+    batch[0] = channel::VERSION + 1;
+    let mut b = shard(B, None);
+    assert_eq!(b.deliver(&batch), Err(DeliverError::BadVersion));
+    // And so is its store, whole.
+    store_a
+        .clone()
+        .put("meta", b"format", &rows::number(rows::FORMAT_RELEASES + 1))
+        .expect("puts");
+    let (atoms, release) = parts(A);
+    let opened = Shard::open(A, Config::default(), atoms, release, Box::new(store_a));
+    assert!(matches!(opened, Err(OpenError::Format(5))));
+}
+
+#[cfg(feature = "rehearsal")]
+#[test]
+fn a_shard_at_the_level_of_the_rehearsal_writes_its_forms_and_does_not_go_back() {
+    use ravm_core::shard::{LEVELS, OpenError};
+    assert_eq!(LEVELS, (1, 2));
+    // A shard of the level before reads the batch: `fed_at` carries it.
+    let (store_a, store_b, batch) = fed_at(2);
+    assert_eq!(batch[0], channel::NEWEST);
+    assert_eq!(format(&store_a), rows::number(rows::FORMAT_REHEARSAL));
+    assert!(format(&store_b) < rows::number(rows::FORMAT_REHEARSAL));
+    // The store is of its level for good.
+    let (atoms, release) = parts(A);
+    let opened = Shard::open(
+        A,
+        Config::default(),
+        atoms,
+        release,
+        Box::new(store_a.clone()),
+    );
+    assert!(matches!(opened, Err(OpenError::Level(1))));
+    let again = shard_with(
+        A,
+        Some(&store_a),
+        Config {
+            level: 2,
+            ..Config::default()
+        },
+    );
+    again.check_stored().expect("is what the store holds");
+    // A store of the level before is raised by its first commit there,
+    // and by nothing before it.
+    let mut raised = shard_with(
+        B,
+        Some(&store_b),
+        Config {
+            level: 2,
+            ..Config::default()
+        },
+    );
+    assert!(raised.persist());
+    assert_eq!(format(&store_b), rows::number(rows::FORMAT_REHEARSAL));
 }

@@ -38,11 +38,15 @@
 //   added to it in either;
 // - the release before is taken away from the shards then.
 //
+// With `--beset` the losses are another's: the rehearsal of an upgrade
+// ends the objects and deploys the Worker while the clients run, and a
+// request that does not come through is counted and is no fault.
+//
 // A chain of durable actors (`--crowd=N`, 1,000 without it) is started
 // in the first release and asked to go to the second after the
 // clients, for what an upgrade of many actors takes.
 //
-//   RUNTIME_URL=… RUNTIME_TOKEN=… npm run clients -- [SEED] [--lose] [--upgrade] [--crowd=N] [--save[=AS]]
+//   RUNTIME_URL=… RUNTIME_TOKEN=… npm run clients -- [SEED] [--lose] [--upgrade] [--beset] [--crowd=N] [--save[=AS]]
 //
 // The deployment has the module `tally` and its shard open (`npm run
 // bootstrap`). Tallies that an earlier run left are stopped first.
@@ -60,6 +64,9 @@ const CONFIG = process.env.RUNTIME_CONFIG ? ["--config", process.env.RUNTIME_CON
 const given = process.argv.slice(2);
 const upgrade = given.includes("--upgrade");
 const lose = upgrade || given.includes("--lose");
+/** The objects are ended and the Worker deployed by another meanwhile
+ *  (`scripts/upgrade.mjs`): a request may fail at any time. */
+const beset = given.includes("--beset");
 const as = saving(given, upgrade ? "clients-upgrade" : lose ? "clients-lose" : "clients");
 /** The module of the tallies: one that goes to another release, for
  *  `--upgrade`. */
@@ -604,7 +611,7 @@ try {
   }
   const stray = missed.filter((miss) => by(miss) === undefined).length;
   result.stray = stray;
-  if (stray > STRAY) wrong.push(`${stray} requests did not come through at no loss`);
+  if (stray > STRAY && !beset) wrong.push(`${stray} requests did not come through at no loss`);
   // Of the steps of the scenarios an end takes those under way, one of
   // each client: a shard that stays away after it takes more. The ends
   // for the new version are made when the steps wait for the losses.

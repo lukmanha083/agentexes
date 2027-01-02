@@ -1,10 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
 import module from "./built/ravm_cf.wasm";
+import { BUILD } from "./built/build";
 import { BAD_BATCH, BAD_INPUT, BAD_MODULE, BAD_RELEASE, BAD_STATE, BUSY, Failed, GIVES, Runtime, STOPPED, TAKES } from "./module";
 import { traced, tracingOf, type Traced } from "./trace";
 import { type Bound, type Call, ONCE, type Resource, countedAs, failed, keyOf, make, refused, requested, resources as resourcesOf } from "./calls";
 import { Holder } from "./share";
-import { deployed, NAMESPACE, releaseOf } from "./registry";
+import { deployed, heard, NAMESPACE, releaseOf, told } from "./registry";
 import { encode } from "./terms";
 import { probe } from "./store";
 
@@ -267,6 +268,26 @@ function uleb(bytes: Uint8Array, at: number): [bigint, number] {
   return [value, at];
 }
 
+/** The input of an opening (contract 07 §3.2) with the parameter
+ *  `level` as given, and without it for the first level: what a build
+ *  before the levels takes. */
+function leveled(open: Uint8Array, level: number): Uint8Array {
+  const LEVEL_ID = 18;
+  let [count, at] = uleb(open, 12);
+  const pairs: number[][] = [];
+  for (let n = 0n; n < count; n += 1n) {
+    const next = uleb(open, at + 1)[1];
+    if (open[at] !== LEVEL_ID) pairs.push([...open.subarray(at, next)]);
+    at = next;
+  }
+  // In its place: before the first parameter after it.
+  if (level > 1) {
+    const after = pairs.findIndex(([id]) => id! > LEVEL_ID);
+    pairs.splice(after < 0 ? pairs.length : after, 0, [LEVEL_ID, ...ulebOf(BigInt(level))]);
+  }
+  return Uint8Array.from([...open.subarray(0, 12), ...ulebOf(BigInt(pairs.length)), ...pairs.flat()]);
+}
+
 /** `n` as a `uleb`. */
 function ulebOf(n: bigint): number[] {
   const out: number[] = [];
@@ -500,6 +521,9 @@ export const MARK: Mark = { floor: 32 << 20, ratio: 2.5, ceiling: 120 << 20 };
 /** How long after an object ended itself at the ceiling it does not do
  *  so again. */
 const CEILING_AGAIN_MS = 600_000;
+/** The level the object was told last (contract 10 §6.3), its row 0,
+ *  and what it last said of its build to the registry, its row 1. */
+const LEVEL = "h_level";
 /** When the object last ended itself at the ceiling: one row, which the
  *  next life reads. */
 const RECYCLED = "h_recycled";
@@ -676,6 +700,14 @@ export class Shard extends DurableObject<Env> {
   #scripted: Runtime | null = null;
   /** When the object ends itself, and whether it is to. */
   #mark: Mark = MARK;
+  /** The level the object was told ([`LEVEL`]), when it was read. */
+  #levelTold: number | undefined = undefined;
+  /** The level the instance is opened at, and the levels of its build;
+   *  null for an instance that is not opened. */
+  #levels: { at: number; oldest: number; newest: number } | null = null;
+  /** What the object last said of its build, when it was read; null
+   *  for nothing. */
+  #built: string | null | undefined = undefined;
   /** [`Shard.#ceiled`], when it was read. */
   #ceiledAt: number | undefined = undefined;
   #strain: Strain = STRAIN;
@@ -737,7 +769,9 @@ export class Shard extends DurableObject<Env> {
         const [modules, resources, binding, staged] = [this.#given, this.#resources, this.#binding, this.#staged];
         store.beside = () => this.#keep(input, modules, resources, binding, staged);
       }
-      const called = exported(runtime, name, () => input, now);
+      // A shard is opened at the level of its deployment, whoever opens it.
+      const opening = name === "open" ? this.#opening(runtime) : null;
+      const called = exported(runtime, name, () => (opening === null ? input : leveled(input, opening.at)), now);
       if (called === null) throw new TypeError(`no export ${name}`);
       [result, output = new Uint8Array()] = called;
       if (name === "load" && result >= 0) {
@@ -773,6 +807,7 @@ export class Shard extends DurableObject<Env> {
       if (name === "resources" && result >= 0) this.#resources = input;
       if (name === "open" && result >= 0) {
         this.#opened = true;
+        this.#levels = opening;
         this.#traced(runtime);
         // The rows `#keep` wrote, in their order.
         for (const [n, { identity }] of this.#staged.entries()) if (identity !== undefined) this.#rows.set(identity, n);
@@ -954,10 +989,12 @@ export class Shard extends DurableObject<Env> {
         if (result < 0) why = `the resources were refused: ${result}`;
       }
       if (why === null) {
-        const [result] = runtime.takes("open", open);
+        const levels = this.#opening(runtime);
+        const [result] = runtime.takes("open", leveled(open, levels.at));
         if (result < 0) why = runtime.store.failed ?? `the shard was not opened: ${result}`;
         else {
           this.#opened = true;
+          this.#levels = levels;
           // Before the first input of this life: a batch that wakes
           // the object is applied at once, and is in the trace.
           this.#traced(runtime);
@@ -1218,9 +1255,13 @@ export class Shard extends DurableObject<Env> {
     void this.#pump();
   }
 
-  /** Before a request that names the release of the deployment: the
-   *  shard comes to it first, and the request is done whether it did. */
-  async #toward(release: number): Promise<void> {
+  /** Before a request that names the release of the deployment and its
+   *  level ([`told`]): the level is kept, for the next opening, and the
+   *  shard comes to the release first; the request is done whether it
+   *  did. */
+  async #toward(word: number): Promise<void> {
+    const { release, level } = heard(word);
+    this.#raise(level);
     // `follow` says why it could not, and does not throw; one that
     // takes too long goes on without the request.
     if (release > 0 && !(this.#opened && this.#release >= release)) await within(this.follow(release, undefined, true), FOLLOW_MS).catch(() => undefined);
@@ -1339,11 +1380,13 @@ export class Shard extends DurableObject<Env> {
       const there = sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", FILL).toArray().length > 0;
       this.#reported = there ? (sql.exec<{ fill: number }>(`SELECT fill FROM ${FILL}`).toArray()[0]?.fill ?? null) : null;
     }
+    const name = this.#peer(now.shard);
+    if (name === undefined || Date.now() < this.#silent) return;
+    // Its build, whether its fill has changed or not.
+    this.#say(now.shard, name);
     // A shard that never said anything is taken as empty.
     const said = this.#reported ?? 0;
     if (Math.abs(now.fill - said) < FILL_STEP && !(now.fill >= ROOM && said < ROOM)) return;
-    const name = this.#peer(now.shard);
-    if (name === undefined || Date.now() < this.#silent) return;
     const { shard, fill, actors, bytes, stored } = now;
     this.#reported = fill;
     // No two reports of one life have the same time.
@@ -1451,8 +1494,9 @@ export class Shard extends DurableObject<Env> {
         if (runtime === null) return;
         const name = this.#peer(peer);
         const [length, batch] = name === undefined ? [1, new Uint8Array()] : runtime.batch(peer);
-        // The release of the instance the batch is of: said with it.
-        const release = this.#release;
+        // The release of the instance the batch is of, and its level:
+        // said with it.
+        const release = told(this.#release, this.#levels?.at ?? 1);
         if (length <= 0) {
           this.#guards.delete(peer);
           // The alarm that was armed for the call is armed for what is
@@ -1636,6 +1680,101 @@ export class Shard extends DurableObject<Env> {
     return listed.length <= firstChannel;
   }
 
+  /** The format of the shard's store (contract 06 §5.1), as its row
+   *  says it; null for a store that has none. */
+  #format(): number | null {
+    const sql = this.ctx.storage.sql;
+    if (sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 't_meta'").toArray().length === 0) return null;
+    const [row] = sql.exec<{ v: ArrayBuffer }>("SELECT v FROM t_meta WHERE k = ?1", new TextEncoder().encode("format")).toArray();
+    return row === undefined ? null : Number(uleb(new Uint8Array(row.v), 0)[0]);
+  }
+
+  /** The level the object was told last, 1 if it never was: that of
+   *  its deployment as the gateway, a shard or a host said it (contract
+   *  10 §6.3). It goes up only. */
+  #level(): number {
+    if (this.#levelTold === undefined) {
+      const sql = this.ctx.storage.sql;
+      const there = sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", LEVEL).toArray().length > 0;
+      const [row] = there ? sql.exec<{ value: number }>(`SELECT value FROM ${LEVEL} WHERE n = 0`).toArray() : [];
+      this.#levelTold = row?.value ?? 1;
+    }
+    return this.#levelTold;
+  }
+
+  /** Takes the level of the deployment as the object is told it: kept
+   *  when it is more than it was told before. The instance that runs
+   *  stays at its level until it is settled ([`Shard.#behind`]). */
+  #raise(level: number): void {
+    if (!Number.isSafeInteger(level) || level <= this.#level()) return;
+    const sql = this.ctx.storage.sql;
+    sql.exec(`CREATE TABLE IF NOT EXISTS ${LEVEL} (n INTEGER PRIMARY KEY, value)`);
+    sql.exec(`INSERT OR REPLACE INTO ${LEVEL} (n, value) VALUES (0, ?1)`, level);
+    this.#levelTold = level;
+  }
+
+  /** The level `runtime` is to be opened at, and the levels of its
+   *  build: the level of the deployment, or the newest the build runs
+   *  at when that is less, since a build of before a level goes on at
+   *  its own until it is replaced. A build whose oldest level is after
+   *  that of the deployment is not opened: it would write what the
+   *  deployment does not read yet (contract 10 §6.4). */
+  #opening(runtime: Runtime): { at: number; oldest: number; newest: number } {
+    const { oldest, newest } = runtime.levels();
+    const level = this.#level();
+    if (level < oldest) throw new Failed(`the build runs from level ${oldest}, and the deployment is at ${level}`);
+    return { at: Math.min(level, newest), oldest, newest };
+  }
+
+  /** Whether the instance is opened at a level below the one it could
+   *  be opened at now: it ends when it is settled, as one whose memory
+   *  has grown, and the next is opened at the level (contract 10 §6.3,
+   *  step 5). */
+  #behind(): boolean {
+    return this.#levels !== null && this.#levels.at < Math.min(this.#level(), this.#levels.newest);
+  }
+
+  /** Says the build of the instance, the level it is opened at and the
+   *  levels of the build to the registry, when one of them is not what
+   *  the object last said (contract 10 §6.3): as `name`, the shard
+   *  `shard` of the namespace. Nothing waits for it, and what fails is
+   *  said again by the next commit. */
+  #say(shard: number, name: string): void {
+    if (this.#levels === null) return;
+    const sql = this.ctx.storage.sql;
+    if (this.#built === undefined) {
+      const there = sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", LEVEL).toArray().length > 0;
+      const [row] = there ? sql.exec<{ value: string }>(`SELECT value FROM ${LEVEL} WHERE n = 1`).toArray() : [];
+      this.#built = row?.value ?? null;
+    }
+    const { at, oldest, newest } = this.#levels;
+    const now = `${BUILD} ${at} ${oldest} ${newest}`;
+    if (this.#built === now) return;
+    // Not said again while this is on its way.
+    const before = this.#built;
+    this.#built = now;
+    const written = this.env.REGISTRY.prepare(
+      "INSERT INTO shard_builds (namespace, shard, build, level, oldest, newest, at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 " +
+        "WHERE EXISTS (SELECT 1 FROM shards WHERE namespace = ?1 AND number = ?2 AND object = ?8) " +
+        "ON CONFLICT (namespace, shard) DO UPDATE SET build = excluded.build, level = excluded.level, oldest = excluded.oldest, newest = excluded.newest, at = excluded.at " +
+        "WHERE excluded.at >= shard_builds.at",
+    )
+      .bind(NAMESPACE, shard, BUILD, at, oldest, newest, Date.now(), name)
+      .run()
+      .then(
+        () => {
+          sql.exec(`CREATE TABLE IF NOT EXISTS ${LEVEL} (n INTEGER PRIMARY KEY, value)`);
+          sql.exec(`INSERT OR REPLACE INTO ${LEVEL} (n, value) VALUES (1, ?1)`, now);
+        },
+        () => {
+          if (this.#built === now) this.#built = before;
+          this.#silent = Date.now() + 1_000;
+        },
+      )
+      .catch(() => {});
+    this.ctx.waitUntil(written);
+  }
+
   /** When the object last ended itself at the ceiling, in this life or
    *  one before it; 0 if it never did. */
   #ceiled(): number {
@@ -1762,7 +1901,7 @@ export class Shard extends DurableObject<Env> {
         // request waits for its actor, which may be for long: the alarm
         // stays armed for the shard's timers, and the idle pump after
         // the request has ended arms it for now.
-        if (this.#grown(runtime) !== null && this.#asked.size === 0 && this.#requests.size === 0 && this.#wanted.size === 0) {
+        if ((this.#grown(runtime) !== null || this.#behind()) && this.#asked.size === 0 && this.#requests.size === 0 && this.#wanted.size === 0) {
           this.#restart = true;
           await this.#arm(Date.now());
           return;
@@ -2051,6 +2190,7 @@ export class Shard extends DurableObject<Env> {
     this.#wanted.clear();
     this.#told.clear();
     this.#release = 0;
+    this.#levels = null;
     this.#resources = null;
     this.#binding = null;
     // The requests go with the instance: the next life is given those
@@ -2320,7 +2460,9 @@ export class Shard extends DurableObject<Env> {
     // the shard from its store, and arms it for the shard's timers.
     // What was found when the alarm was armed may not hold any more: the
     // memory is held against the mark again here.
-    const restart = this.#restart && this.#runtime !== null && this.#opened ? this.#grown(this.#runtime) : null;
+    // Or the deployment has a level the instance is not opened at.
+    let restart: "ceiling" | "floor" | "level" | null = null;
+    if (this.#restart && this.#runtime !== null && this.#opened) restart = this.#grown(this.#runtime) ?? (this.#behind() ? "level" : null);
     this.#restart = false;
     if (restart !== null && this.#quiet()) {
       rung.restarted = true;
@@ -2384,6 +2526,9 @@ export class Shard extends DurableObject<Env> {
     held: number | null;
     volatile: number | null;
     mark: Mark;
+    build: string;
+    format: number | null;
+    level: { told: number; at: number | null; oldest: number | null; newest: number | null };
     fill: Fill | null;
     reported: number | null;
     release: number;
@@ -2409,6 +2554,9 @@ export class Shard extends DurableObject<Env> {
       held: runtime?.held() ?? null,
       volatile: runtime?.counted()?.volatile ?? null,
       mark: this.#mark,
+      build: BUILD,
+      level: { told: this.#level(), ...(this.#levels ?? { at: null, oldest: null, newest: null }) },
+      format: this.#format(),
       fill: runtime === null ? null : this.#fill(runtime),
       reported: this.#reported ?? null,
       release: this.#release,
@@ -2798,6 +2946,8 @@ export class Shard extends DurableObject<Env> {
     this.#forget();
     this.#tracing = undefined;
     this.#ceiledAt = undefined;
+    this.#levelTold = undefined;
+    this.#built = undefined;
     this.#ballast.length = 0;
     this.#peers = null;
     this.#channels.clear();

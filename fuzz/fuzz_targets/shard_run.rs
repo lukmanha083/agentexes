@@ -505,6 +505,7 @@ fuzz_target!(|data: &[u8]| {
             shard_bytes: if small(4) { 4 << 10 } else { usize::MAX },
             // Not drawn: a trace changes nothing (contract 10 §5.3).
             max_trace_records: 1 << 12,
+            level: 1,
             // An actor that may ask twice, and a shard five times.
             max_actor_requests: if small(6) { 2 } else { 16 },
             max_requests: if small(7) { 5 } else { 1_024 },

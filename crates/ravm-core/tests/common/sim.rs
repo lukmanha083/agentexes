@@ -1551,6 +1551,7 @@ fn log(seed: u64, durable: bool) -> Log {
     let mut rng = Rng::new(seed);
     let mut kept = Rng::new(seed ^ 0x6475_7261_626c_6521);
     let config = Config {
+        level: 1,
         actor_slice: rng.pick(&[1, 3, 17, 100, 2_000]),
         shard_slice: rng.pick(&[1, 50, 1_000, 150_000]),
         max_actors: rng.pick(&[6, 40, 1_024]),

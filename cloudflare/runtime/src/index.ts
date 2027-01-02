@@ -3,10 +3,11 @@ import { KINDS, MAX_TRACED } from "./trace";
 import { given, type Bound } from "./calls";
 import { COUNTS, GIVES, TAKES } from "./module";
 
+import { BUILD } from "./built/build";
 import { answer, body, said } from "./http";
 import { cleared } from "./files";
 import { gateway, holder, inspect, place } from "./gateway";
-import { declaredQuotas, keep, keyed, keyOf, keys, limit, NAMESPACE, Refused, register, registered, releaseOf, releases, rightsOf, unkeyed, wanted, write, type Key } from "./registry";
+import { built, declaredQuotas, keep, keepBuild, keyed, keyOf, keys, limit, leveling, NAMESPACE, raiseLevel, Refused, register, registered, releaseOf, releases, rightsOf, unkeyed, wanted, write, type Key } from "./registry";
 import { FAULTS, hex, MARK, MISHAPS, MODULE_BYTES, moduleKey, RELEASE_MODULES, type Fault, type Mishap, type Step } from "./shard";
 
 import { TROUBLES, type Trouble } from "./stand";
@@ -66,6 +67,8 @@ const CALLS: readonly string[] = [...TAKES.filter((name) => name !== "retire" &&
  *    POST /registry                  `{"shards": […], "modules": […]}`, and `"slots": […]` for a slot table, `"resources": […]` and `"entries": […]` (contract 09 §2): a deployment, written to the registry
  *    GET  /keys                      the keys of callers from outside (contract 09 §8): their names and rights
  *    POST /keys                      `{"name", "digest", "rights"}`: a key, by the SHA-256 of its secret; `{"name", "remove": true}` takes one away
+ *    GET  /level                     the level of the deployment, its deploys and what its shards said of their builds (contract 10 §6.3)
+ *    POST /level                     `{"build", "oldest", "newest"}` and `"wait_ms"`: the deployment was given a build; `{"build", "keep": true}` keeps it; `{"level"}` raises the level to the next
  *    GET  /quotas                    the quotas of the deployment (contract 10 §2), what the counter has of each, and what was refused
  *    POST /quotas                    `{"name", "amount"}` and `"key"` for one of a key: a quota; `{"name", "remove": true}` takes one away; for a test, `{"clear": true}` forgets the counts and `{"end": true}` ends the counter's object
  *    POST /shard/NAME/resources      gives the shard the resources of the registry, for its lives from the next on
@@ -190,6 +193,19 @@ export default {
         if (remove === true) return answer(200, { removed: typeof name === "string" && (await unkeyed(env.REGISTRY, name)) });
         await keyed(env.REGISTRY, name, digest, rightsOf(rights));
         return answer(200, { key: name });
+      } catch (error) {
+        if (error instanceof Refused) return answer(error.status, { error: error.message });
+        return answer(500, { error: said(error) });
+      }
+    }
+    if (url.pathname === "/level" && (request.method === "GET" || request.method === "POST")) {
+      try {
+        if (request.method === "GET") return answer(200, { ...(await leveling(env.REGISTRY)), worker: BUILD });
+        const { level, build, oldest, newest, wait_ms, keep: kept, ...rest } = ((await request.json().catch(() => null)) ?? {}) as Record<string, unknown>;
+        if (Object.keys(rest).length > 0) return answer(400, { error: "a level, or a build with its oldest and newest, or a build and keep" });
+        if (level !== undefined) return answer(200, { level: await raiseLevel(env.REGISTRY, level) });
+        if (kept === true) return answer(200, { kept: await keepBuild(env.REGISTRY, build) });
+        return answer(200, { built: await built(env.REGISTRY, build, oldest, newest, wait_ms) });
       } catch (error) {
         if (error instanceof Refused) return answer(error.status, { error: error.message });
         return answer(500, { error: said(error) });

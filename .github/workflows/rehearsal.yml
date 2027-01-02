@@ -1,0 +1,104 @@
+name: Rehearsal
+
+# The upgrade of the runtime, rehearsed on Cloudflare (contract 10 §6.5;
+# docs/engineering_setup.md §7.3): a Worker of its own is released, a build
+# with a level after the newest is deployed to it under clients, rolled
+# back, deployed again, kept, and its level raised
+# (`cloudflare/runtime/scripts/upgrade.mjs`). The Worker, its databases and
+# its Containers are removed afterwards, whatever came of it: a deployment
+# whose level was raised for a rehearsal is not one to keep.
+#
+# By hand, before a release that brings a level: it deploys a Worker
+# several times and waits the time an object of the build before may run.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  NAME: ravm-runtime-rehearsal
+
+concurrency:
+  group: rehearsal
+  cancel-in-progress: false
+
+jobs:
+  rehearsal:
+    name: Rehearsal
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: preview
+    defaults:
+      run:
+        working-directory: cloudflare/runtime
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: cloudflare/runtime/package-lock.json
+      - run: npm ci
+      - name: Build the module of ravm-cf
+        run: npm run module
+      - name: Release the Worker of the rehearsal, and rehearse
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          RUNTIME_TOKEN: ${{ secrets.RUNTIME_TOKEN }}
+        run: npm run release -- "$NAME" --rehearsal
+      - name: Delete the Worker
+        if: always()
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        # Through the API, as a preview is removed: 404 is a Worker that
+        # was never made.
+        run: |
+          code=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$NAME?force=true")
+          test "$code" = 200 -o "$code" = 404
+      - name: Delete its databases
+        if: always()
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          npx wrangler d1 list --json > "$RUNNER_TEMP/databases.json"
+          for database in "ravm-registry-rehearsal" "ravm-data-rehearsal"; do
+            found=$(DATABASE="$database" node -e '
+              const text = require("fs").readFileSync(process.argv[1], "utf8");
+              const listed = JSON.parse(text.slice(text.indexOf("[")));
+              console.log(listed.some((entry) => entry.name === process.env.DATABASE) ? "yes" : "no");
+            ' "$RUNNER_TEMP/databases.json")
+            if [ "$found" = yes ]; then
+              npx wrangler d1 delete "$database" --skip-confirmation
+            fi
+          done
+      - name: Delete its Containers
+        if: always()
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          npx wrangler containers list --json --per-page 1000 > "$RUNNER_TEMP/containers.json"
+          ids=$(PREFIX="$NAME-" node -e '
+            const text = require("fs").readFileSync(process.argv[1], "utf8");
+            const listed = JSON.parse(text.slice(text.indexOf("[")));
+            for (const entry of listed) if (String(entry.name).startsWith(process.env.PREFIX)) console.log(entry.id);
+          ' "$RUNNER_TEMP/containers.json")
+          for id in $ids; do
+            npx wrangler containers delete "$id"
+          done

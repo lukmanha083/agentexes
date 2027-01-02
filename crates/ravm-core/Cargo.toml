@@ -10,6 +10,13 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# A build that has a level after the newest that is released, which
+# writes nothing new but the number of a format and of a batch: what the
+# upgrade of a deployment is rehearsed with (contract 10 §6.5). Never on
+# in a build that is released.
+rehearsal = []
+
 [dependencies]
 ravm-format.workspace = true
 thiserror.workspace = true

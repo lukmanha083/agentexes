@@ -311,6 +311,12 @@ pub extern "C" fn ravm_status() -> i32 {
     gives(Runtime::status)
 }
 
+/// The levels the build runs at (contract 10 §6.2).
+#[unsafe(no_mangle)]
+pub extern "C" fn ravm_levels() -> i32 {
+    gives(Runtime::levels)
+}
+
 /// What the shard says of its load (contract 10 §3.1).
 #[unsafe(no_mangle)]
 pub extern "C" fn ravm_busy() -> i32 {

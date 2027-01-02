@@ -35,6 +35,8 @@
     "quotas": "node scripts/quotas.mjs",
     "overload": "node scripts/overload.mjs",
     "trace": "node scripts/trace.mjs",
+    "upgrade": "node scripts/upgrade.mjs",
+    "levels": "node scripts/levels.mjs",
     "sandbox": "node scripts/sandbox.mjs",
     "containers": "node scripts/containers.mjs",
     "handover": "node scripts/handover.mjs",
