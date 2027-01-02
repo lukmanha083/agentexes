@@ -1,4 +1,5 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
+import { KINDS, MAX_TRACED } from "./trace";
 import { given, type Bound } from "./calls";
 import { COUNTS, GIVES, TAKES } from "./module";
 
@@ -89,6 +90,8 @@ const CALLS: readonly string[] = [...TAKES.filter((name) => name !== "retire" &&
  *    POST /shard/NAME/ring           `?in=`: arms the alarm by hand, for a test
  *    POST /shard/NAME/mark           `?floor=&ratio=`: when the object ends itself to give its memory back, for a test
  *    POST /shard/NAME/strain         `?wait=&clear=&runnable=`: the marks the shard is overloaded by, two in milliseconds and a count of actors, for a test
+ *    POST /shard/NAME/tracing        `{"kinds": ["slices", "turns", "messages", "calls", "exits"], "only": ["SERIAL", …]}`: what the shard is traced by (contract 10 §5.1), in every life of its object; no kind turns it off
+ *    POST /shard/NAME/trace          the oldest records of the trace that were not read (contract 10 §5.2), which are forgotten, and `more` if some are left
  *    POST /shard/NAME/bloat          `?mib=`: has the object take memory until the platform resets it, for a test
  *    POST /shard/NAME/peers          `{"INDEX": "NAME", …}`: which object is which shard of the namespace
  *    POST /shard/NAME/deliver        a batch of another shard, answered with the mark when it is applied (contract 08 §11.2)
@@ -321,7 +324,7 @@ export default {
       }
     }
 
-    const asked = /^\/shard\/([a-z0-9_-]{1,64})\/((?:call|give)\/([a-z_]+)|request|settle|script|measure|fuse|watch|ring|mark|strain|bloat|module|release|follow|retire|peers|deliver|network|bind|resources|mishaps|rows|end|clear)$/.exec(url.pathname);
+    const asked = /^\/shard\/([a-z0-9_-]{1,64})\/((?:call|give)\/([a-z_]+)|request|settle|script|measure|fuse|watch|ring|mark|strain|tracing|trace|bloat|module|release|follow|retire|peers|deliver|network|bind|resources|mishaps|rows|end|clear)$/.exec(url.pathname);
     if (asked === null) return answer(404, { error: "POST /shard/NAME/call/EXPORT" });
     const [, name, what, call] = asked;
     const shard = env.SHARD.get(env.SHARD.idFromName(name!));
@@ -422,6 +425,17 @@ export default {
         if (!Number.isSafeInteger(mib) || mib < 8 || mib > 512) return answer(400, { error: "mib must be a whole number from 8 to 512" });
         return answer(200, await shard.bloat(mib));
       }
+      if (what === "tracing") {
+        const asked = (await request.json().catch(() => null)) as { kinds?: unknown; only?: unknown } | null;
+        const kinds = Array.isArray(asked?.kinds) ? asked.kinds : null;
+        const only = asked?.only === undefined ? [] : Array.isArray(asked.only) ? asked.only : null;
+        const known = (kind: unknown): kind is keyof typeof KINDS => typeof kind === "string" && Object.hasOwn(KINDS, kind);
+        if (kinds === null || only === null || !kinds.every(known) || only.length > MAX_TRACED || !only.every((serial) => typeof serial === "string" && /^[1-9][0-9]{0,19}$/.test(serial) && BigInt(serial) < 1n << 64n)) {
+          return answer(400, { error: `kinds are of ${Object.keys(KINDS).join(", ")}, and only is at most ${MAX_TRACED} serials of actors, as decimal strings` });
+        }
+        return answer(200, await shard.tracing(kinds.reduce((what, kind) => what | KINDS[kind], 0), (only as string[]).map(BigInt)));
+      }
+      if (what === "trace") return answer(200, await shard.trace());
       if (what === "strain") {
         const wait = Number(url.searchParams.get("wait"));
         const clear = Number(url.searchParams.get("clear"));

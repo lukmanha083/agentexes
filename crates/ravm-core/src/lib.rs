@@ -41,5 +41,6 @@ pub mod pending;
 pub mod rtf;
 pub mod shard;
 pub mod store;
+pub mod trace;
 mod walk;
 pub mod word;

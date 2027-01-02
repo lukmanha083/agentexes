@@ -24,7 +24,7 @@ The aim is that **a host can be written from this document alone**, and that two
 | H7 | **The boundary has a number**, which the host asks for before anything else. A host and a module with different numbers do not run together | §1.2 |
 | H8 | **What leaves a shard is given only for transactions that are committed.** The module holds back what the open transaction did; a host cannot let it out by mistake | §5.5 |
 
-An actor goes to another release by an instruction of its own (contract 05 §10.1), asked by a message, for which this boundary has no call beside `ravm_send`. What an actor of a shard, or the shard, is, is §3.12 (contract 10 §4.5), which raised the number of the boundary to 13. What a shard says of its load is §3.11 (contract 10 §3.1), which raised it to 12; the two results `ravm_result` takes for a request that is not begun (contract 10 §8) raised it to 11. A module an actor waits for, and the releases and modules that are taken away from a shard, are §3.10, which raised the number of the boundary to 10; a release as a shard is declared it is in §3.1, which raised it to 9. Host calls are contract 09, whose §9 defines what this boundary has for them, named in §3.9 here: the resources of a deployment and the start of an actor that is granted some, two imports that are not the store's (§4.4), and the requests of asynchronous calls with their results. They raised the number to 8. The times of requests count for `ravm_next_timer` (§3.3) with the timeouts of actors (contract 09 §5.4): a shard with an unanswered request and no actor that waits does not answer −1. Messages to and from other shards came with M7: their calls are contract 08 §10 and are named in §3.8 here, and they raised the number to 6. Each adds calls and raises the number of §1.2; none changes a call defined here but as this paragraph says.
+An actor goes to another release by an instruction of its own (contract 05 §10.1), asked by a message, for which this boundary has no call beside `ravm_send`. The trace of a shard is §3.13 (contract 10 §5), which raised the number of the boundary to 14. What an actor of a shard, or the shard, is, is §3.12 (contract 10 §4.5), which raised the number of the boundary to 13. What a shard says of its load is §3.11 (contract 10 §3.1), which raised it to 12; the two results `ravm_result` takes for a request that is not begun (contract 10 §8) raised it to 11. A module an actor waits for, and the releases and modules that are taken away from a shard, are §3.10, which raised the number of the boundary to 10; a release as a shard is declared it is in §3.1, which raised it to 9. Host calls are contract 09, whose §9 defines what this boundary has for them, named in §3.9 here: the resources of a deployment and the start of an actor that is granted some, two imports that are not the store's (§4.4), and the requests of asynchronous calls with their results. They raised the number to 8. The times of requests count for `ravm_next_timer` (§3.3) with the timeouts of actors (contract 09 §5.4): a shard with an unanswered request and no actor that waits does not answer −1. Messages to and from other shards came with M7: their calls are contract 08 §10 and are named in §3.8 here, and they raised the number to 6. Each adds calls and raises the number of §1.2; none changes a call defined here but as this paragraph says.
 
 ## 1. The module
 
@@ -36,7 +36,7 @@ All arguments and results of the functions are `i32` or `i64`. An `i32` that is 
 
 ### 1.2 The number of the boundary
 
-`ravm_abi() → i32` gives the number of this contract's boundary: **13**. A host calls it first and runs the module only if the number is the one the host was written for. The number is raised when a call is added, removed or changed; the host and the module of one build always agree, so a mismatch is a build that was put together wrongly, and is not something a deploy with two versions brings about (specification §11): each object has the module of its own version.
+`ravm_abi() → i32` gives the number of this contract's boundary: **14**. A host calls it first and runs the module only if the number is the one the host was written for. The number is raised when a call is added, removed or changed; the host and the module of one build always agree, so a mismatch is a build that was put together wrongly, and is not something a deploy with two versions brings about (specification §11): each object has the module of its own version.
 
 ## 2. How bytes cross
 
@@ -106,6 +106,9 @@ A host loads, before every `ravm_open`, every module it gave the shard in an ear
 | 7 | `max_mailbox_messages` | | 15 | `shard_bytes` |
 | 8 | `max_mailbox_bytes` | | 16 | `max_outbox_messages` |
 | | | | 17 | `max_outbox_bytes` |
+| | | | 19 | `max_trace_records` |
+
+The `id` 18 is the level of the stored format (contract 10 §6.2), which no build takes yet.
 
 `max_message_bytes` above 1 MiB is refused: a row holds a message (contract 06 §2.1). So is a value above 2³² − 1 for a parameter that counts actors, words, messages, monitors or bytes (every one but `actor_slice`, `shard_slice`, `max_turn_reductions` and `passivate_after`): the module's memory is addressed with 32 bits, and a host that wants no limit gives 2³² − 1.
 
@@ -235,6 +238,15 @@ It changes nothing, reads no row and is no input: nothing follows it. Before `ra
 | `ravm_inspect(len: i32) → i32` | `serial: u64` | For 0, of the shard: `shard`, `actors`, `max_actors`, `admitted`, `shard_bytes`, `runnable`, `requests`, `release`, each a `uleb`. For the serial of an actor: `status: u8` (0 `running`, which no host is told, 1 `runnable`, 2 `waiting`), `priority: u8` (0 `max`, 1 `high`, 2 `normal`), `durable: u8`, then `release`, `mailbox`, `mailbox_bytes`, `words`, `links`, `monitors`, each a `uleb`, then `name` (`u8` 0, or `u8` 1 and a `text`), `requests: uleb` and `trap_exit: u8` |
 
 What the fields are is contract 10 §4.2 and §4.3, and nothing of them depends on what the shard has in memory. The call is refused with `noproc` when no such actor is alive, with `busy` while the shard recovers, and with `bad_input` for an input that is not eight bytes (§3.7). It is no input and writes nothing, with one exception, that of `ravm_spawn` with `about` (§3.4): an actor that is in the store only is loaded for it, and one whose stored form cannot be read ends by that. The call then answers `noproc` and leaves a transaction open, so a host follows every `noproc` of it with `ravm_run` or `ravm_persist` (§6.2).
+
+### 3.13 The trace
+
+| Export | Input | Output |
+|---|---|---|
+| `ravm_tracing(len: i32) → i32` | `what: u8`, a `uleb` count of at most 64, that many `serial: u64` | Nothing |
+| `ravm_trace() → i32` | | `lost: uleb`, then the records of contract 10 §5.2 |
+
+`what` is the set of kinds of contract 10 §5.1, 0 for none, and the serials the actors that are traced alone; a set with another bit, a count above 64, a serial 0 and bytes after the last are `bad_input`, and leave the trace as it was. Both are refused before `ravm_open` (`bad_state`). Neither is an input: they open no transaction, write nothing and are followed by nothing, and a shard that is traced commits what one that is not commits (contract 10 §5.3). The flag is of the instance, so a host that wants a trace says so after every opening. `max_trace_records` (§3.2) is the most records the shard holds between two calls of `ravm_trace`.
 
 ## 4. What the module imports
 

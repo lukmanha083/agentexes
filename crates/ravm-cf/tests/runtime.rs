@@ -988,6 +988,137 @@ fn a_shard_says_what_an_actor_and_what_itself_is() {
     assert_eq!(runtime.inspect(&[]), Err(Refusal::BadInput));
 }
 
+/// The records of a trace as `ravm_trace` gives them: how many were
+/// dropped, and each record as its tag and its numbers in the order of
+/// its layout (contract 10 §5.2).
+fn traced(runtime: &mut Runtime<Fake>) -> (u64, Vec<(u8, Vec<u64>)>) {
+    let output = runtime.trace().expect("answers");
+    let mut input = Reader::new(&output);
+    let lost = input.uleb64().expect("a count");
+    let mut records = Vec::new();
+    while input.remaining() > 0 {
+        let tag = input.u8().expect("a tag");
+        let wide = |input: &mut Reader<'_>| u64::from_le_bytes(input.array().expect("eight"));
+        let narrow =
+            |input: &mut Reader<'_>| u64::from(u32::from_le_bytes(input.array().expect("four")));
+        let byte = |input: &mut Reader<'_>| u64::from(input.u8().expect("a byte"));
+        let count = |input: &mut Reader<'_>| input.uleb64().expect("a count");
+        let numbers = match tag {
+            0x01 => vec![wide(&mut input)],
+            0x02 => vec![wide(&mut input), count(&mut input), count(&mut input)],
+            0x03 => vec![
+                wide(&mut input),
+                count(&mut input),
+                byte(&mut input),
+                count(&mut input),
+            ],
+            0x04 => vec![
+                wide(&mut input),
+                narrow(&mut input),
+                wide(&mut input),
+                count(&mut input),
+            ],
+            0x05 => vec![wide(&mut input), count(&mut input)],
+            0x06 => vec![
+                narrow(&mut input),
+                wide(&mut input),
+                count(&mut input),
+                byte(&mut input),
+            ],
+            0x07 => vec![wide(&mut input), byte(&mut input), wide(&mut input)],
+            0x08 => vec![wide(&mut input), wide(&mut input), byte(&mut input)],
+            0x09 => vec![wide(&mut input), byte(&mut input)],
+            other => panic!("no record has the tag {other}"),
+        };
+        records.push((tag, numbers));
+    }
+    (lost, records)
+}
+
+#[test]
+fn a_shard_gives_the_trace_it_was_asked_for_and_no_more_than_it_holds() {
+    let host = Fake::default();
+    let (mut runtime, _) = opened(&host, &[]);
+    // Off until it is asked for.
+    spawn(&mut runtime, "durable_counter", "main", &[]);
+    rest(&mut runtime);
+    news(&mut runtime);
+    assert_eq!(traced(&mut runtime), (0, vec![]));
+    let counter = whereis(&mut runtime, "counter");
+
+    // Of every kind, of every actor.
+    assert_eq!(runtime.tracing(&[31, 0]), Ok(vec![]));
+    let before = status(&mut runtime);
+    assert_eq!(runtime.send(&sending(counter, &atom("inc"))), Ok(vec![]));
+    rest(&mut runtime);
+    news(&mut runtime);
+    let (lost, records) = traced(&mut runtime);
+    assert_eq!(lost, 0);
+    let tags: Vec<u8> = records.iter().map(|(tag, _)| *tag).collect();
+    // The time first, then the message taken, slices, and the turn that
+    // committed: the second of the counter.
+    assert_eq!(tags.first(), Some(&0x01));
+    assert!(tags.contains(&0x02), "{tags:?}");
+    let taken = records
+        .iter()
+        .find(|(tag, _)| *tag == 0x05)
+        .expect("a message taken");
+    assert_eq!(taken.1[0], counter);
+    let turn = records
+        .iter()
+        .find(|(tag, _)| *tag == 0x03)
+        .expect("a turn");
+    assert_eq!((turn.1[0], turn.1[2]), (counter, 0), "committed");
+    assert!(turn.1[3] > 0);
+    // It is given once.
+    assert_eq!(traced(&mut runtime), (0, vec![]));
+    // And it was no input: nothing is written for it.
+    assert_eq!(status(&mut runtime).0[0], before.0[0]);
+
+    // Of another actor alone: nothing of the counter.
+    let mut only = vec![31, 1];
+    only.extend_from_slice(&(counter + 1_000).to_le_bytes());
+    assert_eq!(runtime.tracing(&only), Ok(vec![]));
+    assert_eq!(runtime.send(&sending(counter, &atom("inc"))), Ok(vec![]));
+    rest(&mut runtime);
+    news(&mut runtime);
+    assert_eq!(traced(&mut runtime), (0, vec![]));
+
+    // What is no layout is refused, and the trace stays as it was.
+    for bad in [
+        &[][..],
+        &[32, 0],
+        &[31],
+        &[31, 1],
+        &[31, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+        &[31, 65],
+        &[31, 0, 0],
+    ] {
+        assert_eq!(runtime.tracing(bad), Err(Refusal::BadInput), "{bad:?}");
+    }
+
+    // The flag is of the instance: the next has none.
+    assert_eq!(runtime.tracing(&[31, 0]), Ok(vec![]));
+    assert_eq!(runtime.persist(), Ok(1));
+    drop(runtime);
+    let (mut runtime, _) = opened(&host, &[]);
+    assert_eq!(runtime.send(&sending(counter, &atom("inc"))), Ok(vec![]));
+    rest(&mut runtime);
+    news(&mut runtime);
+    assert_eq!(traced(&mut runtime), (0, vec![]));
+
+    // A shard that holds two records drops the older and says how many.
+    drop(runtime);
+    let (mut runtime, _) = opened(&host, &[(19, 2)]);
+    assert_eq!(runtime.tracing(&[31, 0]), Ok(vec![]));
+    assert_eq!(runtime.send(&sending(counter, &atom("inc"))), Ok(vec![]));
+    rest(&mut runtime);
+    news(&mut runtime);
+    let (lost, records) = traced(&mut runtime);
+    assert!(lost > 0);
+    assert_eq!(records.len(), 2);
+}
+
 #[test]
 fn what_is_not_the_call_is_refused_and_changes_nothing() {
     let host = Fake::default();
@@ -1004,6 +1135,8 @@ fn what_is_not_the_call_is_refused_and_changes_nothing() {
     assert_eq!(runtime.channels(), Err(Refusal::BadState));
     assert_eq!(runtime.busy(), Err(Refusal::BadState));
     assert_eq!(runtime.inspect(&[0; 8]), Err(Refusal::BadState));
+    assert_eq!(runtime.tracing(&[31, 0]), Err(Refusal::BadState));
+    assert_eq!(runtime.trace(), Err(Refusal::BadState));
     assert_eq!(runtime.batch(2), Err(Refusal::BadState));
     assert_eq!(runtime.acked(&[]), Err(Refusal::BadState));
     assert_eq!(runtime.deliver(&[]), Err(Refusal::BadState));

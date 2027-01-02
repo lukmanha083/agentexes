@@ -17,6 +17,7 @@ use ravm_core::shard::{
     SendError, Shard, SpawnError,
 };
 use ravm_core::store::{Store, StoreError};
+use ravm_core::trace::{self, Traced};
 use ravm_format::module::{DEFAULT_MAX_MODULE_BYTES, Module, hash};
 use ravm_format::rtf::{Context, DecodeOptions, decode_document, encode_document};
 use ravm_format::term::{HASH_BYTES, Id, Term};
@@ -319,6 +320,9 @@ fn config(input: &mut Reader<'_>) -> Result<Config, Refusal> {
             15 => config.shard_bytes = size?,
             16 => config.max_outbox_messages = size?,
             17 => config.max_outbox_bytes = size?,
+            // 18 is the level of a deployment (contract 10 §6.2), which
+            // this build does not take yet.
+            19 => config.max_trace_records = size?,
             _ => return Err(Refusal::BadInput),
         }
     }
@@ -1155,6 +1159,142 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
         write_uleb(&mut output, full);
         write_uleb(&mut output, bad);
         Ok(output)
+    }
+
+    /// `ravm_tracing`: turns the trace on and off (contract 10 §5.1).
+    /// `what: u8`, a set of kinds of record, and a count of at most 64
+    /// with that many `serial: u64`, the actors that are traced alone.
+    /// It holds for this instance and changes nothing the shard does:
+    /// no input.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::BadInput`] for a kind there is none of, more actors
+    /// than 64 or a serial of 0, and those of every call after
+    /// `ravm_open`.
+    pub fn tracing(&mut self, input: &[u8]) -> Result<Vec<u8>, Refusal> {
+        let (shard, _) = self.shard()?;
+        let mut input = Reader::new(input);
+        let what = read(input.u8())?;
+        let count = read(usize::try_from(read(input.uleb64())?))?;
+        if what & !trace::ALL != 0 || count > trace::MAX_TRACED {
+            return Err(Refusal::BadInput);
+        }
+        let mut only = Vec::with_capacity(count);
+        for _ in 0..count {
+            only.push(NonZeroU64::new(number(&mut input)?).ok_or(Refusal::BadInput)?);
+        }
+        ended(&input)?;
+        if !shard.tracing(what, &only) {
+            return Err(Refusal::BadInput);
+        }
+        Ok(Vec::new())
+    }
+
+    /// `ravm_trace`: the records of the trace since the last call
+    /// (contract 10 §5.2): how many were dropped, and the records in
+    /// the order they were made. No input, and no transaction.
+    ///
+    /// # Errors
+    ///
+    /// Those of every call after `ravm_open`.
+    pub fn trace(&mut self) -> Result<Vec<u8>, Refusal> {
+        let (shard, _) = self.shard()?;
+        let (lost, records) = shard.traced();
+        let mut out = Vec::new();
+        write_uleb(&mut out, lost);
+        let serial = |out: &mut Vec<u8>, serial: NonZeroU64| {
+            out.extend_from_slice(&serial.get().to_le_bytes());
+        };
+        for record in records {
+            match record {
+                Traced::Time(now) => {
+                    out.push(0x01);
+                    let now = i64::try_from(now).unwrap_or(i64::MAX);
+                    out.extend_from_slice(&now.to_le_bytes());
+                }
+                Traced::Slice {
+                    serial: actor,
+                    reductions,
+                    beyond,
+                } => {
+                    out.push(0x02);
+                    serial(&mut out, actor);
+                    write_uleb(&mut out, reductions);
+                    write_uleb(&mut out, beyond);
+                }
+                Traced::Turn {
+                    serial: actor,
+                    turn,
+                    outcome,
+                    reductions,
+                } => {
+                    out.push(0x03);
+                    serial(&mut out, actor);
+                    write_uleb(&mut out, turn);
+                    out.push(outcome);
+                    write_uleb(&mut out, reductions);
+                }
+                Traced::Sent {
+                    from,
+                    shard,
+                    to,
+                    bytes,
+                } => {
+                    out.push(0x04);
+                    serial(&mut out, from);
+                    out.extend_from_slice(&shard.to_le_bytes());
+                    serial(&mut out, to);
+                    write_uleb(&mut out, bytes as u64);
+                }
+                Traced::Taken {
+                    serial: actor,
+                    bytes,
+                } => {
+                    out.push(0x05);
+                    serial(&mut out, actor);
+                    write_uleb(&mut out, bytes as u64);
+                }
+                Traced::Arrived {
+                    shard,
+                    to,
+                    bytes,
+                    delivered,
+                } => {
+                    out.push(0x06);
+                    out.extend_from_slice(&shard.to_le_bytes());
+                    serial(&mut out, to);
+                    write_uleb(&mut out, bytes as u64);
+                    out.push(u8::from(!delivered));
+                }
+                Traced::Call {
+                    serial: actor,
+                    function,
+                    reference,
+                } => {
+                    out.push(0x07);
+                    serial(&mut out, actor);
+                    out.push(function);
+                    out.extend_from_slice(&reference.to_le_bytes());
+                }
+                Traced::Reply {
+                    serial: actor,
+                    reference,
+                    ok,
+                } => {
+                    out.push(0x08);
+                    serial(&mut out, actor);
+                    out.extend_from_slice(&reference.to_le_bytes());
+                    out.push(u8::from(ok));
+                }
+                Traced::Exit { serial: actor, how } => {
+                    out.push(0x09);
+                    serial(&mut out, actor);
+                    out.push(how);
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// `ravm_inspect`: what an actor of the shard is, or with the serial

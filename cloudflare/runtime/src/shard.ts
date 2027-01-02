@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import module from "./built/ravm_cf.wasm";
 import { BAD_BATCH, BAD_INPUT, BAD_MODULE, BAD_RELEASE, BAD_STATE, BUSY, Failed, GIVES, Runtime, STOPPED, TAKES } from "./module";
+import { traced, tracingOf, type Traced } from "./trace";
 import { type Bound, type Call, ONCE, type Resource, countedAs, failed, keyOf, make, refused, requested, resources as resourcesOf } from "./calls";
 import { Holder } from "./share";
 import { deployed, NAMESPACE, releaseOf } from "./registry";
@@ -323,6 +324,15 @@ const NEAR_MS = 15;
  *  object activates itself from in a later life, until its modules come
  *  from elsewhere (issue #131). */
 const ACTIVATION = "h_activation";
+/** What the object traces its shard by (contract 10 §5.1): the input
+ *  of `ravm_tracing`, which it gives every instance. The runtime stores
+ *  no flag, so the object does. */
+const TRACING = "h_tracing";
+/** The most bytes of records the object holds of a trace until it is
+ *  read: the oldest go for new ones, and are counted. */
+const TRACE_BYTES = 4 << 20;
+/** The most bytes of records one answer gives as JSON. */
+const TRACE_ANSWER = 256 << 10;
 /** The table beside it that holds the input of `ravm_resources`, in one
  *  row, if the shard was given resources. It is a table of its own so
  *  that a release before it, which a rollback brings back, still reads
@@ -570,6 +580,18 @@ export class Shard extends DurableObject<Env> {
   /** Whether the instance in memory has opened its shard: one that a
    *  test or a caller made has not until its `open`. */
   #opened = false;
+  /** The input of `ravm_tracing` the shard is traced by, null for no
+   *  trace, and undefined before it was read from the table. */
+  #tracing: Uint8Array | null | undefined = undefined;
+  /** The instance that was told so. */
+  #tracedIn: Runtime | null = null;
+  /** The records of the trace that were not read yet, as the shard gave
+   *  them, oldest first, and their bytes together. */
+  #traces: Uint8Array[] = [];
+  #traceBytes = 0;
+  /** What was dropped of the trace since it was last read: records, by
+   *  the shard, and bytes of records, by the object. */
+  #traceLost = { records: 0n, bytes: 0 };
   /** What the alarm is armed for, null for none; not known at first. */
   #armed: number | null | undefined = undefined;
   /** Ends the wait of a pump that waits for a timeout that is near. */
@@ -727,6 +749,7 @@ export class Shard extends DurableObject<Env> {
       if (name === "resources" && result >= 0) this.#resources = input;
       if (name === "open" && result >= 0) {
         this.#opened = true;
+        this.#traced(runtime);
         // The rows `#keep` wrote, in their order.
         for (const [n, { identity }] of this.#staged.entries()) if (identity !== undefined) this.#rows.set(identity, n);
         this.#base = runtime.memory_bytes();
@@ -911,6 +934,9 @@ export class Shard extends DurableObject<Env> {
         if (result < 0) why = runtime.store.failed ?? `the shard was not opened: ${result}`;
         else {
           this.#opened = true;
+          // Before the first input of this life: a batch that wakes
+          // the object is applied at once, and is in the trace.
+          this.#traced(runtime);
           this.#base = runtime.memory_bytes();
           this.#equip(open, resources, binding);
         }
@@ -1612,6 +1638,7 @@ export class Shard extends DurableObject<Env> {
         // A shard the pump runs has a host that gives it the modules
         // it asks for (contract 07 §3.10).
         if (!this.#fetches) this.#fetches = runtime.takes("fetching", new Uint8Array([1]))[0] >= 0;
+        this.#traced(runtime);
         runtime.advance(Date.now());
         result = runtime.run();
         this.slices += 1;
@@ -1621,6 +1648,7 @@ export class Shard extends DurableObject<Env> {
         }
         if (result === 0) timer = runtime.next_timer();
         this.#crowd(this.#load(), Date.now());
+        this.#traced(runtime);
         // After the commit, and after `stopped` too: what was committed
         // before may leave (contract 07 §3.6).
         this.#news(runtime);
@@ -1946,6 +1974,7 @@ export class Shard extends DurableObject<Env> {
    *  whoever waits for something of it (contract 07 §6.4). */
   #drop(why: string): void {
     this.#runtime = null;
+    this.#tracedIn = null;
     this.#opened = false;
     this.#given = [];
     this.#staged = [];
@@ -2350,6 +2379,107 @@ export class Shard extends DurableObject<Env> {
     this.#mark = mark;
   }
 
+  /** What the shard is traced by, as the table says it for every life
+   *  of the object. */
+  #wantsTrace(): Uint8Array | null {
+    if (this.#tracing === undefined) {
+      const sql = this.ctx.storage.sql;
+      const there = sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", TRACING).toArray().length > 0;
+      const [row] = there ? sql.exec<{ bytes: ArrayBuffer }>(`SELECT bytes FROM ${TRACING} WHERE n = 0`).toArray() : [];
+      this.#tracing = row === undefined ? null : new Uint8Array(row.bytes);
+    }
+    return this.#tracing;
+  }
+
+  /** Tells an instance that was not told what the shard is traced by,
+   *  and takes the records it has made (contract 10 §5.2): a call that
+   *  is no input and opens no transaction. */
+  #traced(runtime: Runtime): void {
+    const wanted = this.#wantsTrace();
+    if (wanted === null || !this.#opened) return;
+    try {
+      if (this.#tracedIn !== runtime) {
+        if (runtime.takes("tracing", wanted)[0] < 0) return;
+        this.#tracedIn = runtime;
+      }
+      const [result, output] = runtime.gives("trace");
+      if (result <= 0) return;
+      const [lost, at] = uleb(output, 0);
+      this.#traceLost.records += lost;
+      if (at >= output.length) return;
+      const records = output.slice(at);
+      this.#traces.push(records);
+      this.#traceBytes += records.length;
+      while (this.#traceBytes > TRACE_BYTES && this.#traces.length > 1) {
+        const oldest = this.#traces.shift()!;
+        this.#traceBytes -= oldest.length;
+        this.#traceLost.bytes += oldest.length;
+      }
+    } catch {
+      // The module trapped: the pump finds and reports it.
+    }
+  }
+
+  /** Turns the trace of the shard on and off (contract 10 §5.1), for
+   *  this life of the object and those after it: `what` is the set of
+   *  kinds, 0 for none, and `only` the actors that are traced alone.
+   *  What was held of a trace before is forgotten. */
+  async tracing(what: number, only: bigint[]): Promise<{ what: number; only: number }> {
+    const input = tracingOf(what, only);
+    const sql = this.ctx.storage.sql;
+    this.ctx.storage.transactionSync(() => {
+      sql.exec(`CREATE TABLE IF NOT EXISTS ${TRACING} (n INTEGER PRIMARY KEY, bytes BLOB NOT NULL)`);
+      sql.exec(`DELETE FROM ${TRACING}`);
+      if (what !== 0) sql.exec(`INSERT INTO ${TRACING} (n, bytes) VALUES (0, ?1)`, input);
+    });
+    this.#tracing = what === 0 ? null : input;
+    this.#tracedIn = null;
+    this.#forget();
+    // An instance that runs is told at once, a trace that ends too.
+    if (this.#activate() && this.#opened) {
+      const runtime = this.#runtime!;
+      try {
+        // What the shard holds is of the trace before, and goes with it.
+        runtime.gives("trace");
+        if (what === 0) runtime.takes("tracing", input);
+        else this.#traced(runtime);
+      } catch {
+        // The module trapped: the pump finds and reports it.
+      }
+    }
+    return { what, only: only.length };
+  }
+
+  /** Forgets what is held of a trace. */
+  #forget(): void {
+    this.#traces = [];
+    this.#traceBytes = 0;
+    this.#traceLost = { records: 0n, bytes: 0 };
+  }
+
+  /** The oldest records of the trace that were not read yet, which are
+   *  forgotten: for an operator alone, since they are of turns that did
+   *  not commit too (contract 10 §5.2). One answer has `TRACE_ANSWER`
+   *  bytes of records or one piece that is larger, so that a long trace
+   *  is not made into objects at once in the memory its shard has; `more`
+   *  says that records are left. `lost` is what the shard dropped, in
+   *  records, and `lost_bytes` what the object dropped of what it
+   *  held, both since the last answer. */
+  async trace(): Promise<{ tracing: boolean; lost: number; lost_bytes: number; records: Traced[]; more: boolean }> {
+    const wanted = this.#wantsTrace();
+    if (wanted !== null && this.#activate() && this.#opened) this.#traced(this.#runtime!);
+    const records: Traced[] = [];
+    for (let bytes = 0; this.#traces.length > 0 && (bytes === 0 || bytes + this.#traces[0]!.length <= TRACE_ANSWER); ) {
+      const piece = this.#traces.shift()!;
+      bytes += piece.length;
+      this.#traceBytes -= piece.length;
+      for (const record of traced(piece)) records.push(record);
+    }
+    const lost = this.#traceLost;
+    this.#traceLost = { records: 0n, bytes: 0 };
+    return { tracing: wanted !== null, lost: Number(lost.records), lost_bytes: lost.bytes, records, more: this.#traces.length > 0 };
+  }
+
   /** For a test: the marks a shard is overloaded by. */
   async strain(strain: Strain): Promise<void> {
     this.#strain = strain;
@@ -2586,6 +2716,8 @@ export class Shard extends DurableObject<Env> {
   async clear(): Promise<void> {
     this.#drop("the storage of the shard is deleted");
     this.#scripted = null;
+    this.#forget();
+    this.#tracing = undefined;
     this.#ballast.length = 0;
     this.#peers = null;
     this.#channels.clear();

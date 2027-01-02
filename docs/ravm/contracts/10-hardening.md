@@ -9,7 +9,7 @@ Until M9 a namespace is bounded shard by shard: each has its limits (05 §3.5, 0
 
 Three of them were named as left out by the contracts before: the slices of a trace and reading what an actor is (07 §7), introspection as a host function (09 §12), and how a release learns that no shard of the release before it is left (08 §12). Each is an addition. No call, record, row or batch that is defined before this contract changes, with one exception that §8 states: `ravm_result` takes two results for a request that was not begun.
 
-The issues of M9 that build it are named where they begin: §2, §3 and §4 are built, §5 and §6 not yet.
+The issues of M9 that build it are named where they begin: §2 to §5 are built, §6 not yet.
 
 ---
 
@@ -268,9 +268,9 @@ Built by issue #280.
 |---|---|---|
 | The time | `0x01`, `now: i64` | The shard is told a later time (05 §3.4), before the next record |
 | A slice | `0x02`, `serial: u64`, `reductions: uleb`, `beyond: uleb` | An actor ran for a slice: what it spent of it, and what its last instruction cost beyond it |
-| A turn | `0x03`, `serial: u64`, `turn: uleb`, `outcome: u8`, `reductions: uleb` | A turn ended. `outcome` is 0 committed, 1 aborted, 2 the actor ended with it |
+| A turn | `0x03`, `serial: u64`, `turn: uleb`, `outcome: u8`, `reductions: uleb` | A turn ended. `outcome` is 0 committed, 1 aborted, 2 the actor ended with it. A turn that ended at a receive has committed when its effects are applied, also when a signal ends its actor before it looks for a message. An actor that ends while it looks for a message or waits for one has no record of a turn for it, since its last turn has committed, but for one whose search passed the ceiling of a turn (05 §2.7): that is the turn it would have begun, aborted |
 | A message sent | `0x04`, `from: u64`, `shard: u32`, `to: u64`, `bytes: uleb` | The effect of a `SEND` is applied at the commit of its turn (05 §2.3). `shard` is that of the receiver, this one's for a local send |
-| A message taken | `0x05`, `serial: u64`, `bytes: uleb` | An actor takes a message from its mailbox. A message does not say who sent it, and a trace does not add that |
+| A message taken | `0x05`, `serial: u64`, `bytes: uleb` | An actor takes a message from its mailbox: `bytes` is its whole document, with the reason of an `'EXIT'` or a `'DOWN'`. A message does not say who sent it, and a trace does not add that |
 | A message of another shard that arrived | `0x06`, `shard: u32`, `to: u64`, `bytes: uleb`, `how: u8` | A record of the kind `message` of a batch of that shard is applied (08 §3, §6): `how` is 0 delivered, 1 dropped. A record of a channel does not say who sent a message, so neither does this |
 | A host call | `0x07`, `serial: u64`, `function: u8`, `ref: u64` | A `HOST_CALL` passed its checks: `function` as in 09 §9.3, `ref` 0 for an immediate call |
 | A reply | `0x08`, `serial: u64`, `ref: u64`, `ok: u8` | The reply of a request is delivered (09 §3.4): `ok` is 1 for `{ok, _}` |
@@ -285,7 +285,7 @@ Built by issue #280.
 
 | | |
 |---|---|
-| `max_trace_records`: the most the shard holds between two calls of `ravm_trace` | 4,096, **Proposed**. A parameter of the shard (§8). The oldest is dropped for a new one, and counted in `lost` |
+| `max_trace_records`: the most the shard holds between two calls of `ravm_trace` | 32,768, **Proposed** until it is measured in a Durable Object (`calibration.md` §18, natively and in Wasmtime: what a shard slice of the default size makes of records of every kind, which 4,096, as this document first had it, held a fifth to a third of). A parameter of the shard (§8). The oldest is dropped for a new one, and counted in `lost` |
 | Reductions | None. A trace is charged to no actor and to no shard slice |
 | The budget | What the trace holds is not part of what the shard counts (specification §7.6): it is bounded by its parameter, as the code and the atoms are by theirs |
 
@@ -374,7 +374,7 @@ What contract 07 gets for this contract, each with the issue that builds it; the
 | Parameter of a shard (07 §3.2) | `id` | Default |
 |---|---|---|
 | `level` | 18 | The `oldest` of the build |
-| `max_trace_records` | 19 | 4,096 |
+| `max_trace_records` | 19 | 32,768 |
 
 The kind `inspect` is 9 in `ravm_resources` (09 §9.1), with `rights` 0 and `keyed` 0 and an empty scope; a list that says otherwise is `bad_input`. The functions `inspect.actor` and `inspect.shard` are 14 and 15 in the order of 09 §11. Neither needs an import: what they give is the shard's own.
 

@@ -24,6 +24,7 @@ use ravm_core::shard::{
     Config, Priority, Progress, Record, SIGNAL_REDUCTIONS, Shard, TOLD_REDUCTIONS,
 };
 use ravm_core::store::MemoryStore;
+use ravm_core::trace;
 use ravm_format::module::DEFAULT_MAX_MODULE_BYTES;
 use ravm_format::rasm::assemble;
 use ravm_format::rtf::{Context, encode_document};
@@ -75,9 +76,9 @@ fn main() {
         channel_at_its_limits();
         return;
     }
-    // `calibrate channel` measures only a channel at its limits.
-    if std::env::args().nth(1).as_deref() == Some("channel") {
-        channel_at_its_limits();
+    // `calibrate trace` measures only what a trace costs.
+    if std::env::args().nth(1).as_deref() == Some("trace") {
+        traced();
         return;
     }
     let machine = Machine::new();
@@ -295,6 +296,47 @@ fn shard_workloads(workloads: &[ActorWorkload]) {
             best.actors,
             best.time.as_secs_f64() * 1e3,
             best.time.as_secs_f64() * 1e9 / best.reductions as f64
+        );
+    }
+}
+
+/// What a trace costs (contract 10 §5.3): the workloads of actors with
+/// no trace, with one of every kind, and with one of turns alone, each
+/// taken after every shard slice.
+fn traced() {
+    let world = World::new();
+    println!(
+        "| Workload | Reductions | Off | Every kind | Records | Dropped | Turns alone | Records |"
+    );
+    println!("|---|---:|---:|---:|---:|---:|---:|---:|");
+    for workload in &ACTOR_WORKLOADS {
+        // The three in turn, so that what the machine does meanwhile
+        // falls on each alike.
+        let kinds = [0, trace::ALL, trace::TURNS];
+        let mut best = kinds.map(|what| world.run_traced(workload, what));
+        let begun = Instant::now();
+        while begun.elapsed() < 3 * MEASURE {
+            for (best, what) in best.iter_mut().zip(kinds) {
+                let cost = world.run_traced(workload, what);
+                if cost.time < best.time {
+                    *best = cost;
+                }
+            }
+        }
+        let each = |cost: &workloads::actors::ActorCost| {
+            cost.time.as_secs_f64() * 1e9 / cost.reductions as f64
+        };
+        let [off, all, turns] = &best;
+        println!(
+            "| `{}` | {} | {:.2} ns | {:.2} ns | {} | {} | {:.2} ns | {} |",
+            workload.name,
+            off.reductions,
+            each(off),
+            each(all),
+            all.traced,
+            all.lost,
+            each(turns),
+            turns.traced
         );
     }
 }

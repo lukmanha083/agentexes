@@ -440,3 +440,21 @@ The limits of contract 08 §8 are confirmed by it and stay: a full channel is ca
 
 - **An upgrade is a turn of the actor**, and costs what a durable turn costs (§11, §12): some 0.2 ms an actor here, most of it the commits, with two rows written for each of a thousand and 2.6 for each of ten thousand. Ten thousand took ten times as long as a thousand, and the actors that were out of memory were loaded for it, which is most of the count alone.
 - **What a shard reads to take a release away** is a row or two of every durable actor (`platform.md` §35.4), so its time is the actors' count: bounded at 10,000 (`RETIRE_ROWS`), above which the shard does not look, and said so in 0.48 s.
+
+## 18. A trace (M9, issue #280)
+
+A trace (contract 10 §5) charges no reductions, so what it costs is time alone: `cargo run --release -p ravm-core --example calibrate -- trace` runs the workloads of actors (§8) with no trace, with one of every kind and with one of turns alone, the three in turn, and takes the records after every shard slice as a host does. On the machine of §1, 2 January 2027, the fastest run of each, in ns per reduction:
+
+| Workload | Native: off | Every kind | Turns alone | Wasm: off | Every kind | Turns alone | Records of every kind | Of turns alone |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `send` | 18.58 | 20.65 | 18.61 | 32.87 | 32.99 | 33.08 | 160,040 | 40,004 |
+| `spawn` | 28.81 | 28.54 | 29.10 | 32.21 | 32.71 | 32.56 | 35,228 | 10,002 |
+| `commit` | 17.21 | 17.93 | 17.49 | 26.70 | 29.03 | 28.05 | 200,012 | 100,002 |
+| `busy` | 19.08 | 19.95 | 19.24 | 32.98 | 33.88 | 34.16 | 1,032,700 | 251,252 |
+
+Wasm is `--target wasm32-wasip1` in Wasmtime. The machine ran faster on this day than on those of §8: the columns are held against each other, not against the tables before.
+
+- **A trace of every kind costs up to a tenth of a shard's time**: between nothing that the run tells apart and 11 % natively (`send`), and up to 9 % in Wasm (`commit`, whose turns do nothing: two records for thirteen reductions); one of turns alone up to 5 %. It makes no row and charges nothing, so a shard's rate in reductions a second falls by that much and nothing else changes. Two runs of one build differ by 2 to 3 % here, so the smaller figures are not told apart from none.
+- **With the flag off the module is no slower than before.** The same program built from the commit before the trace, run in turn with this one: in Wasm `send` 32.4 against 32.9 ns, `spawn` 31.1 to 31.4 against 31.5 to 31.6, `commit` 26.9 to 27.1 against 26.8 to 27.1, `busy` 32.6 to 33.0 against 32.8 to 33.0, which is within what two runs of one build differ by. Natively three of the four are level too (`send` 18.0 to 18.5 against 17.9 to 18.3, `commit` 16.4 to 17.1 against 16.8 to 17.2, `spawn` at 21.4 or at 27.5 in either build, by where the machine put it), and `busy` is 3 % slower (18.2 against 18.7 to 19.1). That stayed when the hooks were compiled out, so it is not what a hook does; that it is where the code of the shard lies is a guess that was not shown. What a hook does when the trace is off is one test of a byte. The first build did more, it emptied the list of the host calls of a slice after every slice, and that cost `commit` a tenth; the list is looked at only when it holds something now (`Shard::called`).
+- **What a shard holds of a trace** is `max_trace_records` records of at most 40 bytes (`tests/trace.rs` holds that): 1.25 MiB at the default, and nothing while no trace is on, outside the shard's budget.
+- **The default of `max_trace_records` is 32,768 for these runs.** A shard slice of the default size (150,000 reductions) made up to 23,000 records of every kind here, so a host that takes the trace after every shard slice lost none. With 4,096, which contract 10 first proposed, the same runs lost two thirds to four fifths of their records, and were told how many. A shard of shorter turns than these makes more: a host that loses records asks for fewer kinds or for some actors alone, or gives the shard a larger bound.

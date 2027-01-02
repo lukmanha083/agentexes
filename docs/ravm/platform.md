@@ -1949,3 +1949,32 @@ Under `wrangler dev` on 2 January 2027 (`npm run keys`, `results/keys-local.json
 - **No list of the actors of a shard**, and nothing of another shard (contract 10 §11): a key that may inspect addresses is told what the actor of an address it guesses is, and not which addresses there are.
 - **The standard library has nothing for it**: its conventions (`library-conventions.md`) name no function of introspection, and a supervisor that wants the mailbox of a child calls `inspect.actor` with a capability it was given. A function of `supervisor` that says what its children are is a later issue, when a program needs it.
 - **What a turn has done so far is not said to its own actor** (§39.1): BEAM's `process_info(self())` says it. It would need a walk over the effects of the turn at every call, charged by their number.
+
+## 40. Tracing (issue #280)
+
+What contract 10 §5 fixes, as the runtime and the Worker have it.
+
+### 40.1 How it is built
+
+- **The shard makes a record where the thing happens** (`trace.rs` of `ravm-core`; `Shard::note`): a slice, a turn at its commit and at its abort, a message sent, taken, and one of another shard that arrived, a host call, a reply, an exit, and the time before the first record after it changed. A record holds sizes and identities and no term. The flag is a set of kinds and at most 64 actors (`Shard::tracing`), of the instance, and the shard holds `max_trace_records` records, drops the oldest and counts them (`Shard::traced`).
+- **A shard with a trace on does what it does with it off.** A hook reads nothing of the store, charges nothing and changes no actor, and the trace is no part of what the shard counts of its memory. Every sweep of `tests/crash.rs` loses a shard at every write with the trace on, and one test holds a run with it, one without and one that holds three records against each other, over a store and with shards lost; a replay through the boundary turns it on in every life and takes it at every time it is told, natively, through the module in Wasmtime and in a Durable Object (`npm run sim`), where the three gave the same.
+- **Through the boundary** it is `ravm_tracing` and `ravm_trace` (contract 07 §3.13; the number of the boundary is 14 with them), neither an input.
+- **The object keeps what its shard is traced by** in a table of its own (`h_tracing`; `POST /shard/NAME/tracing`), since the flag is of the instance, and tells every instance it makes, at its opening, so that a batch which wakes the object is in the trace. Its pump takes the records after every slice into the object's memory (`#traced` of `shard.ts`): four mebibytes of them at most, the oldest dropped and counted, and **no row**. `POST /shard/NAME/trace` gives the oldest of them as JSON (`src/trace.ts`), a quarter of a mebibyte of records an answer, says whether more are left, and forgets what it gave: a long trace is not made into objects at once in the memory its shard has. Both are of the door, which the key with `admin` alone reaches: a trace says what did not commit too, and how large the messages of every actor are.
+- **Where the records go** is so far the one who asks for them. Nothing is written to the log of the Worker, to a tail or to a bucket: each would cost for every record of a busy shard, and none is needed to follow a request, which is asked for afterwards. A trace is lost with the memory of its object, as the contract has it (§5.3).
+
+### 40.2 What was seen
+
+Under `wrangler dev` on 2 January 2027 (`npm run trace`, `results/trace-local.json`; every expectation held):
+
+- **A request through the gateway is followed from the trace of its shard**: the request actor sent the waiting actor a message of 13 bytes, which that took, its answer of 7 bytes was sent and taken, and the request ended as the gateway said it did, in that order, in 13 records.
+- **Messages are followed across two shards**: a feed of one shard sent a gather of another three numbers and `done`; the four records of what was sent in the one trace are, in their order and as large, the four that arrived in the other and the four the gather took. What the herald of the test sent the feed is in its trace as arrived from that shard.
+- **No request from outside crosses shards by itself.** No term from outside holds a Pid (specification §10.6), so a request of the gateway has no actor of another shard to ask, and the two shards above are of the test's own and not of the deployment. The issue asked for a request of the gateway followed across two shards; what is shown is the two halves of it.
+- **The next life of an object is traced** without being asked again, and a trace that was turned off gives nothing. A trace of one actor alone had records of no other.
+- **A request that computes 200,000 steps** took 45 ms in the median of twenty with the trace off and 45 ms with it on, and in two earlier runs 56 and 47, and 94 and 95: what the trace costs a request is below what two runs differ by here. What it costs a shard's time is `calibration.md` §18: up to a tenth with every kind on, and nothing that is told apart with it off.
+
+### 40.3 What is not there yet
+
+- **It was not run on Cloudflare** before the preview of its pull request; the times above are of one machine.
+- **Nothing joins the traces for an operator**: the script does it by the order of the records (contract 10 §5.2), and the gateway has no route that gives the trace of a request. A request has no identity that its messages carry, so following one is reading the records of the actors it touched.
+- **No record leaves the object by itself** (§40.1). A shard that is traced for long and read seldom drops its oldest records, and says how many.
+- **Nothing of a trace is for a key** other than the one with `admin`.

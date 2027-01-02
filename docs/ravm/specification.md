@@ -153,7 +153,7 @@ Verdicts: **Adopt** (same semantics), **Adapt** (same purpose, different mechani
 | Global registry (`global`, `pg`) | Adapt | A name hashes to a slot and a slot belongs to a shard, so the name is the route; no registry service on the message path (§10.3) |
 | `hibernate` | Adapt | Becomes passivation to SQLite (§8.5) |
 | Priorities (max, high, normal, low) | Adopt in stages | `normal` and `high` for user actors; `max` for system actors |
-| `process_info`, tracing | Adopt in stages | Introspection host API; trace hooks behind a flag |
+| `process_info`, tracing | Adopt in stages | Introspection host API; trace hooks behind a flag (`contracts/10-hardening.md` §4, §5) |
 | Unforgeable identity | BEAM has none (`list_to_pid`) | PIDs and capabilities cannot be constructed from data (§13) |
 
 ### 4.4 Scheduler
@@ -502,7 +502,7 @@ One transaction of the store per event batch (in SQLite, one SQL transaction). I
 
 An operation of the store that fails stops the shard: it runs no actor and takes no input, its memory is dropped with the open transaction, and the host activates it again from the store (contract 06 §9.1). An actor under which the store fails, where it reserved serials, runs no further: no handler of its sees the failure.
 
-The shard ends the transaction when a shard slice leaves it settled, and when the host asks after an input it took between two slices. What the shard records of its run (actors that began and ended, slices) is a trace of its memory and is there at once: the records of the open transaction are not durable, and a host lets nothing that follows from them out before the transaction has ended. Of a shard that has stopped, only the records of committed transactions are left.
+The shard ends the transaction when a shard slice leaves it settled, and when the host asks after an input it took between two slices. What the shard records of its run (actors that began and ended, slices) is a trace of its memory and is there at once, as is the trace a host turns on (`contracts/10-hardening.md` §5), which says what did not commit too and is for an operator alone: the records of the open transaction are not durable, and a host lets nothing that follows from them out before the transaction has ended. Of a shard that has stopped, only the records of committed transactions are left.
 
 Only after the transaction is durable are outbox messages transmitted and host calls started. Durable Objects hold outgoing network messages until pending writes are confirmed (output gates), which supports this ordering. M6a found that the gate holds a call to another Durable Object as it holds a response (§18, fact 5): the adapter lets messages out after the commit without waiting for it to be durable, and an object that is lost before then takes them with it.
 

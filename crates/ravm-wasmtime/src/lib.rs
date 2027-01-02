@@ -182,6 +182,19 @@ pub trait Boundary {
     ///
     /// As [`Boundary::load`].
     fn inspect(&mut self, input: &[u8]) -> Result<Vec<u8>>;
+    /// `ravm_tracing`: turns the trace on and off (contract 10 §5.1).
+    ///
+    /// # Errors
+    ///
+    /// As [`Boundary::load`].
+    fn tracing(&mut self, input: &[u8]) -> Result<Vec<u8>>;
+    /// `ravm_trace`: the records of the trace since the last call
+    /// (contract 10 §5.2).
+    ///
+    /// # Errors
+    ///
+    /// As [`Boundary::load`].
+    fn trace(&mut self) -> Result<Vec<u8>>;
     /// `ravm_batch`: the batch for the shard `peer`, or no bytes.
     ///
     /// # Errors
