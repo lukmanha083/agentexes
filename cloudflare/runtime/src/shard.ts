@@ -2438,10 +2438,14 @@ export class Shard extends DurableObject<Env> {
     // An instance that runs is told at once, a trace that ends too.
     if (this.#activate() && this.#opened) {
       const runtime = this.#runtime!;
-      if (what === 0) {
-        runtime.takes("tracing", input);
+      try {
+        // What the shard holds is of the trace before, and goes with it.
         runtime.gives("trace");
-      } else this.#traced(runtime);
+        if (what === 0) runtime.takes("tracing", input);
+        else this.#traced(runtime);
+      } catch {
+        // The module trapped: the pump finds and reports it.
+      }
     }
     return { what, only: only.length };
   }

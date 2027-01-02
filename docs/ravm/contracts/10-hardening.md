@@ -285,7 +285,7 @@ Built by issue #280.
 
 | | |
 |---|---|
-| `max_trace_records`: the most the shard holds between two calls of `ravm_trace` | 32,768, **Confirmed** (`calibration.md` §18: what a shard slice of the default size makes of records of every kind, which 4,096, as this document first had it, held a fifth to a third of). A parameter of the shard (§8). The oldest is dropped for a new one, and counted in `lost` |
+| `max_trace_records`: the most the shard holds between two calls of `ravm_trace` | 32,768, **Proposed** until it is measured in a Durable Object (`calibration.md` §18, natively and in Wasmtime: what a shard slice of the default size makes of records of every kind, which 4,096, as this document first had it, held a fifth to a third of). A parameter of the shard (§8). The oldest is dropped for a new one, and counted in `lost` |
 | Reductions | None. A trace is charged to no actor and to no shard slice |
 | The budget | What the trace holds is not part of what the shard counts (specification §7.6): it is bounded by its parameter, as the code and the atoms are by theirs |
 

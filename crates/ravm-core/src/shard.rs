@@ -4799,7 +4799,9 @@ impl Shard {
                 .commit
                 .as_ref()
                 .is_none_or(|commit| commit.serial != serial),
-            Phase::Looking { .. } => matches!(exit, Exit::TurnLimit),
+            // Also one that found nothing and waits, when the ceiling
+            // is looked at after it.
+            Phase::Looking { .. } | Phase::Waiting { .. } => matches!(exit, Exit::TurnLimit),
             _ => false,
         }
         .then_some((actor.turn, actor.turn_reductions));
