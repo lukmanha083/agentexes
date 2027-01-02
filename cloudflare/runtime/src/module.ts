@@ -178,7 +178,8 @@ export class Runtime {
    *  10 §6.2): before the opening and after it. */
   levels(): { oldest: number; newest: number } {
     const [result, output] = this.gives("levels");
-    if (result < 2) throw new Failed(`the build did not say its levels: ${result}`);
+    // Two numbers below 128, each a byte.
+    if (result !== 2 || output[0]! >= 0x80 || output[1]! >= 0x80) throw new Failed(`the build did not say its levels: ${result}`);
     return { oldest: output[0]!, newest: output[1]! };
   }
 

@@ -1,7 +1,7 @@
 name: Rehearsal
 
 # The upgrade of the runtime, rehearsed on Cloudflare (contract 10 §6.5;
-# docs/engineering_setup.md §7.3): a Worker of its own is released, a build
+# docs/engineering_setup.md §7.2): a Worker of its own is released, a build
 # with a level after the newest is deployed to it under clients, rolled
 # back, deployed again, kept, and its level raised
 # (`cloudflare/runtime/scripts/upgrade.mjs`). The Worker, its databases and

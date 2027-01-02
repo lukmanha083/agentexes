@@ -610,7 +610,15 @@ export async function built(db: D1Database, build: unknown, oldest: unknown, new
   const kept = await db.prepare("SELECT MAX(newest) AS newest FROM builds WHERE namespace = ?1 AND kept_at IS NOT NULL").bind(NAMESPACE).first<{ newest: number | null }>();
   if (newest < (kept?.newest ?? 1)) throw new Refused(409, `a build that runs to level ${kept!.newest} is kept, and this one runs to ${newest}`);
   const last = builds[0];
-  if (last !== undefined && last.build === build && last.oldest === oldest && last.newest === newest) return last;
+  if (last !== undefined && last.build === build && last.oldest === oldest && last.newest === newest) {
+    // Deployed again before it was kept, as after a release that was
+    // rolled back: the versions changed now, and the time runs anew.
+    if (last.kept_at === null) {
+      last.deployed_at = Date.now();
+      await db.prepare("UPDATE builds SET deployed_at = ?3 WHERE namespace = ?1 AND n = ?2 AND kept_at IS NULL").bind(NAMESPACE, last.n, last.deployed_at).run();
+    }
+    return last;
+  }
   const row: Built = { n: (last?.n ?? 0) + 1, build, oldest, newest, deployed_at: Date.now(), wait_ms: wait ?? BUILD_WAIT_MS, kept_at: null };
   await db
     .prepare("INSERT INTO builds (namespace, n, build, oldest, newest, deployed_at, wait_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")
@@ -632,11 +640,14 @@ function waited(last: Built, shards: { shard: number; build: string; at: number 
 
 /** Keeps the build `build`, which must be the one deployed last: from
  *  here a rollback to the build before is not made (contract 10 §6.3,
- *  step 3). Refused while a shard may run the build before. */
-export async function keepBuild(db: D1Database, build: unknown): Promise<Built> {
+ *  step 3). Refused while a shard may run the build before, and by a
+ *  Worker that is another build, `serving` being the one that answers. */
+export async function keepBuild(db: D1Database, build: unknown, serving: string): Promise<Built> {
   const { builds, shards } = await leveling(db);
   const last = builds[0];
   if (last === undefined || last.build !== build) throw new Refused(409, "the build is not the one that was deployed last");
+  // A release that was rolled back leaves its build noted, and not served.
+  if (serving !== build) throw new Refused(409, "the Worker that serves is not the build");
   if (last.kept_at !== null) return last;
   const why = waited(last, shards, Date.now());
   if (why !== null) throw new Refused(409, why);
@@ -649,13 +660,14 @@ export async function keepBuild(db: D1Database, build: unknown): Promise<Built> 
  *  4): the next one, which the build that is kept runs at, and which no
  *  shard that reported since its deploy cannot run at. There is no way
  *  back (§6.4). */
-export async function raiseLevel(db: D1Database, to: unknown): Promise<number> {
+export async function raiseLevel(db: D1Database, to: unknown, serving: string): Promise<number> {
   const { level: from, builds, shards } = await leveling(db);
   if (!whole(to, 1)) throw new Refused(400, "a level is a whole number from 1");
   if (to === from) return from;
   if (to !== from + 1) throw new Refused(409, `the deployment is at level ${from}: the next is ${from + 1}, and a level is not lowered`);
   const last = builds[0];
   if (last === undefined || last.kept_at === null) throw new Refused(409, "the build that was deployed last is not kept");
+  if (serving !== last.build) throw new Refused(409, "the Worker that serves is not the build that is kept");
   if (to > last.newest) throw new Refused(409, `the build that is kept runs at the levels ${last.oldest} to ${last.newest}`);
   const why = waited(last, shards, Date.now());
   if (why !== null) throw new Refused(409, why);

@@ -234,6 +234,12 @@ await under("rollback", async () => {
   expect(deployed.noted === 200, "rollback: the build before was not deployed again");
   const kept = await level({ build: next.build, keep: true });
   expect(kept.status === 409, "rollback: a build that is not deployed was kept");
+  // Nor the one that was noted last and is not served, as a release
+  // leaves it that was rolled back by its version and not by a deploy.
+  const noted = await level({ ...next, wait_ms: 0 });
+  const unserved = await level({ build: next.build, keep: true });
+  expect(noted.status === 200 && unserved.status === 409, "rollback: a build that is not served was kept");
+  expect((await level({ ...before, wait_ms: WAIT })).status === 200, "rollback: the build before was not noted again");
   return { ...deployed, kept_another: kept.status };
 });
 // The build before opened every shard the new one had committed in.

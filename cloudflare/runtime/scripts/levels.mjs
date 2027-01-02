@@ -20,6 +20,8 @@ export async function levelsOf(file) {
   const length = exports.ravm_levels();
   if (length !== 2) throw new Error(`the module did not say its levels: ${length}`);
   const [oldest, newest] = new Uint8Array(exports.memory.buffer, exports.ravm_output() >>> 0, length);
+  // Each a byte: a level from 128 on would be two.
+  if (oldest >= 0x80 || newest >= 0x80) throw new Error("the levels of the module are not read");
   return { build: createHash("sha256").update(bytes).digest("hex").slice(0, 16), oldest, newest };
 }
 

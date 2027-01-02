@@ -19,7 +19,7 @@
 // (contract 10 §6.4): the module is asked for its levels and the registry
 // for the level, before the deploy. That is the rollback that cannot be
 // made. After the deploy the registry is told the build, from which the
-// time runs until it may be kept (`npm run level`).
+// time runs until it may be kept (`POST /level`; docs/engineering_setup.md §7.2).
 
 import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -144,7 +144,8 @@ const asked = wrangler([
 ]);
 let level, kept;
 try {
-  const row = asked.status === 0 ? JSON.parse(asked.stdout)[0].results[0] : undefined;
+  // From the first bracket: a tool may say something before its answer.
+  const row = asked.status === 0 ? JSON.parse(asked.stdout.slice(asked.stdout.indexOf("[")))[0].results[0] : undefined;
   [level, kept] = row === undefined ? [] : [row.level ?? 1, row.kept ?? 1];
 } catch {
   level = undefined;

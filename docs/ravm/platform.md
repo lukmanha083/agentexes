@@ -2048,12 +2048,12 @@ Contract 10 §6 fixed the rule: a build reads every form up to its newest level 
 
 ### 42.2 The rehearsal
 
-`npm run upgrade`: the build of the rehearsal is deployed under the clients of `scripts/clients.mjs` (eight at once, with `--beset`: the losses are another's), with the object of every shard of the deployment ended before each step, half a second into it and after it. Under `wrangler dev` on 2 January 2027, over a Worker and a state of its own, where a deploy is the module put where the Worker is served from (`results/upgrade-local.json`; seeds 7, 8, 9 and 20 held):
+`npm run upgrade`: the build of the rehearsal is deployed under the clients of `scripts/clients.mjs` (eight at once, with `--beset`: the losses are another's), with the object of every shard of the deployment ended before each step, half a second into it and after it. Under `wrangler dev` on 2 January 2027, over a Worker and a state of its own, where a deploy is the module put where the Worker is served from (`results/upgrade-local.json`; seeds 7, 8, 9, 20, 31, 41 and 51 held):
 
 | Step | What was seen |
 |---|---|
 | The build of the rehearsal is deployed | The shards are of the new build, opened at level 1, and their stores of the format 4. Keeping the build at once is refused (409), and so is raising the level |
-| It is rolled back | The build before opens every shard the new one had committed in, at level 1: nothing of the new level was stored or sent. Keeping the build that is not deployed is refused |
+| It is rolled back | The build before opens every shard the new one had committed in, at level 1: nothing of the new level was stored or sent. Keeping the build that is not deployed is refused, and so is keeping it when it is noted last and another build serves, as a release leaves it whose Worker was rolled back |
 | It is deployed again | As the first time |
 | It is kept, after the time an object of the build before may run | Kept. Raising the level by two is refused, and so is the build before, though the level is still 1 |
 | The level is raised | The shards that run are opened at level 2 with the next request of the gateway, and their stores are of the format 5 |

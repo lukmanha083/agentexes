@@ -273,13 +273,18 @@ function uleb(bytes: Uint8Array, at: number): [bigint, number] {
  *  before the levels takes. */
 function leveled(open: Uint8Array, level: number): Uint8Array {
   const LEVEL_ID = 18;
-  let [count, at] = uleb(open, 12);
+  const [count, first] = uleb(open, 12);
+  let at = first;
   const pairs: number[][] = [];
-  for (let n = 0n; n < count; n += 1n) {
+  let read = 0n;
+  for (; read < count && at < open.length; read += 1n) {
     const next = uleb(open, at + 1)[1];
     if (open[at] !== LEVEL_ID) pairs.push([...open.subarray(at, next)]);
     at = next;
   }
+  // What is no opening is the module's to refuse, as it is: one that is
+  // cut short, or that has bytes after its last parameter.
+  if (open.length < 13 || read < count || at !== open.length) return open;
   // In its place: before the first parameter after it.
   if (level > 1) {
     const after = pairs.findIndex(([id]) => id! > LEVEL_ID);

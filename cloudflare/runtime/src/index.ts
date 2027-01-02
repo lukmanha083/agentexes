@@ -203,8 +203,8 @@ export default {
         if (request.method === "GET") return answer(200, { ...(await leveling(env.REGISTRY)), worker: BUILD });
         const { level, build, oldest, newest, wait_ms, keep: kept, ...rest } = ((await request.json().catch(() => null)) ?? {}) as Record<string, unknown>;
         if (Object.keys(rest).length > 0) return answer(400, { error: "a level, or a build with its oldest and newest, or a build and keep" });
-        if (level !== undefined) return answer(200, { level: await raiseLevel(env.REGISTRY, level) });
-        if (kept === true) return answer(200, { kept: await keepBuild(env.REGISTRY, build) });
+        if (level !== undefined) return answer(200, { level: await raiseLevel(env.REGISTRY, level, BUILD) });
+        if (kept === true) return answer(200, { kept: await keepBuild(env.REGISTRY, build, BUILD) });
         return answer(200, { built: await built(env.REGISTRY, build, oldest, newest, wait_ms) });
       } catch (error) {
         if (error instanceof Refused) return answer(error.status, { error: error.message });
@@ -400,7 +400,8 @@ export default {
         if (batch === null) return answer(413, { error: "a batch is at most 4 MiB" });
         // For a test: the release the sender would say it is of.
         const of = Number(url.searchParams.get("release") ?? 0);
-        return answer(200, await shard.deliver(batch, Number.isSafeInteger(of) && of > 0 ? of : 0));
+        // A release alone: the level of a deployment is not a test's to say.
+        return answer(200, await shard.deliver(batch, Number.isSafeInteger(of) && of > 0 && of < 2 ** 32 ? of : 0));
       }
       if (what === "network") {
         const faults: unknown = await request.json().catch(() => null);
