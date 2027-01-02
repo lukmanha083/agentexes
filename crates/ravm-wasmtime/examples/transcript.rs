@@ -186,6 +186,32 @@ gone:
     ATOM timeout
     RAISE exit
 end
+
+; Doubles the binary it is given Times times, and waits with it as
+; `hold` does.
+func swell/3 export locals 3 stack 2
+more:
+    LOAD_LOCAL 1
+    INT 0
+    EQ
+    JUMP_IF_TRUE @wait
+    LOAD_LOCAL 0
+    LOAD_LOCAL 0
+    BINARY_CONCAT
+    STORE_LOCAL 0
+    LOAD_LOCAL 1
+    INT 1
+    SUB
+    STORE_LOCAL 1
+    JUMP @more
+wait:
+    LOAD_LOCAL 2
+    RECEIVE @gone
+    RAISE exit
+gone:
+    ATOM timeout
+    RAISE exit
+end
 ";
 
 /// The length of the list of a hog: some 80,000 words, within what an
@@ -454,9 +480,29 @@ fn memory() {
     let inc = sending(0, &Term::atom("inc").expect("an atom"));
     let infinity = Term::atom("infinity").expect("an atom");
     println!(
-        r#"{{"load": [{}], "open": "{}", "counter": "{}", "start": "{}", "where": "{}", "ask": "{}", "hold": "{}", "hold_for": "{}", "inc": "{}", "stop": "{}"}}"#,
+        r#"{{"load": [{}], "open": "{}", "open_soon": "{}", "keep": "{}", "swell": "{}", "counter": "{}", "start": "{}", "where": "{}", "ask": "{}", "hold": "{}", "hold_for": "{}", "inc": "{}", "stop": "{}"}}"#,
         modules.join(", "),
         hex(&opening(1, 0, &[])),
+        // A shard that drops a durable actor from memory when it has
+        // waited for ten seconds (`passivate_after`, contract 07 §3.2).
+        hex(&opening(1, 0, &[(14, 10_000)])),
+        // A durable actor that waits with a list of half the length.
+        hex(&spawning_as(
+            "hog",
+            "hold",
+            &[Term::Integer(HOG_LENGTH / 2), infinity.clone()],
+            true
+        )),
+        // A volatile one that waits with a binary of 512 KiB.
+        hex(&spawning(
+            "hog",
+            "swell",
+            &[
+                Term::binary(vec![7; 1 << 10]).expect("a binary"),
+                Term::Integer(9),
+                infinity.clone()
+            ]
+        )),
         hex(&spawning("durable_counter", "main", &[])),
         hex(&spawning_as("durable_counter", "start", &[], true)),
         hex(&asking("counter")),

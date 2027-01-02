@@ -1,7 +1,7 @@
 import { Store } from "./store";
 
 /** The number of the boundary this host is written for (contract 07 §1.2). */
-export const ABI = 14;
+export const ABI = 15;
 
 /** A result that ends the life of an instance: an operation of the store
  *  failed (contract 07 §3.7). */
@@ -176,12 +176,12 @@ export class Runtime {
 
   /** The counts of `ravm_status`: the actors that are alive, those in
    *  memory, and what these hold; the part of that which spawning is
-   *  held against, the two caps, and the number of the shard; null if it
-   *  was refused. */
-  counted(): { actors: number; in_memory: number; held: number; admitted: number; max_actors: number; shard_bytes: number; shard: number } | null {
+   *  held against, the two caps, the number of the shard, and how many
+   *  of the actors are volatile; null if it was refused. */
+  counted(): { actors: number; in_memory: number; settled: boolean; recovering: boolean; held: number; admitted: number; max_actors: number; shard_bytes: number; shard: number; volatile: number } | null {
     const [result, status] = this.gives("status");
     if (result < 0) return null;
-    // Two counts, three flags and five counts.
+    // Two counts, three flags and six counts.
     let at = 0;
     const uleb = (): number => {
       let value = 0;
@@ -194,7 +194,10 @@ export class Runtime {
     };
     const actors = uleb();
     const in_memory = uleb();
+    // Whether it is runnable, settled, and recovers.
+    const settled = status[at + 1] === 1;
+    const recovering = status[at + 2] === 1;
     at += 3;
-    return { actors, in_memory, held: uleb(), admitted: uleb(), max_actors: uleb(), shard_bytes: uleb(), shard: uleb() };
+    return { actors, in_memory, settled, recovering, held: uleb(), admitted: uleb(), max_actors: uleb(), shard_bytes: uleb(), shard: uleb(), volatile: uleb() };
   }
 }

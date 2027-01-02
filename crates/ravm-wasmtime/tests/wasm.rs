@@ -164,11 +164,11 @@ fn what_a_call_refuses_it_refuses_in_wasm_as_without() {
         ]);
         assert_eq!(instance.whereis(&asking("door")), Ok(vec![0; 8]));
         // The counts, and after them what is held against the shard, its
-        // caps as it was opened, and its number.
+        // caps as it was opened, its number, and its volatile actors.
         assert_eq!(
             instance.status(),
             Ok(vec![
-                0, 0, 0, 1, 0, 0, 0, 255, 255, 255, 255, 15, 128, 128, 128, 24, 1
+                0, 0, 0, 1, 0, 0, 0, 255, 255, 255, 255, 15, 128, 128, 128, 24, 1, 0
             ])
         );
         // A module is loaded into the shard that runs, and one of a name
@@ -254,7 +254,7 @@ fn count(instance: &mut dyn Boundary) -> u64 {
     assert_eq!(
         instance.status(),
         Ok(vec![
-            1, 1, 0, 1, 0, 80, 0, 128, 128, 1, 128, 128, 128, 24, 1
+            1, 1, 0, 1, 0, 80, 0, 128, 128, 1, 128, 128, 128, 24, 1, 0
         ])
     );
     serial
@@ -293,7 +293,9 @@ fn a_durable_counter_leaves_the_rows_in_wasm_that_it_leaves_without() {
         rest(&mut instance);
         assert_eq!(
             instance.status(),
-            Ok(vec![1, 0, 0, 1, 0, 0, 0, 128, 128, 1, 128, 128, 128, 24, 1])
+            Ok(vec![
+                1, 0, 0, 1, 0, 0, 0, 128, 128, 1, 128, 128, 128, 24, 1, 0
+            ])
         );
         assert_eq!(
             instance.whereis(&asking("counter")),
@@ -304,7 +306,7 @@ fn a_durable_counter_leaves_the_rows_in_wasm_that_it_leaves_without() {
         assert_eq!(
             instance.status(),
             Ok(vec![
-                1, 1, 0, 1, 0, 80, 0, 128, 128, 1, 128, 128, 128, 24, 1
+                1, 1, 0, 1, 0, 80, 0, 128, 128, 1, 128, 128, 128, 24, 1, 0
             ])
         );
     }
