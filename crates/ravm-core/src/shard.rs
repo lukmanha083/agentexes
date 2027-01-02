@@ -2497,6 +2497,15 @@ impl Shard {
         self.count
     }
 
+    /// How many of them are volatile: those a shard that loses its
+    /// memory loses (specification §8.4). A host that ends its shard to
+    /// give memory back asks this first.
+    #[must_use]
+    pub fn volatile(&self) -> usize {
+        self.count
+            .saturating_sub(usize::try_from(self.storage.durable).unwrap_or(usize::MAX))
+    }
+
     /// How many of them are in the shard's memory. The others are
     /// passive: they are in the store only (contract 06 §8).
     #[must_use]

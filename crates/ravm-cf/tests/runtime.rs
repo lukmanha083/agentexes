@@ -420,6 +420,12 @@ fn whereis(runtime: &mut Runtime<Fake>, name: &str) -> u64 {
 /// memory hold, and after them the part of it that spawning is held
 /// against, the two caps and the shard's number.
 fn status(runtime: &mut Runtime<Fake>) -> (Vec<u8>, [u64; 4]) {
+    let (counts, rest, _) = status_of(runtime);
+    (counts, rest)
+}
+
+/// The same, with the volatile actors that are alive.
+fn status_of(runtime: &mut Runtime<Fake>) -> (Vec<u8>, [u64; 4], u64) {
     let output = runtime.status().expect("a status");
     let mut input = Reader::new(&output);
     let mut counts = Vec::new();
@@ -431,8 +437,9 @@ fn status(runtime: &mut Runtime<Fake>) -> (Vec<u8>, [u64; 4]) {
         });
     }
     let rest = [(); 4].map(|()| input.uleb64().expect("a count"));
+    let volatile = input.uleb64().expect("a count");
     assert_eq!(input.remaining(), 0);
-    (counts, rest)
+    (counts, rest, volatile)
 }
 
 /// Runs the shard until no actor is runnable.
@@ -609,6 +616,31 @@ fn a_shard_behind_the_boundary_writes_the_rows_of_one_without_it() {
     assert!(!host.store.rows().is_empty());
     assert_eq!(host.store.rows(), store.rows());
     assert_eq!(host.store.commits(), store.commits());
+}
+
+#[test]
+fn a_shard_says_how_many_of_its_actors_the_loss_of_its_memory_would_end() {
+    let host = Fake::default();
+    let (mut runtime, _) = opened(&host, &[]);
+    assert_eq!(status_of(&mut runtime).2, 0);
+    // `main` is volatile, and the counter it spawns durable.
+    spawn(&mut runtime, "durable_counter", "main", &[]);
+    assert_eq!(status_of(&mut runtime).2, 1);
+    rest(&mut runtime);
+    news(&mut runtime);
+    let (counts, _, volatile) = status_of(&mut runtime);
+    assert_eq!((counts[0], volatile), (1, 0), "the counter alone is alive");
+    // One that asks the counter is counted until it has ended.
+    spawn(&mut runtime, "durable_counter", "ask", &[]);
+    assert_eq!(status_of(&mut runtime).2, 1);
+    rest(&mut runtime);
+    news(&mut runtime);
+    assert_eq!(status_of(&mut runtime).2, 0);
+    assert!(runtime.persist().is_ok());
+    drop(runtime);
+    let (mut runtime, _) = opened(&host, &[]);
+    let (counts, _, volatile) = status_of(&mut runtime);
+    assert_eq!((counts[0], volatile), (1, 0));
 }
 
 #[test]

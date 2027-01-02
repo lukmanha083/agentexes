@@ -459,11 +459,6 @@ export interface Fill {
   stored: number;
 }
 
-/** When an object ends itself to give its Wasm memory back, which never
- *  shrinks (specification §7.6): when the memory is more than `floor`
- *  bytes and more than `ratio` times what the shard held when it was
- *  opened and what its actors hold now. A first mark, which M9 may set
- *  otherwise. */
 /** The key in R2 of the module whose identity is `identity`, in hex
  *  (contract 03 §3). */
 export const moduleKey = (identity: string): string => `modules/${identity}`;
@@ -476,11 +471,38 @@ export interface Fetched {
   error?: "absent" | "hash_mismatch";
 }
 
+/** When an object ends itself to give its Wasm memory back, which never
+ *  shrinks (specification §7.6, `platform.md` §41).
+ *
+ *  When it costs nothing: the memory is more than `floor` bytes and
+ *  more than `ratio` times what the shard held when it was opened and
+ *  what its actors hold now, no volatile actor is alive, which would
+ *  end with the memory, and no channel holds a record, which may be
+ *  one that is in memory only (contract 08 §2.3).
+ *
+ *  And when the platform is about to do it: the memory is more than
+ *  `ceiling` bytes, whatever is alive. An isolate over its limit is
+ *  reset with the events that are under way in it, and this ends the
+ *  object between two of them. Once in [`CEILING_AGAIN_MS`] at the
+ *  most: a shard whose load is past the ceiling by itself would be
+ *  there again when it has loaded what it needs, and end itself at
+ *  every idle moment.
+ *
+ *  Never while something waits for the shard or the object
+ *  ([`Shard.#quiet`]): an event, a commit, a request of an actor, a
+ *  module, a release it comes to. */
 export interface Mark {
   floor: number;
   ratio: number;
+  ceiling: number;
 }
-const MARK: Mark = { floor: 32 << 20, ratio: 2 };
+export const MARK: Mark = { floor: 32 << 20, ratio: 2.5, ceiling: 120 << 20 };
+/** How long after an object ended itself at the ceiling it does not do
+ *  so again. */
+const CEILING_AGAIN_MS = 600_000;
+/** When the object last ended itself at the ceiling: one row, which the
+ *  next life reads. */
+const RECYCLED = "h_recycled";
 
 export function hex(bytes: Uint8Array): string {
   return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -654,6 +676,8 @@ export class Shard extends DurableObject<Env> {
   #scripted: Runtime | null = null;
   /** When the object ends itself, and whether it is to. */
   #mark: Mark = MARK;
+  /** [`Shard.#ceiled`], when it was read. */
+  #ceiledAt: number | undefined = undefined;
   #strain: Strain = STRAIN;
   /** Whether the shard was overloaded when that was last looked at:
    *  between the two marks it stays what it was. Of this memory only. */
@@ -1575,11 +1599,53 @@ export class Shard extends DurableObject<Env> {
     this.#faults = [...faults];
   }
 
-  /** Whether the memory of the instance is past the mark. */
-  #grown(runtime: Runtime): boolean {
+  /** Whether the memory of the instance is past a mark ([`Mark`]):
+   *  `"ceiling"`, whatever is alive, or `"floor"`, when ending the
+   *  object loses nothing. */
+  #grown(runtime: Runtime): "ceiling" | "floor" | null {
     const memory = runtime.memory_bytes();
-    const held = runtime.held();
-    return held !== null && memory > this.#mark.floor && memory > this.#mark.ratio * (this.#base + held);
+    if (memory <= this.#mark.floor) return null;
+    // An end that loses nothing is of the floor, also past the ceiling:
+    // it does not spend what the ceiling may do once in a while.
+    if (this.#spare(runtime, memory)) return "floor";
+    return memory > this.#mark.ceiling && Date.now() - this.#ceiled() >= CEILING_AGAIN_MS ? "ceiling" : null;
+  }
+
+  /** Whether the memory is mostly of nothing that is alive, and ending
+   *  the object loses nothing: the conditions of the floor but its
+   *  size. */
+  #spare(runtime: Runtime, memory: number): boolean {
+    let counted: ReturnType<Runtime["counted"]>;
+    let listed: Uint8Array;
+    try {
+      counted = runtime.counted();
+      const [result, output] = runtime.gives("channels");
+      if (counted === null || result < 0) return false;
+      listed = output;
+    } catch {
+      // The module trapped: the pump finds and reports it.
+      return false;
+    }
+    // A shard that recovers or has a transaction open says nothing of
+    // its channels that holds (contract 08 §10.1).
+    if (counted.recovering || !counted.settled) return false;
+    if (memory <= this.#mark.ratio * (this.#base + counted.held) || counted.volatile > 0) return false;
+    // Two counts of what was dropped, and then a channel for every
+    // four bytes (contract 08 §10.1).
+    const firstChannel = uleb(listed, uleb(listed, 0)[1])[1];
+    return listed.length <= firstChannel;
+  }
+
+  /** When the object last ended itself at the ceiling, in this life or
+   *  one before it; 0 if it never did. */
+  #ceiled(): number {
+    if (this.#ceiledAt === undefined) {
+      const sql = this.ctx.storage.sql;
+      const there = sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", RECYCLED).toArray().length > 0;
+      const [row] = there ? sql.exec<{ at: number }>(`SELECT at FROM ${RECYCLED} WHERE n = 0`).toArray() : [];
+      this.#ceiledAt = row?.at ?? 0;
+    }
+    return this.#ceiledAt;
   }
 
   /** Whether nothing waits for the shard or for the object: no event,
@@ -1695,7 +1761,7 @@ export class Shard extends DurableObject<Env> {
         // request waits for its actor, which may be for long: the alarm
         // stays armed for the shard's timers, and the idle pump after
         // the request has ended arms it for now.
-        if (this.#grown(runtime) && this.#asked.size === 0 && this.#requests.size === 0 && this.#wanted.size === 0) {
+        if (this.#grown(runtime) !== null && this.#asked.size === 0 && this.#requests.size === 0 && this.#wanted.size === 0) {
           this.#restart = true;
           await this.#arm(Date.now());
           return;
@@ -2253,10 +2319,18 @@ export class Shard extends DurableObject<Env> {
     // the shard from its store, and arms it for the shard's timers.
     // What was found when the alarm was armed may not hold any more: the
     // memory is held against the mark again here.
-    const restart = this.#restart && this.#runtime !== null && this.#opened && this.#grown(this.#runtime);
+    const restart = this.#restart && this.#runtime !== null && this.#opened ? this.#grown(this.#runtime) : null;
     this.#restart = false;
-    if (restart && this.#quiet()) {
+    if (restart !== null && this.#quiet()) {
       rung.restarted = true;
+      if (restart === "ceiling") {
+        console.warn(`the object ends itself at ${this.#runtime!.memory_bytes()} bytes of memory, with what is alive in it`);
+        const sql = this.ctx.storage.sql;
+        this.ctx.storage.transactionSync(() => {
+          sql.exec(`CREATE TABLE IF NOT EXISTS ${RECYCLED} (n INTEGER PRIMARY KEY, at INTEGER NOT NULL)`);
+          sql.exec(`INSERT OR REPLACE INTO ${RECYCLED} (n, at) VALUES (0, ?1)`, Date.now());
+        });
+      }
       this.#drop("the object ends itself to give its memory back");
       await this.ctx.storage.setAlarm(Date.now());
       await this.ctx.storage.sync();
@@ -2307,6 +2381,8 @@ export class Shard extends DurableObject<Env> {
     memory_bytes: number;
     base: number;
     held: number | null;
+    volatile: number | null;
+    mark: Mark;
     fill: Fill | null;
     reported: number | null;
     release: number;
@@ -2330,6 +2406,8 @@ export class Shard extends DurableObject<Env> {
       memory_bytes: this.#runtime?.memory_bytes() ?? 0,
       base: this.#base,
       held: runtime?.held() ?? null,
+      volatile: runtime?.counted()?.volatile ?? null,
+      mark: this.#mark,
       fill: runtime === null ? null : this.#fill(runtime),
       reported: this.#reported ?? null,
       release: this.#release,
@@ -2718,6 +2796,7 @@ export class Shard extends DurableObject<Env> {
     this.#scripted = null;
     this.#forget();
     this.#tracing = undefined;
+    this.#ceiledAt = undefined;
     this.#ballast.length = 0;
     this.#peers = null;
     this.#channels.clear();

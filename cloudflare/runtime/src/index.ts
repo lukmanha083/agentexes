@@ -7,7 +7,7 @@ import { answer, body, said } from "./http";
 import { cleared } from "./files";
 import { gateway, holder, inspect, place } from "./gateway";
 import { declaredQuotas, keep, keyed, keyOf, keys, limit, NAMESPACE, Refused, register, registered, releaseOf, releases, rightsOf, unkeyed, wanted, write, type Key } from "./registry";
-import { FAULTS, hex, MISHAPS, MODULE_BYTES, moduleKey, RELEASE_MODULES, type Fault, type Mishap, type Step } from "./shard";
+import { FAULTS, hex, MARK, MISHAPS, MODULE_BYTES, moduleKey, RELEASE_MODULES, type Fault, type Mishap, type Step } from "./shard";
 
 import { TROUBLES, type Trouble } from "./stand";
 
@@ -88,7 +88,7 @@ const CALLS: readonly string[] = [...TAKES.filter((name) => name !== "retire" &&
  *    POST /shard/NAME/fuse           `?writes=`, `&cut`: a store that fails, for a test
  *    POST /shard/NAME/watch          the alarms of its memory, for a test
  *    POST /shard/NAME/ring           `?in=`: arms the alarm by hand, for a test
- *    POST /shard/NAME/mark           `?floor=&ratio=`: when the object ends itself to give its memory back, for a test
+ *    POST /shard/NAME/mark           `?floor=&ratio=&ceiling=`: when the object ends itself to give its memory back, for a test
  *    POST /shard/NAME/strain         `?wait=&clear=&runnable=`: the marks the shard is overloaded by, two in milliseconds and a count of actors, for a test
  *    POST /shard/NAME/tracing        `{"kinds": ["slices", "turns", "messages", "calls", "exits"], "only": ["SERIAL", …]}`: what the shard is traced by (contract 10 §5.1), in every life of its object; no kind turns it off
  *    POST /shard/NAME/trace          the oldest records of the trace that were not read (contract 10 §5.2), which are forgotten, and `more` if some are left
@@ -449,11 +449,12 @@ export default {
       if (what === "mark") {
         const floor = Number(url.searchParams.get("floor"));
         const ratio = Number(url.searchParams.get("ratio"));
-        if (!Number.isSafeInteger(floor) || floor < 0 || !(ratio > 0)) {
-          return answer(400, { error: "floor must be a whole number from 0 up, and ratio more than 0" });
+        const ceiling = Number(url.searchParams.get("ceiling") ?? MARK.ceiling);
+        if (!Number.isSafeInteger(floor) || floor < 0 || !(ratio > 0) || !Number.isSafeInteger(ceiling) || ceiling < floor) {
+          return answer(400, { error: "floor and ceiling must be whole numbers from 0 up, ceiling no less than floor, and ratio more than 0" });
         }
-        await shard.mark({ floor, ratio });
-        return answer(200, { floor, ratio });
+        await shard.mark({ floor, ratio, ceiling });
+        return answer(200, { floor, ratio, ceiling });
       }
       if (what === "script") {
         // Held before the object is asked: a script takes the place of

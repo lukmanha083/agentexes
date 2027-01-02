@@ -737,7 +737,7 @@ What guards the memory of a shard (specification §7.6) is in `ravm-core` and in
 - **The shard counts what its actors hold**, in bytes: words at eight bytes, and messages and continuations as they encode. It is not the size of the Wasm memory, which is not the same on every platform and grows in steps the allocator chooses: a refusal that depended on it would not be the same in the simulation and in an object. The host reads the count as `held` of `ravm_status` (contract 07 §3.5).
 - **Spawns and messages are refused** with `system_limit` when they would take the count past `shard_bytes`, 48 MiB by default (contract 07 §3.2, id 15). The count that admission holds leaves out the durable actors that are as their continuations have them, so dropping actors from memory changes nothing that is refused (contract 06 §8).
 - **Waiting actors are dropped from memory** when the count is past seven eighths of the budget, those that have waited longest first.
-- **The object ends itself to give its memory back.** When nothing is runnable and the Wasm memory is more than 32 MiB and more than twice what it was when the shard was opened and what the shard holds now, the pump arms the alarm for now. The alarm ends the object with `abort` when nothing waits for it: no event, no commit, no actor whose end is asked for. It arms itself again first, so that the next life activates the shard from its store and arms the alarm for its timers. One that finds something waiting does nothing, and the next time nothing is runnable arms it again; while a request waits for its actor, which may be for long, it is not armed for now, but for the shard's timers. The mark can be set for a test (`POST /shard/NAME/mark?floor=&ratio=`).
+- **The object ends itself to give its memory back.** When nothing is runnable and the Wasm memory is more than 32 MiB and more than twice what it was when the shard was opened and what the shard holds now (as it was then: the mark is that of §41 since M9, which asks more), the pump arms the alarm for now. The alarm ends the object with `abort` when nothing waits for it: no event, no commit, no actor whose end is asked for. It arms itself again first, so that the next life activates the shard from its store and arms the alarm for its timers. One that finds something waiting does nothing, and the next time nothing is runnable arms it again; while a request waits for its actor, which may be for long, it is not armed for now, but for the shard's timers. The mark can be set for a test (`POST /shard/NAME/mark?floor=&ratio=&ceiling=`).
 
 ### 15.1 How to run it
 
@@ -1978,3 +1978,55 @@ Under `wrangler dev` on 2 January 2027 (`npm run trace`, `results/trace-local.js
 - **Nothing joins the traces for an operator**: the script does it by the order of the records (contract 10 §5.2), and the gateway has no route that gives the trace of a request. A request has no identity that its messages carry, so following one is reading the records of the actors it touched.
 - **No record leaves the object by itself** (§40.1). A shard that is traced for long and read seldom drops its oldest records, and says how many.
 - **Nothing of a trace is for a key** other than the one with `admin`.
+
+## 41. When a shard gives its memory back (issue #281)
+
+Wasm memory never shrinks, so the object of a shard ends itself to give it back (specification §7.6, §15 here). When it does was a first mark, from one measurement. This is what it is now, and why.
+
+### 41.1 What the mark before it did
+
+**It ended volatile actors that waited.** The mark of §15 asked how large the memory was against what the actors held, and whether something waited for the object, and not who was alive. Sixty-four volatile actors that each held a list took a memory to 66 MiB; sixty-three were ended, and one waited on, with nothing to do with the rest. The object ended itself, and a message to that actor was answered `noproc` (under `wrangler dev`, 2 January 2027). A volatile actor is lost with the memory of its shard (specification §8.4), which a program counts on happening when the platform does it, and not when its shard tidies up.
+
+### 41.2 The mark
+
+`MARK` of `shard.ts`, held against the memory by `#grown` when the pump finds nothing runnable, and again by the alarm that ends the object:
+
+| | | |
+|---|---|---|
+| **When it costs nothing** (tried first, also past the ceiling) | The memory is more than 32 MiB (`floor`) and more than 2.5 times (`ratio`) what it was at the opening and what the shard counts now; **no volatile actor is alive**; **no channel holds a record** | A record of a volatile actor is in memory only (contract 08 §2.3), and a channel does not say which of its records are |
+| **When the platform is about to** | The memory is more than 120 MiB (`ceiling`), whatever is alive, and the object has not ended itself so in the last ten minutes (a row of its own, `h_recycled`, says when) | The platform documents 128 MB for an isolate and resets one over its limit with the events under way in it (§8.2); the object ends between two events, at its last commit |
+| **Never** | While something waits for the shard or the object (`#quiet`): an event, a commit, an actor whose end a request waits for, a request of an actor to its host, a module that is fetched, a release the shard comes to, a batch that is applied or answered | Those fail when the object ends |
+
+- **A shard says how many of its actors are volatile** for this: `volatile` of `ravm_status` (contract 07 §3.5; `Shard::volatile`; the number of the boundary is 15 with it). It is the actors that are alive less the durable ones, and does not depend on what is in memory.
+- **The floor stays at 32 MiB.** What a memory that was given back is worth is room under the limit of the isolate, and nothing else: an object is billed for its time at 128 MB whatever it holds (§22), and memory that the allocator has free is used again by what comes next, as the durable actors below show. A quarter of what is documented is where a memory that is mostly dead begins to matter, and a restart costs too little (§41.3) for a finer figure to be worth measuring.
+- **The ratio is 2.5, not 2.** A shard that is in use was measured at 1.4 times its count with binaries, 1.7 with lists (§15) and 2.2 with full durable mailboxes (§22): a ratio of 2 is met by the last of these with nothing dead in the memory, and an object that ends itself for it would load the same mailboxes and end itself again.
+- **The ceiling acts once in ten minutes.** A shard whose load is past it by itself is there again when it has loaded what it needs, and would end itself at every idle moment, with its volatile actors each time. After one such end the platform's own limit is what is left.
+- **A shard that recovers, or has a transaction open, is not ended at the floor**: what it says of its channels holds only of one that is settled (contract 08 §10.1).
+- **The ceiling is 120 MiB**: under the 128 MB that are documented, which is 122 MiB, and far under the 192 MiB at which an isolate was reset (§8.2). It ends volatile actors, as the reset it comes before would, and says so in the log of the Worker. A shard at its budget was measured at 81 MiB (§15), so a ceiling is met only by what the budget does not count (§22; issue #166) or by memory that is dead while a volatile actor lives.
+
+### 41.3 What was measured
+
+`npm run memory -- shapes`: five shapes of load, each in a shard of its own, with a client that asks the durable counter of the shard, one request after another, from before the load until after the object has ended. Under `wrangler dev` on 2 January 2027 (`results/memory-local.json`; every expectation held):
+
+| Shape | Memory, and what the shard counted | The object ended itself | Memory after | The client |
+|---|---|---|---|---|
+| `spike`: 64 volatile actors with lists, all ended | 67.6 MiB, 39.7 MiB | 0.9 s after the first was told to end | 1.3 MiB | 37 requests, none failed, 45 ms the longest |
+| `bystander`: the same, and for four seconds none is ended; then all but one | 66.6 MiB, 39.7 MiB; with one alive 66.6 MiB and 0.6 MiB | **Not while one lived**, in eight seconds; about a second after it was ended | 1.3 MiB | 237 requests, none failed |
+| `durable`: 250 durable actors with lists, which wait and are dropped from memory after ten seconds | 71.5 MiB, 41.9 MiB | 8.0 s after the last was spawned, when they were dropped | 1.2 MiB, and 251 actors alive | 212 requests, none failed, 109 ms the longest |
+| `binaries`: 40 volatile actors that each hold a binary of 512 KiB, all ended | 43.1 MiB, 30.5 MiB | 0.6 s | 1.3 MiB | 18 requests, none failed |
+| `ceiling`: 64 volatile actors alive, and the ceiling set to 48 MiB | 67.2 MiB, 39.7 MiB | 0.3 s after the mark was set, with all of them | 1.3 MiB | 27 requests, none failed, 43 ms the longest |
+
+- **A shard after a spike is back under the floor without a request failing**, in every shape: the object ends when nothing waits for it, and the request that comes next builds it again.
+- **What a restart costs a request** is not told apart from a request here: the longest answer the client had in a shape was 25 to 109 ms in this run and up to 183 ms in the runs before it, in shapes of every kind. §9.1 measured an object built again 14 ms later than a call, and an activation reads 184 rows whatever the shard holds (§22).
+- **A shard that stays large is left alone.** With every actor alive the memory is 1.7 times the count, under the ratio. With one alive it is a hundred times the count, and stays, for as long as that actor lives: what a volatile actor costs a shard whose memory grew once is that memory, until it ends or the ceiling is met.
+- **Durable actors that were dropped from memory leave it free, not given back**: a hundred of them spawned more slowly than they were dropped never took the memory past 25 MiB, each using what the one before had left. So the object ended itself only when 250 were in memory at once.
+- `full` and `restart` of §15 gave what they gave, and `replay`, `sim` for the seeds 0 to 2 and `pump -- lost` the same as the native run. `npm run losses` held in every part but `reset`, which under `wrangler dev` cannot: nothing there resets an object for its memory (§22).
+
+### 41.4 What is not there yet
+
+- **It was not run on Cloudflare** before the preview of its pull request, whose suite runs the losses and not the memory test: the figures above are of one machine, and the ceiling was never met by a real load.
+- **A volatile actor that lives for long keeps a memory that grew**, up to the ceiling. Nothing tells its shard's operator but `POST /shard/NAME/watch`, which says the memory, the count and the volatile actors.
+- **No test has a record in a channel when the memory is past the floor**: that the object then stays is read from the code, and a fault in it passes `npm run memory`.
+- **A channel that cannot be carried keeps it too**: an object whose peer is not reached holds its records, and does not end itself below the ceiling.
+- **The budget against the ceiling** is #166: what the budget does not count of small actors (some 23 MiB at `max_actors`) and of full durable mailboxes (2.2 times their count) can take a shard that refuses nothing past 120 MiB, and the ceiling then ends its volatile actors where a budget that counted them would have refused a spawn.
+- **The mark is of the build**, and for a test of an object's memory (`POST /shard/NAME/mark`): a deployment cannot set it.

@@ -13,14 +13,25 @@
 //   and go on at its last commit: the counter is there with its count,
 //   in a new memory that is smaller.
 //
-//   RUNTIME_URL=… RUNTIME_TOKEN=… npm run memory -- [full] [restart] [--save[=AS]]
+// - `shapes`: when the object gives its memory back, and what that
+//   costs (`platform.md` §41), over shapes of load, each in a shard of
+//   its own that a client asks its durable counter meanwhile:
+//   `spike`, volatile actors that hold lists and are all ended: the
+//   object ends itself; `bystander`, the same with one left alive: it
+//   does not, while that one lives, and does when it has ended;
+//   `durable`, durable actors that wait and are dropped from memory: it
+//   ends itself, and they are all there; `binaries`, volatile actors
+//   that hold binaries; `ceiling`, a memory past the ceiling with
+//   volatile actors alive, which is ended with them.
 //
-// Without a part, both.
+//   RUNTIME_URL=… RUNTIME_TOKEN=… npm run memory -- [full] [restart] [shapes] [--save[=AS]]
+//
+// Without a part, all.
 import { about, ask, bytes, keep, saving, shard as named, transcript } from "./door.mjs";
 
 const given = process.argv.slice(2);
 const as = saving(given, "memory");
-const parts = ["full", "restart"].filter((part) => given.includes(part));
+const parts = ["full", "restart", "shapes"].filter((part) => given.includes(part));
 const doing = (part) => parts.length === 0 || parts.includes(part);
 
 const inputs = transcript("memory");
@@ -35,9 +46,9 @@ const mib = (bytes) => Math.round((bytes / (1 << 20)) * 10) / 10;
 
 /** Loads the modules, opens the shard, spawns the counter and has it
  *  count one, so that a counter made again from nothing would differ. */
-async function activate(shard) {
+async function activate(shard, open = inputs.open) {
   for (const module of inputs.load) await ask(`${shard}/call/load`, bytes(module));
-  const opened = await ask(`${shard}/call/open`, bytes(inputs.open));
+  const opened = await ask(`${shard}/call/open`, bytes(open));
   if (opened.result < 0) throw new Error(`open was refused: ${opened.result}`);
   const counter = await ask(`${shard}/give/spawn`, bytes(inputs.counter));
   if (counter.result < 0) throw new Error(`the counter was refused: ${counter.result}`);
@@ -162,6 +173,133 @@ if (doing("restart")) {
     await ask(`${shard}/clear`);
   }
   console.log(JSON.stringify(result.restart, null, 2));
+}
+
+if (doing("shapes")) {
+  /** One shape: `actors` of `spawn` in a shard opened with `open`,
+   *  then `then`, which is given their serials and says which are
+   *  left, and whether the object is to end itself after it. */
+  const shape = async (name, { open = inputs.open, spawn, actors, then, ends }) => {
+    const shard = named(name);
+    const said = { shape: name };
+    /** A client that asks the counter, one request after another. */
+    const client = { requests: 0, failed: 0, longest_ms: 0, stop: false };
+    const asks = async () => {
+      while (!client.stop) {
+        const began = performance.now();
+        try {
+          const answer = await ask(`${shard}/request`, bytes(inputs.ask), 20_000);
+          if (answer.result !== 0) client.failed += 1;
+        } catch {
+          client.failed += 1;
+        }
+        client.requests += 1;
+        client.longest_ms = Math.max(client.longest_ms, Math.round(performance.now() - began));
+        await sleep(50);
+      }
+    };
+    let asking = Promise.resolve();
+    try {
+      await activate(shard, open);
+      const counted = await count(shard);
+      asking = asks();
+      const serials = [];
+      for (let nth = 0; nth < actors; nth += 1) {
+        const answer = await ask(`${shard}/give/spawn`, bytes(spawn));
+        if (answer.result < 0) throw new Error(`the actor ${nth} was refused: ${answer.result}`);
+        serials.push(answer.output);
+      }
+      const grown = await ask(`${shard}/watch`);
+      Object.assign(said, { actors, grown_memory_mib: mib(grown.memory_bytes), grown_held_mib: mib(grown.held), volatile: grown.volatile });
+      /** Watches until the memory is another, for `ms`: what it is then. */
+      const another = async (from, ms) => {
+        for (const until = Date.now() + ms; Date.now() < until; ) {
+          await sleep(250);
+          const watched = await ask(`${shard}/watch`).catch(() => null);
+          if (watched !== null && watched.memory !== from.memory && watched.open) return watched;
+        }
+        return null;
+      };
+      const began = Date.now();
+      const left = await then({ shard, serials, grown, another, said });
+      const after = left.after !== undefined ? left.after : await another(grown, ends ? 30_000 : 8_000);
+      const last = await ask(`${shard}/watch`);
+      Object.assign(said, {
+        restarted: after !== null,
+        seen_after_ms: after === null ? null : Date.now() - began,
+        memory_after_mib: mib(last.memory_bytes),
+        held_after_mib: mib(last.held),
+        actors_after: last.fill?.actors ?? null,
+        went_on: (await count(shard)) === counted,
+      });
+      if (said.restarted !== ends || !said.went_on || (left.alive !== undefined && said.actors_after !== left.alive)) wrong += 1;
+    } finally {
+      client.stop = true;
+      await asking;
+      Object.assign(said, { client_requests: client.requests, client_failed: client.failed, client_longest_ms: client.longest_ms });
+      await ask(`${shard}/clear`).catch(() => undefined);
+    }
+    // A request that fails is one the client must make again: none may.
+    if (said.client_failed > 0) wrong += 1;
+    console.log(JSON.stringify(said));
+    return said;
+  };
+  const stop = (shard, serial) => ask(`${shard}/give/send`, bytes(serial + inputs.stop));
+  const stopAll = async ({ shard, serials }) => {
+    for (const serial of serials) await stop(shard, serial);
+    return { alive: 1 };
+  };
+  result.shapes = [];
+  // A spike that ends: every actor of it is ended.
+  result.shapes.push(await shape("spike", { spawn: inputs.hold, actors: HOGS, then: stopAll, ends: true }));
+  // A shard that stays large, and then a spike with one actor left: the
+  // object does not end while a volatile actor lives.
+  result.shapes.push(
+    await shape("bystander", {
+      spawn: inputs.hold,
+      actors: HOGS,
+      ends: true,
+      then: async ({ shard, serials, grown, another, said }) => {
+        said.restarted_while_all_lived = (await another(grown, 4_000)) !== null;
+        const [bystander, ...rest] = serials;
+        for (const serial of rest) await stop(shard, serial);
+        const early = await another(grown, 8_000);
+        const kept = await ask(`${shard}/watch`);
+        Object.assign(said, { restarted_with_one_alive: early !== null, memory_with_one_alive_mib: mib(kept.memory_bytes), held_with_one_alive_mib: mib(kept.held) });
+        // It is there, and ends when it is told.
+        said.bystander_told = (await stop(shard, bystander)).result;
+        if (said.restarted_while_all_lived || said.restarted_with_one_alive || said.bystander_told < 0) wrong += 1;
+        return { alive: 1 };
+      },
+    }),
+  );
+  // Durable actors that wait are dropped from memory after ten
+  // seconds, and the object ends itself: they are all there afterwards.
+  result.shapes.push(
+    await shape("durable", {
+      open: inputs.open_soon,
+      spawn: inputs.keep,
+      actors: 250,
+      ends: true,
+      then: async () => ({ alive: 251 }),
+    }),
+  );
+  // Large binaries.
+  result.shapes.push(await shape("binaries", { spawn: inputs.swell, actors: 40, then: stopAll, ends: true }));
+  // Past the ceiling the object ends itself with what is alive.
+  result.shapes.push(
+    await shape("ceiling", {
+      spawn: inputs.hold,
+      actors: HOGS,
+      ends: true,
+      // The mark when they are all there: one set before would end
+      // the object while they are spawned.
+      then: async ({ shard, grown, another }) => {
+        await ask(`${shard}/mark?floor=${32 << 20}&ratio=2&ceiling=${48 << 20}`);
+        return { alive: 1, after: await another(grown, 30_000) };
+      },
+    }),
+  );
 }
 
 await keep(as, result);

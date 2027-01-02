@@ -1133,6 +1133,9 @@ impl<H: Host + Clone + core::fmt::Debug + 'static> Runtime<H> {
         write_uleb(&mut output, max_actors as u64);
         write_uleb(&mut output, shard_bytes);
         write_uleb(&mut output, u64::from(shard.id()));
+        // The actors a loss of the memory would end, for a host that
+        // gives memory back by ending the instance (specification §7.6).
+        write_uleb(&mut output, shard.volatile() as u64);
         Ok(output)
     }
 
